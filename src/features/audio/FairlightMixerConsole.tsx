@@ -18,6 +18,7 @@ import {
   Volume1,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -108,17 +109,228 @@ const SCENE_BTN_CLS =
 const SCENE_BTN_ACTIVE_CLS =
   "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
 
-function triggerMixerDownload(filename: string, content: string, mime: string): void {
-  if (typeof document === "undefined" || typeof URL === "undefined") return;
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+const MAX_MIXER_JSON_BYTES = 1_048_576;
+const MAX_MIXER_JSON_NODES = 10_000;
+const MAX_MIXER_JSON_DEPTH = 24;
+const MAX_MIXER_SCENE_NAME_LEN = 40;
+const MAX_MIXER_SCENE_MEMO_LEN = 120;
+const MAX_MIXER_SEARCH_LEN = 40;
+const DANGEROUS_MIXER_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function hasControlCharsMixer(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
+function getUtf8ByteLengthMixer(raw: string): number {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(raw).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < raw.length) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function isPlainObjectMixer(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type MixerJsonGateResult =
+  | { readonly ok: true; readonly duplicateNames: readonly string[] }
+  | { readonly ok: false; readonly message: string };
+
+function validateMixerJsonPack(rawJson: string): MixerJsonGateResult {
+  if (rawJson.trim().length === 0) {
+    return { ok: false, message: "取り込む JSON データを貼り付けてください。" };
+  }
+  if (getUtf8ByteLengthMixer(rawJson) > MAX_MIXER_JSON_BYTES) {
+    return { ok: false, message: "取り込む JSON がサイズ上限（1 MiB）を超えています。" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, message: "JSON の形式が破損しているため取り込めませんでした。" };
+  }
+  if (!isPlainObjectMixer(parsed)) {
+    return {
+      ok: false,
+      message: "共有パックの形式が正しくありません（オブジェクトを指定してください）。",
+    };
+  }
+
+  const stack: Array<{ readonly value: unknown; readonly depth: number }> = [
+    { value: parsed, depth: 0 },
+  ];
+  let nodeCount = 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    nodeCount += 1;
+    if (nodeCount > MAX_MIXER_JSON_NODES) {
+      return {
+        ok: false,
+        message: "取り込む JSON の要素数が上限（10,000 件）を超えています。",
+      };
+    }
+    if (current.depth > MAX_MIXER_JSON_DEPTH) {
+      return {
+        ok: false,
+        message: "取り込む JSON の入れ子が深すぎます（上限 24 階層）。",
+      };
+    }
+    const val = current.value;
+    if (Array.isArray(val)) {
+      for (let i = val.length - 1; i >= 0; i -= 1) {
+        stack.push({ value: val[i], depth: current.depth + 1 });
+      }
+    } else if (typeof val === "object" && val !== null) {
+      const keys = Object.keys(val);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (DANGEROUS_MIXER_KEYS.has(key) && Object.hasOwn(val, key)) {
+          return {
+            ok: false,
+            message: "安全性に問題のあるキーが含まれているため取り込めませんでした。",
+          };
+        }
+        if (hasControlCharsMixer(key)) {
+          return {
+            ok: false,
+            message: "キー名に制御文字が含まれているため取り込めませんでした。",
+          };
+        }
+        stack.push({
+          value: (val as Record<string, unknown>)[key],
+          depth: current.depth + 1,
+        });
+      }
+    }
+  }
+
+  if (parsed.schema !== "shitateya.fairlight-mixer-pack" || parsed.version !== 1) {
+    return { ok: false, message: "未対応の共有パック形式またはバージョンです。" };
+  }
+  if (!Array.isArray(parsed.scenes)) {
+    return { ok: false, message: "共有パックにシーン一覧が含まれていません。" };
+  }
+
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const duplicateNames = new Set<string>();
+  for (const item of parsed.scenes) {
+    if (!isPlainObjectMixer(item)) continue;
+    if (typeof item.id === "string") {
+      const normId = item.id.trim().toLowerCase();
+      if (normId.length > 0) {
+        if (seenIds.has(normId)) {
+          return {
+            ok: false,
+            message: "同じパック内に重複する識別子（id）があるため取り込みを中止しました。",
+          };
+        }
+        seenIds.add(normId);
+      }
+    }
+    if (typeof item.name === "string") {
+      let cleaned = "";
+      for (let i = 0; i < item.name.length; i += 1) {
+        const code = item.name.charCodeAt(i);
+        cleaned += code <= 31 || code === 127 ? " " : item.name[i];
+      }
+      const normName = cleaned.replace(/\s+/g, " ").trim().slice(0, MAX_MIXER_SCENE_NAME_LEN);
+      if (normName.length > 0) {
+        const key = normName.toLowerCase();
+        if (seenNames.has(key)) {
+          duplicateNames.add(normName);
+        } else {
+          seenNames.add(key);
+        }
+      }
+    }
+  }
+  return { ok: true, duplicateNames: [...duplicateNames] };
+}
+
+function preventRepeatMixerButtonKey(e: ReactKeyboardEvent<HTMLButtonElement>): void {
+  if (isImeComposingKeyEvent(e)) {
+    e.preventDefault();
+    return;
+  }
+  if (e.repeat && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
+function isEditableMixerTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean };
+  const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+}
+
+type MixerDownloadResult = { readonly ok: true } | { readonly ok: false; readonly message: string };
+
+function triggerMixerDownload(
+  filename: string,
+  content: string,
+  mime: string,
+): MixerDownloadResult {
+  if (
+    typeof document === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof Blob === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return {
+      ok: false,
+      message: "この環境ではファイル書き出しに非対応です。テキスト欄からコピーしてください。",
+    };
+  }
+  let url: string | null = null;
+  let anchor: HTMLAnchorElement | null = null;
+  try {
+    const blob = new Blob([content], { type: mime });
+    url = URL.createObjectURL(blob);
+    anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      message: "ファイルの書き出しに失敗しました。テキスト欄から手動でコピーしてください。",
+    };
+  } finally {
+    if (anchor?.parentNode) {
+      try {
+        anchor.parentNode.removeChild(anchor);
+      } catch {
+        // DOM 切断済み例外を吸収する
+      }
+    }
+    if (url !== null && typeof URL.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // 既に解放済みの例外を吸収する
+      }
+    }
+  }
 }
 
 export interface FairlightMixerConsoleProps {
@@ -483,6 +695,7 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
       if (nextPan !== committedPan) onChange(nextPan);
     } else if (event.key === "0" || event.key === "Home") {
       event.preventDefault();
+      if (event.repeat) return;
       if (committedPan !== 0) onChange(0);
     }
   };
@@ -732,12 +945,15 @@ function VerticalDbFader({
       if (Math.abs(nextDb - gainDb) > 1e-4) onChange(nextDb);
     } else if (event.key === "0") {
       event.preventDefault();
+      if (event.repeat) return;
       if (Math.abs(gainDb) > 1e-4) onResetUnity();
     } else if (event.key === "Home") {
       event.preventDefault();
+      if (event.repeat) return;
       if (Math.abs(MAX_MIXER_GAIN_DB - gainDb) > 1e-4) onChange(MAX_MIXER_GAIN_DB);
     } else if (event.key === "End") {
       event.preventDefault();
+      if (event.repeat) return;
       if (Math.abs(MIN_MIXER_GAIN_DB - gainDb) > 1e-4) onChange(MIN_MIXER_GAIN_DB);
     }
   };
@@ -942,6 +1158,7 @@ function TrackStripCard({
           data-testid={`mixer-dsp-bypass-${track.id}`}
           aria-label={`${track.name} DSP バイパス`}
           aria-pressed={track.dspBypassed}
+          onKeyDown={preventRepeatMixerButtonKey}
           onClick={onToggleDspBypass}
           className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[10px] font-semibold transition-colors ${
             track.dspBypassed
@@ -1006,6 +1223,7 @@ function TrackStripCard({
             data-testid={`mixer-mute-${track.id}`}
             aria-label={`${track.name} ミュート`}
             aria-pressed={track.muted}
+            onKeyDown={preventRepeatMixerButtonKey}
             onClick={onToggleMute}
             className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
               track.muted
@@ -1022,6 +1240,7 @@ function TrackStripCard({
             data-testid={`mixer-solo-${track.id}`}
             aria-label={`${track.name} ソロ`}
             aria-pressed={track.solo}
+            onKeyDown={preventRepeatMixerButtonKey}
             onClick={onToggleSolo}
             className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
               track.solo
@@ -1154,6 +1373,7 @@ function BusStripCard({
           data-testid={`mixer-dsp-bypass-${bus.id}`}
           aria-label={`${bus.name} バス DSP バイパス`}
           aria-pressed={bus.dspBypassed}
+          onKeyDown={preventRepeatMixerButtonKey}
           onClick={onToggleDspBypass}
           className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[10px] font-semibold transition-colors ${
             bus.dspBypassed
@@ -1196,6 +1416,7 @@ function BusStripCard({
             data-testid={`mixer-mute-${bus.id}`}
             aria-label={`${bus.name} バス ミュート`}
             aria-pressed={bus.muted}
+            onKeyDown={preventRepeatMixerButtonKey}
             onClick={onToggleMute}
             className={`flex h-[20px] items-center justify-center gap-0.5 rounded-[2px] border text-[10px] font-bold transition-colors ${
               bus.muted
@@ -1223,6 +1444,7 @@ function BusStripCard({
               aria-label="マスター -20dB 一時減衰 (DIM)"
               aria-pressed={isDimmed}
               title="完全消音 (MUTE) やフェーダー値を維持したまま出力を一時的に -20dB 下げます"
+              onKeyDown={preventRepeatMixerButtonKey}
               onClick={onToggleDim}
               className={`flex h-[20px] items-center justify-center gap-0.5 rounded-[2px] border text-[10px] font-bold transition-colors ${
                 isDimmed
@@ -1239,6 +1461,7 @@ function BusStripCard({
               data-testid={`mixer-solo-${bus.id}`}
               aria-label={`${bus.name} バス ソロ`}
               aria-pressed={bus.solo}
+              onKeyDown={preventRepeatMixerButtonKey}
               onClick={onToggleSolo}
               className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
                 bus.solo
@@ -1377,6 +1600,7 @@ function SidechainDuckingStrip({
           data-testid="fairlight-mixer-ducking-strip-toggle"
           aria-label="自動ダッキングの有効・無効切替"
           aria-pressed={ducking.enabled}
+          onKeyDown={preventRepeatMixerButtonKey}
           onClick={onToggleEnabled}
           className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
             ducking.enabled
@@ -1560,9 +1784,23 @@ export function FairlightMixerConsole({
   const [internalHistory, setInternalHistory] = useState(() =>
     createMixerHistory<FairlightMixerState>(state ?? createDefaultFairlightMixerState()),
   );
+  const internalHistoryRef = useRef(internalHistory);
+  internalHistoryRef.current = internalHistory;
+  const mountedRef = useRef<boolean>(true);
+  const syncLocksRef = useRef<Set<string>>(new Set());
+  const asyncLocksRef = useRef<Set<string>>(new Set());
+  const [asyncBusyKeys, setAsyncBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [consoleError, setConsoleError] = useState<string | null>(null);
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
   const [internalPeakClearRevision, setInternalPeakClearRevision] = useState(0);
   const rangeDrafts = useStudioRangeSliderDrafts<string>();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Scenes, Console-wide A/B Compare & 3-Format Share Drawers
   const [scenes, setScenes] = useState<MixerScene[]>(() => loadMixerScenes());
@@ -1570,6 +1808,10 @@ export function FairlightMixerConsole({
   const [sceneNameDraft, setSceneNameDraft] = useState("");
   const [sceneMemoDraft, setSceneMemoDraft] = useState("");
   const [sceneSearch, setSceneSearch] = useState("");
+  const [sceneNameError, setSceneNameError] = useState<string | null>(null);
+  const [sceneMemoError, setSceneMemoError] = useState<string | null>(null);
+  const [sceneSearchError, setSceneSearchError] = useState<string | null>(null);
+  const lastValidSceneSearchRef = useRef<string>("");
   const [sceneFeedback, setSceneFeedback] = useState<{ text: string; isError: boolean } | null>(
     null,
   );
@@ -1582,90 +1824,282 @@ export function FairlightMixerConsole({
   const [exportFormat, setExportFormat] = useState<MixerExportFormat>("markdown");
   const [importPolicy, setImportPolicy] = useState<MixerImportPolicy>("skip");
   const [shareText, setShareText] = useState("");
+  const [shareJsonInvalid, setShareJsonInvalid] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{ text: string; isError: boolean } | null>(
     null,
   );
 
+  const scheduleUnlock = (key: string) => {
+    const release = () => {
+      syncLocksRef.current.delete(key);
+    };
+    if (typeof queueMicrotask === "function") {
+      queueMicrotask(release);
+    } else {
+      void Promise.resolve().then(release);
+    }
+  };
+
+  const formatCaughtError = (err: unknown, fallback: string): string => {
+    if (err instanceof Error && err.message.trim().length > 0) {
+      return `${fallback}（${err.message.trim().slice(0, 120)}）`;
+    }
+    return fallback;
+  };
+
+  const reportConsoleError = (message: string) => {
+    if (!mountedRef.current) return;
+    setConsoleError(message);
+  };
+
+  const runSyncGuarded = (lockKey: string, action: () => void, errorLabel: string): boolean => {
+    if (syncLocksRef.current.has(lockKey)) return false;
+    syncLocksRef.current.add(lockKey);
+    scheduleUnlock(lockKey);
+    try {
+      action();
+      return true;
+    } catch (err) {
+      reportConsoleError(formatCaughtError(err, errorLabel));
+      return false;
+    }
+  };
+
+  const runAsyncGuarded = async (
+    lockKey: string,
+    action: () => Promise<void> | void,
+    errorLabel: string,
+  ): Promise<void> => {
+    if (asyncLocksRef.current.has(lockKey)) return;
+    asyncLocksRef.current.add(lockKey);
+    if (mountedRef.current) {
+      setAsyncBusyKeys(new Set(asyncLocksRef.current));
+    }
+    try {
+      await action();
+    } catch (err) {
+      reportConsoleError(formatCaughtError(err, errorLabel));
+    } finally {
+      asyncLocksRef.current.delete(lockKey);
+      if (mountedRef.current) {
+        setAsyncBusyKeys(new Set(asyncLocksRef.current));
+      }
+    }
+  };
+
   const effectivePeakClearRevision = externalPeakClearRevision ?? internalPeakClearRevision;
   const handleClearPeaks = () => {
-    setInternalPeakClearRevision((n) => n + 1);
-    onClearPeaks?.();
+    runSyncGuarded(
+      "clear-peaks",
+      () => {
+        onClearPeaks?.();
+        setInternalPeakClearRevision((n) => n + 1);
+      },
+      "ピーク表示のクリアに失敗しました。",
+    );
   };
 
   const mixerState = state ?? internalState;
   const activeSelectedId = selectedStripId ?? internalSelectedId;
 
-  const commitState = (next: FairlightMixerState) => {
-    if (!state) {
-      setInternalState(next);
+  const commitState = (next: FairlightMixerState, lockKey?: string): boolean => {
+    const exec = () => {
+      try {
+        onChange?.(next);
+      } catch (err) {
+        reportConsoleError(formatCaughtError(err, "ミキサー設定の反映に失敗しました。"));
+        return;
+      }
+      const nextHist = pushMixerHistory(internalHistoryRef.current, next, MAX_MIXER_HISTORY);
+      internalHistoryRef.current = nextHist;
+      if (!state) {
+        setInternalState(next);
+      }
+      setInternalHistory(nextHist);
+      setConsoleError(null);
+    };
+    if (lockKey) {
+      return runSyncGuarded(lockKey, exec, "ミキサー設定の反映に失敗しました。");
     }
-    setInternalHistory((prev) => pushMixerHistory(prev, next, MAX_MIXER_HISTORY));
-    onChange?.(next);
+    exec();
+    return true;
   };
 
   const handleLocalUndo = () => {
-    setInternalHistory((prev) => {
-      const nextHist = undoMixerHistory(prev);
-      if (nextHist !== prev) {
+    runSyncGuarded(
+      "local-undo",
+      () => {
+        const prev = internalHistoryRef.current;
+        const nextHist = undoMixerHistory(prev);
+        if (nextHist === prev) return;
+        try {
+          onChange?.(nextHist.present);
+        } catch (err) {
+          reportConsoleError(formatCaughtError(err, "ミキサー変更の取り消しに失敗しました。"));
+          return;
+        }
+        internalHistoryRef.current = nextHist;
         if (!state) setInternalState(nextHist.present);
-        onChange?.(nextHist.present);
-      }
-      return nextHist;
-    });
+        setInternalHistory(nextHist);
+        setConsoleError(null);
+      },
+      "ミキサー変更の取り消しに失敗しました。",
+    );
   };
 
   const handleLocalRedo = () => {
-    setInternalHistory((prev) => {
-      const nextHist = redoMixerHistory(prev);
-      if (nextHist !== prev) {
+    runSyncGuarded(
+      "local-redo",
+      () => {
+        const prev = internalHistoryRef.current;
+        const nextHist = redoMixerHistory(prev);
+        if (nextHist === prev) return;
+        try {
+          onChange?.(nextHist.present);
+        } catch (err) {
+          reportConsoleError(formatCaughtError(err, "ミキサー変更のやり直しに失敗しました。"));
+          return;
+        }
+        internalHistoryRef.current = nextHist;
         if (!state) setInternalState(nextHist.present);
-        onChange?.(nextHist.present);
-      }
-      return nextHist;
-    });
+        setInternalHistory(nextHist);
+        setConsoleError(null);
+      },
+      "ミキサー変更のやり直しに失敗しました。",
+    );
   };
 
+  const effectiveSceneSearch = sceneSearchError ? lastValidSceneSearchRef.current : sceneSearch;
   const visibleScenes = useMemo(
-    () => filterAndSortMixerScenes(scenes, sceneSearch),
-    [scenes, sceneSearch],
+    () => filterAndSortMixerScenes(scenes, effectiveSceneSearch),
+    [scenes, effectiveSceneSearch],
   );
   const customSceneCount = useMemo(() => scenes.filter((s) => !s.builtIn).length, [scenes]);
   const abDiff = useMemo(() => computeMixerAbDiff(snapshotA, snapshotB), [snapshotA, snapshotB]);
 
-  const persistScenes = (next: MixerScene[]) => {
+  const validateSceneNameDraft = (raw: string, forSave: boolean): string | null => {
+    if (hasControlCharsMixer(raw)) return "シーン名に制御文字は使用できません。";
+    if (raw.length > MAX_MIXER_SCENE_NAME_LEN) {
+      return `シーン名は ${MAX_MIXER_SCENE_NAME_LEN} 文字以内で入力してください。`;
+    }
+    if (forSave && raw.trim().length === 0) return "シーン名を入力してください。";
+    return null;
+  };
+
+  const validateSceneMemoDraft = (raw: string): string | null => {
+    if (hasControlCharsMixer(raw)) return "用途メモに制御文字は使用できません。";
+    if (raw.length > MAX_MIXER_SCENE_MEMO_LEN) {
+      return `用途メモは ${MAX_MIXER_SCENE_MEMO_LEN} 文字以内で入力してください。`;
+    }
+    return null;
+  };
+
+  const validateSceneSearchDraft = (raw: string): string | null => {
+    if (hasControlCharsMixer(raw)) return "検索キーワードに制御文字は使用できません。";
+    if (raw.length > MAX_MIXER_SEARCH_LEN) {
+      return `検索キーワードは ${MAX_MIXER_SEARCH_LEN} 文字以内で入力してください。`;
+    }
+    return null;
+  };
+
+  const persistScenes = (next: MixerScene[]): boolean => {
+    let ok = false;
+    try {
+      ok = saveMixerScenes(next);
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      setSceneFeedback({
+        text: "保存先への書き込みに失敗したため、シーン変更を反映できませんでした。",
+        isError: true,
+      });
+      return false;
+    }
     setScenes(next);
-    saveMixerScenes(next);
+    return true;
   };
 
   const handleSaveScene = () => {
-    const res = addMixerScene(scenes, {
-      name: sceneNameDraft,
-      memo: sceneMemoDraft,
-      payload: extractPayloadFromMixerState(mixerState),
-    });
-    if (res.ok) {
-      persistScenes(res.scenes);
-      setSceneNameDraft("");
-      setSceneMemoDraft("");
-    }
-    setSceneFeedback({ text: res.message, isError: !res.ok });
+    runSyncGuarded(
+      "scene-save",
+      () => {
+        const nameErr = validateSceneNameDraft(sceneNameDraft, true);
+        const memoErr = validateSceneMemoDraft(sceneMemoDraft);
+        setSceneNameError(nameErr);
+        setSceneMemoError(memoErr);
+        if (nameErr || memoErr) {
+          setSceneFeedback({
+            text: nameErr ?? memoErr ?? "入力を確認してください。",
+            isError: true,
+          });
+          return;
+        }
+        const res = addMixerScene(scenes, {
+          name: sceneNameDraft,
+          memo: sceneMemoDraft,
+          payload: extractPayloadFromMixerState(mixerState),
+        });
+        if (!res.ok) {
+          setSceneNameError(res.message);
+          setSceneFeedback({ text: res.message, isError: true });
+          return;
+        }
+        if (!persistScenes(res.scenes)) return;
+        setSceneNameDraft("");
+        setSceneMemoDraft("");
+        setSceneNameError(null);
+        setSceneMemoError(null);
+        setSceneFeedback({ text: res.message, isError: false });
+      },
+      "シーンの保存に失敗しました。",
+    );
   };
 
   const handleToggleFavoriteScene = (id: string) => {
-    const res = toggleFavoriteMixerScene(scenes, id);
-    if (res.ok) persistScenes(res.scenes);
-    setSceneFeedback({ text: res.message, isError: !res.ok });
+    runSyncGuarded(
+      `scene-fav:${id}`,
+      () => {
+        const res = toggleFavoriteMixerScene(scenes, id);
+        if (res.ok && !persistScenes(res.scenes)) return;
+        setSceneFeedback({ text: res.message, isError: !res.ok });
+      },
+      "お気に入りの切り替えに失敗しました。",
+    );
   };
 
   const handleApplyScene = (scene: MixerScene) => {
-    commitState(applyPayloadToMixerState(mixerState, scene.payload));
-    setSceneFeedback({ text: `シーン「${scene.name}」を呼び出しました。`, isError: false });
+    runSyncGuarded(
+      `scene-apply:${scene.id}`,
+      () => {
+        const nextState = applyPayloadToMixerState(mixerState, scene.payload);
+        try {
+          onChange?.(nextState);
+        } catch (err) {
+          reportConsoleError(formatCaughtError(err, "シーンの呼び出しに失敗しました。"));
+          return;
+        }
+        const nextHist = pushMixerHistory(internalHistoryRef.current, nextState, MAX_MIXER_HISTORY);
+        internalHistoryRef.current = nextHist;
+        if (!state) setInternalState(nextState);
+        setInternalHistory(nextHist);
+        setConsoleError(null);
+        setSceneFeedback({ text: `シーン「${scene.name}」を呼び出しました。`, isError: false });
+      },
+      "シーンの呼び出しに失敗しました。",
+    );
   };
 
   const handleDeleteScene = (id: string) => {
-    const res = deleteMixerScene(scenes, id);
-    if (res.ok) persistScenes(res.scenes);
-    setSceneFeedback({ text: res.message, isError: !res.ok });
+    runSyncGuarded(
+      `scene-del:${id}`,
+      () => {
+        const res = deleteMixerScene(scenes, id);
+        if (res.ok && !persistScenes(res.scenes)) return;
+        setSceneFeedback({ text: res.message, isError: !res.ok });
+      },
+      "シーンの削除に失敗しました。",
+    );
   };
 
   const buildShareContent = (fmt: MixerExportFormat) => {
@@ -1696,51 +2130,139 @@ export function FairlightMixerConsole({
   };
 
   const handleGenerateExport = (fmt: MixerExportFormat, download: boolean) => {
-    setExportFormat(fmt);
-    const built = buildShareContent(fmt);
-    setShareText(built.text);
-    if (download) {
-      triggerMixerDownload(built.filename, built.text, built.mime);
-    }
-    setShareFeedback({
-      text:
-        built.warning ?? `${fmt.toUpperCase()} を${download ? "書き出しました" : "生成しました"}。`,
-      isError: false,
-    });
+    runSyncGuarded(
+      download ? `share-export:${fmt}` : `share-fmt:${fmt}`,
+      () => {
+        setExportFormat(fmt);
+        const built = buildShareContent(fmt);
+        setShareText(built.text);
+        setShareJsonInvalid(false);
+        if (download) {
+          const dl = triggerMixerDownload(built.filename, built.text, built.mime);
+          if (!dl.ok) {
+            setShareFeedback({ text: dl.message, isError: true });
+            return;
+          }
+        }
+        setShareFeedback({
+          text:
+            built.warning ??
+            `${fmt.toUpperCase()} を${download ? "書き出しました" : "生成しました"}。`,
+          isError: false,
+        });
+      },
+      "バランス表の書き出しに失敗しました。",
+    );
   };
 
-  const handleCopyShare = async () => {
-    const content = shareText || buildShareContent(exportFormat).text;
-    if (!shareText) setShareText(content);
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(content);
-        setShareFeedback({ text: "クリップボードへコピーしました。", isError: false });
-      } else {
-        setShareFeedback({
-          text: "クリップボード非対応のためテキスト欄からコピーしてください。",
-          isError: true,
-        });
-      }
-    } catch {
-      setShareFeedback({ text: "コピーに失敗しました。手動でコピーしてください。", isError: true });
-    }
+  const handleCopyShare = () => {
+    void runAsyncGuarded(
+      "share-copy",
+      async () => {
+        const content = shareText || buildShareContent(exportFormat).text;
+        if (!shareText) setShareText(content);
+        if (
+          typeof navigator === "undefined" ||
+          typeof navigator.clipboard?.writeText !== "function"
+        ) {
+          setShareFeedback({
+            text: "クリップボード非対応のためテキスト欄から手動でコピーしてください。",
+            isError: true,
+          });
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(content);
+          if (mountedRef.current) {
+            setShareFeedback({ text: "クリップボードへコピーしました。", isError: false });
+          }
+        } catch {
+          if (mountedRef.current) {
+            setShareFeedback({
+              text: "コピーに失敗しました。手動でコピーしてください。",
+              isError: true,
+            });
+          }
+        }
+      },
+      "クリップボードへのコピーに失敗しました。",
+    );
   };
 
   const handleImportJson = () => {
-    const res = importMixerJsonPack(shareText, scenes, importPolicy);
-    if (res.ok) {
-      persistScenes(res.scenes);
-      const detail = res.warnings.length > 0 ? `（${res.warnings[0]}）` : "";
-      setShareFeedback({ text: `${res.message}${detail}`, isError: false });
-    } else {
-      setShareFeedback({ text: res.message, isError: true });
-    }
+    runSyncGuarded(
+      "share-import",
+      () => {
+        const gate = validateMixerJsonPack(shareText);
+        if (!gate.ok) {
+          setShareJsonInvalid(true);
+          setShareFeedback({ text: gate.message, isError: true });
+          return;
+        }
+        const res = importMixerJsonPack(shareText, scenes, importPolicy);
+        if (!res.ok) {
+          setShareJsonInvalid(true);
+          setShareFeedback({ text: res.message, isError: true });
+          return;
+        }
+        let saved = false;
+        try {
+          saved = saveMixerScenes(res.scenes);
+        } catch {
+          saved = false;
+        }
+        if (!saved) {
+          setShareFeedback({
+            text: "保存先への書き込みに失敗したため、JSON 取り込みを反映できませんでした。",
+            isError: true,
+          });
+          return;
+        }
+        setScenes(res.scenes);
+        setShareJsonInvalid(false);
+        const notes = [...res.warnings];
+        if (gate.duplicateNames.length > 0) {
+          notes.push(`パック内に重複シーン名 ${gate.duplicateNames.length}件を含みます`);
+        }
+        const detail = notes.length > 0 ? `（${notes[0]}）` : "";
+        setShareFeedback({ text: `${res.message}${detail}`, isError: false });
+      },
+      "JSON の取り込みに失敗しました。",
+    );
   };
 
   const handleSelectStrip = (stripId: string) => {
-    setInternalSelectedId(stripId);
-    onSelectStrip?.(stripId);
+    runSyncGuarded(
+      `select-strip:${stripId}`,
+      () => {
+        onSelectStrip?.(stripId);
+        setInternalSelectedId(stripId);
+      },
+      "チャンネルの選択に失敗しました。",
+    );
+  };
+
+  const handleConsoleKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (isImeComposingKeyEvent(e)) return;
+    if (e.key !== "Escape") return;
+    if (isEditableMixerTarget(e.target)) return;
+    if (isShareOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) setIsShareOpen(false);
+      return;
+    }
+    if (isScenesOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) setIsScenesOpen(false);
+      return;
+    }
+    if (isCompareOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) setIsCompareOpen(false);
+    }
   };
 
   const evaluation = useMemo(
@@ -1765,8 +2287,18 @@ export function FairlightMixerConsole({
       data-ducking-enabled={mixerState.ducking.enabled ? "true" : "false"}
       data-ducking-active={evaluation.ducking.active ? "true" : "false"}
       aria-label="Fairlight マルチトラック・ミキサーコンソール"
-      className="flex shrink-0 flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
+      onKeyDown={handleConsoleKeyDown}
+      className="flex min-w-0 shrink-0 flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
     >
+      {consoleError && (
+        <div
+          role="alert"
+          data-testid="fairlight-mixer-error-banner"
+          className="border-b border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 py-1 text-[10px] font-medium text-[var(--btn-danger-fg)]"
+        >
+          {consoleError}
+        </div>
+      )}
       {/* Top Studio Console Header */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5">
         <div className="flex items-center gap-2">
@@ -1796,11 +2328,13 @@ export function FairlightMixerConsole({
             data-testid="fairlight-mixer-ducking-toggle"
             aria-label="Dialogue バスから BGM バスへの自動サイドチェインダッキング切替"
             aria-pressed={mixerState.ducking.enabled}
+            onKeyDown={preventRepeatMixerButtonKey}
             onClick={() =>
               commitState(
                 updateSidechainDucking(mixerState, {
                   enabled: !mixerState.ducking.enabled,
                 }),
+                "ducking-toggle:header",
               )
             }
             className={`flex h-[22px] items-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
@@ -1826,7 +2360,8 @@ export function FairlightMixerConsole({
             type="button"
             data-testid="fairlight-mixer-clear-solos"
             disabled={!anySoloActive}
-            onClick={() => commitState(clearAllMixerSolos(mixerState))}
+            onKeyDown={preventRepeatMixerButtonKey}
+            onClick={() => commitState(clearAllMixerSolos(mixerState), "clear-solos")}
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anySoloActive
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -1848,7 +2383,14 @@ export function FairlightMixerConsole({
                     : "元に戻す (Ctrl/Cmd+Z)"
                 }
                 aria-label="音声スタジオの操作を元に戻す"
-                onClick={onUndo}
+                onKeyDown={preventRepeatMixerButtonKey}
+                onClick={() =>
+                  runSyncGuarded(
+                    "studio-undo",
+                    () => onUndo(),
+                    "音声スタジオの取り消しに失敗しました。",
+                  )
+                }
                 className="border border-transparent flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Undo2 className="h-2.5 w-2.5" />
@@ -1864,7 +2406,14 @@ export function FairlightMixerConsole({
                     : "やり直す (Ctrl/Cmd+Shift+Z)"
                 }
                 aria-label="音声スタジオの操作をやり直す"
-                onClick={onRedo}
+                onKeyDown={preventRepeatMixerButtonKey}
+                onClick={() =>
+                  runSyncGuarded(
+                    "studio-redo",
+                    () => onRedo(),
+                    "音声スタジオのやり直しに失敗しました。",
+                  )
+                }
                 className="border border-transparent flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Redo2 className="h-2.5 w-2.5" />
@@ -1878,6 +2427,7 @@ export function FairlightMixerConsole({
             data-testid="fairlight-mixer-clear-peaks-btn"
             title="全トラック・サブバス・マスターのピークホールドとクリップ表示をリセット"
             aria-label="全チャンネルのピーク表示をクリア"
+            onKeyDown={preventRepeatMixerButtonKey}
             onClick={handleClearPeaks}
             className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -1888,7 +2438,8 @@ export function FairlightMixerConsole({
             type="button"
             data-testid="fairlight-mixer-clear-mutes"
             disabled={!anyMuteActive}
-            onClick={() => commitState(clearAllMixerMutes(mixerState))}
+            onKeyDown={preventRepeatMixerButtonKey}
+            onClick={() => commitState(clearAllMixerMutes(mixerState), "clear-mutes")}
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anyMuteActive
                 ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
@@ -1901,7 +2452,8 @@ export function FairlightMixerConsole({
           <button
             type="button"
             data-testid="fairlight-mixer-reset-unity"
-            onClick={() => commitState(resetAllMixerGainsToUnity(mixerState))}
+            onKeyDown={preventRepeatMixerButtonKey}
+            onClick={() => commitState(resetAllMixerGainsToUnity(mixerState), "reset-all-unity")}
             className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <RotateCcw className="h-2.5 w-2.5" />
@@ -1923,6 +2475,7 @@ export function FairlightMixerConsole({
                 data-testid="mixer-local-undo-btn"
                 aria-label="ミキサー変更をひとつ戻す"
                 disabled={internalHistory.past.length === 0}
+                onKeyDown={preventRepeatMixerButtonKey}
                 onClick={handleLocalUndo}
                 className={SCENE_BTN_CLS}
               >
@@ -1934,6 +2487,7 @@ export function FairlightMixerConsole({
                 data-testid="mixer-local-redo-btn"
                 aria-label="ミキサー変更をやり直す"
                 disabled={internalHistory.future.length === 0}
+                onKeyDown={preventRepeatMixerButtonKey}
                 onClick={handleLocalRedo}
                 className={SCENE_BTN_CLS}
               >
@@ -1953,10 +2507,17 @@ export function FairlightMixerConsole({
           <button
             type="button"
             data-testid="mixer-ab-capture-a"
-            onClick={() => {
-              setSnapshotA(captureMixerSnapshot("案A", mixerState));
-              setIsCompareOpen(true);
-            }}
+            onKeyDown={preventRepeatMixerButtonKey}
+            onClick={() =>
+              runSyncGuarded(
+                "ab-capture:A",
+                () => {
+                  setSnapshotA(captureMixerSnapshot("案A", mixerState));
+                  setIsCompareOpen(true);
+                },
+                "案Aの記録に失敗しました。",
+              )
+            }
             className={snapshotA ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
           >
             <span>{snapshotA ? "案A更新" : "案A記録"}</span>
@@ -1964,10 +2525,17 @@ export function FairlightMixerConsole({
           <button
             type="button"
             data-testid="mixer-ab-capture-b"
-            onClick={() => {
-              setSnapshotB(captureMixerSnapshot("案B", mixerState));
-              setIsCompareOpen(true);
-            }}
+            onKeyDown={preventRepeatMixerButtonKey}
+            onClick={() =>
+              runSyncGuarded(
+                "ab-capture:B",
+                () => {
+                  setSnapshotB(captureMixerSnapshot("案B", mixerState));
+                  setIsCompareOpen(true);
+                },
+                "案Bの記録に失敗しました。",
+              )
+            }
             className={snapshotB ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
           >
             <span>{snapshotB ? "案B更新" : "案B記録"}</span>
@@ -1976,7 +2544,14 @@ export function FairlightMixerConsole({
             type="button"
             data-testid="mixer-ab-compare-toggle"
             aria-expanded={isCompareOpen}
-            onClick={() => setIsCompareOpen((v) => !v)}
+            onKeyDown={preventRepeatMixerButtonKey}
+            onClick={() =>
+              runSyncGuarded(
+                "drawer-toggle:compare",
+                () => setIsCompareOpen((v) => !v),
+                "比較欄の切り替えに失敗しました。",
+              )
+            }
             className={isCompareOpen ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
           >
             <GitCompare className="h-2.5 w-2.5 shrink-0" />
@@ -1995,10 +2570,17 @@ export function FairlightMixerConsole({
             type="button"
             data-testid="mixer-scenes-toggle"
             aria-expanded={isScenesOpen}
-            onClick={() => {
-              setIsScenesOpen((v) => !v);
-              setIsShareOpen(false);
-            }}
+            onKeyDown={preventRepeatMixerButtonKey}
+            onClick={() =>
+              runSyncGuarded(
+                "drawer-toggle:scenes",
+                () => {
+                  setIsScenesOpen((v) => !v);
+                  setIsShareOpen(false);
+                },
+                "シーン欄の切り替えに失敗しました。",
+              )
+            }
             className={isScenesOpen ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
           >
             <Bookmark className="h-2.5 w-2.5 shrink-0" />
@@ -2008,14 +2590,21 @@ export function FairlightMixerConsole({
             type="button"
             data-testid="mixer-share-toggle"
             aria-expanded={isShareOpen}
-            onClick={() => {
-              const next = !isShareOpen;
-              setIsShareOpen(next);
-              setIsScenesOpen(false);
-              if (next && !shareText) {
-                setShareText(buildShareContent(exportFormat).text);
-              }
-            }}
+            onKeyDown={preventRepeatMixerButtonKey}
+            onClick={() =>
+              runSyncGuarded(
+                "drawer-toggle:share",
+                () => {
+                  const next = !isShareOpen;
+                  setIsShareOpen(next);
+                  setIsScenesOpen(false);
+                  if (next && !shareText) {
+                    setShareText(buildShareContent(exportFormat).text);
+                  }
+                },
+                "共有欄の切り替えに失敗しました。",
+              )
+            }
             className={isShareOpen ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
           >
             <Share2 className="h-2.5 w-2.5 shrink-0" />
@@ -2040,8 +2629,10 @@ export function FairlightMixerConsole({
             <button
               type="button"
               disabled={!snapshotA}
+              onKeyDown={preventRepeatMixerButtonKey}
               onClick={() =>
-                snapshotA && commitState(applyPayloadToMixerState(mixerState, snapshotA.payload))
+                snapshotA &&
+                commitState(applyPayloadToMixerState(mixerState, snapshotA.payload), "ab-apply:A")
               }
               className={SCENE_BTN_CLS}
             >
@@ -2058,8 +2649,10 @@ export function FairlightMixerConsole({
             <button
               type="button"
               disabled={!snapshotB}
+              onKeyDown={preventRepeatMixerButtonKey}
               onClick={() =>
-                snapshotB && commitState(applyPayloadToMixerState(mixerState, snapshotB.payload))
+                snapshotB &&
+                commitState(applyPayloadToMixerState(mixerState, snapshotB.payload), "ab-apply:B")
               }
               className={SCENE_BTN_CLS}
             >
@@ -2084,26 +2677,69 @@ export function FairlightMixerConsole({
           className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[10px]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-1 flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
               <input
                 data-testid="mixer-scene-name-input"
                 type="text"
+                aria-invalid={sceneNameError !== null}
                 value={sceneNameDraft}
-                onChange={(e) => setSceneNameDraft(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSceneNameDraft(val);
+                  setSceneNameError(validateSceneNameDraft(val, false));
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) handleSaveScene();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) setSceneNameError(null);
+                  }
+                }}
                 placeholder="シーン名（例：対談BGM控えめ）"
-                className="h-[22px] w-[180px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className={`h-[22px] w-full min-w-0 rounded-[2px] border bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none sm:w-[180px] ${
+                  sceneNameError
+                    ? "border-[var(--status-danger)]"
+                    : "border-[var(--border-default)]"
+                }`}
               />
               <input
                 data-testid="mixer-scene-memo-input"
                 type="text"
+                aria-invalid={sceneMemoError !== null}
                 value={sceneMemoDraft}
-                onChange={(e) => setSceneMemoDraft(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSceneMemoDraft(val);
+                  setSceneMemoError(validateSceneMemoDraft(val));
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) handleSaveScene();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) setSceneMemoError(null);
+                  }
+                }}
                 placeholder="用途メモ（任意）"
-                className="h-[22px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className={`h-[22px] w-full min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none sm:min-w-[140px] ${
+                  sceneMemoError
+                    ? "border-[var(--status-danger)]"
+                    : "border-[var(--border-default)]"
+                }`}
               />
               <button
                 type="button"
                 data-testid="mixer-scene-save-btn"
+                onKeyDown={preventRepeatMixerButtonKey}
                 onClick={handleSaveScene}
                 className={SCENE_BTN_ACTIVE_CLS}
               >
@@ -2111,30 +2747,106 @@ export function FairlightMixerConsole({
                 <span>保存</span>
               </button>
             </div>
-            <div className="flex items-center gap-1.5">
-              <div className="relative flex items-center">
+            <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
+              <div className="relative flex min-w-0 flex-1 items-center sm:flex-none">
                 <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-secondary)]" />
                 <input
                   data-testid="mixer-scene-search-input"
                   type="text"
+                  aria-invalid={sceneSearchError !== null}
                   value={sceneSearch}
-                  onChange={(e) => setSceneSearch(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSceneSearch(val);
+                    const err = validateSceneSearchDraft(val);
+                    setSceneSearchError(err);
+                    if (!err) {
+                      lastValidSceneSearchRef.current = val;
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (isImeComposingKeyEvent(e)) return;
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!e.repeat) {
+                        setSceneSearch("");
+                        setSceneSearchError(null);
+                        lastValidSceneSearchRef.current = "";
+                      }
+                    }
+                  }}
                   placeholder="名前・メモ検索"
-                  className="h-[22px] w-[135px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  className={`h-[22px] w-full min-w-0 rounded-[2px] border bg-[var(--bg-surface)] pl-5 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none sm:w-[135px] ${
+                    sceneSearchError
+                      ? "border-[var(--status-danger)]"
+                      : "border-[var(--border-default)]"
+                  }`}
                 />
               </div>
+              {sceneSearch && (
+                <button
+                  type="button"
+                  data-testid="mixer-scene-search-clear"
+                  aria-label="シーン検索を解除"
+                  onKeyDown={preventRepeatMixerButtonKey}
+                  onClick={() =>
+                    runSyncGuarded(
+                      "scene-search-clear",
+                      () => {
+                        setSceneSearch("");
+                        setSceneSearchError(null);
+                        lastValidSceneSearchRef.current = "";
+                      },
+                      "シーン検索の解除に失敗しました。",
+                    )
+                  }
+                  className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" strokeWidth={2} />
+                </button>
+              )}
               <span
                 data-testid="mixer-scene-count"
-                className="whitespace-nowrap font-timecode text-[var(--text-secondary)]"
+                className="shrink-0 whitespace-nowrap font-timecode text-[var(--text-secondary)]"
               >
                 表示 {visibleScenes.length}/{scenes.length}
               </span>
             </div>
           </div>
 
+          {sceneNameError && (
+            <div
+              role="alert"
+              data-testid="mixer-scene-name-error"
+              className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {sceneNameError}
+            </div>
+          )}
+          {sceneMemoError && (
+            <div
+              role="alert"
+              data-testid="mixer-scene-memo-error"
+              className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {sceneMemoError}
+            </div>
+          )}
+          {sceneSearchError && (
+            <div
+              role="alert"
+              data-testid="mixer-scene-search-error"
+              className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {sceneSearchError}
+            </div>
+          )}
+
           {sceneFeedback && (
             <div
               data-testid="mixer-scene-feedback"
+              role={sceneFeedback.isError ? "alert" : "status"}
               className={`rounded-[2px] border px-2 py-1 text-[10px] ${
                 sceneFeedback.isError
                   ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
@@ -2176,6 +2888,7 @@ export function FairlightMixerConsole({
                 <div className="flex items-center justify-end gap-1 pt-0.5">
                   <button
                     type="button"
+                    onKeyDown={preventRepeatMixerButtonKey}
                     onClick={() => handleToggleFavoriteScene(scene.id)}
                     className={SCENE_BTN_CLS}
                   >
@@ -2184,6 +2897,7 @@ export function FairlightMixerConsole({
                   </button>
                   <button
                     type="button"
+                    onKeyDown={preventRepeatMixerButtonKey}
                     onClick={() => handleApplyScene(scene)}
                     className={SCENE_BTN_ACTIVE_CLS}
                   >
@@ -2193,6 +2907,7 @@ export function FairlightMixerConsole({
                     type="button"
                     disabled={scene.builtIn}
                     title={scene.builtIn ? "既定シーンは削除できません" : "このシーンを削除"}
+                    onKeyDown={preventRepeatMixerButtonKey}
                     onClick={() => handleDeleteScene(scene.id)}
                     className={SCENE_BTN_CLS}
                   >
@@ -2230,6 +2945,7 @@ export function FairlightMixerConsole({
                     type="button"
                     data-testid={`mixer-share-fmt-${fmt}`}
                     aria-pressed={exportFormat === fmt}
+                    onKeyDown={preventRepeatMixerButtonKey}
                     onClick={() => handleGenerateExport(fmt, false)}
                     className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                       exportFormat === fmt
@@ -2259,6 +2975,7 @@ export function FairlightMixerConsole({
               <button
                 type="button"
                 data-testid="mixer-share-export-btn"
+                onKeyDown={preventRepeatMixerButtonKey}
                 onClick={() => handleGenerateExport(exportFormat, true)}
                 className={SCENE_BTN_CLS}
               >
@@ -2267,7 +2984,9 @@ export function FairlightMixerConsole({
               </button>
               <button
                 type="button"
+                disabled={asyncBusyKeys.has("share-copy")}
                 data-testid="mixer-share-copy-btn"
+                onKeyDown={preventRepeatMixerButtonKey}
                 onClick={handleCopyShare}
                 className={SCENE_BTN_CLS}
               >
@@ -2277,6 +2996,7 @@ export function FairlightMixerConsole({
               <button
                 type="button"
                 data-testid="mixer-share-import-btn"
+                onKeyDown={preventRepeatMixerButtonKey}
                 onClick={handleImportJson}
                 className={SCENE_BTN_ACTIVE_CLS}
               >
@@ -2288,16 +3008,31 @@ export function FairlightMixerConsole({
 
           <textarea
             data-testid="mixer-share-textarea"
+            aria-invalid={shareJsonInvalid}
             rows={4}
             value={shareText}
-            onChange={(e) => setShareText(e.target.value)}
+            onChange={(e) => {
+              setShareText(e.target.value);
+              if (shareJsonInvalid) setShareJsonInvalid(false);
+            }}
+            onKeyDown={(e) => {
+              if (isImeComposingKeyEvent(e)) return;
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat) setShareJsonInvalid(false);
+              }
+            }}
             placeholder="バランス表プレビュー、または取り込む JSON シーンパックをここへ貼り付け"
-            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className={`w-full rounded-[2px] border bg-[var(--bg-surface)] px-2 py-1.5 font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none ${
+              shareJsonInvalid ? "border-[var(--status-danger)]" : "border-[var(--border-default)]"
+            }`}
           />
 
           {shareFeedback && (
             <div
               data-testid="mixer-share-feedback"
+              role={shareFeedback.isError ? "alert" : "status"}
               className={`rounded-[2px] border px-2 py-1 text-[10px] ${
                 shareFeedback.isError
                   ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
@@ -2341,7 +3076,14 @@ export function FairlightMixerConsole({
                     <button
                       type="button"
                       data-testid="fairlight-mixer-add-audio-track"
-                      onClick={() => onAddAudioTrack("audio_ambient")}
+                      onKeyDown={preventRepeatMixerButtonKey}
+                      onClick={() =>
+                        runSyncGuarded(
+                          "add-track:audio_ambient",
+                          () => onAddAudioTrack("audio_ambient"),
+                          "音声トラックの追加に失敗しました。",
+                        )
+                      }
                       className="flex h-[26px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110"
                     >
                       <Plus className="h-3 w-3" />
@@ -2351,7 +3093,14 @@ export function FairlightMixerConsole({
                       <button
                         type="button"
                         data-testid="fairlight-mixer-add-bgm-track"
-                        onClick={() => onAddAudioTrack("audio_bgm")}
+                        onKeyDown={preventRepeatMixerButtonKey}
+                        onClick={() =>
+                          runSyncGuarded(
+                            "add-track:audio_bgm",
+                            () => onAddAudioTrack("audio_bgm"),
+                            "BGM トラックの追加に失敗しました。",
+                          )
+                        }
                         className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         + BGM
@@ -2359,7 +3108,14 @@ export function FairlightMixerConsole({
                       <button
                         type="button"
                         data-testid="fairlight-mixer-add-sfx-track"
-                        onClick={() => onAddAudioTrack("audio_sfx")}
+                        onKeyDown={preventRepeatMixerButtonKey}
+                        onClick={() =>
+                          runSyncGuarded(
+                            "add-track:audio_sfx",
+                            () => onAddAudioTrack("audio_sfx"),
+                            "効果音トラックの追加に失敗しました。",
+                          )
+                        }
                         className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         + 効果音
@@ -2381,18 +3137,31 @@ export function FairlightMixerConsole({
                   onGainChange={(nextGainDb) =>
                     commitState(updateTrackStrip(mixerState, track.id, { gainDb: nextGainDb }))
                   }
-                  onResetUnity={() => commitState(resetTrackGainToUnity(mixerState, track.id))}
+                  onResetUnity={() =>
+                    commitState(
+                      resetTrackGainToUnity(mixerState, track.id),
+                      `track-reset-unity:${track.id}`,
+                    )
+                  }
                   onPanChange={(nextPan) =>
                     commitState(updateTrackStrip(mixerState, track.id, { pan: nextPan }))
                   }
-                  onToggleMute={() => commitState(toggleTrackMute(mixerState, track.id))}
-                  onToggleSolo={() => commitState(toggleTrackSolo(mixerState, track.id))}
+                  onToggleMute={() =>
+                    commitState(toggleTrackMute(mixerState, track.id), `track-mute:${track.id}`)
+                  }
+                  onToggleSolo={() =>
+                    commitState(toggleTrackSolo(mixerState, track.id), `track-solo:${track.id}`)
+                  }
                   onOutputBusChange={(outputBus) =>
-                    commitState(updateTrackStrip(mixerState, track.id, { outputBus }))
+                    commitState(
+                      updateTrackStrip(mixerState, track.id, { outputBus }),
+                      `track-bus:${track.id}`,
+                    )
                   }
                   onToggleDspBypass={() =>
                     commitState(
                       updateTrackStrip(mixerState, track.id, { dspBypassed: !track.dspBypassed }),
+                      `track-dsp:${track.id}`,
                     )
                   }
                   onReverbSendChange={(reverb) =>
@@ -2441,15 +3210,22 @@ export function FairlightMixerConsole({
                   onGainChange={(nextGainDb) =>
                     commitState(updateBusStrip(mixerState, busId, { gainDb: nextGainDb }))
                   }
-                  onResetUnity={() => commitState(resetBusGainToUnity(mixerState, busId))}
+                  onResetUnity={() =>
+                    commitState(resetBusGainToUnity(mixerState, busId), `bus-reset-unity:${busId}`)
+                  }
                   onPanChange={(nextPan) =>
                     commitState(updateBusStrip(mixerState, busId, { pan: nextPan }))
                   }
-                  onToggleMute={() => commitState(toggleBusMute(mixerState, busId))}
-                  onToggleSolo={() => commitState(toggleBusSolo(mixerState, busId))}
+                  onToggleMute={() =>
+                    commitState(toggleBusMute(mixerState, busId), `bus-mute:${busId}`)
+                  }
+                  onToggleSolo={() =>
+                    commitState(toggleBusSolo(mixerState, busId), `bus-solo:${busId}`)
+                  }
                   onToggleDspBypass={() =>
                     commitState(
                       updateBusStrip(mixerState, busId, { dspBypassed: !bus.dspBypassed }),
+                      `bus-dsp:${busId}`,
                     )
                   }
                 />
@@ -2464,6 +3240,7 @@ export function FairlightMixerConsole({
                   updateSidechainDucking(mixerState, {
                     enabled: !mixerState.ducking.enabled,
                   }),
+                  "ducking-toggle:strip",
                 )
               }
               onChangeDepthDb={(maxReductionDb) =>
@@ -2511,18 +3288,21 @@ export function FairlightMixerConsole({
             onGainChange={(nextGainDb) =>
               commitState(updateBusStrip(mixerState, "master", { gainDb: nextGainDb }))
             }
-            onResetUnity={() => commitState(resetBusGainToUnity(mixerState, "master"))}
+            onResetUnity={() =>
+              commitState(resetBusGainToUnity(mixerState, "master"), "bus-reset-unity:master")
+            }
             onPanChange={(nextPan) =>
               commitState(updateBusStrip(mixerState, "master", { pan: nextPan }))
             }
-            onToggleMute={() => commitState(toggleBusMute(mixerState, "master"))}
+            onToggleMute={() => commitState(toggleBusMute(mixerState, "master"), "bus-mute:master")}
             onToggleSolo={() => {}}
-            onToggleDim={() => commitState(toggleMasterDim(mixerState))}
+            onToggleDim={() => commitState(toggleMasterDim(mixerState), "bus-dim:master")}
             onToggleDspBypass={() =>
               commitState(
                 updateBusStrip(mixerState, "master", {
                   dspBypassed: !mixerState.buses.master.dspBypassed,
                 }),
+                "bus-dsp:master",
               )
             }
           />

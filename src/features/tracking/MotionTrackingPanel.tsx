@@ -33,7 +33,13 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import {
@@ -156,6 +162,262 @@ export interface MotionTrackingPanelProps {
   scopeKey?: string;
   disabled?: boolean;
   className?: string;
+}
+
+const MAX_TRACKING_JSON_BYTES = 1_048_576;
+const MAX_TRACKING_JSON_NODES = 10_000;
+const MAX_TRACKING_JSON_DEPTH = 24;
+const MAX_RECIPE_NAME_LEN = 60;
+const MAX_RECIPE_NOTE_LEN = 200;
+const MAX_RECIPE_SEARCH_LEN = 120;
+const STRICT_NON_NEGATIVE_INT_RE = /^\d+$/;
+const DANGEROUS_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function hasControlCharsLocal(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
+function getUtf8ByteLength(raw: string): number {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(raw).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < raw.length) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type TrackingJsonGateResult =
+  | { readonly ok: true; readonly duplicateNames: readonly string[] }
+  | { readonly ok: false; readonly message: string };
+
+function validateTrackingJsonPack(rawJson: string): TrackingJsonGateResult {
+  if (rawJson.trim().length === 0) {
+    return { ok: false, message: "取り込む JSON テキストが空です。" };
+  }
+  if (getUtf8ByteLength(rawJson) > MAX_TRACKING_JSON_BYTES) {
+    return {
+      ok: false,
+      message: "取り込む JSON がサイズ上限（1 MiB）を超えています。",
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, message: "JSON の形式が壊れています。内容を確認してください。" };
+  }
+  if (!isPlainObject(parsed)) {
+    return { ok: false, message: "設定パックの形式が不正です（オブジェクトを指定してください）。" };
+  }
+
+  const stack: Array<{ readonly value: unknown; readonly depth: number }> = [
+    { value: parsed, depth: 0 },
+  ];
+  let nodeCount = 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    nodeCount += 1;
+    if (nodeCount > MAX_TRACKING_JSON_NODES) {
+      return {
+        ok: false,
+        message: "取り込む JSON の要素数が上限（10,000 件）を超えています。",
+      };
+    }
+    if (current.depth > MAX_TRACKING_JSON_DEPTH) {
+      return {
+        ok: false,
+        message: "取り込む JSON の入れ子が深すぎます（上限 24 階層）。",
+      };
+    }
+    const val = current.value;
+    if (Array.isArray(val)) {
+      for (let i = val.length - 1; i >= 0; i -= 1) {
+        stack.push({ value: val[i], depth: current.depth + 1 });
+      }
+    } else if (typeof val === "object" && val !== null) {
+      const keys = Object.keys(val);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (DANGEROUS_OBJECT_KEYS.has(key) && Object.hasOwn(val, key)) {
+          return {
+            ok: false,
+            message: "安全性に問題のあるキーが含まれているため取り込めませんでした。",
+          };
+        }
+        if (hasControlCharsLocal(key)) {
+          return {
+            ok: false,
+            message: "キー名に制御文字が含まれているため取り込めませんでした。",
+          };
+        }
+        stack.push({
+          value: (val as Record<string, unknown>)[key],
+          depth: current.depth + 1,
+        });
+      }
+    }
+  }
+
+  if (parsed.schema !== "shitateya.motion-tracking-preset-pack" || parsed.version !== 1) {
+    return {
+      ok: false,
+      message:
+        "対応していない設定パック形式です（被写体追従・手ブレ補正パック v1 を指定してください）。",
+    };
+  }
+  if (!Array.isArray(parsed.presets)) {
+    return { ok: false, message: "設定パック内の presets 配列が見つかりません。" };
+  }
+
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const duplicateNames = new Set<string>();
+  for (const item of parsed.presets) {
+    if (!isPlainObject(item)) continue;
+    if (typeof item.id === "string") {
+      const normalizedId = item.id.trim().toLowerCase();
+      if (normalizedId.length > 0) {
+        if (seenIds.has(normalizedId)) {
+          return {
+            ok: false,
+            message: "同じパック内に重複する識別子（id）があるため取り込みを中止しました。",
+          };
+        }
+        seenIds.add(normalizedId);
+      }
+    }
+    if (typeof item.name === "string") {
+      let stripped = "";
+      for (let i = 0; i < item.name.length; i += 1) {
+        const code = item.name.charCodeAt(i);
+        if (code >= 32 && code !== 127) stripped += item.name[i];
+      }
+      const normName = stripped.trim().slice(0, MAX_RECIPE_NAME_LEN).toLowerCase();
+      if (normName.length > 0) {
+        if (seenNames.has(normName)) {
+          duplicateNames.add(stripped.trim().slice(0, MAX_RECIPE_NAME_LEN));
+        } else {
+          seenNames.add(normName);
+        }
+      }
+    }
+  }
+  return { ok: true, duplicateNames: [...duplicateNames] };
+}
+
+function parseStrictOverrideTimeMs(
+  raw: string,
+  maxDurationMs: number,
+):
+  | { readonly ok: true; readonly value: number }
+  | { readonly ok: false; readonly message: string } {
+  if (hasControlCharsLocal(raw)) {
+    return { ok: false, message: "時刻に制御文字は使用できません。" };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, message: "時刻（ms）を入力してください。" };
+  }
+  if (!STRICT_NON_NEGATIVE_INT_RE.test(trimmed)) {
+    return { ok: false, message: "0 以上の整数（ms）で入力してください。" };
+  }
+  const num = Number(trimmed);
+  const safeMax = Math.max(0, Math.round(maxDurationMs));
+  if (!Number.isSafeInteger(num) || num > safeMax) {
+    return { ok: false, message: `0〜${safeMax} ms の範囲で入力してください。` };
+  }
+  return { ok: true, value: num };
+}
+
+function computeSeedOverrideTimes(
+  currentLocalTimeMs: number | undefined,
+  clipDurationMs: number | undefined,
+): { readonly startMs: number; readonly endMs: number } {
+  const seed =
+    typeof currentLocalTimeMs === "number" && Number.isFinite(currentLocalTimeMs)
+      ? currentLocalTimeMs
+      : 1000;
+  const start = Math.max(0, Math.round(seed));
+  const safeDur =
+    typeof clipDurationMs === "number" && Number.isFinite(clipDurationMs) && clipDurationMs > 0
+      ? Math.round(clipDurationMs)
+      : 3000;
+  if (clipDurationMs !== undefined && Number.isFinite(clipDurationMs) && clipDurationMs <= 0) {
+    return { startMs: 0, endMs: 0 };
+  }
+  const maxDur = Math.max(start, safeDur);
+  return {
+    startMs: Math.min(start, maxDur),
+    endMs: Math.min(maxDur, start + 1000),
+  };
+}
+
+function verifyPersistedRecipes(expected: readonly MotionTrackingRecipe[]): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const raw = window.localStorage.getItem("shitateya.motion-tracking-recipes.v1");
+    if (raw === null) return false;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return false;
+    const expectedCustom = expected.filter((r) => !r.builtIn);
+    if (parsed.length !== expectedCustom.length) return false;
+    for (let i = 0; i < expectedCustom.length; i += 1) {
+      const got = parsed[i];
+      const exp = expectedCustom[i];
+      if (!isPlainObject(got)) return false;
+      if (got.favorite !== Boolean(exp.favorite)) return false;
+      if (
+        typeof got.name !== "string" ||
+        got.name !== exp.name.trim().slice(0, MAX_RECIPE_NAME_LEN)
+      ) {
+        return false;
+      }
+      if (
+        typeof got.note !== "string" ||
+        got.note !== exp.note.trim().slice(0, MAX_RECIPE_NOTE_LEN)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function preventRepeatTrackingButtonKey(e: ReactKeyboardEvent<HTMLButtonElement>): void {
+  if (isImeComposingStudioKey(e)) {
+    e.preventDefault();
+    return;
+  }
+  if (e.repeat && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
+function isEditableTrackingTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean };
+  const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
 }
 
 const STABILIZATION_MODE_OPTIONS: readonly {
@@ -365,24 +627,20 @@ export function MotionTrackingPanel({
   const [internalManualOverrides, setInternalManualOverrides] = useState<
     readonly MotionTrackManualOverride[]
   >(() => (defaultManualOverrides ?? []).map((ov) => normalizeManualOverride(ov, clipDurationMs)));
-  const [draftOverrideStartMs, setDraftOverrideStartMs] = useState<number>(() => {
-    const seed =
-      typeof currentLocalTimeMs === "number" && Number.isFinite(currentLocalTimeMs)
-        ? currentLocalTimeMs
-        : 1000;
-    return Math.max(0, Math.round(seed));
-  });
-  const [draftOverrideEndMs, setDraftOverrideEndMs] = useState<number>(() => {
-    const seed =
-      typeof currentLocalTimeMs === "number" && Number.isFinite(currentLocalTimeMs)
-        ? currentLocalTimeMs
-        : 1000;
-    const start = Math.max(0, Math.round(seed));
-    const safeDur =
-      typeof clipDurationMs === "number" && Number.isFinite(clipDurationMs) ? clipDurationMs : 3000;
-    const maxDur = Math.max(start + 200, safeDur);
-    return Math.min(maxDur, start + 1000);
-  });
+  const [draftOverrideStartMs, setDraftOverrideStartMs] = useState<number>(
+    () => computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs).startMs,
+  );
+  const [draftOverrideEndMs, setDraftOverrideEndMs] = useState<number>(
+    () => computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs).endMs,
+  );
+  const [draftOverrideStartText, setDraftOverrideStartText] = useState<string>(() =>
+    String(computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs).startMs),
+  );
+  const [draftOverrideEndText, setDraftOverrideEndText] = useState<string>(() =>
+    String(computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs).endMs),
+  );
+  const [draftStartError, setDraftStartError] = useState<string | null>(null);
+  const [draftEndError, setDraftEndError] = useState<string | null>(null);
   const [draftOverrideOffsetX, setDraftOverrideOffsetX] = useState<number>(24);
   const [draftOverrideOffsetY, setDraftOverrideOffsetY] = useState<number>(-16);
   const [draftOverrideMode, setDraftOverrideMode] =
@@ -396,6 +654,19 @@ export function MotionTrackingPanel({
   );
   const draftStartOriginRef = useRef<number>(draftOverrideStartMs);
   const draftEndOriginRef = useRef<number>(draftOverrideEndMs);
+  const mountedRef = useRef<boolean>(true);
+  const syncLocksRef = useRef<Set<string>>(new Set());
+  const asyncLocksRef = useRef<Set<string>>(new Set());
+  const [asyncBusyKeys, setAsyncBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const lastValidRecipeSearchRef = useRef<string>("");
+  const pendingEchoSigsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const lastEmittedLiveStabRef = useRef<StabilizationConfig | null>(null);
   const prevExternalStabRef = useRef<StabilizationConfig | null>(
     stabilization ? normalizeStabilizationConfig(stabilization) : null,
@@ -440,8 +711,12 @@ export function MotionTrackingPanel({
   const [recipeNameDraft, setRecipeNameDraft] = useState<string>("");
   const [recipeNoteDraft, setRecipeNoteDraft] = useState<string>("");
   const [recipeSearchQuery, setRecipeSearchQuery] = useState<string>("");
+  const [recipeNameError, setRecipeNameError] = useState<string | null>(null);
+  const [recipeNoteError, setRecipeNoteError] = useState<string | null>(null);
+  const [recipeSearchError, setRecipeSearchError] = useState<string | null>(null);
   const [importPolicy, setImportPolicy] = useState<MotionTrackingImportPolicy>("rename");
   const [shareJsonText, setShareJsonText] = useState<string>("");
+  const [shareJsonInvalid, setShareJsonInvalid] = useState<boolean>(false);
   const [toolsFeedback, setToolsFeedback] = useState<{
     readonly tone: "ok" | "warn" | "error";
     readonly text: string;
@@ -473,6 +748,75 @@ export function MotionTrackingPanel({
     });
   };
 
+  const scheduleUnlock = (key: string) => {
+    const release = () => {
+      syncLocksRef.current.delete(key);
+    };
+    if (typeof queueMicrotask === "function") {
+      queueMicrotask(release);
+    } else {
+      void Promise.resolve().then(release);
+    }
+  };
+
+  const reportPanelError = (message: string) => {
+    if (!mountedRef.current) return;
+    setToolsFeedback({ tone: "error", text: message });
+  };
+
+  const formatCaughtError = (err: unknown, fallback: string): string => {
+    if (err instanceof Error && err.message.trim().length > 0) {
+      return `${fallback}（${err.message.trim().slice(0, 120)}）`;
+    }
+    return fallback;
+  };
+
+  const runSyncGuarded = (lockKey: string, action: () => void, errorLabel: string): boolean => {
+    if (syncLocksRef.current.has(lockKey)) return false;
+    syncLocksRef.current.add(lockKey);
+    scheduleUnlock(lockKey);
+    try {
+      action();
+      return true;
+    } catch (err) {
+      reportPanelError(formatCaughtError(err, errorLabel));
+      return false;
+    }
+  };
+
+  const runAsyncGuarded = async (
+    lockKey: string,
+    action: () => Promise<void> | void,
+    errorLabel: string,
+  ): Promise<void> => {
+    if (asyncLocksRef.current.has(lockKey)) return;
+    asyncLocksRef.current.add(lockKey);
+    if (mountedRef.current) {
+      setAsyncBusyKeys(new Set(asyncLocksRef.current));
+    }
+    try {
+      await action();
+    } catch (err) {
+      reportPanelError(formatCaughtError(err, errorLabel));
+    } finally {
+      asyncLocksRef.current.delete(lockKey);
+      if (mountedRef.current) {
+        setAsyncBusyKeys(new Set(asyncLocksRef.current));
+      }
+    }
+  };
+
+  const recordEmittedSig = (sig: string, isUndoRedoOrEcho = false) => {
+    lastEmittedSettingsSigRef.current = sig;
+    if (isUndoRedoOrEcho) {
+      pendingEchoSigsRef.current.add(sig);
+      if (pendingEchoSigsRef.current.size > 100) {
+        const first = pendingEchoSigsRef.current.values().next().value;
+        if (first !== undefined) pendingEchoSigsRef.current.delete(first);
+      }
+    }
+  };
+
   const pushHistory = (prev: MotionTrackingRecipeSettings, next: MotionTrackingRecipeSettings) => {
     if (isSameMotionTrackingSettings(prev, next)) return;
     const nextPast = [...historyPastRef.current, cloneMotionTrackingSettings(prev)];
@@ -482,7 +826,7 @@ export function MotionTrackingPanel({
     historyPastRef.current = nextPast;
     historyFutureRef.current = [];
     syncHistoryCounts();
-    lastEmittedSettingsSigRef.current = JSON.stringify(next);
+    recordEmittedSig(JSON.stringify(next), false);
   };
 
   // クリップ切替や外部からの別値反映時に専用履歴と A/B 基準を安全に分離
@@ -492,6 +836,7 @@ export function MotionTrackingPanel({
       prevScopeKeyRef.current = scopeKey;
       prevExternalSettingsSigRef.current = currentSettingsSig;
       lastEmittedSettingsSigRef.current = null;
+      pendingEchoSigsRef.current.clear();
       historyPastRef.current = [];
       historyFutureRef.current = [];
       setHistoryCounts({ past: 0, future: 0 });
@@ -499,30 +844,63 @@ export function MotionTrackingPanel({
       setSlotA(snap);
       setSlotB(snap);
       setActiveSlot("A");
+      setInternalTrackResult(null);
+      setLastBakedCount(null);
+      const seed = computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs);
+      setDraftOverrideStartMs(seed.startMs);
+      setDraftOverrideEndMs(seed.endMs);
+      setDraftOverrideStartText(String(seed.startMs));
+      setDraftOverrideEndText(String(seed.endMs));
+      draftStartOriginRef.current = seed.startMs;
+      draftEndOriginRef.current = seed.endMs;
+      setDraftStartError(null);
+      setDraftEndError(null);
+      setRecipeNameError(null);
+      setRecipeNoteError(null);
+      setRecipeSearchError(null);
+      setShareJsonInvalid(false);
       setToolsFeedback(null);
+      lastEmittedLiveStabRef.current = null;
+      stabCommitTrackerRef.current = createStabilizationCommitTracker(activeStabConfig);
       return;
     }
     if (currentSettingsSig === prevExternalSettingsSigRef.current) {
       return;
     }
     prevExternalSettingsSigRef.current = currentSettingsSig;
-    if (lastEmittedSettingsSigRef.current === currentSettingsSig) {
-      lastEmittedSettingsSigRef.current = null;
+    if (
+      lastEmittedSettingsSigRef.current === currentSettingsSig ||
+      pendingEchoSigsRef.current.has(currentSettingsSig)
+    ) {
+      if (lastEmittedSettingsSigRef.current === currentSettingsSig) {
+        lastEmittedSettingsSigRef.current = null;
+      }
       return;
     }
     lastEmittedSettingsSigRef.current = null;
+    pendingEchoSigsRef.current.clear();
     historyPastRef.current = [];
     historyFutureRef.current = [];
     setHistoryCounts({ past: 0, future: 0 });
     const snap = cloneMotionTrackingSettings(currentSettings);
     setSlotA(snap);
     setSlotB(snap);
-  }, [scopeKey, currentSettingsSig, currentSettings]);
+  }, [
+    scopeKey,
+    currentSettingsSig,
+    currentSettings,
+    currentLocalTimeMs,
+    clipDurationMs,
+    activeStabConfig,
+  ]);
 
+  const effectiveRecipeSearchQuery = recipeSearchError
+    ? lastValidRecipeSearchRef.current
+    : recipeSearchQuery;
   const allRecipes = useMemo(() => getAllMotionTrackingRecipes(customRecipes), [customRecipes]);
   const filteredRecipes = useMemo(
-    () => filterMotionTrackingRecipes(allRecipes, recipeSearchQuery),
-    [allRecipes, recipeSearchQuery],
+    () => filterMotionTrackingRecipes(allRecipes, effectiveRecipeSearchQuery),
+    [allRecipes, effectiveRecipeSearchQuery],
   );
   const activeRecipeName = useMemo(
     () => detectActiveMotionTrackingRecipeName(allRecipes, currentSettings),
@@ -583,7 +961,11 @@ export function MotionTrackingPanel({
 
   const trackDurationMs = useMemo(() => {
     const lastPtTime = trackResult.points[trackResult.points.length - 1]?.timeMs ?? 0;
-    return Math.max(100, clipDurationMs ?? 0, lastPtTime);
+    const safeClipDur =
+      typeof clipDurationMs === "number" && Number.isFinite(clipDurationMs) && clipDurationMs > 0
+        ? clipDurationMs
+        : 0;
+    return Math.max(100, safeClipDur, lastPtTime);
   }, [clipDurationMs, trackResult.points]);
 
   const overrideBands = useMemo(() => {
@@ -614,52 +996,105 @@ export function MotionTrackingPanel({
     if (isSameManualOverrideList(activeManualOverrides, normalized)) {
       return;
     }
+    try {
+      onManualOverridesChange?.(normalized);
+    } catch (err) {
+      reportPanelError(formatCaughtError(err, "手動補正の反映に失敗しました。"));
+      return;
+    }
     if (!manualOverrides) {
       setInternalManualOverrides(normalized);
     }
-    onManualOverridesChange?.(normalized);
   };
 
   const handleAddManualOverride = () => {
     if (disabled) return;
-    const startMs = Math.max(0, Math.min(draftOverrideStartMs, draftOverrideEndMs));
-    const endMs = Math.max(startMs, Math.max(draftOverrideStartMs, draftOverrideEndMs));
-    const nextOverride = normalizeManualOverride(
-      {
-        id: `ov_${Math.round(startMs)}_${Math.round(endMs)}_${Date.now().toString(36).slice(-3)}`,
-        startMs,
-        endMs,
-        offsetX: draftOverrideOffsetX,
-        offsetY: draftOverrideOffsetY,
-        mode: draftOverrideMode,
-        keyframes: [],
-        featherMs: draftOverrideFeatherMs,
-        enabled: true,
-        label: `区間 ${(startMs / 1000).toFixed(2)}s–${(endMs / 1000).toFixed(2)}s`,
+    runSyncGuarded(
+      "manual-override-add",
+      () => {
+        const startParsed = parseStrictOverrideTimeMs(draftOverrideStartText, trackDurationMs);
+        const endParsed = parseStrictOverrideTimeMs(draftOverrideEndText, trackDurationMs);
+        setDraftStartError(startParsed.ok ? null : startParsed.message);
+        setDraftEndError(endParsed.ok ? null : endParsed.message);
+        if (!startParsed.ok || !endParsed.ok) {
+          const msg = !startParsed.ok ? startParsed.message : endParsed.ok ? "" : endParsed.message;
+          setToolsFeedback({ tone: "error", text: `手動補正を追加できません: ${msg}` });
+          return;
+        }
+        if (startParsed.value > endParsed.value) {
+          const msg = "開始時刻は終了時刻以下で指定してください。";
+          setDraftStartError(msg);
+          setToolsFeedback({ tone: "error", text: msg });
+          return;
+        }
+        const startMs = startParsed.value;
+        const endMs = endParsed.value;
+        setDraftOverrideStartMs(startMs);
+        setDraftOverrideEndMs(endMs);
+        draftStartOriginRef.current = startMs;
+        draftEndOriginRef.current = endMs;
+        setDraftOverrideStartText(String(startMs));
+        setDraftOverrideEndText(String(endMs));
+        const nextOverride = normalizeManualOverride(
+          {
+            id: `ov_${Math.round(startMs)}_${Math.round(endMs)}_${Date.now().toString(36).slice(-3)}`,
+            startMs,
+            endMs,
+            offsetX: draftOverrideOffsetX,
+            offsetY: draftOverrideOffsetY,
+            mode: draftOverrideMode,
+            keyframes: [],
+            featherMs: draftOverrideFeatherMs,
+            enabled: true,
+            label: `区間 ${(startMs / 1000).toFixed(2)}s–${(endMs / 1000).toFixed(2)}s`,
+          },
+          trackDurationMs,
+        );
+        commitManualOverrides([...activeManualOverrides, nextOverride]);
       },
-      trackDurationMs,
+      "手動補正の追加に失敗しました。",
     );
-    commitManualOverrides([...activeManualOverrides, nextOverride]);
   };
 
   const handleUpdateManualOverride = (
     overrideId: string,
     patch: Partial<MotionTrackManualOverride>,
   ) => {
-    commitManualOverrides(
-      activeManualOverrides.map((ov) =>
-        ov.id === overrideId ? normalizeManualOverride({ ...ov, ...patch }, trackDurationMs) : ov,
-      ),
+    const lockKind = patch.enabled !== undefined ? "override-toggle" : "override-update";
+    runSyncGuarded(
+      `${lockKind}:${overrideId}`,
+      () => {
+        commitManualOverrides(
+          activeManualOverrides.map((ov) =>
+            ov.id === overrideId
+              ? normalizeManualOverride({ ...ov, ...patch }, trackDurationMs)
+              : ov,
+          ),
+        );
+      },
+      "手動補正の更新に失敗しました。",
     );
   };
 
   const handleRemoveManualOverride = (overrideId: string) => {
-    commitManualOverrides(activeManualOverrides.filter((ov) => ov.id !== overrideId));
+    runSyncGuarded(
+      `override-delete:${overrideId}`,
+      () => {
+        commitManualOverrides(activeManualOverrides.filter((ov) => ov.id !== overrideId));
+      },
+      "手動補正の削除に失敗しました。",
+    );
   };
 
   const handleClearManualOverrides = () => {
     if (activeManualOverrides.length === 0) return;
-    commitManualOverrides([]);
+    runSyncGuarded(
+      "override-clear",
+      () => {
+        commitManualOverrides([]);
+      },
+      "手動補正の全解除に失敗しました。",
+    );
   };
 
   const stabilizationGraph = useMemo(
@@ -669,10 +1104,16 @@ export function MotionTrackingPanel({
 
   const handleSelectTab = (nextTab: MotionTrackingPanelTab) => {
     if (disabled) return;
-    if (!tab) {
-      setInternalTab(nextTab);
-    }
-    onTabChange?.(nextTab);
+    runSyncGuarded(
+      `tab:${nextTab}`,
+      () => {
+        onTabChange?.(nextTab);
+        if (!tab) {
+          setInternalTab(nextTab);
+        }
+      },
+      "タブの切り替えに失敗しました。",
+    );
   };
 
   const applyRecipeSettings = (
@@ -709,27 +1150,31 @@ export function MotionTrackingPanel({
     if (record) {
       pushHistory(prev, nextNormalized);
     } else {
-      lastEmittedSettingsSigRef.current = JSON.stringify(nextNormalized);
+      recordEmittedSig(JSON.stringify(nextNormalized), true);
     }
 
     const regionChanged = !isSameTrackingRegion(activeRegion, nextRegion);
     const attachmentChanged = !isSameFollowAttachment(activeAttachment, nextAttachment);
     const stabChanged = !isSameStabilizationConfig(activeStabConfig, nextStab);
 
-    if (regionChanged && !region) setInternalRegion(nextRegion);
-    if (attachmentChanged && !attachment) setInternalAttachment(nextAttachment);
+    if (regionChanged) {
+      onRegionChange?.(nextRegion);
+      if (!region) setInternalRegion(nextRegion);
+    }
+    if (attachmentChanged) {
+      onAttachmentChange?.(nextAttachment);
+      if (!attachment) setInternalAttachment(nextAttachment);
+    }
     setSearchRadius(nextNormalized.tracking.searchRadius);
     setMatchMetric(nextNormalized.tracking.matchMetric);
     setSubpixelRefinement(nextNormalized.tracking.subpixelRefinement);
     setInternalTrackResult(null);
 
-    if (regionChanged) onRegionChange?.(nextRegion);
-    if (attachmentChanged) onAttachmentChange?.(nextAttachment);
     if (stabChanged) {
       const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
       lastEmittedLiveStabRef.current = nextStab;
-      if (!stabilization) setInternalStabilization(nextStab);
       onStabilizationChange?.(nextStab, nextResult);
+      if (!stabilization) setInternalStabilization(nextStab);
       stabCommitTrackerRef.current?.markCommitted(nextStab);
       lastEmittedLiveStabRef.current = null;
       onStabilizationCommit?.(nextStab, nextResult);
@@ -740,149 +1185,321 @@ export function MotionTrackingPanel({
   };
 
   const handleCopySettings = () => {
-    copyMotionTrackingSettings(currentSettings);
-    setHasClipboard(true);
-    setToolsFeedback({ tone: "ok", text: "設定一式（18項目）を控えにコピーしました。" });
+    if (disabled) return;
+    runSyncGuarded(
+      "copy-settings",
+      () => {
+        copyMotionTrackingSettings(currentSettings);
+        setHasClipboard(true);
+        setToolsFeedback({ tone: "ok", text: "設定一式（18項目）を控えにコピーしました。" });
+      },
+      "設定一式のコピーに失敗しました。",
+    );
   };
 
   const handlePasteSettings = () => {
-    const clip = readMotionTrackingClipboard();
-    if (!clip) {
-      setToolsFeedback({ tone: "warn", text: "貼り付ける設定の控えがありません。" });
-      return;
-    }
-    applyRecipeSettings(clip, {
-      record: true,
-      label: "控えから設定一式を貼り付けました（ON/OFF・参照先は維持）。",
-    });
+    if (disabled) return;
+    runSyncGuarded(
+      "paste-settings",
+      () => {
+        const clip = readMotionTrackingClipboard();
+        if (!clip) {
+          setToolsFeedback({ tone: "warn", text: "貼り付ける設定の控えがありません。" });
+          return;
+        }
+        applyRecipeSettings(clip, {
+          record: true,
+          label: "控えから設定一式を貼り付けました（ON/OFF・参照先は維持）。",
+        });
+      },
+      "設定一式の貼り付けに失敗しました。",
+    );
   };
 
   const handleSwitchSlot = (targetSlot: "A" | "B") => {
     if (disabled || targetSlot === activeSlot) return;
-    if (activeSlot === "A") {
-      setSlotA(cloneMotionTrackingSettings(currentSettings));
-    } else {
-      setSlotB(cloneMotionTrackingSettings(currentSettings));
-    }
-    setActiveSlot(targetSlot);
-    const targetSettings = targetSlot === "A" ? slotA : slotB;
-    applyRecipeSettings(targetSettings, {
-      record: false,
-      label: `案${targetSlot}へ切り替えました（バイパス状態は維持）。`,
-    });
+    runSyncGuarded(
+      `slot-switch:${targetSlot}`,
+      () => {
+        if (activeSlot === "A") {
+          setSlotA(cloneMotionTrackingSettings(currentSettings));
+        } else {
+          setSlotB(cloneMotionTrackingSettings(currentSettings));
+        }
+        setActiveSlot(targetSlot);
+        const targetSettings = targetSlot === "A" ? slotA : slotB;
+        applyRecipeSettings(targetSettings, {
+          record: false,
+          label: `案${targetSlot}へ切り替えました（バイパス状態は維持）。`,
+        });
+      },
+      `案${targetSlot}への切り替えに失敗しました。`,
+    );
   };
 
   const handleUndoSettings = () => {
     if (disabled || historyPastRef.current.length === 0) return;
-    const prev = historyPastRef.current[historyPastRef.current.length - 1];
-    historyPastRef.current = historyPastRef.current.slice(0, -1);
-    historyFutureRef.current = [
-      cloneMotionTrackingSettings(currentSettings),
-      ...historyFutureRef.current,
-    ].slice(0, MOTION_TRACKING_HISTORY_LIMIT);
-    syncHistoryCounts();
-    applyRecipeSettings(prev, { record: false, label: "1つ前の設定へ戻しました。" });
+    runSyncGuarded(
+      "settings-undo",
+      () => {
+        if (historyPastRef.current.length === 0) return;
+        const prev = historyPastRef.current[historyPastRef.current.length - 1];
+        const nextPast = historyPastRef.current.slice(0, -1);
+        const nextFuture = [
+          cloneMotionTrackingSettings(currentSettings),
+          ...historyFutureRef.current,
+        ].slice(0, MOTION_TRACKING_HISTORY_LIMIT);
+        applyRecipeSettings(prev, { record: false, label: "1つ前の設定へ戻しました。" });
+        historyPastRef.current = nextPast;
+        historyFutureRef.current = nextFuture;
+        syncHistoryCounts();
+      },
+      "設定の取り消しに失敗しました。",
+    );
   };
 
   const handleRedoSettings = () => {
     if (disabled || historyFutureRef.current.length === 0) return;
-    const next = historyFutureRef.current[0];
-    historyFutureRef.current = historyFutureRef.current.slice(1);
-    historyPastRef.current = [
-      ...historyPastRef.current,
-      cloneMotionTrackingSettings(currentSettings),
-    ].slice(-MOTION_TRACKING_HISTORY_LIMIT);
-    syncHistoryCounts();
-    applyRecipeSettings(next, { record: false, label: "取り消した設定をやり直しました。" });
+    runSyncGuarded(
+      "settings-redo",
+      () => {
+        if (historyFutureRef.current.length === 0) return;
+        const next = historyFutureRef.current[0];
+        const nextFuture = historyFutureRef.current.slice(1);
+        const nextPast = [
+          ...historyPastRef.current,
+          cloneMotionTrackingSettings(currentSettings),
+        ].slice(-MOTION_TRACKING_HISTORY_LIMIT);
+        applyRecipeSettings(next, { record: false, label: "取り消した設定をやり直しました。" });
+        historyPastRef.current = nextPast;
+        historyFutureRef.current = nextFuture;
+        syncHistoryCounts();
+      },
+      "設定のやり直しに失敗しました。",
+    );
+  };
+
+  const persistCustomRecipes = (nextRecipes: readonly MotionTrackingRecipe[]): boolean => {
+    saveCustomMotionTrackingRecipes(nextRecipes);
+    if (!verifyPersistedRecipes(nextRecipes)) {
+      setToolsFeedback({
+        tone: "error",
+        text: "保存先への書き込みに失敗したため、レシピ変更を反映できませんでした。",
+      });
+      return false;
+    }
+    setCustomRecipes(nextRecipes);
+    return true;
+  };
+
+  const validateRecipeNameDraft = (raw: string, forSave: boolean): string | null => {
+    if (hasControlCharsLocal(raw)) {
+      return "レシピ名に制御文字は使用できません。";
+    }
+    if (raw.length > MAX_RECIPE_NAME_LEN) {
+      return `レシピ名は ${MAX_RECIPE_NAME_LEN} 文字以内で入力してください。`;
+    }
+    if (forSave && raw.trim().length === 0) {
+      return "レシピ名を入力してください。";
+    }
+    return null;
+  };
+
+  const validateRecipeNoteDraft = (raw: string): string | null => {
+    if (hasControlCharsLocal(raw)) {
+      return "用途メモに制御文字は使用できません。";
+    }
+    if (raw.length > MAX_RECIPE_NOTE_LEN) {
+      return `用途メモは ${MAX_RECIPE_NOTE_LEN} 文字以内で入力してください。`;
+    }
+    return null;
+  };
+
+  const validateRecipeSearchDraft = (raw: string): string | null => {
+    if (hasControlCharsLocal(raw)) {
+      return "検索キーワードに制御文字は使用できません。";
+    }
+    if (raw.length > MAX_RECIPE_SEARCH_LEN) {
+      return `検索キーワードは ${MAX_RECIPE_SEARCH_LEN} 文字以内で入力してください。`;
+    }
+    return null;
   };
 
   const handleSaveRecipe = () => {
-    const res = upsertCustomMotionTrackingRecipe(customRecipes, {
-      name: recipeNameDraft,
-      note: recipeNoteDraft,
-      settings: currentSettings,
-    });
-    if (!res.ok) {
-      setToolsFeedback({ tone: "warn", text: res.message });
-      return;
-    }
-    setCustomRecipes(res.recipes);
-    saveCustomMotionTrackingRecipes(res.recipes);
-    setRecipeNameDraft("");
-    setRecipeNoteDraft("");
-    setToolsFeedback({
-      tone: "ok",
-      text: res.updated
-        ? `レシピ「${res.recipe.name}」を更新しました。`
-        : `レシピ「${res.recipe.name}」を保存しました。`,
-    });
+    if (disabled) return;
+    runSyncGuarded(
+      "recipe-save",
+      () => {
+        const nameErr = validateRecipeNameDraft(recipeNameDraft, true);
+        const noteErr = validateRecipeNoteDraft(recipeNoteDraft);
+        setRecipeNameError(nameErr);
+        setRecipeNoteError(noteErr);
+        if (nameErr || noteErr) {
+          setToolsFeedback({
+            tone: "error",
+            text: nameErr ?? noteErr ?? "入力を確認してください。",
+          });
+          return;
+        }
+        const res = upsertCustomMotionTrackingRecipe(customRecipes, {
+          name: recipeNameDraft,
+          note: recipeNoteDraft,
+          settings: currentSettings,
+        });
+        if (!res.ok) {
+          setRecipeNameError(res.message);
+          setToolsFeedback({ tone: "error", text: res.message });
+          return;
+        }
+        if (!persistCustomRecipes(res.recipes)) return;
+        setRecipeNameDraft("");
+        setRecipeNoteDraft("");
+        setRecipeNameError(null);
+        setRecipeNoteError(null);
+        setToolsFeedback({
+          tone: "ok",
+          text: res.updated
+            ? `レシピ「${res.recipe.name}」を更新しました。`
+            : `レシピ「${res.recipe.name}」を保存しました。`,
+        });
+      },
+      "レシピの保存に失敗しました。",
+    );
   };
 
   const handleToggleFavoriteRecipe = (name: string) => {
-    const next = toggleFavoriteMotionTrackingRecipe(customRecipes, name);
-    setCustomRecipes(next);
-    saveCustomMotionTrackingRecipes(next);
+    if (disabled) return;
+    runSyncGuarded(
+      `recipe-fav:${name}`,
+      () => {
+        const next = toggleFavoriteMotionTrackingRecipe(customRecipes, name);
+        persistCustomRecipes(next);
+      },
+      "お気に入りの切り替えに失敗しました。",
+    );
   };
 
   const handleDeleteRecipe = (name: string) => {
-    const res = deleteCustomMotionTrackingRecipe(customRecipes, name);
-    if (!res.deleted) {
-      setToolsFeedback({ tone: "warn", text: "既定レシピは削除できません。" });
-      return;
-    }
-    setCustomRecipes(res.recipes);
-    saveCustomMotionTrackingRecipes(res.recipes);
-    setToolsFeedback({ tone: "ok", text: `レシピ「${name}」を削除しました。` });
+    if (disabled) return;
+    runSyncGuarded(
+      `recipe-del:${name}`,
+      () => {
+        const res = deleteCustomMotionTrackingRecipe(customRecipes, name);
+        if (!res.deleted) {
+          setToolsFeedback({ tone: "warn", text: "既定レシピは削除できません。" });
+          return;
+        }
+        if (!persistCustomRecipes(res.recipes)) return;
+        setToolsFeedback({ tone: "ok", text: `レシピ「${name}」を削除しました。` });
+      },
+      "レシピの削除に失敗しました。",
+    );
   };
 
   const handleExportPack = () => {
-    const res = exportMotionTrackingPresetPack(customRecipes);
-    if (!res.ok) {
-      setToolsFeedback({ tone: "warn", text: res.message });
-      return;
-    }
-    setShareJsonText(res.json);
-    setToolsFeedback({
-      tone: "ok",
-      text: `自作レシピ ${res.count} 件を内部IDなしで書き出しました。`,
-    });
+    if (disabled) return;
+    runSyncGuarded(
+      "pack-export",
+      () => {
+        const res = exportMotionTrackingPresetPack(customRecipes);
+        if (!res.ok) {
+          setToolsFeedback({ tone: "warn", text: res.message });
+          return;
+        }
+        setShareJsonText(res.json);
+        setShareJsonInvalid(false);
+        setToolsFeedback({
+          tone: "ok",
+          text: `自作レシピ ${res.count} 件を内部IDなしで書き出しました。`,
+        });
+      },
+      "設定パックの書き出しに失敗しました。",
+    );
   };
 
   const handleCopyShareJson = () => {
-    const res = exportMotionTrackingPresetPack(customRecipes);
-    const text = shareJsonText.trim() || (res.ok ? res.json : "");
-    if (!text) {
-      setToolsFeedback({
-        tone: "warn",
-        text: res.ok ? "コピーする JSON がありません。" : res.message,
-      });
-      return;
-    }
-    if (!shareJsonText.trim() && res.ok) setShareJsonText(res.json);
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => undefined);
-    }
-    setToolsFeedback({ tone: "ok", text: "共有用 JSON をクリップボードへコピーしました。" });
+    if (disabled) return;
+    void runAsyncGuarded(
+      "pack-copy",
+      async () => {
+        const res = exportMotionTrackingPresetPack(customRecipes);
+        const text = shareJsonText.trim() || (res.ok ? res.json : "");
+        if (!text) {
+          setToolsFeedback({
+            tone: "warn",
+            text: res.ok ? "コピーする JSON がありません。" : res.message,
+          });
+          return;
+        }
+        if (!shareJsonText.trim() && res.ok) {
+          setShareJsonText(res.json);
+          setShareJsonInvalid(false);
+        }
+        if (
+          typeof navigator === "undefined" ||
+          typeof navigator.clipboard?.writeText !== "function"
+        ) {
+          setToolsFeedback({
+            tone: "error",
+            text: "クリップボード非対応の環境のため、テキスト欄から手動でコピーしてください。",
+          });
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          setToolsFeedback({
+            tone: "error",
+            text: "クリップボードへのコピーに失敗しました。テキスト欄から手動でコピーしてください。",
+          });
+          return;
+        }
+        if (mountedRef.current) {
+          setToolsFeedback({ tone: "ok", text: "共有用 JSON をクリップボードへコピーしました。" });
+        }
+      },
+      "共有用 JSON のコピーに失敗しました。",
+    );
   };
 
   const handleImportPack = () => {
-    const res = importMotionTrackingPresetPack(shareJsonText, customRecipes, importPolicy);
-    if (!res.ok) {
-      setToolsFeedback({ tone: "error", text: res.message });
-      return;
-    }
-    setCustomRecipes(res.recipes);
-    saveCustomMotionTrackingRecipes(res.recipes);
-    const s = res.summary;
-    const parts = [`追加 ${s.added}件`, `上書き ${s.overwritten}件`, `スキップ ${s.skipped}件`];
-    if (s.renamed > 0) parts.push(`別名 ${s.renamed}件`);
-    if (s.normalized > 0) parts.push(`補正 ${s.normalized}箇所`);
-    if (s.invalid > 0) parts.push(`無効 ${s.invalid}件`);
-    if (s.protectedBuiltIn > 0) parts.push(`既定保護 ${s.protectedBuiltIn}件`);
-    setToolsFeedback({
-      tone: s.invalid > 0 || s.protectedBuiltIn > 0 ? "warn" : "ok",
-      text: `取り込み完了: ${parts.join("・")}`,
-    });
+    if (disabled) return;
+    runSyncGuarded(
+      "pack-import",
+      () => {
+        const gate = validateTrackingJsonPack(shareJsonText);
+        if (!gate.ok) {
+          setShareJsonInvalid(true);
+          setToolsFeedback({ tone: "error", text: gate.message });
+          return;
+        }
+        const res = importMotionTrackingPresetPack(shareJsonText, customRecipes, importPolicy);
+        if (!res.ok) {
+          setShareJsonInvalid(true);
+          setToolsFeedback({ tone: "error", text: res.message });
+          return;
+        }
+        if (!persistCustomRecipes(res.recipes)) return;
+        setShareJsonInvalid(false);
+        const s = res.summary;
+        const parts = [`追加 ${s.added}件`, `上書き ${s.overwritten}件`, `スキップ ${s.skipped}件`];
+        if (s.renamed > 0) parts.push(`別名 ${s.renamed}件`);
+        if (s.normalized > 0) parts.push(`補正 ${s.normalized}箇所`);
+        if (s.invalid > 0) parts.push(`無効 ${s.invalid}件`);
+        if (s.protectedBuiltIn > 0) parts.push(`既定保護 ${s.protectedBuiltIn}件`);
+        if (gate.duplicateNames.length > 0) {
+          parts.push(`パック内重複名 ${gate.duplicateNames.length}件`);
+        }
+        setToolsFeedback({
+          tone:
+            s.invalid > 0 || s.protectedBuiltIn > 0 || gate.duplicateNames.length > 0
+              ? "warn"
+              : "ok",
+          text: `取り込み完了: ${parts.join("・")}`,
+        });
+      },
+      "設定パックの取り込みに失敗しました。",
+    );
   };
 
   const updateRegion = (patch: Partial<TrackingRegion>) => {
@@ -909,12 +1526,17 @@ export function MotionTrackingPanel({
       attachment: activeAttachment,
       stabilization: activeStabConfig,
     });
+    try {
+      onRegionChange?.(next);
+    } catch (err) {
+      reportPanelError(formatCaughtError(err, "追跡領域の更新に失敗しました。"));
+      return;
+    }
     pushHistory(currentSettings, nextSnap);
     if (!region) {
       setInternalRegion(next);
     }
     setInternalTrackResult(null);
-    onRegionChange?.(next);
   };
 
   const updateAttachment = (patch: Partial<TrackingFollowAttachment>) => {
@@ -929,73 +1551,96 @@ export function MotionTrackingPanel({
       attachment: next,
       stabilization: activeStabConfig,
     });
+    try {
+      onAttachmentChange?.(next);
+    } catch (err) {
+      reportPanelError(formatCaughtError(err, "追従設定の更新に失敗しました。"));
+      return;
+    }
     pushHistory(currentSettings, nextSnap);
     if (!attachment) {
       setInternalAttachment(next);
     }
-    onAttachmentChange?.(next);
   };
 
   const handleSelectFollowTarget = (targetKind: TrackingFollowTargetKind) => {
     if (disabled) return;
-    const preset = createDefaultFollowAttachment(targetKind);
-    const next = normalizeFollowAttachment({
-      ...activeAttachment,
-      targetKind,
-      offsetX: preset.offsetX,
-      offsetY: preset.offsetY,
-      scaleMultiplier: preset.scaleMultiplier,
-    });
-    if (isSameFollowAttachment(activeAttachment, next)) return;
-    const nextSnap = extractMotionTrackingSettings({
-      region: activeRegion,
-      searchRadius,
-      matchMetric,
-      subpixelRefinement,
-      attachment: next,
-      stabilization: activeStabConfig,
-    });
-    pushHistory(currentSettings, nextSnap);
-    if (!attachment) {
-      setInternalAttachment(next);
-    }
-    onAttachmentChange?.(next);
+    runSyncGuarded(
+      `follow-target:${targetKind}`,
+      () => {
+        const preset = createDefaultFollowAttachment(targetKind);
+        const next = normalizeFollowAttachment({
+          ...activeAttachment,
+          targetKind,
+          offsetX: preset.offsetX,
+          offsetY: preset.offsetY,
+          scaleMultiplier: preset.scaleMultiplier,
+        });
+        if (isSameFollowAttachment(activeAttachment, next)) return;
+        const nextSnap = extractMotionTrackingSettings({
+          region: activeRegion,
+          searchRadius,
+          matchMetric,
+          subpixelRefinement,
+          attachment: next,
+          stabilization: activeStabConfig,
+        });
+        onAttachmentChange?.(next);
+        pushHistory(currentSettings, nextSnap);
+        if (!attachment) {
+          setInternalAttachment(next);
+        }
+      },
+      "追従対象の切り替えに失敗しました。",
+    );
   };
 
   const handleRunTrack = (direction: TrackingDirection) => {
     if (disabled) return;
-    setLastDirection(direction);
-    const startFrameIndex =
-      direction === "backward"
-        ? Math.max(0, activeFrames.length - 1)
-        : direction === "bidirectional"
-          ? Math.floor(activeFrames.length / 2)
-          : 0;
-    const result = trackRegionAcrossFrames(activeFrames, activeRegion, {
-      direction,
-      startFrameIndex,
-      searchRadius,
-      metric: matchMetric,
-      subpixelRefinement,
-    });
-    setInternalTrackResult(result);
-    onTrackingComplete?.(result);
+    runSyncGuarded(
+      `track-run:${direction}`,
+      () => {
+        setLastDirection(direction);
+        const startFrameIndex =
+          direction === "backward"
+            ? Math.max(0, activeFrames.length - 1)
+            : direction === "bidirectional"
+              ? Math.floor(activeFrames.length / 2)
+              : 0;
+        const result = trackRegionAcrossFrames(activeFrames, activeRegion, {
+          direction,
+          startFrameIndex,
+          searchRadius,
+          metric: matchMetric,
+          subpixelRefinement,
+        });
+        onTrackingComplete?.(result);
+        setInternalTrackResult(result);
+      },
+      "被写体追跡の実行に失敗しました。",
+    );
   };
 
   const handleBakeKeyframes = () => {
     if (disabled) return;
-    const baked = trackPathToKeyframes(trackResult.points, {
-      frameWidth: Math.max(1, trackResult.frameWidth || activeFrames[0]?.width || 1920),
-      frameHeight: Math.max(1, trackResult.frameHeight || activeFrames[0]?.height || 1080),
-      attachment: activeAttachment,
-      regionSize: {
-        width: activeRegion.width,
-        height: activeRegion.height,
+    runSyncGuarded(
+      "bake-keyframes",
+      () => {
+        const baked = trackPathToKeyframes(trackResult.points, {
+          frameWidth: Math.max(1, trackResult.frameWidth || activeFrames[0]?.width || 1920),
+          frameHeight: Math.max(1, trackResult.frameHeight || activeFrames[0]?.height || 1080),
+          attachment: activeAttachment,
+          regionSize: {
+            width: activeRegion.width,
+            height: activeRegion.height,
+          },
+          manualOverrides: activeManualOverrides,
+        });
+        onBakeKeyframes?.(baked);
+        setLastBakedCount(baked.keyframes.length);
       },
-      manualOverrides: activeManualOverrides,
-    });
-    setLastBakedCount(baked.keyframes.length);
-    onBakeKeyframes?.(baked);
+      "キーフレームの焼き付けに失敗しました。",
+    );
   };
 
   const updateStabilization = (patch: Partial<StabilizationConfig>, commit = false) => {
@@ -1008,6 +1653,14 @@ export function MotionTrackingPanel({
 
     const nextResult = computeStabilizationPath(activeCameraSamples, nextConfig);
     if (liveChanged) {
+      lastEmittedLiveStabRef.current = nextConfig;
+      try {
+        onStabilizationChange?.(nextConfig, nextResult);
+      } catch (err) {
+        lastEmittedLiveStabRef.current = null;
+        reportPanelError(formatCaughtError(err, "手ブレ補正の更新に失敗しました。"));
+        return;
+      }
       const nextSnap = extractMotionTrackingSettings({
         region: activeRegion,
         searchRadius,
@@ -1019,72 +1672,101 @@ export function MotionTrackingPanel({
       if (!isSameMotionTrackingSettings(currentSettings, nextSnap)) {
         pushHistory(currentSettings, nextSnap);
       }
-      lastEmittedLiveStabRef.current = nextConfig;
       if (!stabilization) {
         setInternalStabilization(nextConfig);
       }
-      onStabilizationChange?.(nextConfig, nextResult);
     }
     if (shouldCommit) {
+      try {
+        onStabilizationCommit?.(nextConfig, nextResult);
+      } catch (err) {
+        lastEmittedLiveStabRef.current = null;
+        reportPanelError(formatCaughtError(err, "手ブレ補正の確定に失敗しました。"));
+        return;
+      }
       tracker?.markCommitted(nextConfig);
       lastEmittedLiveStabRef.current = null;
-      onStabilizationCommit?.(nextConfig, nextResult);
     }
   };
 
   const handleReset = () => {
     if (disabled) return;
-    if (activeTab === "tracking") {
-      const nextRegion = defaultRegion ?? sampleSequence.initialRegion;
-      const nextAttachment = createDefaultFollowAttachment("mosaic_blur");
-      const regionChanged = !isSameTrackingRegion(activeRegion, nextRegion);
-      const attachmentChanged = !isSameFollowAttachment(activeAttachment, nextAttachment);
-      const overridesChanged = activeManualOverrides.length > 0;
-      const nextSnap = extractMotionTrackingSettings({
-        region: nextRegion,
-        searchRadius: 18,
-        matchMetric: "hybrid",
-        subpixelRefinement: true,
-        attachment: nextAttachment,
-        stabilization: activeStabConfig,
-      });
-      pushHistory(currentSettings, nextSnap);
-      if (regionChanged && !region) setInternalRegion(nextRegion);
-      if (attachmentChanged && !attachment) setInternalAttachment(nextAttachment);
-      setSearchRadius(18);
-      setMatchMetric("hybrid");
-      setSubpixelRefinement(true);
-      setInternalTrackResult(null);
-      setLastBakedCount(null);
-      if (overridesChanged && !manualOverrides) setInternalManualOverrides([]);
-      if (regionChanged) onRegionChange?.(nextRegion);
-      if (attachmentChanged) onAttachmentChange?.(nextAttachment);
-      if (overridesChanged) onManualOverridesChange?.([]);
+    runSyncGuarded(
+      `panel-reset:${activeTab}`,
+      () => {
+        if (activeTab === "tracking") {
+          const nextRegion = defaultRegion ?? sampleSequence.initialRegion;
+          const nextAttachment = createDefaultFollowAttachment("mosaic_blur");
+          const regionChanged = !isSameTrackingRegion(activeRegion, nextRegion);
+          const attachmentChanged = !isSameFollowAttachment(activeAttachment, nextAttachment);
+          const overridesChanged = activeManualOverrides.length > 0;
+          const nextSnap = extractMotionTrackingSettings({
+            region: nextRegion,
+            searchRadius: 18,
+            matchMetric: "hybrid",
+            subpixelRefinement: true,
+            attachment: nextAttachment,
+            stabilization: activeStabConfig,
+          });
+          if (regionChanged) onRegionChange?.(nextRegion);
+          if (attachmentChanged) onAttachmentChange?.(nextAttachment);
+          if (overridesChanged) onManualOverridesChange?.([]);
+          pushHistory(currentSettings, nextSnap);
+          if (regionChanged && !region) setInternalRegion(nextRegion);
+          if (attachmentChanged && !attachment) setInternalAttachment(nextAttachment);
+          setSearchRadius(18);
+          setMatchMetric("hybrid");
+          setSubpixelRefinement(true);
+          setInternalTrackResult(null);
+          setLastBakedCount(null);
+          if (overridesChanged && !manualOverrides) setInternalManualOverrides([]);
+          return;
+        }
+        const nextStab = createDefaultStabilizationConfig();
+        const liveChanged = !isSameStabilizationConfig(activeStabConfig, nextStab);
+        const shouldCommit = stabCommitTrackerRef.current?.shouldEmitCommit(nextStab) ?? true;
+        if (!liveChanged && !shouldCommit) return;
+        const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
+        if (liveChanged) {
+          lastEmittedLiveStabRef.current = nextStab;
+          onStabilizationChange?.(nextStab, nextResult);
+        }
+        if (shouldCommit) {
+          onStabilizationCommit?.(nextStab, nextResult);
+          stabCommitTrackerRef.current?.markCommitted(nextStab);
+          lastEmittedLiveStabRef.current = null;
+        }
+        if (liveChanged) {
+          const nextSnap = extractMotionTrackingSettings({
+            region: activeRegion,
+            searchRadius,
+            matchMetric,
+            subpixelRefinement,
+            attachment: activeAttachment,
+            stabilization: nextStab,
+          });
+          pushHistory(currentSettings, nextSnap);
+          if (!stabilization) setInternalStabilization(nextStab);
+        }
+      },
+      "設定のリセットに失敗しました。",
+    );
+  };
+
+  const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (isImeComposingStudioKey(e)) return;
+    if (e.key !== "Escape") return;
+    if (isEditableTrackingTarget(e.target)) return;
+    if (shareOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) setShareOpen(false);
       return;
     }
-    const nextStab = createDefaultStabilizationConfig();
-    const liveChanged = !isSameStabilizationConfig(activeStabConfig, nextStab);
-    const shouldCommit = stabCommitTrackerRef.current?.shouldEmitCommit(nextStab) ?? true;
-    if (!liveChanged && !shouldCommit) return;
-    const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
-    if (liveChanged) {
-      const nextSnap = extractMotionTrackingSettings({
-        region: activeRegion,
-        searchRadius,
-        matchMetric,
-        subpixelRefinement,
-        attachment: activeAttachment,
-        stabilization: nextStab,
-      });
-      pushHistory(currentSettings, nextSnap);
-      lastEmittedLiveStabRef.current = nextStab;
-      if (!stabilization) setInternalStabilization(nextStab);
-      onStabilizationChange?.(nextStab, nextResult);
-    }
-    if (shouldCommit) {
-      stabCommitTrackerRef.current?.markCommitted(nextStab);
-      lastEmittedLiveStabRef.current = null;
-      onStabilizationCommit?.(nextStab, nextResult);
+    if (recipesOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) setRecipesOpen(false);
     }
   };
 
@@ -1096,7 +1778,8 @@ export function MotionTrackingPanel({
     <section
       data-testid="motion-tracking-panel"
       aria-label="モーショントラッキング・手ブレ補正パネル"
-      className={`flex flex-col gap-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[var(--text-primary)] ${className}`}
+      onKeyDown={handlePanelKeyDown}
+      className={`flex min-w-0 flex-col gap-2.5 overflow-x-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[var(--text-primary)] ${className}`}
     >
       {/* Panel Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
@@ -1117,7 +1800,14 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="stab-enable-toggle"
               aria-pressed={activeStabConfig.enabled}
-              onClick={() => updateStabilization({ enabled: !activeStabConfig.enabled }, true)}
+              onKeyDown={preventRepeatTrackingButtonKey}
+              onClick={() =>
+                runSyncGuarded(
+                  "stab-enable-toggle",
+                  () => updateStabilization({ enabled: !activeStabConfig.enabled }, true),
+                  "手ブレ補正の有効・無効切り替えに失敗しました。",
+                )
+              }
               title={
                 activeStabConfig.enabled ? "手ブレ補正有効（クリックでバイパス）" : "バイパス中"
               }
@@ -1136,6 +1826,7 @@ export function MotionTrackingPanel({
             type="button"
             disabled={disabled}
             data-testid="tracking-reset-button"
+            onKeyDown={preventRepeatTrackingButtonKey}
             onClick={handleReset}
             title="現在のタブ設定を初期値へ戻す"
             aria-label="設定をリセット"
@@ -1196,6 +1887,7 @@ export function MotionTrackingPanel({
             type="button"
             disabled={disabled}
             data-testid="tracking-copy-btn"
+            onKeyDown={preventRepeatTrackingButtonKey}
             onClick={handleCopySettings}
             className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
@@ -1206,6 +1898,7 @@ export function MotionTrackingPanel({
             type="button"
             disabled={disabled || !hasClipboard}
             data-testid="tracking-paste-btn"
+            onKeyDown={preventRepeatTrackingButtonKey}
             onClick={handlePasteSettings}
             className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
@@ -1216,6 +1909,7 @@ export function MotionTrackingPanel({
             type="button"
             disabled={disabled || historyCounts.past === 0}
             data-testid="tracking-undo-btn"
+            onKeyDown={preventRepeatTrackingButtonKey}
             onClick={handleUndoSettings}
             className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
@@ -1226,6 +1920,7 @@ export function MotionTrackingPanel({
             type="button"
             disabled={disabled || historyCounts.future === 0}
             data-testid="tracking-redo-btn"
+            onKeyDown={preventRepeatTrackingButtonKey}
             onClick={handleRedoSettings}
             className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
@@ -1245,6 +1940,7 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-ab-a-btn"
               aria-pressed={activeSlot === "A"}
+              onKeyDown={preventRepeatTrackingButtonKey}
               onClick={() => handleSwitchSlot("A")}
               className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 activeSlot === "A"
@@ -1259,6 +1955,7 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-ab-b-btn"
               aria-pressed={activeSlot === "B"}
+              onKeyDown={preventRepeatTrackingButtonKey}
               onClick={() => handleSwitchSlot("B")}
               className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 activeSlot === "B"
@@ -1288,8 +1985,15 @@ export function MotionTrackingPanel({
             disabled={disabled}
             data-testid="tracking-recipes-toggle"
             aria-expanded={recipesOpen}
-            onClick={() => setRecipesOpen((prev) => !prev)}
-            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            onKeyDown={preventRepeatTrackingButtonKey}
+            onClick={() =>
+              runSyncGuarded(
+                "drawer-toggle:recipes",
+                () => setRecipesOpen((prev) => !prev),
+                "レシピ欄の切り替えに失敗しました。",
+              )
+            }
+            className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               recipesOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)]"
@@ -1303,8 +2007,15 @@ export function MotionTrackingPanel({
             disabled={disabled}
             data-testid="tracking-share-toggle"
             aria-expanded={shareOpen}
-            onClick={() => setShareOpen((prev) => !prev)}
-            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            onKeyDown={preventRepeatTrackingButtonKey}
+            onClick={() =>
+              runSyncGuarded(
+                "drawer-toggle:share",
+                () => setShareOpen((prev) => !prev),
+                "共有欄の切り替えに失敗しました。",
+              )
+            }
+            className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               shareOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)]"
@@ -1326,25 +2037,77 @@ export function MotionTrackingPanel({
                 type="text"
                 disabled={disabled}
                 data-testid="tracking-recipe-name-input"
+                aria-invalid={recipeNameError !== null}
                 placeholder="レシピ名（例：歩き撮り広角）"
                 value={recipeNameDraft}
-                onChange={(e) => setRecipeNameDraft(e.target.value)}
-                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setRecipeNameDraft(nextVal);
+                  setRecipeNameError(validateRecipeNameDraft(nextVal, false));
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposingStudioKey(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) handleSaveRecipe();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) setRecipeNameError(null);
+                  }
+                }}
+                className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                  recipeNameError
+                    ? "border-[var(--status-danger)]"
+                    : "border-[var(--border-default)]"
+                }`}
               />
+              {recipeNameError ? (
+                <p
+                  role="alert"
+                  data-testid="tracking-recipe-name-error"
+                  className="m-0 text-[10px] text-[var(--btn-danger-fg)]"
+                >
+                  {recipeNameError}
+                </p>
+              ) : null}
               <div className="flex items-center gap-1">
                 <input
                   type="text"
                   disabled={disabled}
                   data-testid="tracking-recipe-note-input"
+                  aria-invalid={recipeNoteError !== null}
                   placeholder="用途メモ（任意）"
                   value={recipeNoteDraft}
-                  onChange={(e) => setRecipeNoteDraft(e.target.value)}
-                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setRecipeNoteDraft(nextVal);
+                    setRecipeNoteError(validateRecipeNoteDraft(nextVal));
+                  }}
+                  onKeyDown={(e) => {
+                    if (isImeComposingStudioKey(e)) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!e.repeat) handleSaveRecipe();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!e.repeat) setRecipeNoteError(null);
+                    }
+                  }}
+                  className={`h-[24px] min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                    recipeNoteError
+                      ? "border-[var(--status-danger)]"
+                      : "border-[var(--border-default)]"
+                  }`}
                 />
                 <button
                   type="button"
                   disabled={disabled}
                   data-testid="tracking-recipe-save-btn"
+                  onKeyDown={preventRepeatTrackingButtonKey}
                   onClick={handleSaveRecipe}
                   className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
@@ -1352,6 +2115,15 @@ export function MotionTrackingPanel({
                   保存
                 </button>
               </div>
+              {recipeNoteError ? (
+                <p
+                  role="alert"
+                  data-testid="tracking-recipe-note-error"
+                  className="m-0 text-[10px] text-[var(--btn-danger-fg)]"
+                >
+                  {recipeNoteError}
+                </p>
+              ) : null}
             </div>
 
             <div className="flex items-center gap-1">
@@ -1361,10 +2133,35 @@ export function MotionTrackingPanel({
                   type="text"
                   disabled={disabled}
                   data-testid="tracking-recipe-search-input"
+                  aria-invalid={recipeSearchError !== null}
                   placeholder="名前・メモで検索"
                   value={recipeSearchQuery}
-                  onChange={(e) => setRecipeSearchQuery(e.target.value)}
-                  className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setRecipeSearchQuery(nextVal);
+                    const err = validateRecipeSearchDraft(nextVal);
+                    setRecipeSearchError(err);
+                    if (!err) {
+                      lastValidRecipeSearchRef.current = nextVal;
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (isImeComposingStudioKey(e)) return;
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!e.repeat) {
+                        setRecipeSearchQuery("");
+                        setRecipeSearchError(null);
+                        lastValidRecipeSearchRef.current = "";
+                      }
+                    }
+                  }}
+                  className={`h-[22px] w-full rounded-[2px] border bg-[var(--bg-surface)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                    recipeSearchError
+                      ? "border-[var(--status-danger)]"
+                      : "border-[var(--border-default)]"
+                  }`}
                 />
               </div>
               <span
@@ -1376,15 +2173,36 @@ export function MotionTrackingPanel({
               {recipeSearchQuery ? (
                 <button
                   type="button"
+                  disabled={disabled}
                   data-testid="tracking-recipe-search-clear"
-                  onClick={() => setRecipeSearchQuery("")}
+                  onKeyDown={preventRepeatTrackingButtonKey}
+                  onClick={() =>
+                    runSyncGuarded(
+                      "recipe-search-clear",
+                      () => {
+                        setRecipeSearchQuery("");
+                        setRecipeSearchError(null);
+                        lastValidRecipeSearchRef.current = "";
+                      },
+                      "検索条件の解除に失敗しました。",
+                    )
+                  }
                   aria-label="検索を解除"
-                  className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <X className="h-2.5 w-2.5" strokeWidth={2} />
                 </button>
               ) : null}
             </div>
+            {recipeSearchError ? (
+              <p
+                role="alert"
+                data-testid="tracking-recipe-search-error"
+                className="m-0 text-[10px] text-[var(--btn-danger-fg)]"
+              >
+                {recipeSearchError}
+              </p>
+            ) : null}
 
             <div className="flex max-h-[168px] flex-col gap-1 overflow-y-auto">
               {filteredRecipes.length === 0 ? (
@@ -1407,11 +2225,17 @@ export function MotionTrackingPanel({
                       <button
                         type="button"
                         disabled={disabled}
+                        onKeyDown={preventRepeatTrackingButtonKey}
                         onClick={() =>
-                          applyRecipeSettings(recipe.settings, {
-                            record: true,
-                            label: `レシピ「${recipe.name}」を適用しました（ON/OFF・参照先は維持）。`,
-                          })
+                          runSyncGuarded(
+                            `recipe-apply:${recipe.name}`,
+                            () =>
+                              applyRecipeSettings(recipe.settings, {
+                                record: true,
+                                label: `レシピ「${recipe.name}」を適用しました（ON/OFF・参照先は維持）。`,
+                              }),
+                            "レシピの適用に失敗しました。",
+                          )
                         }
                         className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left disabled:cursor-not-allowed disabled:opacity-100"
                       >
@@ -1438,6 +2262,7 @@ export function MotionTrackingPanel({
                             disabled={disabled}
                             aria-label={`${recipe.name} をお気に入り切替`}
                             aria-pressed={recipe.favorite}
+                            onKeyDown={preventRepeatTrackingButtonKey}
                             onClick={() => handleToggleFavoriteRecipe(recipe.name)}
                             className={`flex h-5 w-5 items-center justify-center rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                               recipe.favorite
@@ -1455,6 +2280,7 @@ export function MotionTrackingPanel({
                             type="button"
                             disabled={disabled}
                             aria-label={`${recipe.name} を削除`}
+                            onKeyDown={preventRepeatTrackingButtonKey}
                             onClick={() => handleDeleteRecipe(recipe.name)}
                             className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] enabled:hover:bg-[var(--btn-danger-bg)] enabled:hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
@@ -1492,23 +2318,25 @@ export function MotionTrackingPanel({
                 </select>
               </label>
             </div>
-            <div className="grid grid-cols-3 gap-1">
+            <div className="flex flex-wrap gap-1">
               <button
                 type="button"
                 disabled={disabled}
                 data-testid="tracking-export-btn"
+                onKeyDown={preventRepeatTrackingButtonKey}
                 onClick={handleExportPack}
-                className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex min-w-0 flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Download className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
                 書き出し
               </button>
               <button
                 type="button"
-                disabled={disabled}
+                disabled={disabled || asyncBusyKeys.has("pack-copy")}
                 data-testid="tracking-export-copy-btn"
+                onKeyDown={preventRepeatTrackingButtonKey}
                 onClick={handleCopyShareJson}
-                className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex min-w-0 flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Copy className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
                 コピー
@@ -1517,8 +2345,9 @@ export function MotionTrackingPanel({
                 type="button"
                 disabled={disabled}
                 data-testid="tracking-import-btn"
+                onKeyDown={preventRepeatTrackingButtonKey}
                 onClick={handleImportPack}
-                className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex min-w-0 flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Upload className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
                 取り込み
@@ -1527,11 +2356,27 @@ export function MotionTrackingPanel({
             <textarea
               disabled={disabled}
               data-testid="tracking-share-textarea"
+              aria-invalid={shareJsonInvalid}
               rows={4}
               placeholder="書き出した設定パック JSON または受け取った JSON を貼り付け"
               value={shareJsonText}
-              onChange={(e) => setShareJsonText(e.target.value)}
-              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              onChange={(e) => {
+                setShareJsonText(e.target.value);
+                if (shareJsonInvalid) setShareJsonInvalid(false);
+              }}
+              onKeyDown={(e) => {
+                if (isImeComposingStudioKey(e)) return;
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!e.repeat) setShareJsonInvalid(false);
+                }
+              }}
+              className={`w-full resize-y rounded-[2px] border bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                shareJsonInvalid
+                  ? "border-[var(--status-danger)]"
+                  : "border-[var(--border-default)]"
+              }`}
             />
           </div>
         ) : null}
@@ -1539,7 +2384,7 @@ export function MotionTrackingPanel({
         {toolsFeedback ? (
           <div
             data-testid="tracking-tools-feedback"
-            role="status"
+            role={toolsFeedback.tone === "error" ? "alert" : "status"}
             className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
               toolsFeedback.tone === "error"
                 ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
@@ -1655,22 +2500,29 @@ export function MotionTrackingPanel({
                   data-tracking-metric={opt.id}
                   aria-pressed={matchMetric === opt.id}
                   title={opt.description}
-                  onClick={() => {
-                    if (matchMetric === opt.id) return;
-                    pushHistory(
-                      currentSettings,
-                      extractMotionTrackingSettings({
-                        region: activeRegion,
-                        searchRadius,
-                        matchMetric: opt.id,
-                        subpixelRefinement,
-                        attachment: activeAttachment,
-                        stabilization: activeStabConfig,
-                      }),
-                    );
-                    setMatchMetric(opt.id);
-                    setInternalTrackResult(null);
-                  }}
+                  onKeyDown={preventRepeatTrackingButtonKey}
+                  onClick={() =>
+                    runSyncGuarded(
+                      `match-metric:${opt.id}`,
+                      () => {
+                        if (matchMetric === opt.id) return;
+                        pushHistory(
+                          currentSettings,
+                          extractMotionTrackingSettings({
+                            region: activeRegion,
+                            searchRadius,
+                            matchMetric: opt.id,
+                            subpixelRefinement,
+                            attachment: activeAttachment,
+                            stabilization: activeStabConfig,
+                          }),
+                        );
+                        setMatchMetric(opt.id);
+                        setInternalTrackResult(null);
+                      },
+                      "評価方式の変更に失敗しました。",
+                    )
+                  }
                   className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                     matchMetric === opt.id
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1686,22 +2538,29 @@ export function MotionTrackingPanel({
                 disabled={disabled}
                 data-testid="tracking-subpixel-toggle"
                 aria-pressed={subpixelRefinement}
-                onClick={() => {
-                  const nextSub = !subpixelRefinement;
-                  pushHistory(
-                    currentSettings,
-                    extractMotionTrackingSettings({
-                      region: activeRegion,
-                      searchRadius,
-                      matchMetric,
-                      subpixelRefinement: nextSub,
-                      attachment: activeAttachment,
-                      stabilization: activeStabConfig,
-                    }),
-                  );
-                  setSubpixelRefinement(nextSub);
-                  setInternalTrackResult(null);
-                }}
+                onKeyDown={preventRepeatTrackingButtonKey}
+                onClick={() =>
+                  runSyncGuarded(
+                    "subpixel-toggle",
+                    () => {
+                      const nextSub = !subpixelRefinement;
+                      pushHistory(
+                        currentSettings,
+                        extractMotionTrackingSettings({
+                          region: activeRegion,
+                          searchRadius,
+                          matchMetric,
+                          subpixelRefinement: nextSub,
+                          attachment: activeAttachment,
+                          stabilization: activeStabConfig,
+                        }),
+                      );
+                      setSubpixelRefinement(nextSub);
+                      setInternalTrackResult(null);
+                    },
+                    "サブピクセル補間の切り替えに失敗しました。",
+                  )
+                }
                 className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                   subpixelRefinement
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1717,30 +2576,41 @@ export function MotionTrackingPanel({
           {onAnalyzeRealMotionTrack ? (
             <button
               type="button"
-              disabled={disabled || analyzing}
+              disabled={disabled || analyzing || asyncBusyKeys.has("analyze-track")}
               data-testid="tracking-analyze-real-button"
+              onKeyDown={preventRepeatTrackingButtonKey}
               onClick={() => {
-                void onAnalyzeRealMotionTrack({
-                  region: activeRegion,
-                  searchRadius,
-                  attachment: activeAttachment,
-                });
+                void runAsyncGuarded(
+                  "analyze-track",
+                  () =>
+                    onAnalyzeRealMotionTrack({
+                      region: activeRegion,
+                      searchRadius,
+                      attachment: activeAttachment,
+                    }),
+                  "実映像からの被写体追従解析に失敗しました。",
+                );
               }}
               className="flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Crosshair className="h-3 w-3 shrink-0" strokeWidth={2} />
-              <span>{analyzing ? "実映像を解析中..." : "実映像から被写体追従を解析"}</span>
+              <span>
+                {analyzing || asyncBusyKeys.has("analyze-track")
+                  ? "実映像を解析中..."
+                  : "実映像から被写体追従を解析"}
+              </span>
             </button>
           ) : null}
 
           {/* Track Transport Buttons (Backward / Bidirectional / Forward) */}
-          <div className="grid grid-cols-3 gap-1">
+          <div className="flex flex-wrap gap-1">
             <button
               type="button"
               disabled={disabled}
               data-testid="tracking-run-backward"
+              onKeyDown={preventRepeatTrackingButtonKey}
               onClick={() => handleRunTrack("backward")}
-              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex min-w-0 flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:border-[var(--accent-focus)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <SkipBack
                 className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
@@ -1752,8 +2622,9 @@ export function MotionTrackingPanel({
               type="button"
               disabled={disabled}
               data-testid="tracking-run-bidirectional"
+              onKeyDown={preventRepeatTrackingButtonKey}
               onClick={() => handleRunTrack("bidirectional")}
-              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex min-w-0 flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:border-[var(--accent-focus)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <ArrowLeftRight
                 className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
@@ -1765,8 +2636,9 @@ export function MotionTrackingPanel({
               type="button"
               disabled={disabled}
               data-testid="tracking-run-forward"
+              onKeyDown={preventRepeatTrackingButtonKey}
               onClick={() => handleRunTrack("forward")}
-              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex min-w-0 flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <SkipForward
                 className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
@@ -1801,6 +2673,7 @@ export function MotionTrackingPanel({
                     data-follow-target={opt.id}
                     aria-pressed={selected}
                     title={opt.label}
+                    onKeyDown={preventRepeatTrackingButtonKey}
                     onClick={() => handleSelectFollowTarget(opt.id)}
                     className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
                       selected
@@ -1830,7 +2703,7 @@ export function MotionTrackingPanel({
                       targetClipId: e.target.value ? e.target.value : null,
                     })
                   }
-                  className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none"
+                  className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <option value="">（なし / キーフレーム焼き付けのみ）</option>
                   {availableTargetClips.map((item) => (
@@ -1931,60 +2804,155 @@ export function MotionTrackingPanel({
               <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                 <span>開始時刻 (ms)</span>
                 <input
-                  type="number"
-                  min={0}
-                  max={Math.round(trackDurationMs)}
-                  step={50}
+                  type="text"
+                  inputMode="numeric"
                   disabled={disabled}
                   data-testid="tracking-override-start-input"
-                  value={draftOverrideStartMs}
+                  aria-invalid={draftStartError !== null}
+                  value={draftOverrideStartText}
                   onFocus={() => {
-                    draftStartOriginRef.current = draftOverrideStartMs;
+                    if (draftStartError === null) {
+                      const parsed = parseStrictOverrideTimeMs(
+                        draftOverrideStartText,
+                        trackDurationMs,
+                      );
+                      if (parsed.ok) {
+                        draftStartOriginRef.current = parsed.value;
+                      }
+                    }
                   }}
                   onKeyDown={(e) => {
                     if (isImeComposingStudioKey(e)) return;
                     if (e.key === "Escape") {
                       e.preventDefault();
                       e.stopPropagation();
-                      setDraftOverrideStartMs(draftStartOriginRef.current);
+                      if (e.repeat) return;
+                      const originVal = draftStartOriginRef.current;
+                      setDraftOverrideStartMs(originVal);
+                      setDraftOverrideStartText(String(originVal));
+                      setDraftStartError(null);
                       e.currentTarget.blur();
                     }
                   }}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    if (Number.isFinite(val)) setDraftOverrideStartMs(Math.max(0, val));
+                  onBlur={() => {
+                    const parsed = parseStrictOverrideTimeMs(
+                      draftOverrideStartText,
+                      trackDurationMs,
+                    );
+                    if (!parsed.ok) {
+                      const fallback = draftStartOriginRef.current;
+                      setDraftOverrideStartMs(fallback);
+                      setDraftOverrideStartText(String(fallback));
+                      setDraftStartError(null);
+                      return;
+                    }
+                    setDraftOverrideStartMs(parsed.value);
+                    draftStartOriginRef.current = parsed.value;
+                    setDraftOverrideStartText(String(parsed.value));
+                    setDraftStartError(null);
                   }}
-                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDraftOverrideStartText(raw);
+                    const parsed = parseStrictOverrideTimeMs(raw, trackDurationMs);
+                    if (!parsed.ok) {
+                      setDraftStartError(parsed.message);
+                      return;
+                    }
+                    setDraftStartError(null);
+                    setDraftOverrideStartMs(parsed.value);
+                    draftStartOriginRef.current = parsed.value;
+                  }}
+                  className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                    draftStartError
+                      ? "border-[var(--status-danger)]"
+                      : "border-[var(--border-default)]"
+                  }`}
                 />
+                {draftStartError ? (
+                  <span
+                    role="alert"
+                    data-testid="tracking-override-start-error"
+                    className="text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    {draftStartError}
+                  </span>
+                ) : null}
               </label>
               <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                 <span>終了時刻 (ms)</span>
                 <input
-                  type="number"
-                  min={0}
-                  max={Math.round(trackDurationMs)}
-                  step={50}
+                  type="text"
+                  inputMode="numeric"
                   disabled={disabled}
                   data-testid="tracking-override-end-input"
-                  value={draftOverrideEndMs}
+                  aria-invalid={draftEndError !== null}
+                  value={draftOverrideEndText}
                   onFocus={() => {
-                    draftEndOriginRef.current = draftOverrideEndMs;
+                    if (draftEndError === null) {
+                      const parsed = parseStrictOverrideTimeMs(
+                        draftOverrideEndText,
+                        trackDurationMs,
+                      );
+                      if (parsed.ok) {
+                        draftEndOriginRef.current = parsed.value;
+                      }
+                    }
                   }}
                   onKeyDown={(e) => {
                     if (isImeComposingStudioKey(e)) return;
                     if (e.key === "Escape") {
                       e.preventDefault();
                       e.stopPropagation();
-                      setDraftOverrideEndMs(draftEndOriginRef.current);
+                      if (e.repeat) return;
+                      const originVal = draftEndOriginRef.current;
+                      setDraftOverrideEndMs(originVal);
+                      setDraftOverrideEndText(String(originVal));
+                      setDraftEndError(null);
                       e.currentTarget.blur();
                     }
                   }}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    if (Number.isFinite(val)) setDraftOverrideEndMs(Math.max(0, val));
+                  onBlur={() => {
+                    const parsed = parseStrictOverrideTimeMs(draftOverrideEndText, trackDurationMs);
+                    if (!parsed.ok) {
+                      const fallback = draftEndOriginRef.current;
+                      setDraftOverrideEndMs(fallback);
+                      setDraftOverrideEndText(String(fallback));
+                      setDraftEndError(null);
+                      return;
+                    }
+                    setDraftOverrideEndMs(parsed.value);
+                    draftEndOriginRef.current = parsed.value;
+                    setDraftOverrideEndText(String(parsed.value));
+                    setDraftEndError(null);
                   }}
-                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDraftOverrideEndText(raw);
+                    const parsed = parseStrictOverrideTimeMs(raw, trackDurationMs);
+                    if (!parsed.ok) {
+                      setDraftEndError(parsed.message);
+                      return;
+                    }
+                    setDraftEndError(null);
+                    setDraftOverrideEndMs(parsed.value);
+                    draftEndOriginRef.current = parsed.value;
+                  }}
+                  className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                    draftEndError
+                      ? "border-[var(--status-danger)]"
+                      : "border-[var(--border-default)]"
+                  }`}
                 />
+                {draftEndError ? (
+                  <span
+                    role="alert"
+                    data-testid="tracking-override-end-error"
+                    className="text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    {draftEndError}
+                  </span>
+                ) : null}
               </label>
             </div>
 
@@ -1994,7 +2962,14 @@ export function MotionTrackingPanel({
                 disabled={disabled}
                 data-override-mode="relative_offset"
                 aria-pressed={draftOverrideMode === "relative_offset"}
-                onClick={() => setDraftOverrideMode("relative_offset")}
+                onKeyDown={preventRepeatTrackingButtonKey}
+                onClick={() =>
+                  runSyncGuarded(
+                    "override-mode:relative_offset",
+                    () => setDraftOverrideMode("relative_offset"),
+                    "補正方式の切り替えに失敗しました。",
+                  )
+                }
                 className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   draftOverrideMode === "relative_offset"
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -2008,7 +2983,14 @@ export function MotionTrackingPanel({
                 disabled={disabled}
                 data-override-mode="absolute_offset"
                 aria-pressed={draftOverrideMode === "absolute_offset"}
-                onClick={() => setDraftOverrideMode("absolute_offset")}
+                onKeyDown={preventRepeatTrackingButtonKey}
+                onClick={() =>
+                  runSyncGuarded(
+                    "override-mode:absolute_offset",
+                    () => setDraftOverrideMode("absolute_offset"),
+                    "補正方式の切り替えに失敗しました。",
+                  )
+                }
                 className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   draftOverrideMode === "absolute_offset"
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -2064,6 +3046,7 @@ export function MotionTrackingPanel({
               type="button"
               disabled={disabled}
               data-testid="tracking-add-override-button"
+              onKeyDown={preventRepeatTrackingButtonKey}
               onClick={handleAddManualOverride}
               className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
@@ -2095,6 +3078,7 @@ export function MotionTrackingPanel({
                           data-testid={`tracking-override-toggle-${ov.id}`}
                           aria-pressed={ov.enabled}
                           title={ov.enabled ? "この補正区間を一時無効化" : "この補正区間を有効化"}
+                          onKeyDown={preventRepeatTrackingButtonKey}
                           onClick={() =>
                             handleUpdateManualOverride(ov.id, { enabled: !ov.enabled })
                           }
@@ -2116,8 +3100,9 @@ export function MotionTrackingPanel({
                           disabled={disabled}
                           data-testid={`tracking-override-delete-${ov.id}`}
                           aria-label={`手動補正区間 ${(ov.startMs / 1000).toFixed(2)}秒〜${(ov.endMs / 1000).toFixed(2)}秒 を削除`}
+                          onKeyDown={preventRepeatTrackingButtonKey}
                           onClick={() => handleRemoveManualOverride(ov.id)}
-                          className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                          className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] enabled:hover:bg-[var(--btn-danger-bg)] enabled:hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <Trash2 className="h-2.5 w-2.5" strokeWidth={2} />
                         </button>
@@ -2158,6 +3143,7 @@ export function MotionTrackingPanel({
                   type="button"
                   disabled={disabled}
                   data-testid="tracking-clear-overrides-button"
+                  onKeyDown={preventRepeatTrackingButtonKey}
                   onClick={handleClearManualOverrides}
                   className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
@@ -2269,6 +3255,7 @@ export function MotionTrackingPanel({
             type="button"
             disabled={disabled || trackResult.points.length === 0}
             data-testid="tracking-bake-keyframes-button"
+            onKeyDown={preventRepeatTrackingButtonKey}
             onClick={handleBakeKeyframes}
             className="flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
@@ -2291,15 +3278,24 @@ export function MotionTrackingPanel({
           {onAnalyzeRealStabilization ? (
             <button
               type="button"
-              disabled={disabled || analyzing}
+              disabled={disabled || analyzing || asyncBusyKeys.has("analyze-stab")}
               data-testid="stab-analyze-real-button"
+              onKeyDown={preventRepeatTrackingButtonKey}
               onClick={() => {
-                void onAnalyzeRealStabilization(activeStabConfig);
+                void runAsyncGuarded(
+                  "analyze-stab",
+                  () => onAnalyzeRealStabilization(activeStabConfig),
+                  "実映像の手ブレ補正解析に失敗しました。",
+                );
               }}
               className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Activity className="h-3.5 w-3.5" strokeWidth={2} />
-              <span>{analyzing ? "実映像を解析中..." : "実映像を解析して手ブレ補正"}</span>
+              <span>
+                {analyzing || asyncBusyKeys.has("analyze-stab")
+                  ? "実映像を解析中..."
+                  : "実映像を解析して手ブレ補正"}
+              </span>
             </button>
           ) : null}
           {/* Stabilization Mode Selector (Perspective / Translation / Camera Lock) */}
@@ -2316,13 +3312,19 @@ export function MotionTrackingPanel({
                     data-stab-mode={opt.id}
                     aria-pressed={selected}
                     title={opt.description}
+                    onKeyDown={preventRepeatTrackingButtonKey}
                     onClick={() =>
-                      updateStabilization(
-                        {
-                          mode: opt.id,
-                          cameraLock: opt.id === "camera_lock",
-                        },
-                        true,
+                      runSyncGuarded(
+                        `stab-mode:${opt.id}`,
+                        () =>
+                          updateStabilization(
+                            {
+                              mode: opt.id,
+                              cameraLock: opt.id === "camera_lock",
+                            },
+                            true,
+                          ),
+                        "補正モードの切り替えに失敗しました。",
                       )
                     }
                     className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
@@ -2351,7 +3353,14 @@ export function MotionTrackingPanel({
                     disabled={disabled}
                     data-stab-kernel={opt.id}
                     aria-pressed={activeStabConfig.smoothingKernel === opt.id}
-                    onClick={() => updateStabilization({ smoothingKernel: opt.id }, true)}
+                    onKeyDown={preventRepeatTrackingButtonKey}
+                    onClick={() =>
+                      runSyncGuarded(
+                        `stab-kernel:${opt.id}`,
+                        () => updateStabilization({ smoothingKernel: opt.id }, true),
+                        "平滑化アルゴリズムの切り替えに失敗しました。",
+                      )
+                    }
                     className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                       activeStabConfig.smoothingKernel === opt.id
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -2398,17 +3407,23 @@ export function MotionTrackingPanel({
                 disabled={disabled}
                 data-testid="stab-camera-lock-toggle"
                 aria-pressed={activeStabConfig.cameraLock}
+                onKeyDown={preventRepeatTrackingButtonKey}
                 onClick={() =>
-                  updateStabilization(
-                    {
-                      cameraLock: !activeStabConfig.cameraLock,
-                      mode: !activeStabConfig.cameraLock
-                        ? "camera_lock"
-                        : activeStabConfig.mode === "camera_lock"
-                          ? "perspective"
-                          : activeStabConfig.mode,
-                    },
-                    true,
+                  runSyncGuarded(
+                    "stab-camera-lock-toggle",
+                    () =>
+                      updateStabilization(
+                        {
+                          cameraLock: !activeStabConfig.cameraLock,
+                          mode: !activeStabConfig.cameraLock
+                            ? "camera_lock"
+                            : activeStabConfig.mode === "camera_lock"
+                              ? "perspective"
+                              : activeStabConfig.mode,
+                        },
+                        true,
+                      ),
+                    "カメラロックの切り替えに失敗しました。",
                   )
                 }
                 className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
@@ -2426,7 +3441,14 @@ export function MotionTrackingPanel({
                 disabled={disabled}
                 data-testid="stab-auto-crop-toggle"
                 aria-pressed={activeStabConfig.autoCrop}
-                onClick={() => updateStabilization({ autoCrop: !activeStabConfig.autoCrop }, true)}
+                onKeyDown={preventRepeatTrackingButtonKey}
+                onClick={() =>
+                  runSyncGuarded(
+                    "stab-auto-crop-toggle",
+                    () => updateStabilization({ autoCrop: !activeStabConfig.autoCrop }, true),
+                    "黒縁自動クロップの切り替えに失敗しました。",
+                  )
+                }
                 className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   activeStabConfig.autoCrop
                     ? "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--status-ok)]"
