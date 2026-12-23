@@ -1,7 +1,9 @@
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Check,
   ClipboardCopy,
+  ClipboardPaste,
   Copy,
   Download,
   Eye,
@@ -41,6 +43,12 @@ import {
   mergeParentAndStoreCustomLuts,
   useLutPresetState,
 } from "./lutPresetStore";
+import {
+  areLutSelectionsEqual,
+  copyLutSelectionToClipboard,
+  countLutSelectionDiff,
+  readLutSelectionFromClipboard,
+} from "./lutSelectionClipboardStore";
 
 export type LutCategoryFilter = "all" | LutCategory;
 
@@ -80,6 +88,8 @@ export interface LutBrowserPanelProps {
   /** Optional externally-managed import diagnostic banner (e.g. store-level validation error) */
   readonly importError?: string | null;
   readonly onDismissImportError?: () => void;
+  /** Optional clip/layer identifier used to reset panel-local A/B slots on scope switch */
+  readonly scopeKey?: string;
 }
 
 export const LUT_CATEGORY_FILTERS: readonly {
@@ -180,6 +190,9 @@ function getLutDisplayLabel(lut: ParsedLut): string {
   return BUILTIN_LABELS.get(lut.id) ?? lut.title;
 }
 
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
 export function LutBrowserPanel({
   selectedLutId,
   intensity,
@@ -194,6 +207,7 @@ export function LutBrowserPanel({
   className = "",
   importError: externalImportError = null,
   onDismissImportError,
+  scopeKey,
 }: LutBrowserPanelProps) {
   const presetState = useLutPresetState();
   const [categoryFilter, setCategoryFilter] = useState<LutCategoryFilter>("all");
@@ -210,10 +224,20 @@ export function LutBrowserPanel({
   const [copiedCollection, setCopiedCollection] = useState(false);
   const [localImportError, setLocalImportError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [hasClipboard, setHasClipboard] = useState(() => readLutSelectionFromClipboard() !== null);
+  const [slotA, setSlotA] = useState<LutGradingState | null>(null);
+  const [slotB, setSlotB] = useState<LutGradingState | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B">("B");
   const importError = localImportError ?? externalImportError ?? null;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const collectionFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastEmittedSelectionRef = useRef<LutGradingState>({
+    selectedLutId,
+    intensity: clampLutIntensity(intensity),
+    bypassed,
+  });
+  const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
 
   useEffect(() => {
     lutPresetActions.ensureInitialized();
@@ -320,12 +344,124 @@ export function LutBrowserPanel({
 
   const emitChange = (patch: Partial<LutGradingState>) => {
     if (disabled) return;
-    onChange({
+    const nextState: LutGradingState = {
       selectedLutId,
       intensity: normalizedIntensity,
       bypassed,
       ...patch,
-    });
+    };
+    lastEmittedSelectionRef.current = nextState;
+    onChange(nextState);
+  };
+
+  const currentSelection = useMemo<LutGradingState>(
+    () => ({
+      selectedLutId,
+      intensity: normalizedIntensity,
+      bypassed,
+    }),
+    [selectedLutId, normalizedIntensity, bypassed],
+  );
+
+  // Reset A/B slots only on external scope switch or non-echo parent selection change
+  useEffect(() => {
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    const externalChanged = !areLutSelectionsEqual(
+      currentSelection,
+      lastEmittedSelectionRef.current,
+    );
+    if (scopeChanged || externalChanged) {
+      prevScopeKeyRef.current = scopeKey;
+      lastEmittedSelectionRef.current = currentSelection;
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot("B");
+    }
+  }, [scopeKey, currentSelection]);
+
+  const abDiffCount = useMemo(() => {
+    if (!slotA) return 0;
+    return activeSlot === "A"
+      ? slotB
+        ? countLutSelectionDiff(slotA, slotB)
+        : 0
+      : countLutSelectionDiff(slotA, currentSelection);
+  }, [slotA, slotB, activeSlot, currentSelection]);
+
+  const applyValidatedSelection = (target: LutGradingState, actionLabel: string): boolean => {
+    if (target.selectedLutId !== null && !validLutIdSet.has(target.selectedLutId)) {
+      setLocalImportError(
+        `${actionLabel}先のカスタム LUT が一覧に見つかりません。先に .cube を読み込んでください。`,
+      );
+      return false;
+    }
+    setLocalImportError(null);
+    onDismissImportError?.();
+    if (target.selectedLutId === null) {
+      onClear?.();
+    } else {
+      lutPresetActions.recordUsed(target.selectedLutId);
+    }
+    lastEmittedSelectionRef.current = {
+      selectedLutId: target.selectedLutId,
+      intensity: clampLutIntensity(target.intensity),
+      bypassed: Boolean(target.bypassed),
+    };
+    onChange(lastEmittedSelectionRef.current);
+    return true;
+  };
+
+  const handleCopySelection = () => {
+    if (disabled) return;
+    copyLutSelectionToClipboard(currentSelection);
+    setHasClipboard(true);
+    setLocalImportError(null);
+    setExportNotice("選択中の LUT 設定（強度・バイパス含む）をコピーしました");
+  };
+
+  const handlePasteSelection = () => {
+    if (disabled) return;
+    const copied = readLutSelectionFromClipboard();
+    if (!copied) {
+      setHasClipboard(false);
+      setLocalImportError("貼り付けできる LUT コピー設定がありません。");
+      return;
+    }
+    if (applyValidatedSelection(copied, "貼り付け")) {
+      setExportNotice("コピー済みの LUT 設定を貼り付けました");
+    }
+  };
+
+  const handleCaptureSlotA = () => {
+    if (disabled) return;
+    setSlotA(currentSelection);
+    setSlotB(null);
+    setActiveSlot("B");
+    setLocalImportError(null);
+    setExportNotice("現在の LUT 設定を案Aに記録しました");
+  };
+
+  const handleToggleAb = () => {
+    if (disabled || !slotA) return;
+    if (activeSlot === "B") {
+      const snapshotB = currentSelection;
+      if (applyValidatedSelection(slotA, "案A切替")) {
+        setSlotB(snapshotB);
+        setActiveSlot("A");
+      }
+    } else {
+      const targetB = slotB ?? currentSelection;
+      if (applyValidatedSelection(targetB, "案B切替")) {
+        setActiveSlot("B");
+      }
+    }
+  };
+
+  const handleClearAb = () => {
+    setSlotA(null);
+    setSlotB(null);
+    setActiveSlot("B");
+    setExportNotice("比較用の案A控えを解除しました");
   };
 
   const handleSelectLut = (lutId: string | null) => {
@@ -348,7 +484,9 @@ export function LutBrowserPanel({
     onDismissImportError?.();
     setExportNotice(null);
     onClear?.();
-    onChange(createDefaultLutGradingState());
+    const defaults = createDefaultLutGradingState();
+    lastEmittedSelectionRef.current = defaults;
+    onChange(defaults);
   };
 
   const handleToggleBypass = () => {
@@ -391,6 +529,7 @@ export function LutBrowserPanel({
       lutPresetActions.registerImportedCustomLut(outcome.importedLut);
       lutPresetActions.recordUsed(outcome.importedLut.id);
       onImportLut?.(outcome.importedLut);
+      lastEmittedSelectionRef.current = outcome.nextState;
       onChange(outcome.nextState);
     } catch {
       setLocalImportError(
@@ -525,8 +664,10 @@ export function LutBrowserPanel({
     <section
       data-testid="lut-browser-panel"
       aria-label="3D LUT カラーグレーディングパネル"
-      className={`flex flex-col gap-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[var(--text-primary)] ${
-        disabled ? "opacity-60" : ""
+      className={`flex flex-col gap-2.5 rounded-[4px] border p-2.5 text-[var(--text-primary)] ${
+        disabled
+          ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)]"
+          : "border-[var(--border-default)] bg-[var(--bg-panel)]"
       } ${className}`}
     >
       {/* Studio Panel Header */}
@@ -536,7 +677,7 @@ export function LutBrowserPanel({
           <h3 className="m-0 truncate text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
             カラー LUT
           </h3>
-          <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+          <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
             3D .cube
           </span>
         </div>
@@ -557,9 +698,9 @@ export function LutBrowserPanel({
             }
             className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
               activeLut && !bypassed
-                ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
+                ? "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            } disabled:opacity-40`}
+            } ${DISABLED_BTN_CLASS}`}
           >
             {bypassed || !activeLut ? (
               <EyeOff className="h-2.5 w-2.5" strokeWidth={1.9} />
@@ -576,11 +717,88 @@ export function LutBrowserPanel({
             onClick={handleReset}
             title="LUT 選択と適用強度をリセット"
             aria-label="LUT をリセット"
-            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className={`flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
           >
             <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
           </button>
         </div>
+      </div>
+
+      {/* Quick Cross-Clip Copy/Paste & 2-Slot A/B Compare */}
+      <div
+        data-testid="lut-quick-ops-bar"
+        className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      >
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="lut-selection-copy-btn"
+            onClick={handleCopySelection}
+            title="選択中の LUT・適用強度・バイパス状態をコピー"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardCopy className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            コピー
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !hasClipboard}
+            data-testid="lut-selection-paste-btn"
+            onClick={handlePasteSelection}
+            title="コピー済みの LUT 設定を貼り付け"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardPaste className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            貼付
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="lut-ab-capture-a-btn"
+            onClick={handleCaptureSlotA}
+            title="現在の LUT 設定を案Aとして記録"
+            className={`flex items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          >
+            案A控え
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotA}
+            data-testid="lut-ab-toggle-btn"
+            aria-pressed={slotA !== null && activeSlot === "A"}
+            onClick={handleToggleAb}
+            title="案Aと案Bの LUT 設定を切り替え比較"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1 py-0.5 text-[10px] font-medium transition-colors ${
+              slotA
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            {slotA ? (activeSlot === "A" ? "案A中" : "案B中") : "A/B"}
+          </button>
+        </div>
+
+        {slotA && (
+          <div className="flex items-center justify-between gap-1.5">
+            <span
+              data-testid="lut-ab-diff-badge"
+              className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
+            >
+              差分 {abDiffCount}項目
+            </span>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="lut-ab-clear-btn"
+              onClick={handleClearAb}
+              className={`rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              控え解除
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Live Before / After Split Preview Monitor */}
@@ -602,13 +820,13 @@ export function LutBrowserPanel({
         />
         <span
           data-testid="lut-preview-before-badge"
-          className="pointer-events-none absolute top-1 left-1.5 rounded-[2px] bg-[var(--canvas-hud-bg)] px-1 py-0.5 text-[9px] font-medium text-[var(--canvas-hud-fg)]"
+          className="pointer-events-none absolute top-1 left-1.5 rounded-[2px] bg-[var(--canvas-hud-bg)] px-1 py-0.5 text-[10px] font-medium text-[var(--canvas-hud-fg)]"
         >
           元画像
         </span>
         <span
           data-testid="lut-preview-after-badge"
-          className="pointer-events-none absolute top-1 right-1.5 rounded-[2px] bg-[var(--canvas-hud-bg)] px-1 py-0.5 text-[9px] font-medium text-[var(--canvas-hud-fg)]"
+          className="pointer-events-none absolute top-1 right-1.5 rounded-[2px] bg-[var(--canvas-hud-bg)] px-1 py-0.5 text-[10px] font-medium text-[var(--canvas-hud-fg)]"
         >
           {activeLut ? (bypassed ? "バイパス中" : `適用後 ${intensityPercent}%`) : "未適用"}
         </span>
@@ -619,7 +837,7 @@ export function LutBrowserPanel({
           >
             {activeLut ? getLutDisplayLabel(activeLut) : "なし（無補正）"}
           </span>
-          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-secondary)]">
+          <span className="shrink-0 font-timecode text-[10px] text-[var(--text-secondary)]">
             {activeLut ? formatLutDimensionBadge(activeLut) : "—"}
           </span>
         </div>
@@ -657,7 +875,7 @@ export function LutBrowserPanel({
             disabled={disabled}
             data-testid="lut-import-button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
           >
             <Upload className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={1.75} />
             .cube 読み込み
@@ -669,7 +887,7 @@ export function LutBrowserPanel({
             data-testid="lut-export-button"
             onClick={handleExportActiveLut}
             title="現在選択中の LUT を標準 .cube 形式で書き出す"
-            className="flex items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className={`flex items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
           >
             <Download className="h-3 w-3" strokeWidth={1.75} />
             書き出し
@@ -682,11 +900,11 @@ export function LutBrowserPanel({
         <div
           role="alert"
           data-testid="lut-import-error"
-          className="flex items-start justify-between gap-2 rounded-[3px] border border-[var(--status-danger)] bg-[rgba(224,90,90,0.12)] px-2 py-1.5 text-[11px] text-[var(--text-primary)]"
+          className="flex items-start justify-between gap-2 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[11px] text-[var(--btn-danger-fg)]"
         >
           <div className="flex items-start gap-1.5">
             <AlertTriangle
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--btn-danger-fg)]"
               strokeWidth={1.75}
             />
             <p className="m-0 leading-snug">{importError}</p>
@@ -698,7 +916,7 @@ export function LutBrowserPanel({
               setLocalImportError(null);
               onDismissImportError?.();
             }}
-            className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="shrink-0 rounded-[2px] p-0.5 text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
           >
             <X className="h-3 w-3" strokeWidth={1.75} />
           </button>
@@ -708,7 +926,7 @@ export function LutBrowserPanel({
       {exportNotice && (
         <div
           data-testid="lut-export-notice"
-          className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--status-ok)] bg-[rgba(63,185,122,0.12)] px-2 py-1 text-[10px] text-[var(--status-ok)]"
+          className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--status-ok)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--status-ok)]"
         >
           <span>{exportNotice}</span>
           <button
@@ -1077,7 +1295,7 @@ export function LutBrowserPanel({
               }`}
             >
               <span>{cat.label}</span>
-              <span className="tabular-nums text-[9px] text-[var(--text-muted)]">{count}</span>
+              <span className="tabular-nums text-[10px] text-[var(--text-muted)]">{count}</span>
             </button>
           );
         })}

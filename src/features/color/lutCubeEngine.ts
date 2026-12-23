@@ -211,14 +211,58 @@ function rgbFloatToHex(rgb: RgbTuple): string {
   return `#${toByteHex(rgb[0])}${toByteHex(rgb[1])}${toByteHex(rgb[2])}`;
 }
 
+/**
+ * Removes a `.cube` `#` comment outside single/double quotes while preserving `#`
+ * inside quoted strings (e.g. `TITLE "Show #01 - Warm" # tail comment`).
+ */
+export function stripCubeLineComment(rawLine: string): string {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i];
+    if (quote !== null) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return rawLine.slice(0, i);
+    }
+  }
+  return rawLine;
+}
+
+function unescapeQuotedTitle(inner: string, quoteChar: '"' | "'"): string {
+  let out = "";
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === "\\" && i + 1 < inner.length) {
+      const next = inner[i + 1];
+      if (next === quoteChar || next === "\\") {
+        out += next;
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function stripTitleQuotes(rawValue: string): string {
   const trimmed = rawValue.trim();
-  if (
-    trimmed.length >= 2 &&
-    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-      (trimmed.startsWith("'") && trimmed.endsWith("'")))
-  ) {
-    return trimmed.slice(1, -1).trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    if ((first === '"' || first === "'") && trimmed.endsWith(first)) {
+      return unescapeQuotedTitle(trimmed.slice(1, -1), first).trim();
+    }
   }
   return trimmed;
 }
@@ -256,8 +300,7 @@ export function parseCubeLut(text: string, options: ParseCubeLutOptions = {}): L
   for (let index = 0; index < lines.length; index += 1) {
     const lineNo = index + 1;
     const rawLine = lines[index];
-    const hashPos = rawLine.indexOf("#");
-    const uncommented = (hashPos >= 0 ? rawLine.slice(0, hashPos) : rawLine).trim();
+    const uncommented = stripCubeLineComment(rawLine).trim();
     if (uncommented.length === 0) {
       continue;
     }
