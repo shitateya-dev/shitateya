@@ -1,18 +1,26 @@
 import {
+  BookmarkCheck,
   Check,
+  ClipboardCopy,
   Copy,
   Download,
   Eye,
   EyeOff,
   FileJson,
+  GitCompareArrows,
   Lock,
   Plus,
+  Redo2,
   RotateCcw,
   Save,
+  Search,
+  Share2,
+  Star,
   Trash2,
+  Undo2,
   Upload,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { BezierCurveEditor } from "./BezierCurveEditor";
 import {
   AVAILABLE_EFFECT_KINDS,
@@ -29,6 +37,32 @@ import {
   type PresetWorkspaceMode,
 } from "./presetCatalog";
 import { presetStoreActions, usePresetLibraryState } from "./presetStore";
+import {
+  compareTunerSnapshots,
+  createTunerHistory,
+  deleteCustomTunerRecipe,
+  exportTunerRecipePackJson,
+  exportTunerSpecCsv,
+  exportTunerSpecMarkdown,
+  filterAndSortTunerRecipes,
+  importTunerRecipePackJson,
+  loadTunerRecipes,
+  MAX_RECIPE_MEMO_LENGTH,
+  MAX_RECIPE_NAME_LENGTH,
+  MAX_TUNER_HISTORY,
+  type PresetTunerHistory,
+  type PresetTunerRecipe,
+  type PresetTunerSnapshot,
+  pushTunerHistory,
+  redoTunerHistory,
+  saveCustomTunerRecipe,
+  saveTunerRecipes,
+  snapshotFromPreset,
+  type TunerRecipeDuplicatePolicy,
+  toggleTunerRecipeFavorite,
+  tunerSnapshotsEqual,
+  undoTunerHistory,
+} from "./presetTunerRecipeStore";
 
 export interface PresetTunerPanelProps {
   activeStudioMode?: PresetWorkspaceMode;
@@ -99,7 +133,7 @@ function CompactRangeField({
             className="w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none"
           />
           {unit && (
-            <span className="min-w-[20px] text-[10px] text-[var(--text-muted)]">{unit}</span>
+            <span className="min-w-[20px] text-[10px] text-[var(--text-secondary)]">{unit}</span>
           )}
         </div>
       </div>
@@ -140,10 +174,269 @@ export function PresetTunerPanel({
   const [jsonBuffer, setJsonBuffer] = useState("");
   const [importOverwrite, setImportOverwrite] = useState(false);
 
+  // Overall tuning history / A-B compare / custom recipes / 3-format share state
+  const currentSnapshot = useMemo(() => snapshotFromPreset(draft), [draft]);
+  const [tunerHistory, setTunerHistory] = useState<PresetTunerHistory>(() =>
+    createTunerHistory(currentSnapshot),
+  );
+  const [recipes, setRecipes] = useState<PresetTunerRecipe[]>(() => loadTunerRecipes());
+  const [planSlot1, setPlanSlot1] = useState<PresetTunerSnapshot | null>(null);
+  const [planSlot2, setPlanSlot2] = useState<PresetTunerSnapshot | null>(null);
+  const [showCompareDrawer, setShowCompareDrawer] = useState(false);
+  const [showRecipesDrawer, setShowRecipesDrawer] = useState(false);
+  const [showShareDrawer, setShowShareDrawer] = useState(false);
+  const [recipeNameInput, setRecipeNameInput] = useState("");
+  const [recipeMemoInput, setRecipeMemoInput] = useState("");
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
+  const [shareFormat, setShareFormat] = useState<"markdown" | "csv" | "json">("markdown");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<TunerRecipeDuplicatePolicy>("skip");
+  const [importPackText, setImportPackText] = useState("");
+  const [opsNotice, setOpsNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [copiedShare, setCopiedShare] = useState(false);
+  const skipHistoryRef = useRef(false);
+  const lastDraftIdRef = useRef(draft.id);
+  const importPackFileRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (!draft.id) return;
     setMacroNameDraft(draft.is_builtin ? `${draft.name} カスタム` : draft.name);
   }, [draft.id, draft.name, draft.is_builtin]);
+
+  useEffect(() => {
+    if (lastDraftIdRef.current !== draft.id) {
+      lastDraftIdRef.current = draft.id;
+      skipHistoryRef.current = false;
+      setTunerHistory(createTunerHistory(currentSnapshot));
+      setPlanSlot1(null);
+      setPlanSlot2(null);
+      return;
+    }
+    if (skipHistoryRef.current) {
+      skipHistoryRef.current = false;
+      return;
+    }
+    setTunerHistory((prev) =>
+      tunerSnapshotsEqual(prev.present, currentSnapshot)
+        ? prev
+        : pushTunerHistory(prev, currentSnapshot),
+    );
+  }, [draft.id, currentSnapshot]);
+
+  const applySnapshotToDraft = (snapshot: PresetTunerSnapshot) => {
+    skipHistoryRef.current = true;
+    presetStoreActions.updateDraftDuration(snapshot.durationMs);
+    presetStoreActions.updateDraftCurve({ ...snapshot.curve });
+    for (const [key, val] of Object.entries(snapshot.parameters)) {
+      if (key in draft.parameters) {
+        presetStoreActions.updateDraftParameter(key, val);
+      }
+    }
+    if (snapshot.colorGrade && draft.color_grade) {
+      presetStoreActions.updateDraftColorGrade({ ...snapshot.colorGrade });
+    }
+    if (snapshot.cropMask && draft.crop_mask) {
+      presetStoreActions.updateDraftCropMask({ ...snapshot.cropMask });
+    }
+    if (snapshot.subtitleStyle && draft.subtitle_style) {
+      presetStoreActions.updateDraftSubtitleStyle({ ...snapshot.subtitleStyle });
+    }
+    if (snapshot.effects.length > 0 || draft.effects.length > 0) {
+      const existingLen = draft.effects.length;
+      for (let i = existingLen - 1; i >= 0; i -= 1) {
+        presetStoreActions.removeDraftEffect(i);
+      }
+      for (const eff of snapshot.effects) {
+        presetStoreActions.addDraftEffect({
+          kind: eff.kind,
+          enabled: eff.enabled,
+          intensity: eff.intensity,
+          color_hex: eff.color_hex ?? null,
+          secondary: eff.secondary ?? null,
+          params: { ...eff.params },
+        });
+      }
+    }
+  };
+
+  const handleGlobalUndo = () => {
+    if (tunerHistory.past.length === 0) return;
+    const nextHist = undoTunerHistory(tunerHistory);
+    setTunerHistory(nextHist);
+    applySnapshotToDraft(nextHist.present);
+    setOpsNotice({ kind: "ok", text: "全体調整を 1 手戻しました" });
+  };
+
+  const handleGlobalRedo = () => {
+    if (tunerHistory.future.length === 0) return;
+    const nextHist = redoTunerHistory(tunerHistory);
+    setTunerHistory(nextHist);
+    applySnapshotToDraft(nextHist.present);
+    setOpsNotice({ kind: "ok", text: "全体調整をやり直しました" });
+  };
+
+  const persistRecipes = (nextList: PresetTunerRecipe[]) => {
+    setRecipes(nextList);
+    saveTunerRecipes(nextList);
+  };
+
+  const handleSaveRecipe = () => {
+    const res = saveCustomTunerRecipe(recipes, {
+      name: recipeNameInput,
+      memo: recipeMemoInput,
+      snapshot: currentSnapshot,
+    });
+    if (!res.saved) {
+      setOpsNotice({ kind: "error", text: res.error ?? "レシピを保存できませんでした" });
+      return;
+    }
+    persistRecipes(res.recipes);
+    setRecipeNameInput("");
+    setRecipeMemoInput("");
+    setOpsNotice({ kind: "ok", text: `調整レシピ「${res.saved.name}」を保存しました` });
+  };
+
+  const handleDeleteRecipe = (id: string, name: string) => {
+    const res = deleteCustomTunerRecipe(recipes, id);
+    if (!res.deleted) {
+      setOpsNotice({ kind: "error", text: res.error ?? "このレシピは削除できません" });
+      return;
+    }
+    persistRecipes(res.recipes);
+    setOpsNotice({ kind: "ok", text: `調整レシピ「${name}」を削除しました` });
+  };
+
+  const handleApplyRecipe = (recipe: PresetTunerRecipe) => {
+    setTunerHistory((prev) => pushTunerHistory(prev, recipe.snapshot));
+    applySnapshotToDraft(recipe.snapshot);
+    setOpsNotice({ kind: "ok", text: `「${recipe.name}」の調整を適用しました` });
+  };
+
+  const handleCapturePlan = (slot: 1 | 2) => {
+    if (slot === 1) {
+      setPlanSlot1(currentSnapshot);
+      setOpsNotice({ kind: "ok", text: "現在の全体調整を案1に記録しました" });
+    } else {
+      setPlanSlot2(currentSnapshot);
+      setOpsNotice({ kind: "ok", text: "現在の全体調整を案2に記録しました" });
+    }
+  };
+
+  const handleRecallPlan = (slot: 1 | 2) => {
+    const target = slot === 1 ? planSlot1 : planSlot2;
+    if (!target) return;
+    setTunerHistory((prev) => pushTunerHistory(prev, target));
+    applySnapshotToDraft(target);
+    setOpsNotice({ kind: "ok", text: `案${slot}の全体調整を呼び出しました` });
+  };
+
+  const filteredRecipes = useMemo(
+    () => filterAndSortTunerRecipes(recipes, recipeSearchQuery),
+    [recipes, recipeSearchQuery],
+  );
+
+  const compareResult = useMemo(
+    () => (planSlot1 && planSlot2 ? compareTunerSnapshots(planSlot1, planSlot2) : null),
+    [planSlot1, planSlot2],
+  );
+
+  const categoryLabel = formatCategoryLabel(draft.category);
+  const specMarkdown = useMemo(
+    () => exportTunerSpecMarkdown(draft.name, categoryLabel, currentSnapshot, recipes),
+    [draft.name, categoryLabel, currentSnapshot, recipes],
+  );
+  const specCsv = useMemo(
+    () => exportTunerSpecCsv(draft.name, categoryLabel, currentSnapshot, recipes),
+    [draft.name, categoryLabel, currentSnapshot, recipes],
+  );
+  const recipePack = useMemo(() => exportTunerRecipePackJson(recipes), [recipes]);
+  const activeSharePreview =
+    shareFormat === "markdown" ? specMarkdown : shareFormat === "csv" ? specCsv : recipePack.json;
+
+  const triggerDownload = (filename: string, content: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyShare = async () => {
+    try {
+      await navigator.clipboard.writeText(activeSharePreview);
+      setCopiedShare(true);
+      setOpsNotice({
+        kind: "ok",
+        text:
+          shareFormat === "json" && recipePack.customCount === 0
+            ? "空のレシピパック JSON をコピーしました（独自レシピ 0 件）"
+            : "共有データをクリップボードへコピーしました",
+      });
+      window.setTimeout(() => setCopiedShare(false), 1800);
+    } catch {
+      setOpsNotice({
+        kind: "error",
+        text: "コピーに失敗しました。プレビューから選択してください",
+      });
+    }
+  };
+
+  const handleDownloadShare = () => {
+    if (shareFormat === "markdown") {
+      triggerDownload("preset-tuner-spec.md", specMarkdown, "text/markdown;charset=utf-8");
+      setOpsNotice({ kind: "ok", text: "調整仕様書 Markdown を保存しました" });
+    } else if (shareFormat === "csv") {
+      triggerDownload("preset-tuner-spec.csv", `\uFEFF${specCsv}`, "text/csv;charset=utf-8");
+      setOpsNotice({ kind: "ok", text: "調整仕様表 CSV を保存しました" });
+    } else {
+      triggerDownload(
+        "preset-tuner-recipes.json",
+        recipePack.json,
+        "application/json;charset=utf-8",
+      );
+      setOpsNotice({
+        kind: "ok",
+        text:
+          recipePack.customCount === 0
+            ? "空のレシピパック JSON を保存しました（独自レシピ 0 件）"
+            : `レシピパック JSON（独自 ${recipePack.customCount} 件）を保存しました`,
+      });
+    }
+  };
+
+  const handleImportPack = () => {
+    const res = importTunerRecipePackJson(importPackText, recipes, duplicatePolicy);
+    if (!res.ok) {
+      setOpsNotice({ kind: "error", text: res.error ?? "取り込みに失敗しました" });
+      return;
+    }
+    persistRecipes(res.recipes);
+    setImportPackText("");
+    setOpsNotice({
+      kind: "ok",
+      text: `取り込み完了（新規 ${res.imported} / 上書き ${res.overwritten} / 別名 ${res.renamed} / スキップ ${res.skipped}）`,
+    });
+  };
+
+  const handleImportPackFile = (ev: ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setImportPackText(reader.result);
+        setOpsNotice({ kind: "ok", text: "JSON を読み込みました。「取込実行」を押してください" });
+      }
+    };
+    reader.onerror = () => {
+      setOpsNotice({ kind: "error", text: "JSON ファイルの読み込みに失敗しました" });
+    };
+    reader.readAsText(file, "utf-8");
+    ev.target.value = "";
+  };
 
   const paramEntries = Object.entries(draft.parameters);
 
@@ -255,7 +548,7 @@ export function PresetTunerPanel({
               </span>
             )}
           </div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
             <span
               data-testid="preset-tuner-category-badge"
               className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] font-medium text-[var(--text-secondary)]"
@@ -295,6 +588,117 @@ export function PresetTunerPanel({
         </div>
       </div>
 
+      {/* Overall Tuning Ops Toolbar (labels distinct from inner BezierCurveEditor) */}
+      <div
+        data-testid="tuner-ops-bar"
+        className="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="tuner-global-undo-btn"
+            disabled={tunerHistory.past.length === 0}
+            onClick={handleGlobalUndo}
+            title="全体調整を 1 手戻す"
+            className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Undo2 className="h-3 w-3" />
+            <span>全体戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="tuner-global-redo-btn"
+            disabled={tunerHistory.future.length === 0}
+            onClick={handleGlobalRedo}
+            title="全体調整をやり直す"
+            className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Redo2 className="h-3 w-3" />
+            <span>全体やり直し</span>
+          </button>
+          <span
+            data-testid="tuner-global-history-badge"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--text-secondary)]"
+          >
+            全体履歴 {tunerHistory.past.length}/{MAX_TUNER_HISTORY}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          {compareResult && (
+            <span
+              data-testid="tuner-compare-ops-badge"
+              className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--tone-blue-fg)]"
+            >
+              差分 {compareResult.diffCount}項目
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid="tuner-compare-toggle-btn"
+            aria-expanded={showCompareDrawer}
+            onClick={() => setShowCompareDrawer((v) => !v)}
+            className={`flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              showCompareDrawer
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <GitCompareArrows className="h-3 w-3" />
+            <span>全体比較</span>
+          </button>
+          <button
+            type="button"
+            data-testid="tuner-recipes-toggle-btn"
+            aria-expanded={showRecipesDrawer}
+            onClick={() => setShowRecipesDrawer((v) => !v)}
+            className={`flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              showRecipesDrawer
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <BookmarkCheck className="h-3 w-3" />
+            <span>調整レシピ ({recipes.length})</span>
+          </button>
+          <button
+            type="button"
+            data-testid="tuner-share-toggle-btn"
+            aria-expanded={showShareDrawer}
+            onClick={() => setShowShareDrawer((v) => !v)}
+            className={`flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              showShareDrawer
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Share2 className="h-3 w-3" />
+            <span>3形式共有</span>
+          </button>
+        </div>
+      </div>
+
+      {opsNotice && (
+        <div
+          data-testid="tuner-ops-notice"
+          role={opsNotice.kind === "error" ? "alert" : "status"}
+          className={`flex items-center justify-between gap-2 border-b px-2.5 py-1 text-[10px] ${
+            opsNotice.kind === "error"
+              ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+              : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+          }`}
+        >
+          <span className="min-w-0 truncate">{opsNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setOpsNotice(null)}
+            className="shrink-0 whitespace-nowrap rounded-[2px] border border-current px-1.5 py-0 text-[10px] font-medium hover:bg-[var(--bg-hover)]"
+          >
+            閉じる
+          </button>
+        </div>
+      )}
+
       {/* Workspace Applicability Guard Notice */}
       {!workspaceCompat.applicable && workspaceCompat.reasonJa && (
         <div
@@ -321,6 +725,358 @@ export function PresetTunerPanel({
 
       {/* Scrollable Decomposed Tuner Body */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5">
+        {/* Overall 2-Plan Compare Drawer */}
+        {showCompareDrawer && (
+          <div
+            data-testid="tuner-compare-drawer"
+            className="space-y-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                全体調整 2 案比較
+              </span>
+              <span
+                data-testid="tuner-compare-diff-badge"
+                className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--tone-blue-fg)]"
+              >
+                {compareResult ? `差分 ${compareResult.diffCount}項目` : "差分 0項目"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                data-testid="tuner-capture-plan1-btn"
+                onClick={() => handleCapturePlan(1)}
+                className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                案1 記録
+              </button>
+              <button
+                type="button"
+                data-testid="tuner-recall-plan1-btn"
+                disabled={!planSlot1}
+                onClick={() => handleRecallPlan(1)}
+                className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                案1 呼出
+              </button>
+              <button
+                type="button"
+                data-testid="tuner-capture-plan2-btn"
+                onClick={() => handleCapturePlan(2)}
+                className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                案2 記録
+              </button>
+              <button
+                type="button"
+                data-testid="tuner-recall-plan2-btn"
+                disabled={!planSlot2}
+                onClick={() => handleRecallPlan(2)}
+                className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                案2 呼出
+              </button>
+            </div>
+            {compareResult ? (
+              <div className="divide-y divide-[var(--border-subtle)] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[10px]">
+                {compareResult.items.map((item) => (
+                  <div
+                    key={item.key}
+                    className={`flex items-center justify-between gap-1.5 px-2 py-1 ${
+                      item.changed ? "bg-[var(--tone-blue-bg)]" : ""
+                    }`}
+                  >
+                    <span className="shrink-0 font-medium text-[var(--text-primary)]">
+                      {item.label}
+                    </span>
+                    <span className="min-w-0 truncate tabular-nums text-[var(--text-secondary)]">
+                      {item.valueA} → {item.valueB}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[10px] text-[var(--text-secondary)]">
+                案1・案2 の両方を記録すると 8 項目の差分を比較できます。
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Custom Recipes Drawer */}
+        {showRecipesDrawer && (
+          <div
+            data-testid="tuner-recipes-drawer"
+            className="space-y-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                独自調整レシピ管理
+              </span>
+              <span className="text-[10px] tabular-nums text-[var(--text-secondary)]">
+                表示 {filteredRecipes.length}/{recipes.length}件
+              </span>
+            </div>
+            <div className="relative flex items-center">
+              <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-secondary)]" />
+              <input
+                type="search"
+                data-testid="tuner-recipe-search-input"
+                aria-label="調整レシピを検索"
+                placeholder="レシピ名・メモを検索"
+                value={recipeSearchQuery}
+                onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <input
+                type="text"
+                maxLength={MAX_RECIPE_NAME_LENGTH}
+                data-testid="tuner-recipe-name-input"
+                aria-label="新しい調整レシピ名"
+                placeholder="レシピ名（例: 春セール強調）"
+                value={recipeNameInput}
+                onChange={(e) => setRecipeNameInput(e.target.value)}
+                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  maxLength={MAX_RECIPE_MEMO_LENGTH}
+                  data-testid="tuner-recipe-memo-input"
+                  aria-label="調整レシピのメモ"
+                  placeholder="用途メモ（任意）"
+                  value={recipeMemoInput}
+                  onChange={(e) => setRecipeMemoInput(e.target.value)}
+                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="tuner-recipe-save-btn"
+                  onClick={handleSaveRecipe}
+                  className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  レシピ保存
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              {filteredRecipes.map((recipe) => (
+                <div
+                  key={recipe.id}
+                  data-testid={`tuner-recipe-card-${recipe.id}`}
+                  className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex min-w-0 items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid={`tuner-recipe-fav-${recipe.id}`}
+                        aria-label={`${recipe.name}のお気に入り切替`}
+                        aria-pressed={recipe.favorite}
+                        onClick={() =>
+                          persistRecipes(toggleTunerRecipeFavorite(recipes, recipe.id))
+                        }
+                        className={`shrink-0 rounded-[2px] border p-0.5 ${
+                          recipe.favorite
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        <Star
+                          className="h-3 w-3"
+                          fill={recipe.favorite ? "currentColor" : "none"}
+                        />
+                      </button>
+                      <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                        {recipe.name}
+                      </span>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-[2px] border px-1 text-[10px] ${
+                        recipe.builtin
+                          ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                          : "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      }`}
+                    >
+                      {recipe.builtin ? "見本" : "独自"}
+                    </span>
+                  </div>
+                  {recipe.memo && (
+                    <p className="text-[10px] leading-snug text-[var(--text-secondary)]">
+                      {recipe.memo}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-[10px] tabular-nums text-[var(--text-secondary)]">
+                      尺{" "}
+                      {recipe.snapshot.durationMs === null
+                        ? "未指定"
+                        : `${recipe.snapshot.durationMs}ms`}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid={`tuner-recipe-apply-${recipe.id}`}
+                        onClick={() => handleApplyRecipe(recipe)}
+                        className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        適用
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`tuner-recipe-delete-${recipe.id}`}
+                        disabled={recipe.builtin}
+                        title={
+                          recipe.builtin
+                            ? "標準の調整見本は削除保護されています"
+                            : `${recipe.name}を削除`
+                        }
+                        onClick={() => handleDeleteRecipe(recipe.id, recipe.name)}
+                        className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                        <span>削除</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+              {filteredRecipes.length === 0 && (
+                <p className="py-1 text-center text-[10px] text-[var(--text-secondary)]">
+                  該当するレシピはありません。
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 3-Format Share & Recipe Pack Drawer */}
+        {showShareDrawer && (
+          <div
+            data-testid="tuner-share-drawer"
+            className="space-y-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
+                {(["markdown", "csv", "json"] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    data-testid={`tuner-share-tab-${fmt}`}
+                    aria-pressed={shareFormat === fmt}
+                    onClick={() => setShareFormat(fmt)}
+                    className={`h-[20px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
+                      shareFormat === fmt
+                        ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {fmt === "markdown" ? "MD仕様" : fmt === "csv" ? "CSV表" : "JSON"}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="tuner-share-copy-btn"
+                  onClick={() => void handleCopyShare()}
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  {copiedShare ? (
+                    <Check className="h-3 w-3 text-[var(--status-ok)]" />
+                  ) : (
+                    <ClipboardCopy className="h-3 w-3" />
+                  )}
+                  <span>{copiedShare ? "済" : "コピー"}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="tuner-share-download-btn"
+                  onClick={handleDownloadShare}
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>保存</span>
+                </button>
+              </div>
+            </div>
+            {shareFormat === "json" && recipePack.warning && (
+              <div
+                data-testid="tuner-share-empty-warning"
+                role="status"
+                className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
+              >
+                {recipePack.warning}
+              </div>
+            )}
+            <pre
+              data-testid="tuner-share-preview"
+              className="max-h-[120px] min-h-[72px] w-full overflow-auto rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)]"
+            >
+              {activeSharePreview}
+            </pre>
+
+            <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <label
+                  htmlFor="tuner-import-policy"
+                  className="text-[10px] font-medium text-[var(--text-secondary)]"
+                >
+                  重複方針
+                </label>
+                <select
+                  id="tuner-import-policy"
+                  data-testid="tuner-import-policy-select"
+                  value={duplicatePolicy}
+                  onChange={(e) => setDuplicatePolicy(e.target.value as TunerRecipeDuplicatePolicy)}
+                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き（見本は保護）</option>
+                  <option value="rename">別名保存</option>
+                </select>
+              </div>
+              <textarea
+                data-testid="tuner-share-import-textarea"
+                aria-label="取り込むレシピパック JSON"
+                rows={3}
+                placeholder="レシピパック JSON を貼り付けるかファイル選択"
+                value={importPackText}
+                onChange={(e) => setImportPackText(e.target.value)}
+                className="w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <div className="flex items-center justify-end gap-1">
+                <input
+                  ref={importPackFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleImportPackFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  data-testid="tuner-share-file-btn"
+                  onClick={() => importPackFileRef.current?.click()}
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>JSON選択</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="tuner-share-import-btn"
+                  onClick={handleImportPack}
+                  className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  取込実行
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {/* 1. Duration (ms) */}
         <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
           <div className="flex items-center justify-between text-[10px]">
@@ -373,7 +1129,7 @@ export function PresetTunerPanel({
           </div>
 
           {paramEntries.length === 0 ? (
-            <div className="text-[10px] text-[var(--text-muted)]">パラメータなし</div>
+            <div className="text-[10px] text-[var(--text-secondary)]">パラメータなし</div>
           ) : (
             <div className="space-y-2">
               {paramEntries.map(([key, param]) => {
@@ -453,7 +1209,7 @@ export function PresetTunerPanel({
                         className={`h-[20px] min-w-[44px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
                           param.value
                             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                         }`}
                       >
                         {param.value ? "ON" : "OFF"}
@@ -582,7 +1338,7 @@ export function PresetTunerPanel({
             </div>
             <div className="grid grid-cols-2 gap-1.5 text-[10px]">
               <label className="space-y-0.5">
-                <span className="block text-[10px] text-[var(--text-muted)]">配置</span>
+                <span className="block text-[10px] text-[var(--text-secondary)]">配置</span>
                 <select
                   aria-label="字幕配置"
                   value={draft.subtitle_style.position}
@@ -601,7 +1357,7 @@ export function PresetTunerPanel({
                 </select>
               </label>
               <label className="space-y-0.5">
-                <span className="block text-[10px] text-[var(--text-muted)]">登場アニメ</span>
+                <span className="block text-[10px] text-[var(--text-secondary)]">登場アニメ</span>
                 <select
                   aria-label="字幕アニメーション"
                   value={draft.subtitle_style.animation}
@@ -644,7 +1400,7 @@ export function PresetTunerPanel({
           </div>
 
           {draft.effects.length === 0 ? (
-            <div className="rounded-[2px] border border-dashed border-[var(--border-default)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
+            <div className="rounded-[2px] border border-dashed border-[var(--border-default)] px-2 py-2 text-center text-[10px] text-[var(--text-secondary)]">
               構成エフェクト段なし（下から追加可能）
             </div>
           ) : (
@@ -669,12 +1425,14 @@ export function PresetTunerPanel({
                         {effect.enabled ? (
                           <Eye className="h-3 w-3" />
                         ) : (
-                          <EyeOff className="h-3 w-3 text-[var(--text-muted)]" />
+                          <EyeOff className="h-3 w-3 text-[var(--text-secondary)]" />
                         )}
                       </button>
                       <span
                         className={`truncate font-medium ${
-                          effect.enabled ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                          effect.enabled
+                            ? "text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)]"
                         }`}
                       >
                         {formatEffectKindLabel(effect.kind)}
@@ -684,7 +1442,7 @@ export function PresetTunerPanel({
                       type="button"
                       aria-label={`${formatEffectKindLabel(effect.kind)} を削除`}
                       onClick={() => presetStoreActions.removeDraftEffect(index)}
-                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -703,7 +1461,7 @@ export function PresetTunerPanel({
 
                   {effect.color_hex && (
                     <div className="flex items-center justify-between text-[10px]">
-                      <span className="text-[var(--text-muted)]">色指定</span>
+                      <span className="text-[var(--text-secondary)]">色指定</span>
                       <div className="flex items-center gap-1.5">
                         <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
                           {effect.color_hex.toUpperCase()}
@@ -763,7 +1521,7 @@ export function PresetTunerPanel({
             <div className="text-[10px] font-semibold text-[var(--text-secondary)]">
               キーフレーム構成 ({draft.keyframes.length})
             </div>
-            <div className="grid grid-cols-3 gap-1 border-b border-[var(--border-subtle)] pb-1 text-[10px] text-[var(--text-muted)]">
+            <div className="grid grid-cols-3 gap-1 border-b border-[var(--border-subtle)] pb-1 text-[10px] text-[var(--text-secondary)]">
               <span>対象プロパティ</span>
               <span className="text-right">正規化時刻</span>
               <span className="text-right">値</span>
@@ -877,7 +1635,7 @@ export function PresetTunerPanel({
                 <FileJson className="h-3 w-3" />
                 プリセット JSON 共有 / インポート
               </span>
-              <label className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+              <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                 <input
                   type="checkbox"
                   checked={importOverwrite}
