@@ -21,7 +21,12 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  isImeComposingStudioKey,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   BUILTIN_TITLE_TEMPLATES,
   buildTitleInsertionPayload,
@@ -137,15 +142,45 @@ function formatPlayheadClock(ms: number): string {
   ).padStart(2, "0")}`;
 }
 
-function hexToRgba(hex: string, opacity: number): string {
-  const clean = hex.replace("#", "");
-  if (clean.length !== 6) {
-    return `rgba(17, 20, 28, ${opacity})`;
+const STRICT_INTEGER_RE = /^[+-]?\d+$/;
+
+function normalizeIntegerInputText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/．/g, ".")
+    .replace(/＋/g, "+")
+    .replace(/[－ー]/g, "-");
+}
+
+function parseStrictClampedInteger(raw: string, min: number, max: number): number | null {
+  const normalized = normalizeIntegerInputText(raw);
+  if (!STRICT_INTEGER_RE.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || !Number.isSafeInteger(parsed)) return null;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+function normalizeHexColor(raw: string, fallback = "#11141c"): string {
+  const trimmed = raw.trim();
+  const match6 = trimmed.match(/^#([0-9a-f]{6})$/i);
+  if (match6) return `#${match6[1].toLowerCase()}`;
+  const match3 = trimmed.match(/^#([0-9a-f]{3})$/i);
+  if (match3) {
+    const [r, g, b] = match3[1].toLowerCase().split("");
+    return `#${r}${r}${g}${g}${b}${b}`;
   }
+  return fallback;
+}
+
+function hexToRgba(hex: string, opacity: number): string {
+  const safeHex = normalizeHexColor(hex, "#11141c");
+  const safeOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1;
+  const clean = safeHex.slice(1);
   const r = Number.parseInt(clean.slice(0, 2), 16);
   const g = Number.parseInt(clean.slice(2, 4), 16);
   const b = Number.parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${opacity})`;
+  return `rgba(${r}, ${g}, ${b}, ${safeOpacity})`;
 }
 
 /**
@@ -441,7 +476,7 @@ function LiveTitleAspectPreview({ payload, aspect }: LiveMonitorPreviewProps) {
       Math.round(resolvedSettings.fontSizePx * (isVertical ? 0.28 : 0.34)),
     ),
   );
-  const previewSubPx = Math.max(8, Math.round(previewFontPx * 0.56));
+  const previewSubPx = Math.max(10, Math.round(previewFontPx * 0.56));
 
   const justifyClass =
     resolvedSettings.alignment === "center"
@@ -552,10 +587,10 @@ function LiveTitleAspectPreview({ payload, aspect }: LiveMonitorPreviewProps) {
 
         {/* Bottom HUD */}
         <div className="pointer-events-none absolute inset-x-1 bottom-1 flex items-center justify-between text-[10px] font-mono text-[var(--canvas-hud-fg)]">
-          <span className="rounded-[2px] bg-black/65 px-1 py-0.5 tabular-nums">
+          <span className="rounded-[2px] bg-[var(--canvas-hud-bg)] px-1 py-0.5 tabular-nums">
             {coordinates.canvasWidth}×{coordinates.canvasHeight}
           </span>
-          <span className="rounded-[2px] bg-black/65 px-1 py-0.5 tabular-nums">
+          <span className="rounded-[2px] bg-[var(--canvas-hud-bg)] px-1 py-0.5 tabular-nums">
             {getTitleAnimationLabel(animation.inPreset)} ·{" "}
             {formatDurationSeconds(payload.durationMs)}
           </span>
@@ -622,7 +657,31 @@ export function TitleTemplatesPanel({
     () => initialPreviewAspect ?? (canvasHeight > canvasWidth ? "9:16" : "16:9"),
   );
   const [customTemplateName, setCustomTemplateName] = useState("");
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    tone: "ok" | "error";
+    message: string;
+  } | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const batchBusyRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const durationFocusedRef = useRef(false);
+  const typewriterFocusedRef = useRef(false);
+  const durationEscapeUnregRef = useRef<(() => void) | null>(null);
+  const typewriterEscapeUnregRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      durationEscapeUnregRef.current?.();
+      durationEscapeUnregRef.current = null;
+      typewriterEscapeUnregRef.current?.();
+      typewriterEscapeUnregRef.current = null;
+    };
+  }, []);
 
   const allTemplates = useMemo(
     () => [...customTemplates, ...BUILTIN_TITLE_TEMPLATES],
@@ -687,6 +746,52 @@ export function TitleTemplatesPanel({
 
   const activeSettings = livePayload.resolvedSettings;
   const hasOverrides = Object.keys(overrides).length > 0;
+  const safeAccentColor = normalizeHexColor(activeSettings.accentColor, "#4b8df8");
+  const safeTextColor = normalizeHexColor(activeSettings.textColor, "#ffffff");
+  const [durationDraft, setDurationDraft] = useState(() => String(activeSettings.durationMs));
+  const [typewriterDraft, setTypewriterDraft] = useState(() =>
+    overrides.typewriterRevealMs == null ? "" : String(overrides.typewriterRevealMs),
+  );
+
+  useEffect(() => {
+    if (!durationFocusedRef.current) {
+      setDurationDraft(String(activeSettings.durationMs));
+    }
+  }, [activeSettings.durationMs]);
+
+  useEffect(() => {
+    if (!typewriterFocusedRef.current) {
+      setTypewriterDraft(
+        overrides.typewriterRevealMs == null ? "" : String(overrides.typewriterRevealMs),
+      );
+    }
+  }, [overrides.typewriterRevealMs]);
+
+  const latestTitleDraftDefaultsRef = useRef({
+    durationMs: activeSettings.durationMs,
+    typewriterRevealMs: overrides.typewriterRevealMs,
+  });
+  latestTitleDraftDefaultsRef.current = {
+    durationMs: activeSettings.durationMs,
+    typewriterRevealMs: overrides.typewriterRevealMs,
+  };
+  const templateResetKey = `${selectedTemplateId}:${disabled ? "1" : "0"}`;
+  const prevTemplateResetKeyRef = useRef(templateResetKey);
+  useEffect(() => {
+    if (prevTemplateResetKeyRef.current !== templateResetKey) {
+      prevTemplateResetKeyRef.current = templateResetKey;
+      sliderDrafts.cancelActive(undefined, true);
+      setDurationDraft(String(latestTitleDraftDefaultsRef.current.durationMs));
+      const tw = latestTitleDraftDefaultsRef.current.typewriterRevealMs;
+      setTypewriterDraft(tw == null ? "" : String(tw));
+      durationFocusedRef.current = false;
+      typewriterFocusedRef.current = false;
+      durationEscapeUnregRef.current?.();
+      durationEscapeUnregRef.current = null;
+      typewriterEscapeUnregRef.current?.();
+      typewriterEscapeUnregRef.current = null;
+    }
+  }, [templateResetKey, sliderDrafts]);
 
   const updateOverride = <K extends keyof TitleTemplateOverrides>(
     key: K,
@@ -695,7 +800,71 @@ export function TitleTemplatesPanel({
     setOverrides((prev) => ({ ...prev, [key]: value }));
   };
 
+  const commitDurationDraft = (raw: string) => {
+    if (disabled) {
+      setDurationDraft(String(activeSettings.durationMs));
+      return;
+    }
+    const parsed = parseStrictClampedInteger(raw, MIN_TITLE_DURATION_MS, MAX_TITLE_DURATION_MS);
+    if (parsed === null) {
+      setDurationDraft(String(activeSettings.durationMs));
+      return;
+    }
+    setDurationDraft(String(parsed));
+    if (parsed !== activeSettings.durationMs) {
+      updateOverride("durationMs", parsed);
+    }
+  };
+
+  const cancelDurationDraft = () => {
+    durationFocusedRef.current = false;
+    setDurationDraft(String(activeSettings.durationMs));
+  };
+
+  const commitTypewriterDraft = (raw: string) => {
+    const fallbackText =
+      overrides.typewriterRevealMs == null ? "" : String(overrides.typewriterRevealMs);
+    if (disabled) {
+      setTypewriterDraft(fallbackText);
+      return;
+    }
+    const normalized = normalizeIntegerInputText(raw);
+    if (normalized === "") {
+      setTypewriterDraft("");
+      if (overrides.typewriterRevealMs !== null && overrides.typewriterRevealMs !== undefined) {
+        updateOverride("typewriterRevealMs", null);
+      }
+      return;
+    }
+    const parsed = parseStrictClampedInteger(normalized, 1, activeSettings.durationMs);
+    if (parsed === null) {
+      setTypewriterDraft(fallbackText);
+      return;
+    }
+    setTypewriterDraft(String(parsed));
+    if (parsed !== overrides.typewriterRevealMs) {
+      updateOverride("typewriterRevealMs", parsed);
+    }
+  };
+
+  const cancelTypewriterDraft = () => {
+    typewriterFocusedRef.current = false;
+    setTypewriterDraft(
+      overrides.typewriterRevealMs == null ? "" : String(overrides.typewriterRevealMs),
+    );
+  };
+
+  const rawBgOpacity = sliderDrafts.getValue("bgOpacity", activeSettings.backgroundOpacity);
+  const displayBgOpacity = Number.isFinite(rawBgOpacity)
+    ? Math.max(0, Math.min(1, rawBgOpacity))
+    : 0.85;
+  const rawFontSizePx = sliderDrafts.getValue("fontSizePx", activeSettings.fontSizePx);
+  const displayFontSizePx = Number.isFinite(rawFontSizePx)
+    ? Math.max(MIN_TITLE_FONT_SIZE_PX, Math.min(MAX_TITLE_FONT_SIZE_PX, rawFontSizePx))
+    : 40;
+
   const handleSelectTemplate = (template: TitleTemplateDefinition) => {
+    if (disabled) return;
     setSelectedTemplateId(template.id);
     setOverrides({});
     setCustomTemplateName("");
@@ -703,16 +872,18 @@ export function TitleTemplatesPanel({
   };
 
   const handleResetDefaults = () => {
+    if (disabled) return;
     setOverrides({});
-    setStatusNotice("テンプレートの初期設定に戻しました。");
+    setStatusNotice({ tone: "ok", message: "テンプレートの初期設定に戻しました。" });
   };
 
   const handleInsertTitle = () => {
     if (disabled) return;
     onInsertTitle?.(livePayload);
-    setStatusNotice(
-      `「${livePayload.primaryText}」(${formatDurationSeconds(livePayload.durationMs)}) をタイムラインへ挿入しました。`,
-    );
+    setStatusNotice({
+      tone: "ok",
+      message: `「${livePayload.primaryText}」(${formatDurationSeconds(livePayload.durationMs)}) をタイムラインへ挿入しました。`,
+    });
   };
 
   const handleSaveCustomTemplate = () => {
@@ -726,7 +897,7 @@ export function TitleTemplatesPanel({
     setOverrides({});
     setCustomTemplateName("");
     onCustomTemplatesChange?.(nextCustom);
-    setStatusNotice(`マイテンプレート「${created.name}」を保存しました。`);
+    setStatusNotice({ tone: "ok", message: `マイテンプレート「${created.name}」を保存しました。` });
   };
 
   const handleDeleteCustomTemplate = (templateId: string) => {
@@ -740,11 +911,12 @@ export function TitleTemplatesPanel({
       setOverrides({});
     }
     onCustomTemplatesChange?.(nextCustom);
-    setStatusNotice(
-      target
+    setStatusNotice({
+      tone: "ok",
+      message: target
         ? `マイテンプレート「${target.name}」を削除しました。`
         : "マイテンプレートを削除しました。",
-    );
+    });
   };
 
   const handleToggleFavorite = (templateId: string) => {
@@ -762,7 +934,7 @@ export function TitleTemplatesPanel({
     setOverrides({});
     setCustomTemplateName("");
     onCustomTemplatesChange?.(nextCustom);
-    setStatusNotice(`「${created.name}」として複製しました。`);
+    setStatusNotice({ tone: "ok", message: `「${created.name}」として複製しました。` });
   };
 
   const handleExportJson = () => {
@@ -792,11 +964,23 @@ export function TitleTemplatesPanel({
       return;
     }
     setJsonText(source);
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setJsonStatus({
+        tone: "error",
+        message: "クリップボードへコピーできませんでした。下の入力欄から手動でコピーしてください。",
+      });
+      return;
+    }
     try {
       await navigator.clipboard.writeText(source);
+      if (!isMountedRef.current || disabledRef.current) return;
       setJsonStatus({ tone: "ok", message: "JSON をクリップボードへコピーしました。" });
     } catch {
-      setJsonStatus({ tone: "ok", message: "下の入力欄からテキストをコピーしてください。" });
+      if (!isMountedRef.current || disabledRef.current) return;
+      setJsonStatus({
+        tone: "error",
+        message: "クリップボードへのコピーに失敗しました。下の入力欄から手動でコピーしてください。",
+      });
     }
   };
 
@@ -846,34 +1030,125 @@ export function TitleTemplatesPanel({
   };
 
   const handleJsonFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (disabled) {
+      event.target.value = "";
+      return;
+    }
     const file = event.target.files?.[0];
+    event.target.value = "";
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
+      if (!isMountedRef.current || disabledRef.current) return;
       const content = typeof reader.result === "string" ? reader.result : "";
       setJsonText(content);
       applyImportJson(content);
     };
-    reader.readAsText(file);
-    event.target.value = "";
+    reader.onerror = () => {
+      if (!isMountedRef.current || disabledRef.current) return;
+      setJsonStatus({
+        tone: "error",
+        message: "ファイルの読み込みに失敗しました。内容を確認してから再度お試しください。",
+      });
+    };
+    reader.onabort = () => {
+      if (!isMountedRef.current || disabledRef.current) return;
+      setJsonStatus({
+        tone: "error",
+        message: "ファイルの読み込みが中断されました。",
+      });
+    };
+    try {
+      reader.readAsText(file);
+    } catch {
+      setJsonStatus({
+        tone: "error",
+        message: "ファイルを開けませんでした。JSON またはテキストファイルを選んでください。",
+      });
+    }
   };
 
   const handleApplyStyleBatch = async () => {
-    if (disabled || !onApplyStyleToSubtitles || subtitleCount === 0) return;
-    const res = await onApplyStyleToSubtitles(livePayload);
-    setStatusNotice(`既存字幕 ${res.appliedCount} 件へスタイルを一括適用しました。`);
+    if (disabled || batchBusyRef.current || !onApplyStyleToSubtitles || subtitleCount === 0) return;
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    try {
+      const res = await onApplyStyleToSubtitles(livePayload);
+      if (!isMountedRef.current) return;
+      setStatusNotice({
+        tone: "ok",
+        message: `既存字幕 ${res.appliedCount} 件へスタイルを一括適用しました。`,
+      });
+    } catch {
+      if (!isMountedRef.current) return;
+      setStatusNotice({
+        tone: "error",
+        message: "既存字幕へのスタイル一括適用に失敗しました。時間をおいて再度お試しください。",
+      });
+    } finally {
+      batchBusyRef.current = false;
+      if (isMountedRef.current) setBatchBusy(false);
+    }
   };
 
   const handleUndoBatch = async () => {
-    if (disabled || !onUndoBatchStyle || !canUndoBatchStyle) return;
-    const ok = await onUndoBatchStyle();
-    if (ok) setStatusNotice("既存字幕への一括スタイル適用を元に戻しました。");
+    if (disabled || batchBusyRef.current || !onUndoBatchStyle || !canUndoBatchStyle) return;
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    try {
+      const ok = await onUndoBatchStyle();
+      if (!isMountedRef.current) return;
+      if (ok) {
+        setStatusNotice({
+          tone: "ok",
+          message: "既存字幕への一括スタイル適用を元に戻しました。",
+        });
+      } else {
+        setStatusNotice({
+          tone: "error",
+          message: "一括スタイル適用を元に戻せませんでした。",
+        });
+      }
+    } catch {
+      if (!isMountedRef.current) return;
+      setStatusNotice({
+        tone: "error",
+        message: "一括スタイル適用の取り消しに失敗しました。",
+      });
+    } finally {
+      batchBusyRef.current = false;
+      if (isMountedRef.current) setBatchBusy(false);
+    }
   };
 
   const handleRedoBatch = async () => {
-    if (disabled || !onRedoBatchStyle || !canRedoBatchStyle) return;
-    const ok = await onRedoBatchStyle();
-    if (ok) setStatusNotice("既存字幕への一括スタイル適用をやり直しました。");
+    if (disabled || batchBusyRef.current || !onRedoBatchStyle || !canRedoBatchStyle) return;
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    try {
+      const ok = await onRedoBatchStyle();
+      if (!isMountedRef.current) return;
+      if (ok) {
+        setStatusNotice({
+          tone: "ok",
+          message: "既存字幕への一括スタイル適用をやり直しました。",
+        });
+      } else {
+        setStatusNotice({
+          tone: "error",
+          message: "一括スタイル適用をやり直せませんでした。",
+        });
+      }
+    } catch {
+      if (!isMountedRef.current) return;
+      setStatusNotice({
+        tone: "error",
+        message: "一括スタイル適用のやり直しに失敗しました。",
+      });
+    } finally {
+      batchBusyRef.current = false;
+      if (isMountedRef.current) setBatchBusy(false);
+    }
   };
 
   return (
@@ -928,10 +1203,11 @@ export function TitleTemplatesPanel({
           <button
             type="button"
             role="tab"
+            disabled={disabled}
             aria-selected={activeCategory === "all"}
             data-category-tab="all"
             onClick={() => setActiveCategory("all")}
-            className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+            className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               activeCategory === "all"
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -946,10 +1222,11 @@ export function TitleTemplatesPanel({
                 key={categoryMeta.id}
                 type="button"
                 role="tab"
+                disabled={disabled}
                 aria-selected={active}
                 data-category-tab={categoryMeta.id}
                 onClick={() => setActiveCategory(categoryMeta.id)}
-                className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -980,19 +1257,29 @@ export function TitleTemplatesPanel({
           <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
           <input
             type="text"
+            disabled={disabled}
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (isImeComposingStudioKey(event) || event.repeat) return;
+              if (event.key === "Escape" && searchQuery) {
+                event.preventDefault();
+                event.stopPropagation();
+                setSearchQuery("");
+              }
+            }}
             data-testid="title-templates-search"
             aria-label="タイトルテンプレートを検索"
             placeholder="テンプレート名・用途・キーワードで検索..."
-            className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-6 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-6 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
           {searchQuery && (
             <button
               type="button"
+              disabled={disabled}
               aria-label="検索をクリア"
               onClick={() => setSearchQuery("")}
-              className="absolute right-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              className="absolute right-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-3 w-3" />
             </button>
@@ -1032,9 +1319,10 @@ export function TitleTemplatesPanel({
               >
                 <button
                   type="button"
+                  disabled={disabled}
                   aria-pressed={isSelected}
                   onClick={() => handleSelectTemplate(template)}
-                  className="flex flex-1 flex-col text-left focus:outline-none"
+                  className="flex flex-1 flex-col text-left focus:outline-none disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <div className="aspect-[16/9] w-full overflow-hidden border-b border-[var(--border-subtle)] bg-[#101217]">
                     <TitleTemplateThumbnailSvg
@@ -1094,11 +1382,12 @@ export function TitleTemplatesPanel({
                 {template.isCustom && (
                   <button
                     type="button"
+                    disabled={disabled}
                     data-delete-custom-template-id={template.id}
                     aria-label={`${template.name} を削除`}
                     title="マイテンプレートを削除"
                     onClick={() => handleDeleteCustomTemplate(template.id)}
-                    className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] text-[var(--canvas-hud-fg)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                    className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] text-[var(--canvas-hud-fg)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -1137,10 +1426,11 @@ export function TitleTemplatesPanel({
           >
             <button
               type="button"
+              disabled={disabled}
               data-preview-aspect-btn="16:9"
               aria-pressed={previewAspect === "16:9"}
               onClick={() => setPreviewAspect("16:9")}
-              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium ${
+              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 previewAspect === "16:9"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1151,10 +1441,11 @@ export function TitleTemplatesPanel({
             </button>
             <button
               type="button"
+              disabled={disabled}
               data-preview-aspect-btn="9:16"
               aria-pressed={previewAspect === "9:16"}
               onClick={() => setPreviewAspect("9:16")}
-              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium ${
+              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 previewAspect === "9:16"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1177,10 +1468,11 @@ export function TitleTemplatesPanel({
             </span>
             <input
               type="text"
+              disabled={disabled}
               data-testid="title-input-primary-text"
               value={overrides.primaryText ?? selectedTemplate.defaults.primaryText}
               onChange={(event) => updateOverride("primaryText", event.target.value)}
-              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
 
@@ -1190,10 +1482,11 @@ export function TitleTemplatesPanel({
             </span>
             <input
               type="text"
+              disabled={disabled}
               data-testid="title-input-secondary-text"
               value={overrides.secondaryText ?? selectedTemplate.defaults.secondaryText}
               onChange={(event) => updateOverride("secondaryText", event.target.value)}
-              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -1207,13 +1500,14 @@ export function TitleTemplatesPanel({
             <div className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5">
               <input
                 type="color"
+                disabled={disabled}
                 data-testid="title-input-accent-color"
-                value={activeSettings.accentColor}
+                value={safeAccentColor}
                 onChange={(event) => updateOverride("accentColor", event.target.value)}
-                className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+                className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
               />
               <span className="font-mono text-[10px] uppercase text-[var(--text-primary)]">
-                {activeSettings.accentColor}
+                {safeAccentColor}
               </span>
             </div>
           </label>
@@ -1225,13 +1519,14 @@ export function TitleTemplatesPanel({
             <div className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5">
               <input
                 type="color"
+                disabled={disabled}
                 data-testid="title-input-text-color"
-                value={activeSettings.textColor}
+                value={safeTextColor}
                 onChange={(event) => updateOverride("textColor", event.target.value)}
-                className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+                className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
               />
               <span className="font-mono text-[10px] uppercase text-[var(--text-primary)]">
-                {activeSettings.textColor}
+                {safeTextColor}
               </span>
             </div>
           </label>
@@ -1243,20 +1538,29 @@ export function TitleTemplatesPanel({
             <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
               <span>背景不透明度</span>
               <span className="font-mono tabular-nums text-[var(--text-primary)]">
-                {Math.round(activeSettings.backgroundOpacity * 100)}%
+                {Math.round(displayBgOpacity * 100)}%
               </span>
             </div>
             <input
               type="range"
+              disabled={disabled}
               data-testid="title-input-bg-opacity"
               min={0}
               max={1}
               step={0.05}
-              value={activeSettings.backgroundOpacity}
-              onChange={(event) =>
-                updateOverride("backgroundOpacity", Number.parseFloat(event.target.value))
-              }
-              className="st-range w-full"
+              value={displayBgOpacity}
+              {...sliderDrafts.bindRange(
+                "bgOpacity",
+                Number.isFinite(activeSettings.backgroundOpacity)
+                  ? Math.max(0, Math.min(1, activeSettings.backgroundOpacity))
+                  : 0.85,
+                undefined,
+                (nextOpacity) => {
+                  if (!Number.isFinite(nextOpacity)) return;
+                  updateOverride("backgroundOpacity", Math.max(0, Math.min(1, nextOpacity)));
+                },
+              )}
+              className="st-range w-full disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
             />
           </label>
 
@@ -1265,20 +1569,38 @@ export function TitleTemplatesPanel({
               <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
                 <span>フォントサイズ</span>
                 <span className="font-mono tabular-nums text-[var(--text-primary)]">
-                  {activeSettings.fontSizePx}px
+                  {Math.round(displayFontSizePx)}px
                 </span>
               </div>
               <input
                 type="range"
+                disabled={disabled}
                 data-testid="title-input-font-size"
                 min={MIN_TITLE_FONT_SIZE_PX}
                 max={MAX_TITLE_FONT_SIZE_PX}
                 step={2}
-                value={activeSettings.fontSizePx}
-                onChange={(event) =>
-                  updateOverride("fontSizePx", Number.parseInt(event.target.value, 10))
-                }
-                className="st-range w-full"
+                value={displayFontSizePx}
+                {...sliderDrafts.bindRange(
+                  "fontSizePx",
+                  Number.isFinite(activeSettings.fontSizePx)
+                    ? Math.max(
+                        MIN_TITLE_FONT_SIZE_PX,
+                        Math.min(MAX_TITLE_FONT_SIZE_PX, Math.round(activeSettings.fontSizePx)),
+                      )
+                    : 40,
+                  undefined,
+                  (nextPx) => {
+                    if (!Number.isFinite(nextPx)) return;
+                    updateOverride(
+                      "fontSizePx",
+                      Math.max(
+                        MIN_TITLE_FONT_SIZE_PX,
+                        Math.min(MAX_TITLE_FONT_SIZE_PX, Math.round(nextPx)),
+                      ),
+                    );
+                  },
+                )}
+                className="st-range w-full disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
               />
             </label>
 
@@ -1290,16 +1612,44 @@ export function TitleTemplatesPanel({
                 </span>
               </div>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
+                disabled={disabled}
                 data-testid="title-input-duration-ms"
-                min={MIN_TITLE_DURATION_MS}
-                max={MAX_TITLE_DURATION_MS}
-                step={100}
-                value={activeSettings.durationMs}
-                onChange={(event) =>
-                  updateOverride("durationMs", Number.parseInt(event.target.value, 10))
-                }
-                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                value={durationDraft}
+                onFocus={(event) => {
+                  durationFocusedRef.current = true;
+                  durationEscapeUnregRef.current?.();
+                  durationEscapeUnregRef.current = registerModalEscapeHandler(() => {
+                    cancelDurationDraft();
+                    event.currentTarget.blur();
+                  });
+                }}
+                onChange={(event) => setDurationDraft(event.target.value)}
+                onBlur={(event) => {
+                  durationEscapeUnregRef.current?.();
+                  durationEscapeUnregRef.current = null;
+                  if (!durationFocusedRef.current) return;
+                  durationFocusedRef.current = false;
+                  commitDurationDraft(event.currentTarget.value);
+                }}
+                onKeyDown={(event) => {
+                  if (isImeComposingStudioKey(event)) return;
+                  if (event.key === "Enter") {
+                    if (event.repeat) return;
+                    event.preventDefault();
+                    durationFocusedRef.current = false;
+                    commitDurationDraft(event.currentTarget.value);
+                    event.currentTarget.blur();
+                  } else if (event.key === "Escape") {
+                    if (event.repeat) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cancelDurationDraft();
+                    event.currentTarget.blur();
+                  }
+                }}
+                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </label>
           </div>
@@ -1312,10 +1662,11 @@ export function TitleTemplatesPanel({
               書体（Font）
             </span>
             <select
+              disabled={disabled}
               data-testid="title-select-font-family"
               value={activeSettings.fontFamily}
               onChange={(event) => updateOverride("fontFamily", event.target.value)}
-              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               {TITLE_FONT_FAMILY_OPTIONS.map((font) => (
                 <option key={font.id} value={font.id}>
@@ -1340,11 +1691,12 @@ export function TitleTemplatesPanel({
                   <button
                     key={alignOpt.id}
                     type="button"
+                    disabled={disabled}
                     aria-pressed={active}
                     aria-label={alignOpt.label}
                     data-align-option={alignOpt.id}
                     onClick={() => updateOverride("alignment", alignOpt.id as TitleAlignment)}
-                    className={`flex h-[24px] items-center justify-center rounded-[2px] border transition-colors ${
+                    className={`flex h-[24px] items-center justify-center rounded-[2px] border transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       active
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1365,12 +1717,13 @@ export function TitleTemplatesPanel({
               出現アニメーション
             </span>
             <select
+              disabled={disabled}
               data-testid="title-select-animation-in"
               value={activeSettings.animationIn}
               onChange={(event) =>
                 updateOverride("animationIn", event.target.value as TitleAnimationPreset)
               }
-              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               {TITLE_ANIMATION_PRESETS.map((preset) => (
                 <option key={preset.id} value={preset.id}>
@@ -1385,12 +1738,13 @@ export function TitleTemplatesPanel({
               終了アニメーション
             </span>
             <select
+              disabled={disabled}
               data-testid="title-select-animation-out"
               value={activeSettings.animationOut}
               onChange={(event) =>
                 updateOverride("animationOut", event.target.value as TitleAnimationPreset)
               }
-              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               {TITLE_ANIMATION_PRESETS.map((preset) => (
                 <option key={preset.id} value={preset.id}>
@@ -1411,19 +1765,46 @@ export function TitleTemplatesPanel({
               </span>
             </div>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
+              disabled={disabled}
               data-testid="title-input-typewriter-reveal-ms"
               aria-label="タイトル文字送り完了時間 (ms)"
-              min={1}
-              max={activeSettings.durationMs}
-              step={100}
               placeholder={String(Math.round(activeSettings.durationMs * 0.6))}
-              value={overrides.typewriterRevealMs ?? ""}
-              onChange={(event) => {
-                const raw = event.target.value.trim();
-                updateOverride("typewriterRevealMs", raw === "" ? null : Number.parseInt(raw, 10));
+              value={typewriterDraft}
+              onFocus={(event) => {
+                typewriterFocusedRef.current = true;
+                typewriterEscapeUnregRef.current?.();
+                typewriterEscapeUnregRef.current = registerModalEscapeHandler(() => {
+                  cancelTypewriterDraft();
+                  event.currentTarget.blur();
+                });
               }}
-              className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              onChange={(event) => setTypewriterDraft(event.target.value)}
+              onBlur={(event) => {
+                typewriterEscapeUnregRef.current?.();
+                typewriterEscapeUnregRef.current = null;
+                if (!typewriterFocusedRef.current) return;
+                typewriterFocusedRef.current = false;
+                commitTypewriterDraft(event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                if (isImeComposingStudioKey(event)) return;
+                if (event.key === "Enter") {
+                  if (event.repeat) return;
+                  event.preventDefault();
+                  typewriterFocusedRef.current = false;
+                  commitTypewriterDraft(event.currentTarget.value);
+                  event.currentTarget.blur();
+                } else if (event.key === "Escape") {
+                  if (event.repeat) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  cancelTypewriterDraft();
+                  event.currentTarget.blur();
+                }
+              }}
+              className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         )}
@@ -1475,12 +1856,24 @@ export function TitleTemplatesPanel({
           <div className="flex flex-col gap-1">
             <input
               type="text"
+              disabled={disabled}
               data-testid="title-custom-name-input"
               aria-label="マイテンプレート名"
               value={customTemplateName}
               onChange={(event) => setCustomTemplateName(event.target.value)}
+              onKeyDown={(event) => {
+                if (isImeComposingStudioKey(event) || event.repeat) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  handleSaveCustomTemplate();
+                } else if (event.key === "Escape" && customTemplateName) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setCustomTemplateName("");
+                }
+              }}
               placeholder="マイテンプレート名（省略時は自動命名）"
-              className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
             <div className="flex flex-col gap-1">
               <button
@@ -1527,7 +1920,7 @@ export function TitleTemplatesPanel({
         >
           <button
             type="button"
-            disabled={disabled || !onApplyStyleToSubtitles || subtitleCount === 0}
+            disabled={disabled || batchBusy || !onApplyStyleToSubtitles || subtitleCount === 0}
             data-testid="title-batch-apply-btn"
             onClick={() => void handleApplyStyleBatch()}
             className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1542,7 +1935,7 @@ export function TitleTemplatesPanel({
           <div className="grid grid-cols-2 gap-1">
             <button
               type="button"
-              disabled={disabled || !canUndoBatchStyle}
+              disabled={disabled || batchBusy || !canUndoBatchStyle}
               data-testid="title-batch-undo-btn"
               onClick={() => void handleUndoBatch()}
               className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1552,7 +1945,7 @@ export function TitleTemplatesPanel({
             </button>
             <button
               type="button"
-              disabled={disabled || !canRedoBatchStyle}
+              disabled={disabled || batchBusy || !canRedoBatchStyle}
               data-testid="title-batch-redo-btn"
               onClick={() => void handleRedoBatch()}
               className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1634,10 +2027,11 @@ export function TitleTemplatesPanel({
             <input
               ref={jsonFileInputRef}
               type="file"
+              disabled={disabled}
               accept=".json,.txt"
               data-testid="title-json-file-input"
               onChange={handleJsonFileChange}
-              className="hidden"
+              className="hidden disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
             />
           </div>
           {jsonStatus && (
@@ -1658,10 +2052,15 @@ export function TitleTemplatesPanel({
         {/* Status / Sanitization feedback */}
         {(statusNotice || livePayload.sanitizedWarnings.length > 0) && (
           <div
+            role={statusNotice?.tone === "error" ? "alert" : "status"}
             data-testid="title-status-notice"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
+            className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
+              statusNotice?.tone === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+            }`}
           >
-            {statusNotice ?? livePayload.sanitizedWarnings[0]}
+            {statusNotice?.message ?? livePayload.sanitizedWarnings[0]}
           </div>
         )}
       </div>
