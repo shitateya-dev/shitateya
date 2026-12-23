@@ -103,6 +103,9 @@ impl BrushStrokeSpec {
                 )));
             }
         }
+        if let Some(ref sel) = self.selection {
+            sel.validate()?;
+        }
         Ok(())
     }
 }
