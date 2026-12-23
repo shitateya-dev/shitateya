@@ -5,6 +5,7 @@ import {
   Clock,
   CloudSun,
   Copy,
+  Download,
   Film,
   FolderKanban,
   Info,
@@ -12,12 +13,17 @@ import {
   MapPin,
   Package,
   Plus,
+  Redo2,
   RotateCcw,
+  Search,
   ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
+  Undo2,
+  Upload,
   User,
+  X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
@@ -45,6 +51,15 @@ import {
   type ShotCastingPresetKind,
   type TimelineCutDescriptor,
 } from "./shotCastingEngine";
+import {
+  type CastingExportFormat,
+  type CastingImportPolicy,
+  type CastingStatusFilter,
+  exportShotCastingByFormat,
+  filterCastingCuts,
+  filterCastingScenes,
+  planShotCastingImport,
+} from "./shotCastingExport";
 import {
   type ShotCastingContext,
   shotCastingActions,
@@ -361,6 +376,18 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
   const [showCutAdminInfo, setShowCutAdminInfo] = useState(false);
   const [copiedCutAdminId, setCopiedCutAdminId] = useState(false);
 
+  // Search, filter & 3-format export/share state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<CastingStatusFilter>("all");
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<CastingExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<CastingImportPolicy>("skip");
+  const [exchangeText, setExchangeText] = useState("");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    tone: "info" | "success" | "error";
+    text: string;
+  } | null>(null);
+
   const seriesEnabled = canUseSeriesScope(context);
   const effectiveProjectId = context.projectId?.trim() || "project_default";
   const effectiveEpisodeId = context.episodeId?.trim() || `ep_${effectiveProjectId}`;
@@ -380,6 +407,173 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
     () => extractTimelineCuts(timeline, document.manualCuts, effectiveProjectId),
     [document.manualCuts, effectiveProjectId, timeline],
   );
+
+  const exportInput = useMemo(
+    () => ({
+      context,
+      document,
+      scenes: projectScenes,
+      cuts: timelineCuts,
+      bibleEntries,
+      effectiveProjectId,
+      effectiveEpisodeId,
+      effectiveEpisodeLabel,
+    }),
+    [
+      bibleEntries,
+      context,
+      document,
+      effectiveEpisodeId,
+      effectiveEpisodeLabel,
+      effectiveProjectId,
+      projectScenes,
+      timelineCuts,
+    ],
+  );
+
+  const hasActiveFilter = searchQuery.trim().length > 0 || statusFilter !== "all";
+  const filteredScenes = useMemo(
+    () => filterCastingScenes(projectScenes, document, searchQuery, statusFilter),
+    [document, projectScenes, searchQuery, statusFilter],
+  );
+  const filteredCuts = useMemo(
+    () => filterCastingCuts(exportInput, searchQuery, statusFilter),
+    [exportInput, searchQuery, statusFilter],
+  );
+
+  const canUndo = castingState.past.length > 0;
+  const canRedo = castingState.future.length > 0;
+
+  const handleUndo = () => {
+    if (!canUndo) return;
+    shotCastingActions.undo();
+  };
+
+  const handleRedo = () => {
+    if (!canRedo) return;
+    shotCastingActions.redo();
+  };
+
+  const handleExport = (fmt: CastingExportFormat = exportFormat) => {
+    setExportFormat(fmt);
+    const out = exportShotCastingByFormat(exportInput, fmt);
+    setExchangeText(out);
+    const label = fmt === "markdown" ? "Markdown" : fmt === "csv" ? "CSV" : "JSON";
+    setExchangeFeedback({
+      tone: "success",
+      text: `香盤表・配役一覧を ${label} 形式で書き出しました。`,
+    });
+  };
+
+  const handleCopyExchange = async () => {
+    if (exchangeText.trim().length === 0) {
+      setExchangeFeedback({ tone: "error", text: "コピーするデータがありません。" });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(exchangeText);
+      setExchangeFeedback({
+        tone: "success",
+        text: "共有データをクリップボードへコピーしました。",
+      });
+    } catch {
+      setExchangeFeedback({
+        tone: "info",
+        text: "共有データを表示しました。入力欄から選択してコピーできます。",
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    const plan = planShotCastingImport(
+      exchangeText,
+      projectScenes,
+      timelineCuts,
+      bibleEntries,
+      importPolicy,
+    );
+    if (!plan.ok) {
+      setExchangeFeedback({ tone: "error", text: plan.message });
+      return;
+    }
+
+    const sceneIdByTitle = new Map<string, string>();
+    for (const s of projectScenes) {
+      sceneIdByTitle.set(s.title.trim().toLowerCase(), s.sceneId);
+    }
+
+    for (const sPlan of plan.scenes) {
+      if (sPlan.action === "update" && sPlan.targetSceneId) {
+        shotCastingActions.updateScene(sPlan.targetSceneId, {
+          title: sPlan.title,
+          kindTag: sPlan.kindTag,
+          summary: sPlan.summary,
+        });
+        sceneIdByTitle.set(sPlan.title.trim().toLowerCase(), sPlan.targetSceneId);
+      } else {
+        const created = shotCastingActions.createScene({
+          title: sPlan.title,
+          kindTag: sPlan.kindTag,
+          summary: sPlan.summary,
+        });
+        sceneIdByTitle.set(created.title.trim().toLowerCase(), created.sceneId);
+      }
+    }
+
+    for (const cPlan of plan.cuts) {
+      const clipId =
+        cPlan.action === "update" && cPlan.targetClipId
+          ? cPlan.targetClipId
+          : shotCastingActions.addManualCut({
+              name: cPlan.name,
+              durationMs: cPlan.durationMs,
+            }).clipId;
+
+      if (cPlan.sceneTitle) {
+        const matchedSceneId = sceneIdByTitle.get(cPlan.sceneTitle.trim().toLowerCase()) ?? null;
+        if (matchedSceneId) {
+          shotCastingActions.assignCutToScene(clipId, matchedSceneId);
+        }
+      }
+
+      for (const cond of cPlan.conditions) {
+        const overrideVal: FieldOverride<string> =
+          cond.mode === "exclude"
+            ? excludeField<string>(cond.reason)
+            : overrideField(cond.value, cond.reason);
+        shotCastingActions.setConditionField("cut", clipId, cond.fieldKey, overrideVal);
+      }
+
+      for (const member of cPlan.cast) {
+        const entryId = member.matchedBibleEntryId ?? generateCastingId("cast");
+        if (member.presence === "exclude") {
+          shotCastingActions.setCastMemberField(
+            "cut",
+            clipId,
+            {
+              entryId,
+              subjectKind: member.subjectKind,
+              fallbackTitle: member.title,
+            },
+            "presence",
+            excludeField(member.reason),
+          );
+        } else {
+          shotCastingActions.addCastSubject("cut", clipId, {
+            entryId,
+            subjectKind: member.subjectKind,
+            fallbackTitle: member.title,
+            initialAgeOrVariant: member.ageOrVariant,
+            initialCostumeOrColor: member.costumeOrColor,
+            initialProps: member.props,
+            reason: member.reason,
+          });
+        }
+      }
+    }
+
+    setExchangeFeedback({ tone: "success", text: plan.message });
+  };
 
   // Determine effective selected cut & scene
   const effectiveClipId = useMemo(() => {
@@ -623,6 +817,87 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
               <span>広告・カラー切替例</span>
             </button>
           </div>
+
+          {/* Search & Status Filter Bar */}
+          <div
+            data-testid="casting-sidebar-filter-bar"
+            className="mt-2 space-y-1.5 border-t border-[var(--border-subtle)] pt-2"
+          >
+            <div className="relative flex items-center">
+              <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                aria-label="場面・カット検索"
+                data-testid="casting-search-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="場面・カット・人物・条件で検索"
+                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pr-6 pl-6 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="検索語をクリア"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-1 rounded-[2px] p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: "all", label: "すべて" },
+                    { id: "override", label: "例外あり" },
+                    { id: "exclude", label: "除外あり" },
+                  ] as const
+                ).map((chip) => {
+                  const active = statusFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      aria-pressed={active}
+                      data-testid={`casting-filter-${chip.id}`}
+                      onClick={() => setStatusFilter(chip.id)}
+                      className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                        active
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  data-testid="casting-filter-clear-btn"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setStatusFilter("all");
+                  }}
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  解除
+                </button>
+              )}
+            </div>
+
+            <div
+              data-testid="casting-filter-count"
+              className="text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              場面 {filteredScenes.length} / {projectScenes.length} · カット {filteredCuts.length} /{" "}
+              {timelineCuts.length}
+            </div>
+          </div>
         </div>
 
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5">
@@ -751,9 +1026,13 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
               <div className="rounded-[3px] border border-dashed border-[var(--border-default)] px-2.5 py-2 text-[10px] text-[var(--text-secondary)]">
                 場面は必要に応じて追加できます（場面なしでカット単体指定も可能）
               </div>
+            ) : filteredScenes.length === 0 ? (
+              <div className="rounded-[3px] border border-dashed border-[var(--border-default)] px-2.5 py-2 text-[10px] text-[var(--text-secondary)]">
+                条件に一致する場面はありません。
+              </div>
             ) : (
               <div className="space-y-1">
-                {projectScenes.map((scene) => {
+                {filteredScenes.map((scene) => {
                   const counts = getCountsForScope("scene", scene.sceneId);
                   const assignedCutCount = timelineCuts.filter(
                     (c) => document.clipToSceneMap[c.clipId] === scene.sceneId,
@@ -858,9 +1137,13 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
               <div className="rounded-[3px] border border-dashed border-[var(--border-default)] p-2.5 text-[10px] leading-relaxed text-[var(--text-secondary)]">
                 タイムラインにクリップを置くと自動で並びます。絵コンテやタイムライン前でも「カットを追加」や上部プリセットからすぐ割り当てできます。
               </div>
+            ) : filteredCuts.length === 0 ? (
+              <div className="rounded-[3px] border border-dashed border-[var(--border-default)] p-2.5 text-[10px] leading-relaxed text-[var(--text-secondary)]">
+                条件に一致するカットはありません。
+              </div>
             ) : (
               <div className="space-y-1.5">
-                {timelineCuts.map((cut) => {
+                {filteredCuts.map((cut) => {
                   const assignedSceneId = document.clipToSceneMap[cut.clipId] ?? null;
                   const assignedScene = assignedSceneId
                     ? (projectScenes.find((s) => s.sceneId === assignedSceneId) ?? null)
@@ -1028,6 +1311,43 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-[10px]">
+              {/* Dedicated Undo / Redo & Export/Share Bar */}
+              <div data-testid="casting-tools-bar" className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="casting-undo-btn"
+                  disabled={!canUndo}
+                  onClick={handleUndo}
+                  className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <Undo2 className="h-3 w-3 shrink-0" />
+                  <span>戻す</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="casting-redo-btn"
+                  disabled={!canRedo}
+                  onClick={handleRedo}
+                  className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <Redo2 className="h-3 w-3 shrink-0" />
+                  <span>やり直す</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="casting-exchange-toggle"
+                  aria-expanded={exchangeOpen}
+                  onClick={() => setExchangeOpen((prev) => !prev)}
+                  className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                    exchangeOpen
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <Download className="h-3 w-3 shrink-0" />
+                  <span>書出・共有</span>
+                </button>
+              </div>
               {effectiveLevel === "cut" && selectedCut && (
                 <label className="flex items-center gap-1.5 text-[var(--text-secondary)]">
                   <span>所属場面:</span>
@@ -1059,6 +1379,114 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
               </span>
             </div>
           </div>
+
+          {/* Collapsible 3-Format Call Sheet Export & Safe JSON Import Drawer */}
+          {exchangeOpen && (
+            <div
+              data-testid="casting-exchange-drawer"
+              className="mt-2.5 space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: "markdown", label: "Markdown" },
+                      { id: "csv", label: "CSV" },
+                      { id: "json", label: "JSON" },
+                    ] as const
+                  ).map((fmt) => (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      aria-pressed={exportFormat === fmt.id}
+                      data-testid={`casting-export-format-${fmt.id}`}
+                      onClick={() => handleExport(fmt.id)}
+                      className={`h-[24px] rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                        exportFormat === fmt.id
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {fmt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                  <span>重複時の扱い</span>
+                  <select
+                    data-testid="casting-import-policy-select"
+                    value={importPolicy}
+                    onChange={(e) => setImportPolicy(e.target.value as CastingImportPolicy)}
+                    className="h-[24px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  >
+                    <option value="skip">スキップ</option>
+                    <option value="overwrite">上書き</option>
+                    <option value="rename">別名追加</option>
+                  </select>
+                </label>
+              </div>
+
+              <textarea
+                aria-label="香盤表・共有データ"
+                data-testid="casting-exchange-textarea"
+                rows={5}
+                value={exchangeText}
+                onChange={(e) => setExchangeText(e.target.value)}
+                placeholder="形式を選んで書き出すか、共有 JSON データを貼り付けて取り込めます"
+                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="casting-export-btn"
+                    onClick={() => handleExport(exportFormat)}
+                    className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3 shrink-0" />
+                    <span>書き出し</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="casting-export-copy-btn"
+                    disabled={exchangeText.trim().length === 0}
+                    onClick={() => void handleCopyExchange()}
+                    className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  >
+                    <Copy className="h-3 w-3 shrink-0" />
+                    <span>コピー</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="casting-import-btn"
+                    onClick={handleImportJson}
+                    className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-3 w-3 shrink-0" />
+                    <span>JSON取り込み</span>
+                  </button>
+                </div>
+
+                {exchangeFeedback && (
+                  <div
+                    role="status"
+                    data-testid="casting-exchange-feedback"
+                    className={`rounded-[2px] border px-2 py-0.5 text-[10px] ${
+                      exchangeFeedback.tone === "error"
+                        ? "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] text-[var(--btn-danger-fg)]"
+                        : exchangeFeedback.tone === "success"
+                          ? "border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] text-[var(--tone-emerald-fg)]"
+                          : "border-[var(--tone-blue-border)] bg-[var(--toast-info-bg)] text-[var(--tone-blue-fg)]"
+                    }`}
+                  >
+                    {exchangeFeedback.text}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* 5-Level Cascade Path Indicator */}
           <div className="mt-2.5 flex flex-wrap items-center gap-1 border-t border-[var(--border-default)] pt-2 text-[10px]">
