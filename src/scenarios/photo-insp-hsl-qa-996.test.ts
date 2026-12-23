@@ -627,6 +627,22 @@ function installDomHarness() {
   return { doc, win, container, root };
 }
 
+function mustQuery(root: TestElement, selector: string): TestElement {
+  const el = root.querySelector(selector);
+  if (!el) {
+    throw new Error(`Expected element matching ${selector}`);
+  }
+  return el;
+}
+
+function mustFileInput(root: TestElement): TestElement {
+  const el = root.querySelectorAll("input").find((item) => item.type === "file");
+  if (!el) {
+    throw new Error("Expected file input element");
+  }
+  return el;
+}
+
 beforeEach(() => {
   consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -711,7 +727,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     try {
       await renderPanel(levels);
 
-      const blackInput = container.querySelector('input[aria-label="入力黒点数値"]')!;
+      const blackInput = mustQuery(container, 'input[aria-label="入力黒点数値"]');
       // Invalid input -> blur shows role="alert" and restores value
       await act(async () => {
         blackInput.focus();
@@ -772,24 +788,25 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
         blackInput.focus();
         setInputValue(blackInput, "99");
       });
-      const svg = container.querySelector('[data-testid="levels-histogram-svg"]')!;
+      const svg = mustQuery(container, '[data-testid="levels-histogram-svg"]');
       await act(async () => {
         fireReactProp(svg, "onPointerDown", { button: 0, pointerId: 7, clientX: 50 });
         fireReactProp(svg, "onPointerCancel", { pointerId: 7 });
       });
       expect(blackInput.value).toBe("30");
 
-      // SVG slider arrow key repeat still nudges when non-IME, blocked during IME
-      const blackHandle = container.querySelector('polygon[data-levels-handle="input-black"]')!;
+      // SVG slider arrow key repeat still nudges when non-IME, blocked during IME, and same-tick double arrow accumulates
+      const blackHandle = mustQuery(container, 'polygon[data-levels-handle="input-black"]');
       await act(async () => {
         fireReactProp(blackHandle, "onKeyDown", { key: "ArrowRight", isComposing: true });
       });
       expect(onLevelsChange).toHaveBeenCalledTimes(1);
       await act(async () => {
         fireReactProp(blackHandle, "onKeyDown", { key: "ArrowRight", repeat: true });
+        fireReactProp(blackHandle, "onKeyDown", { key: "ArrowRight", repeat: true });
       });
-      expect(onLevelsChange).toHaveBeenCalledTimes(2);
-      expect(levels.rgb.inputBlack).toBe(31);
+      expect(onLevelsChange).toHaveBeenCalledTimes(3);
+      expect(levels.rgb.inputBlack).toBe(32);
       await renderPanel(levels);
     } finally {
       unregModal();
@@ -819,8 +836,8 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     await act(async () => {
       root.render(createElement(PhotoLevelsHslPanel, { key: "single", recipeStorage: storage }));
     });
-    const storeA = container.querySelector('[data-testid="levels-hsl-store-a-btn"]')!;
-    const toggleAB = container.querySelector('[data-testid="levels-hsl-toggle-ab-btn"]')!;
+    const storeA = mustQuery(container, '[data-testid="levels-hsl-store-a-btn"]');
+    const toggleAB = mustQuery(container, '[data-testid="levels-hsl-toggle-ab-btn"]');
     await act(async () => {
       storeA.click();
     });
@@ -828,7 +845,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
       toggleAB.click();
     });
     expect(toggleAB.getAttribute("aria-pressed")).toBe("true");
-    const svg = container.querySelector('[data-testid="levels-histogram-svg"]')!;
+    const svg = mustQuery(container, '[data-testid="levels-histogram-svg"]');
     await act(async () => {
       fireReactProp(svg, "onPointerDown", { button: 0, pointerId: 2, clientX: 60 });
       fireReactProp(svg, "onPointerMove", { pointerId: 2, clientX: 80 });
@@ -837,8 +854,8 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     expect(toggleAB.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("シナリオ 2a-f: レシピ削除 role=status、disabled 遮断と閲覧許可、JSON 非同期競合/FileReader/clipboard失敗/遅延URL清掃/storage切替", async () => {
-    const { container, root } = installDomHarness();
+  it("シナリオ 2a-f: レシピ削除 role=status、disabled 遮断と閲覧許可、window blur 非消去/閉鎖時 LIFO 解除、JSON 非同期競合/FileReader/clipboard失敗/遅延URL清掃/storage切替", async () => {
+    const { container, root, win } = installDomHarness();
     const storage1 = makeMemoryStorage();
     const storage2 = makeMemoryStorage();
     const seeded = savePhotoLevelsHslRecipe(createEmptyPhotoLevelsHslRecipeState(), {
@@ -872,8 +889,8 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     });
 
     // Duplicate recipe name -> role="alert"
-    const nameInput = container.querySelector('[data-testid="levels-hsl-recipe-name"]')!;
-    const saveBtn = container.querySelector('[data-testid="levels-hsl-recipe-save"]')!;
+    const nameInput = mustQuery(container, '[data-testid="levels-hsl-recipe-name"]');
+    const saveBtn = mustQuery(container, '[data-testid="levels-hsl-recipe-save"]');
     await act(async () => {
       nameInput.focus();
       setInputValue(nameInput, "夕景レシピ");
@@ -883,12 +900,16 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
       container.querySelector('[data-testid="levels-hsl-feedback"]')?.getAttribute("role"),
     ).toBe("alert");
 
-    // Recipe name Escape clears & releases LIFO
+    // Recipe name preserves text across window blur (Alt/Cmd+Tab), ignores Escape repeat, clears via Escape
     await act(async () => {
       nameInput.focus();
       setInputValue(nameInput, "一時名");
     });
     expect(hasActiveModalEscapeHandler()).toBe(true);
+    await act(async () => {
+      win.dispatch("blur", {});
+    });
+    expect(nameInput.value).toBe("一時名");
     await act(async () => {
       fireReactProp(nameInput, "onKeyDown", { key: "Escape", repeat: true });
     });
@@ -902,8 +923,28 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     });
     expect(hasActiveModalEscapeHandler()).toBe(false);
 
+    // Closing JSON drawer while jsonText is focused immediately clears LIFO Escape handler
+    const jsonTextarea = mustQuery(container, '[data-testid="levels-hsl-json-textarea"]');
+    await act(async () => {
+      jsonTextarea.focus();
+      setInputValue(jsonTextarea, '{"recipes":[]}');
+    });
+    expect(hasActiveModalEscapeHandler()).toBe(true);
+    await act(async () => {
+      win.dispatch("blur", {});
+    });
+    expect(jsonTextarea.value).toBe('{"recipes":[]}');
+    const jsonToggle = mustQuery(container, '[data-testid="levels-hsl-json-toggle"]');
+    await act(async () => {
+      jsonToggle.click();
+    });
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    await act(async () => {
+      jsonToggle.click();
+    });
+
     // Export JSON when clipboard rejects -> warn (role="alert"), NOT ok
-    const exportBtn = container.querySelector('[data-testid="levels-hsl-json-export"]')!;
+    const exportBtn = mustQuery(container, '[data-testid="levels-hsl-json-export"]');
     await act(async () => {
       exportBtn.click();
       await Promise.resolve();
@@ -913,7 +954,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     expect(exportFb?.textContent).toContain("自動コピーに失敗");
 
     // Download JSON -> deferred revokeObjectURL (not synchronous!)
-    const dlBtn = container.querySelector('[data-testid="levels-hsl-json-download"]')!;
+    const dlBtn = mustQuery(container, '[data-testid="levels-hsl-json-download"]');
     await act(async () => {
       dlBtn.click();
     });
@@ -932,7 +973,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     ).toBe("alert");
 
     // Normal recipe deletion -> role="status" (NOT alert)
-    const delBtn = container.querySelector('[data-testid="levels-hsl-recipe-delete"]')!;
+    const delBtn = mustQuery(container, '[data-testid="levels-hsl-recipe-delete"]');
     await act(async () => {
       delBtn.click();
     });
@@ -948,7 +989,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
           resolveFile = r;
         }),
     };
-    const fileInput = container.querySelectorAll("input").find((el) => el.type === "file")!;
+    const fileInput = mustFileInput(container);
     fileInput.value = "C:\\fake\\pack.json";
     fileInput.files = [delayedFile];
     await act(async () => {
@@ -1033,7 +1074,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
       false,
     );
 
-    const rTab = container.querySelector('button[data-levels-channel="r"]')!;
+    const rTab = mustQuery(container, 'button[data-levels-channel="r"]');
     await act(async () => {
       rTab.click();
     });
@@ -1076,9 +1117,10 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     expect(
       container.querySelector('[data-testid="photo-inspector-open-sns-batch-btn"]')?.disabled,
     ).toBe(true);
-    const presetFieldset = container.querySelector(
+    const presetFieldset = mustQuery(
+      container,
       'fieldset[aria-label="ワンクリック色調プリセット"]',
-    )!;
+    );
     const nullPresetButtons = presetFieldset.querySelectorAll("button");
     expect(nullPresetButtons.length).toBeGreaterThan(0);
     for (const btn of nullPresetButtons) {
@@ -1106,9 +1148,11 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
         }),
       );
     });
-    const presetBtn = container
-      .querySelector('fieldset[aria-label="ワンクリック色調プリセット"]')!
-      .querySelectorAll("button")[1]!;
+    const presetBtn = mustQuery(
+      container,
+      'fieldset[aria-label="ワンクリック色調プリセット"]',
+    ).querySelectorAll("button")[1];
+    expect(presetBtn).toBeDefined();
     await act(async () => {
       presetBtn.click();
       rejectAdj(new Error("IPC failed"));
@@ -1120,11 +1164,71 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     expect(alertBanner?.getAttribute("role")).toBe("alert");
     expect(alertBanner?.textContent).toContain("IPC failed");
 
-    // 3. Store snapshot A in projA, then switch to projB (IDENTICAL neutral levels/hsl) -> panel resets completely via key={project?.id}
-    const storeA = container.querySelector('[data-testid="levels-hsl-store-a-btn"]')!;
-    const toggleAB = container.querySelector('[data-testid="levels-hsl-toggle-ab-btn"]')!;
+    // 2b. Rapid double applyPreset: stale first resolution MUST NOT trigger onPresetApplied
+    const resolvers: Array<() => void> = [];
+    const racePresetCalls: string[] = [];
+    const raceStudioA = buildMockStudio(projA, {
+      applyMasterAdjustment: () =>
+        new Promise<void>((res) => {
+          resolvers.push(res);
+        }),
+    });
+    await act(async () => {
+      root.render(
+        createElement(PhotoInspector, {
+          studio: raceStudioA,
+          initialOpenSection: "grade",
+          initialLevelsHslOpen: true,
+          onPresetApplied: (id) => {
+            racePresetCalls.push(id);
+          },
+        }),
+      );
+    });
+    const pButtons = mustQuery(
+      container,
+      'fieldset[aria-label="ワンクリック色調プリセット"]',
+    ).querySelectorAll("button");
+    await act(async () => {
+      pButtons[1].click();
+      pButtons[2].click();
+    });
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[0]();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(racePresetCalls).toEqual([]);
+    await act(async () => {
+      resolvers[1]();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(racePresetCalls).toHaveLength(1);
+
+    // 3. Store snapshot A in projA, launch delayed rejection on projA, then switch to projB (IDENTICAL neutral levels/hsl)
+    let rejectStaleProjA!: (err: Error) => void;
+    const staleRejectStudioA = buildMockStudio(projA, {
+      applyMasterAdjustment: () =>
+        new Promise<void>((_res, rej) => {
+          rejectStaleProjA = rej;
+        }),
+    });
+    await act(async () => {
+      root.render(
+        createElement(PhotoInspector, {
+          studio: staleRejectStudioA,
+          initialOpenSection: "grade",
+          initialLevelsHslOpen: true,
+        }),
+      );
+    });
+    const storeA = mustQuery(container, '[data-testid="levels-hsl-store-a-btn"]');
+    const toggleAB = mustQuery(container, '[data-testid="levels-hsl-toggle-ab-btn"]');
     await act(async () => {
       storeA.click();
+      mustQuery(container, 'button[title="色調補正をすべてリセット"]').click();
     });
     expect(toggleAB.disabled).toBe(false);
 
@@ -1138,10 +1242,49 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
         }),
       );
     });
+    await act(async () => {
+      rejectStaleProjA(new Error("stale projA error"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(container.querySelector('[data-testid="photo-inspector-error-banner"]')).toBeNull();
     expect(container.querySelector('[data-testid="levels-hsl-toggle-ab-btn"]')?.disabled).toBe(
       true,
     );
+
+    // 3b. applyCrop rejection displays role="alert" banner
+    let rejectCrop!: (err: Error) => void;
+    const projBWithCrop = {
+      ...projB,
+      crop: { x: 10, y: 10, width: 1000, height: 600, rotationDeg: 0 },
+    };
+    const cropFailStudio = buildMockStudio(projBWithCrop, {
+      applyCrop: () =>
+        new Promise<void>((_res, rej) => {
+          rejectCrop = rej;
+        }),
+    });
+    await act(async () => {
+      root.render(
+        createElement(PhotoInspector, {
+          studio: cropFailStudio,
+          initialOpenSection: "cropStraighten",
+        }),
+      );
+    });
+    const cropResetBtn = mustQuery(container, '[data-testid="photo-crop-straighten-reset-btn"]');
+    await act(async () => {
+      cropResetBtn.click();
+      rejectCrop(new Error("crop IPC failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const cropAlert = container.querySelector('[data-testid="photo-inspector-error-banner"]');
+    expect(cropAlert?.getAttribute("role")).toBe("alert");
+    expect(cropAlert?.textContent).toContain("crop IPC failed");
+    await act(async () => {
+      mustQuery(container, '[data-testid="photo-inspector-error-dismiss"]').click();
+    });
 
     // 4. Rapid effects dot reflects penCutout / groundReflection (wrapped in act for zero warnings)
     await act(async () => {
@@ -1167,7 +1310,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
       );
       root.render(createElement(PhotoInspector, { studio: studioB, initialOpenSection: "grade" }));
     });
-    const effectsTab = container.querySelector('button[data-inspector-category="effects"]')!;
+    const effectsTab = mustQuery(container, 'button[data-inspector-category="effects"]');
     expect(effectsTab.querySelector("span[aria-hidden]")).not.toBeNull();
 
     // 5. Dismiss error banner after sync throw from applyMasterAdjustment
@@ -1181,7 +1324,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
         createElement(PhotoInspector, { studio: throwingStudio, initialOpenSection: "grade" }),
       );
     });
-    const resetGradeBtn = container.querySelector('button[title="色調補正をすべてリセット"]')!;
+    const resetGradeBtn = mustQuery(container, 'button[title="色調補正をすべてリセット"]');
     await act(async () => {
       resetGradeBtn.click();
       await Promise.resolve();
@@ -1189,7 +1332,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     const syncAlert = container.querySelector('[data-testid="photo-inspector-error-banner"]');
     expect(syncAlert?.getAttribute("role")).toBe("alert");
     expect(syncAlert?.textContent).toContain("sync boom");
-    const dismissBtn = container.querySelector('[data-testid="photo-inspector-error-dismiss"]')!;
+    const dismissBtn = mustQuery(container, '[data-testid="photo-inspector-error-dismiss"]');
     await act(async () => {
       dismissBtn.click();
     });
@@ -1216,7 +1359,7 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
         createElement(PhotoInspector, { studio: undoFailStudio, initialOpenSection: "grade" }),
       );
     });
-    const undoBtn = container.querySelector('[data-testid="tone-eyedropper-undo-btn"]')!;
+    const undoBtn = mustQuery(container, '[data-testid="tone-eyedropper-undo-btn"]');
     await act(async () => {
       undoBtn.click();
       rejectUndo(new Error("undo failed"));
@@ -1232,8 +1375,8 @@ describe("Issue #996: PhotoLevelsHslPanel & PhotoInspector 全面 UX・安全性
     const origCancel = window.cancelAnimationFrame;
     const winCancelSpy = vi.fn((id: number) => origCancel(id));
     vi.stubGlobal("cancelAnimationFrame", winCancelSpy);
-    const curveTab = container.querySelector('button[data-inspector-category="detailColor"]')!;
-    const frameTab = container.querySelector('button[data-inspector-category="frameScopes"]')!;
+    const curveTab = mustQuery(container, 'button[data-inspector-category="detailColor"]');
+    const frameTab = mustQuery(container, 'button[data-inspector-category="frameScopes"]');
     await act(async () => {
       curveTab.click();
       frameTab.click();

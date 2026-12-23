@@ -36,6 +36,7 @@ import {
   trySetPointerCapture,
 } from "../../app/pointerImeGuards";
 import type { HistogramBuckets } from "../../app/studioTypes";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   photoCompareEyedropperActions,
   usePhotoCompareEyedropperState,
@@ -1319,6 +1320,19 @@ export function PhotoLevelsHslPanel({
     });
   }, [disabled, isNumericEditing, cancelNumericEditAndBlur]);
 
+  const auxInputVisible =
+    focusedAuxInput === "jsonText"
+      ? recipesOpen && shareOpen
+      : focusedAuxInput !== null
+        ? recipesOpen
+        : false;
+
+  useEffect(() => {
+    if (focusedAuxInput && !auxInputVisible) {
+      setFocusedAuxInput(null);
+    }
+  }, [focusedAuxInput, auxInputVisible]);
+
   const focusedAuxHasText =
     focusedAuxInput === "recipeName"
       ? recipeName.length > 0
@@ -1331,23 +1345,22 @@ export function PhotoLevelsHslPanel({
             : false;
 
   useEffect(() => {
-    if (disabled || !focusedAuxInput || !focusedAuxHasText) return;
-    return attachActiveDragAbortListeners({
-      onCancel: () => {
-        if (focusedAuxInput === "recipeName") {
-          recipeNameRef.current = "";
-          setRecipeName("");
-        } else if (focusedAuxInput === "recipeMemo") {
-          recipeMemoRef.current = "";
-          setRecipeMemo("");
-        } else if (focusedAuxInput === "recipeSearch") {
-          setRecipeQuery("");
-        } else if (focusedAuxInput === "jsonText") {
-          setJsonText("");
-        }
-      },
+    if (disabled || !focusedAuxInput || !auxInputVisible || !focusedAuxHasText) return;
+    return registerModalEscapeHandler(() => {
+      if (focusedAuxInput === "recipeName") {
+        recipeNameRef.current = "";
+        setRecipeName("");
+      } else if (focusedAuxInput === "recipeMemo") {
+        recipeMemoRef.current = "";
+        setRecipeMemo("");
+      } else if (focusedAuxInput === "recipeSearch") {
+        setRecipeQuery("");
+      } else if (focusedAuxInput === "jsonText") {
+        setJsonText("");
+      }
+      return true;
     });
-  }, [disabled, focusedAuxInput, focusedAuxHasText]);
+  }, [disabled, focusedAuxInput, auxInputVisible, focusedAuxHasText]);
 
   useEffect(() => {
     if (!disabled) return;
@@ -1595,22 +1608,23 @@ export function PhotoLevelsHslPanel({
     e: ReactKeyboardEvent<SVGPolygonElement>,
     handle: LevelsDragHandle,
   ) => {
-    if (disabled || isImeComposingKeyEvent(e)) return;
+    if (disabledRef.current || isImeComposingKeyEvent(e)) return;
     const delta = e.shiftKey ? 10 : 1;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     const dir = e.key === "ArrowRight" ? 1 : -1;
+    const currentSpec = normalizeLevelsChannel(latestLevelsRef.current[activeChannelRef.current]);
     if (handle === "input-black") {
-      updateCurrentLevelsChannel({ inputBlack: committedChannelSpec.inputBlack + dir * delta });
+      updateCurrentLevelsChannel({ inputBlack: currentSpec.inputBlack + dir * delta });
     } else if (handle === "input-white") {
-      updateCurrentLevelsChannel({ inputWhite: committedChannelSpec.inputWhite + dir * delta });
+      updateCurrentLevelsChannel({ inputWhite: currentSpec.inputWhite + dir * delta });
     } else if (handle === "gamma") {
       const step = e.shiftKey ? 0.1 : 0.02;
-      updateCurrentLevelsChannel({ gamma: committedChannelSpec.gamma - dir * step });
+      updateCurrentLevelsChannel({ gamma: currentSpec.gamma - dir * step });
     } else if (handle === "output-black") {
-      updateCurrentLevelsChannel({ outputBlack: committedChannelSpec.outputBlack + dir * delta });
+      updateCurrentLevelsChannel({ outputBlack: currentSpec.outputBlack + dir * delta });
     } else if (handle === "output-white") {
-      updateCurrentLevelsChannel({ outputWhite: committedChannelSpec.outputWhite + dir * delta });
+      updateCurrentLevelsChannel({ outputWhite: currentSpec.outputWhite + dir * delta });
     }
   };
 
@@ -2016,7 +2030,7 @@ export function PhotoLevelsHslPanel({
   };
 
   const handleImportJson = (raw: string) => {
-    if (disabledRef.current) return;
+    if (disabledRef.current || importBusyRef.current) return;
     const res = importPhotoLevelsHslPackJson(recipeStateRef.current, raw, duplicateModeRef.current);
     if (!res.ok) {
       numericAlertActiveRef.current = false;
@@ -2043,7 +2057,22 @@ export function PhotoLevelsHslPanel({
       const content = await readTextFileSafely(file);
       if (!mountedRef.current || asyncGenRef.current !== reqGen || disabledRef.current) return;
       setJsonText(content);
-      handleImportJson(content);
+      const res = importPhotoLevelsHslPackJson(
+        recipeStateRef.current,
+        content,
+        duplicateModeRef.current,
+      );
+      if (!res.ok) {
+        numericAlertActiveRef.current = false;
+        setFeedback({ tone: "error", message: res.error ?? "取り込みに失敗しました" });
+        return;
+      }
+      persistRecipes(res.state);
+      numericAlertActiveRef.current = false;
+      setFeedback({
+        tone: res.rejected > 0 ? "warn" : "ok",
+        message: `取込完了: 追加 ${res.added} / 上書 ${res.overwritten} / 省略 ${res.skipped} / 除外 ${res.rejected}`,
+      });
     } catch {
       if (!mountedRef.current || asyncGenRef.current !== reqGen || disabledRef.current) return;
       numericAlertActiveRef.current = false;
@@ -2879,7 +2908,10 @@ export function PhotoLevelsHslPanel({
                 disabled={disabled}
                 aria-pressed={favoritesOnly}
                 data-testid="levels-hsl-fav-filter"
-                onClick={() => setFavoritesOnly((v) => !v)}
+                onClick={() => {
+                  if (disabledRef.current) return;
+                  setFavoritesOnly((v) => !v);
+                }}
                 className={`flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${LH_DISABLED_BTN_CLASS} ${
                   favoritesOnly
                     ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -3023,7 +3055,7 @@ export function PhotoLevelsHslPanel({
                         disabled={disabled || importBusy}
                         value={duplicateMode}
                         onChange={(e) => {
-                          if (disabledRef.current) return;
+                          if (disabledRef.current || importBusyRef.current) return;
                           const nextMode = e.target.value as PhotoLevelsHslDuplicateMode;
                           duplicateModeRef.current = nextMode;
                           setDuplicateMode(nextMode);
@@ -3067,12 +3099,13 @@ export function PhotoLevelsHslPanel({
                     onFocus={() => setFocusedAuxInput("jsonText")}
                     onBlur={() => setFocusedAuxInput((prev) => (prev === "jsonText" ? null : prev))}
                     onChange={(e) => {
-                      if (disabledRef.current) return;
+                      if (disabledRef.current || importBusyRef.current) return;
                       setJsonText(e.target.value);
                     }}
                     onKeyDown={(e) => {
                       e.stopPropagation();
-                      if (disabledRef.current || isImeComposingKeyEvent(e)) return;
+                      if (disabledRef.current || importBusyRef.current || isImeComposingKeyEvent(e))
+                        return;
                       if (e.key === "Escape") {
                         if (e.repeat || e.nativeEvent?.repeat) return;
                         e.preventDefault();

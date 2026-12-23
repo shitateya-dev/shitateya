@@ -864,20 +864,20 @@ export function PhotoInspector({
       const token = ++masterAdjTokenRef.current;
       try {
         await studio.applyMasterAdjustment(next);
-        if (
+        const isLatest =
           mountedRef.current &&
           projectIdRef.current === targetProjectId &&
-          token === masterAdjTokenRef.current
-        ) {
+          token === masterAdjTokenRef.current;
+        if (isLatest) {
           setInspectorError(null);
         }
-        return true;
+        return isLatest;
       } catch (err) {
-        if (
+        const isLatest =
           mountedRef.current &&
           projectIdRef.current === targetProjectId &&
-          token === masterAdjTokenRef.current
-        ) {
+          token === masterAdjTokenRef.current;
+        if (isLatest) {
           const detail =
             err instanceof Error && err.message.trim() ? `（${err.message.trim()}）` : "";
           setInspectorError(`${errorMessage}${detail}`);
@@ -898,20 +898,20 @@ export function PhotoInspector({
       const token = ++cropTokenRef.current;
       try {
         await studio.applyCrop(crop);
-        if (
+        const isLatest =
           mountedRef.current &&
           projectIdRef.current === targetProjectId &&
-          token === cropTokenRef.current
-        ) {
+          token === cropTokenRef.current;
+        if (isLatest) {
           setInspectorError(null);
         }
-        return true;
+        return isLatest;
       } catch (err) {
-        if (
+        const isLatest =
           mountedRef.current &&
           projectIdRef.current === targetProjectId &&
-          token === cropTokenRef.current
-        ) {
+          token === cropTokenRef.current;
+        if (isLatest) {
           const detail =
             err instanceof Error && err.message.trim() ? `（${err.message.trim()}）` : "";
           setInspectorError(`${errorMessage}${detail}`);
