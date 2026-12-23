@@ -36,7 +36,7 @@
 
 - **状況**: 担当者が日本語入力変換中、またはキー長押し状態でパネル内の全既存＋新規テキスト欄・数値欄・色コード欄・JSON テキストエリア・検索欄・モード切替タブ・ボタンを操作する。
 - **操作と期待結果**:
-  1. 対象入力欄は `VideoScopesPanel` の既存 4 欄（`scopes-preset-name-input`・`scopes-preset-memo-input`・`scopes-preset-search-input`・`scopes-share-textarea`）＋新規ゲイン数値欄、`SemanticPaintPanel` の既存 6 欄（`semantic-add-group-input`・`semantic-add-part-input`・`semantic-cut-override-label`・`semantic-setting-doc-input`・`semantic-setting-rev-input`・`semantic-paint-recipe-search-input`・`semantic-paint-recipe-name-input`・`semantic-paint-recipe-memo-input`・`semantic-paint-import-textarea` の全欄）＋新規数値・HEX 欄とする。
+  1. 対象入力欄は `VideoScopesPanel` の既存 4 欄（`scopes-preset-name-input`・`scopes-preset-memo-input`・`scopes-preset-search-input`・`scopes-share-textarea`）＋新規ゲイン数値欄、`SemanticPaintPanel` の既存 9 欄（`semantic-add-group-input`・`semantic-add-part-input`・`semantic-cut-override-label`・`semantic-setting-doc-input`・`semantic-setting-rev-input`・`semantic-paint-recipe-search-input`・`semantic-paint-recipe-name-input`・`semantic-paint-recipe-memo-input`・`semantic-paint-import-textarea` の全欄）＋新規数値・HEX 欄とする。
   2. IME 変換中（`isComposing: true` または `keyCode === 229`）の `Enter` / `Escape` / `Delete` / `Backspace` では、確定・blur・削除・親ショートカット発火が一切起きず `stopPropagation()` で保護される。
   3. 非変換時の `Delete` / `Backspace` / `Enter` は入力欄・textarea 内で `stopPropagation()` され、背後キャンバス／タイムラインの削除や再生操作を誤発火させない。
   4. 非変換時の `Escape` は入力欄を安全に blur し（数値・HEX 欄は直前有効値へ復帰、その他は下書き保持）、親モーダルや画面全体へ伝播させない。

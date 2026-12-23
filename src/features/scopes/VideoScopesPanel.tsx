@@ -17,12 +17,21 @@ import {
   Trash2,
   Undo2,
   Upload,
+  X,
 } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   isImeComposingStudioKey,
   useStudioRangeSliderDrafts,
 } from "../../app/studioCanvasPointerGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   analyzeVideoScopes,
   buildHistogramSvgPath,
@@ -59,8 +68,14 @@ import {
   importScopeJsonPack,
   loadScopePresets,
   MAX_SCOPE_HISTORY,
+  MAX_SCOPE_MEMO_LEN,
+  MAX_SCOPE_NAME_LEN,
   pushScopeHistory,
   redoScopeHistory,
+  SCOPE_GAIN_MAX,
+  SCOPE_GAIN_MIN,
+  SCOPE_PACK_SCHEMA,
+  SCOPE_PACK_VERSION,
   type ScopeExportFormat,
   type ScopeImportPolicy,
   saveScopePresets,
@@ -119,10 +134,204 @@ const CAST_LABELS: Record<ParadeDominantCast, string> = {
 };
 
 const OPS_BTN_CLS =
-  "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+  "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
 
 const OPS_BTN_ACTIVE_CLS =
-  "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+  "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+const MAX_IMPORT_JSON_BYTES = 1_048_576;
+const MAX_IMPORT_JSON_DEPTH = 16;
+const MAX_IMPORT_JSON_NODES = 10_000;
+const PROTO_POLLUTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function hasControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function normalizeFullwidthAscii(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x3000) {
+      out += " ";
+    } else if (code >= 0xff01 && code <= 0xff5e) {
+      out += String.fromCharCode(code - 0xfee0);
+    } else if (code === 0x2212 || code === 0x30fc) {
+      out += "-";
+    } else {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
+function parseScopeGainDraft(
+  raw: string,
+): { ok: true; value: number } | { ok: false; error: string } {
+  if (hasControlChars(raw)) {
+    return { ok: false, error: "ゲイン値に制御文字が含まれています。" };
+  }
+  const normalized = normalizeFullwidthAscii(raw).trim();
+  if (!normalized) {
+    return {
+      ok: false,
+      error: `ゲイン値を ${SCOPE_GAIN_MIN.toFixed(1)}〜${SCOPE_GAIN_MAX.toFixed(1)} の範囲で入力してください。`,
+    };
+  }
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(normalized)) {
+    return { ok: false, error: "ゲイン値は有限な数値で入力してください。" };
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, error: "ゲイン値は有限な数値で入力してください。" };
+  }
+  if (parsed < SCOPE_GAIN_MIN || parsed > SCOPE_GAIN_MAX) {
+    return {
+      ok: false,
+      error: `ゲイン値は ${SCOPE_GAIN_MIN.toFixed(1)}〜${SCOPE_GAIN_MAX.toFixed(1)} の範囲で指定してください。`,
+    };
+  }
+  return { ok: true, value: Number(parsed.toFixed(1)) };
+}
+
+function measureUtf8Bytes(text: string): number {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(text).length;
+  }
+  return Buffer.byteLength(text, "utf8");
+}
+
+function validateScopeImportJson(rawText: string): { ok: true } | { ok: false; error: string } {
+  if (!rawText?.trim()) {
+    return { ok: false, error: "取り込む JSON データを貼り付けてください。" };
+  }
+  if (measureUtf8Bytes(rawText) > MAX_IMPORT_JSON_BYTES) {
+    return { ok: false, error: "JSON データが上限（1 MiB）を超えています。" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "JSON の形式が破損しているため取り込めませんでした。" };
+  }
+
+  // 非再帰スタック走査: 深さ / ノード数 / プロトタイプ汚染キー / キー制御文字 / 非有限数値
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: parsed, depth: 0 }];
+  let nodes = 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    nodes += 1;
+    if (nodes > MAX_IMPORT_JSON_NODES) {
+      return {
+        ok: false,
+        error: `JSON の要素数が上限（${MAX_IMPORT_JSON_NODES}）を超えています。`,
+      };
+    }
+    if (current.depth > MAX_IMPORT_JSON_DEPTH) {
+      return {
+        ok: false,
+        error: `JSON の入れ子深さが上限（${MAX_IMPORT_JSON_DEPTH}）を超えています。`,
+      };
+    }
+    const val = current.value;
+    if (typeof val === "number" && !Number.isFinite(val)) {
+      return { ok: false, error: "JSON 内に有限でない数値が含まれています。" };
+    }
+    if (Array.isArray(val)) {
+      for (let i = val.length - 1; i >= 0; i -= 1) {
+        stack.push({ value: val[i], depth: current.depth + 1 });
+      }
+    } else if (val !== null && typeof val === "object") {
+      const keys = Object.keys(val as Record<string, unknown>);
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        const key = keys[i];
+        if (PROTO_POLLUTION_KEYS.has(key)) {
+          return { ok: false, error: `許可されていないキー「${key}」が含まれています。` };
+        }
+        if (hasControlChars(key)) {
+          return { ok: false, error: "JSON のキーに制御文字が含まれています。" };
+        }
+        stack.push({ value: (val as Record<string, unknown>)[key], depth: current.depth + 1 });
+      }
+    }
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "共有パックの形式が正しくありません。" };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.schema !== SCOPE_PACK_SCHEMA || obj.version !== SCOPE_PACK_VERSION) {
+    return { ok: false, error: "未対応の共有パック形式またはバージョンです。" };
+  }
+  if (!Array.isArray(obj.presets)) {
+    return { ok: false, error: "共有パックに監視基準一覧が含まれていません。" };
+  }
+  if (obj.presets.length === 0) {
+    return { ok: false, error: "取り込む監視基準が 0 件のため、下書きを保持して中止しました。" };
+  }
+
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  for (let i = 0; i < obj.presets.length; i += 1) {
+    const item = obj.presets[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id === "string" && rec.id.trim().length > 0) {
+      const idKey = rec.id.trim();
+      if (seenIds.has(idKey)) {
+        return { ok: false, error: `取り込みデータ内に重複した ID「${idKey}」が含まれています。` };
+      }
+      seenIds.add(idKey);
+    }
+    if (typeof rec.name === "string") {
+      const normName = rec.name.trim().toLowerCase();
+      if (normName.length > 0) {
+        if (seenNames.has(normName)) {
+          return {
+            ok: false,
+            error: `取り込みデータ内に重複した名前「${rec.name.trim()}」が含まれています。`,
+          };
+        }
+        seenNames.add(normName);
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function safeRevokeObjectUrl(url: string | null | undefined): void {
+  if (!url || typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // 既に解放済みの例外を吸収
+  }
+}
+
+function guardButtonKeyRepeat(event: ReactKeyboardEvent<HTMLButtonElement>): void {
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
+function isEditableElementFocused(): boolean {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement;
+  if (!active || typeof (active as HTMLElement).tagName !== "string") return false;
+  const tag = (active as HTMLElement).tagName.toUpperCase();
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    Boolean((active as HTMLElement).isContentEditable)
+  );
+}
 
 function ireToY(ire: number, plot: ScopePlotRect): number {
   return plot.y + plot.height - (clampNumber(ire, 0, 100) / 100) * plot.height;
@@ -132,17 +341,47 @@ function formatPct(ratio: number): string {
   return `${(clampNumber(ratio, 0, 1) * 100).toFixed(1)}%`;
 }
 
-function triggerDownload(filename: string, content: string, mime: string): void {
-  if (typeof document === "undefined" || typeof URL === "undefined") return;
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+function triggerDownload(
+  filename: string,
+  content: string,
+  mime: string,
+  activeUrls: Set<string>,
+): { ok: true } | { ok: false; error: string } {
+  if (
+    typeof document === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return { ok: false, error: "この環境ではファイル書き出しを利用できません。" };
+  }
+  let url: string | null = null;
+  let anchor: HTMLAnchorElement | null = null;
+  try {
+    const blob = new Blob([content], { type: mime });
+    url = URL.createObjectURL(blob);
+    activeUrls.add(url);
+    anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    return { ok: true };
+  } catch (err) {
+    const reason = err instanceof Error && err.message ? `（${err.message}）` : "";
+    return { ok: false, error: `ファイルの書き出しに失敗しました${reason}。` };
+  } finally {
+    if (anchor?.parentNode) {
+      try {
+        anchor.parentNode.removeChild(anchor);
+      } catch {
+        // 既に切断済みの要素は無視
+      }
+    }
+    if (url) {
+      activeUrls.delete(url);
+      safeRevokeObjectUrl(url);
+    }
+  }
 }
 
 function renderModeIcon(mode: VideoScopeMode) {
@@ -933,24 +1172,102 @@ export function VideoScopesPanel({
 
   const sliderDrafts = useStudioRangeSliderDrafts();
   const modeTabRefs = useRef<Partial<Record<VideoScopeMode, HTMLButtonElement | null>>>({});
+  const idBase = useId();
+  const gainInputId = `${idBase}-gain-input`;
+  const gainErrorId = `${idBase}-gain-error`;
+  const presetNameId = `${idBase}-preset-name`;
+  const presetMemoId = `${idBase}-preset-memo`;
+  const presetSearchId = `${idBase}-preset-search`;
+  const presetFeedbackId = `${idBase}-preset-feedback`;
+  const sharePolicyId = `${idBase}-share-policy`;
+  const shareTextareaId = `${idBase}-share-textarea`;
+  const shareFeedbackId = `${idBase}-share-feedback`;
+  const presetsDrawerId = `${idBase}-presets-drawer`;
+  const shareDrawerId = `${idBase}-share-drawer`;
+  const compareDrawerId = `${idBase}-compare-drawer`;
+
+  const mountedRef = useRef(true);
+  const activeObjectUrlsRef = useRef<Set<string>>(new Set());
+  const actionLocksRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const urls = activeObjectUrlsRef.current;
+    const locks = actionLocksRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const url of urls) {
+        safeRevokeObjectUrl(url);
+      }
+      urls.clear();
+      locks.clear();
+    };
+  }, []);
+
+  const runLockedSync = (lockKey: string, action: () => void, onError?: (msg: string) => void) => {
+    if (actionLocksRef.current.has(lockKey)) return;
+    actionLocksRef.current.add(lockKey);
+    try {
+      action();
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message ? err.message : "予期しないエラーが発生しました。";
+      onError?.(`操作に失敗しました（${msg}）。`);
+    } finally {
+      queueMicrotask(() => {
+        actionLocksRef.current.delete(lockKey);
+      });
+    }
+  };
+
+  const runLockedAsync = async (
+    lockKey: string,
+    action: () => Promise<void>,
+    onError?: (msg: string) => void,
+  ) => {
+    if (actionLocksRef.current.has(lockKey)) return;
+    actionLocksRef.current.add(lockKey);
+    try {
+      await action();
+    } catch (err) {
+      if (mountedRef.current) {
+        const msg =
+          err instanceof Error && err.message ? err.message : "予期しないエラーが発生しました。";
+        onError?.(`操作に失敗しました（${msg}）。`);
+      }
+    } finally {
+      actionLocksRef.current.delete(lockKey);
+    }
+  };
 
   const activeMode = controlledMode ?? internalMode;
+  const clampedInitialGain = clampNumber(initialGain, SCOPE_GAIN_MIN, SCOPE_GAIN_MAX);
 
   const [history, setHistory] = useState(() =>
     createScopeHistory<VideoScopeMonitorSettings>({
       mode: controlledMode ?? initialMode,
       showSafeGuides: initialShowSafeGuides,
       showSkinToneLine: initialShowSkinToneLine,
-      gain: clampNumber(initialGain, 0.5, 3.0),
+      gain: clampedInitialGain,
     }),
   );
+  const historyRef = useRef(history);
+  historyRef.current = history;
+
+  // Gain numeric direct input draft & validation
+  const [gainDraft, setGainDraft] = useState<string>(() => clampedInitialGain.toFixed(1));
+  const [gainError, setGainError] = useState<string | null>(null);
+  const gainDirtyRef = useRef(false);
 
   // Presets & Drawers
   const [presets, setPresets] = useState<VideoScopePreset[]>(() => loadScopePresets());
+  const presetsRef = useRef(presets);
+  presetsRef.current = presets;
   const [isPresetsOpen, setIsPresetsOpen] = useState<boolean>(false);
   const [presetNameDraft, setPresetNameDraft] = useState<string>("");
   const [presetMemoDraft, setPresetMemoDraft] = useState<string>("");
   const [presetSearch, setPresetSearch] = useState<string>("");
+  const [presetNameInvalid, setPresetNameInvalid] = useState<boolean>(false);
   const [presetFeedback, setPresetFeedback] = useState<{ text: string; isError: boolean } | null>(
     null,
   );
@@ -965,9 +1282,56 @@ export function VideoScopesPanel({
   const [exportFormat, setExportFormat] = useState<ScopeExportFormat>("markdown");
   const [importPolicy, setImportPolicy] = useState<ScopeImportPolicy>("skip");
   const [shareText, setShareText] = useState<string>("");
+  const [shareInvalid, setShareInvalid] = useState<boolean>(false);
   const [shareFeedback, setShareFeedback] = useState<{ text: string; isError: boolean } | null>(
     null,
   );
+
+  const [panelAlert, setPanelAlert] = useState<string | null>(null);
+
+  const reportError = (text: string) => {
+    if (!mountedRef.current) return;
+    setPanelAlert(text);
+  };
+
+  // Sync gain text draft when gain changes externally (only when not actively editing invalid draft)
+  useEffect(() => {
+    if (!gainDirtyRef.current && !gainError) {
+      setGainDraft(gain.toFixed(1));
+    }
+  }, [gain, gainError]);
+
+  // Reset transient state & drafts when targetLabel switches (preserve presets list)
+  const prevTargetLabelRef = useRef(targetLabel);
+  useEffect(() => {
+    if (prevTargetLabelRef.current === targetLabel) return;
+    prevTargetLabelRef.current = targetLabel;
+    sliderDrafts.cancelActive(undefined, false);
+    gainDirtyRef.current = false;
+    setGainError(null);
+    setGainDraft(gain.toFixed(1));
+    setPresetNameInvalid(false);
+    setPresetFeedback(null);
+    setShareInvalid(false);
+    setShareFeedback(null);
+    setPanelAlert(null);
+  }, [targetLabel, gain, sliderDrafts]);
+
+  // Register Escape handler ONLY while at least one drawer is open (LIFO: share -> presets -> compare)
+  useEffect(() => {
+    if (!isShareOpen && !isPresetsOpen && !isCompareOpen) return;
+    return registerModalEscapeHandler(() => {
+      if (sliderDrafts.isKeyDragging("scope-gain")) return;
+      if (isEditableElementFocused()) return;
+      if (isShareOpen) {
+        setIsShareOpen(false);
+      } else if (isPresetsOpen) {
+        setIsPresetsOpen(false);
+      } else if (isCompareOpen) {
+        setIsCompareOpen(false);
+      }
+    });
+  }, [isShareOpen, isPresetsOpen, isCompareOpen, sliderDrafts]);
 
   const currentSettings: VideoScopeMonitorSettings = {
     mode: activeMode,
@@ -976,78 +1340,218 @@ export function VideoScopesPanel({
     gain,
   };
 
-  const applySettings = (next: VideoScopeMonitorSettings, recordHistory: boolean) => {
-    if (next.mode !== activeMode) {
-      if (!controlledMode) {
-        setInternalMode(next.mode);
+  const applySettings = (
+    next: VideoScopeMonitorSettings,
+    recordHistory: boolean,
+    explicitHistory?: typeof history,
+  ): boolean => {
+    const prevSnapshot: VideoScopeMonitorSettings = {
+      mode: activeMode,
+      showSafeGuides,
+      showSkinToneLine,
+      gain,
+    };
+    const prevHistory = historyRef.current;
+    const clampedGain = clampNumber(next.gain, SCOPE_GAIN_MIN, SCOPE_GAIN_MAX);
+    const normalizedNext: VideoScopeMonitorSettings = { ...next, gain: clampedGain };
+
+    if (normalizedNext.mode !== activeMode) {
+      if (onModeChange) {
+        try {
+          onModeChange(normalizedNext.mode);
+        } catch (err) {
+          const msg = err instanceof Error && err.message ? err.message : "モード切替エラー";
+          reportError(`表示モードの切り替えに失敗しました（${msg}）。直前の状態を維持します。`);
+          // Roll back any optimistic state
+          if (!controlledMode) setInternalMode(prevSnapshot.mode);
+          setShowSafeGuides(prevSnapshot.showSafeGuides);
+          setShowSkinToneLine(prevSnapshot.showSkinToneLine);
+          setGain(prevSnapshot.gain);
+          setGainDraft(prevSnapshot.gain.toFixed(1));
+          historyRef.current = prevHistory;
+          setHistory(prevHistory);
+          return false;
+        }
       }
-      onModeChange?.(next.mode);
+      if (!controlledMode) {
+        setInternalMode(normalizedNext.mode);
+      }
     }
-    setShowSafeGuides(next.showSafeGuides);
-    setShowSkinToneLine(next.showSkinToneLine);
-    setGain(clampNumber(next.gain, 0.5, 3.0));
-    if (recordHistory) {
-      setHistory((prev) => pushScopeHistory(prev, next, MAX_SCOPE_HISTORY));
+    setPanelAlert(null);
+    setShowSafeGuides(normalizedNext.showSafeGuides);
+    setShowSkinToneLine(normalizedNext.showSkinToneLine);
+    setGain(clampedGain);
+    gainDirtyRef.current = false;
+    setGainError(null);
+    setGainDraft(clampedGain.toFixed(1));
+
+    if (explicitHistory) {
+      historyRef.current = explicitHistory;
+      setHistory(explicitHistory);
+    } else if (recordHistory) {
+      const pushed = pushScopeHistory(historyRef.current, normalizedNext, MAX_SCOPE_HISTORY);
+      historyRef.current = pushed;
+      setHistory(pushed);
     }
+    return true;
   };
 
   const selectMode = (nextMode: VideoScopeMode) => {
     if (nextMode === activeMode) return;
-    if (!controlledMode) {
-      setInternalMode(nextMode);
-    }
-    onModeChange?.(nextMode);
-    setHistory((prev) =>
-      pushScopeHistory(prev, { ...currentSettings, mode: nextMode }, MAX_SCOPE_HISTORY),
+    runLockedSync(
+      "select-mode",
+      () => {
+        const nextSettings = { ...currentSettings, mode: nextMode };
+        applySettings(nextSettings, true);
+      },
+      reportError,
     );
   };
 
   const handleToggleSafeGuides = () => {
-    const next = !showSafeGuides;
-    setShowSafeGuides(next);
-    setHistory((prev) =>
-      pushScopeHistory(prev, { ...currentSettings, showSafeGuides: next }, MAX_SCOPE_HISTORY),
+    runLockedSync(
+      "toggle-safe-guides",
+      () => {
+        const next = !showSafeGuides;
+        setShowSafeGuides(next);
+        const pushed = pushScopeHistory(
+          historyRef.current,
+          { ...currentSettings, showSafeGuides: next },
+          MAX_SCOPE_HISTORY,
+        );
+        historyRef.current = pushed;
+        setHistory(pushed);
+      },
+      reportError,
     );
   };
 
   const handleToggleSkinLine = () => {
-    const next = !showSkinToneLine;
-    setShowSkinToneLine(next);
-    setHistory((prev) =>
-      pushScopeHistory(prev, { ...currentSettings, showSkinToneLine: next }, MAX_SCOPE_HISTORY),
+    runLockedSync(
+      "toggle-skin-line",
+      () => {
+        const next = !showSkinToneLine;
+        setShowSkinToneLine(next);
+        const pushed = pushScopeHistory(
+          historyRef.current,
+          { ...currentSettings, showSkinToneLine: next },
+          MAX_SCOPE_HISTORY,
+        );
+        historyRef.current = pushed;
+        setHistory(pushed);
+      },
+      reportError,
     );
   };
 
   const handleCommitGain = (nextGain: number) => {
-    const clamped = clampNumber(nextGain, 0.5, 3.0);
+    if (!Number.isFinite(nextGain)) {
+      setGainError("ゲイン値は有限な数値で入力してください。");
+      return;
+    }
+    const clamped = Number(clampNumber(nextGain, SCOPE_GAIN_MIN, SCOPE_GAIN_MAX).toFixed(1));
     setGain(clamped);
-    setHistory((prev) =>
-      pushScopeHistory(prev, { ...currentSettings, gain: clamped }, MAX_SCOPE_HISTORY),
+    gainDirtyRef.current = false;
+    setGainError(null);
+    setGainDraft(clamped.toFixed(1));
+    const pushed = pushScopeHistory(
+      historyRef.current,
+      { ...currentSettings, gain: clamped },
+      MAX_SCOPE_HISTORY,
     );
+    historyRef.current = pushed;
+    setHistory(pushed);
+  };
+
+  const handleGainDraftChange = (rawValue: string) => {
+    gainDirtyRef.current = true;
+    setGainDraft(rawValue);
+    const parsed = parseScopeGainDraft(rawValue);
+    if (!parsed.ok) {
+      setGainError(parsed.error);
+      return;
+    }
+    setGainError(null);
+    handleCommitGain(parsed.value);
+  };
+
+  const revertGainDraft = () => {
+    gainDirtyRef.current = false;
+    setGainError(null);
+    setGainDraft(gain.toFixed(1));
+  };
+
+  const handleGainInputBlur = () => {
+    const parsed = parseScopeGainDraft(gainDraft);
+    if (!parsed.ok) {
+      revertGainDraft();
+      return;
+    }
+    gainDirtyRef.current = false;
+    setGainError(null);
+    setGainDraft(parsed.value.toFixed(1));
   };
 
   const handleUndo = () => {
-    setHistory((prev) => {
-      const nextHist = undoScopeHistory(prev);
-      if (nextHist !== prev) {
-        applySettings(nextHist.present, false);
-      }
-      return nextHist;
-    });
+    runLockedSync(
+      "undo",
+      () => {
+        const prevHist = historyRef.current;
+        const nextHist = undoScopeHistory(prevHist);
+        if (nextHist === prevHist) return;
+        applySettings(nextHist.present, false, nextHist);
+      },
+      reportError,
+    );
   };
 
   const handleRedo = () => {
-    setHistory((prev) => {
-      const nextHist = redoScopeHistory(prev);
-      if (nextHist !== prev) {
-        applySettings(nextHist.present, false);
+    runLockedSync(
+      "redo",
+      () => {
+        const prevHist = historyRef.current;
+        const nextHist = redoScopeHistory(prevHist);
+        if (nextHist === prevHist) return;
+        applySettings(nextHist.present, false, nextHist);
+      },
+      reportError,
+    );
+  };
+
+  const handleTextInputKeyDown = (
+    event: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+    onEscape?: () => void,
+  ) => {
+    if (isImeComposingStudioKey(event)) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onEscape?.();
+      event.currentTarget.blur();
+      return;
+    }
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Enter") {
+      if (event.repeat) {
+        event.preventDefault();
       }
-      return nextHist;
-    });
+      event.stopPropagation();
+    }
   };
 
   const handleModeTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
     if (isImeComposingStudioKey(event) || event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    if (event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
       return;
     }
     let nextIndex: number | null = null;
@@ -1087,54 +1591,172 @@ export function VideoScopesPanel({
   const customPresetCount = useMemo(() => presets.filter((p) => !p.builtIn).length, [presets]);
   const abDiff = useMemo(() => computeScopeAbDiff(snapshotA, snapshotB), [snapshotA, snapshotB]);
 
-  const persistPresets = (next: VideoScopePreset[]) => {
+  const persistPresets = (next: VideoScopePreset[]): boolean => {
+    const prev = presetsRef.current;
+    presetsRef.current = next;
     setPresets(next);
-    saveScopePresets(next);
+    const ok = saveScopePresets(next);
+    if (!ok) {
+      presetsRef.current = prev;
+      setPresets(prev);
+      return false;
+    }
+    return true;
   };
 
   const handleSavePreset = () => {
-    const res = addScopePreset(presets, {
-      name: presetNameDraft,
-      memo: presetMemoDraft,
-      settings: currentSettings,
-    });
-    if (res.ok) {
-      persistPresets(res.presets);
-      setPresetNameDraft("");
-      setPresetMemoDraft("");
-    }
-    setPresetFeedback({ text: res.message, isError: !res.ok });
+    runLockedSync(
+      "save-preset",
+      () => {
+        if (hasControlChars(presetNameDraft)) {
+          setPresetNameInvalid(true);
+          setPresetFeedback({ text: "監視基準名に制御文字を含められません。", isError: true });
+          return;
+        }
+        if (hasControlChars(presetMemoDraft)) {
+          setPresetFeedback({ text: "用途メモに制御文字を含められません。", isError: true });
+          return;
+        }
+        const trimmedName = presetNameDraft.trim();
+        if (!trimmedName) {
+          setPresetNameInvalid(true);
+          setPresetFeedback({ text: "監視基準名を入力してください。", isError: true });
+          return;
+        }
+        if (trimmedName.length > MAX_SCOPE_NAME_LEN) {
+          setPresetNameInvalid(true);
+          setPresetFeedback({
+            text: `監視基準名は ${MAX_SCOPE_NAME_LEN} 文字以内で入力してください。`,
+            isError: true,
+          });
+          return;
+        }
+        if (presetMemoDraft.trim().length > MAX_SCOPE_MEMO_LEN) {
+          setPresetFeedback({
+            text: `用途メモは ${MAX_SCOPE_MEMO_LEN} 文字以内で入力してください。`,
+            isError: true,
+          });
+          return;
+        }
+        const res = addScopePreset(presetsRef.current, {
+          name: presetNameDraft,
+          memo: presetMemoDraft,
+          settings: currentSettings,
+        });
+        if (!res.ok) {
+          setPresetNameInvalid(true);
+          setPresetFeedback({ text: res.message, isError: true });
+          return;
+        }
+        if (!persistPresets(res.presets)) {
+          setPresetNameInvalid(false);
+          setPresetFeedback({
+            text: "監視基準の保存に失敗しました（ストレージ書込エラー）。直前の状態に戻しました。",
+            isError: true,
+          });
+          return;
+        }
+        setPresetNameInvalid(false);
+        setPresetNameDraft("");
+        setPresetMemoDraft("");
+        setPresetFeedback({ text: res.message, isError: false });
+      },
+      (msg) => setPresetFeedback({ text: msg, isError: true }),
+    );
   };
 
   const handleToggleFavorite = (id: string) => {
-    const res = toggleFavoriteScopePreset(presets, id);
-    if (res.ok) persistPresets(res.presets);
-    setPresetFeedback({ text: res.message, isError: !res.ok });
+    runLockedSync(
+      `fav-preset-${id}`,
+      () => {
+        const res = toggleFavoriteScopePreset(presetsRef.current, id);
+        if (!res.ok) {
+          setPresetFeedback({ text: res.message, isError: true });
+          return;
+        }
+        if (!persistPresets(res.presets)) {
+          setPresetFeedback({
+            text: "固定状態の保存に失敗しました（ストレージ書込エラー）。直前の状態に戻しました。",
+            isError: true,
+          });
+          return;
+        }
+        setPresetFeedback({ text: res.message, isError: false });
+      },
+      (msg) => setPresetFeedback({ text: msg, isError: true }),
+    );
   };
 
   const handleApplyPreset = (preset: VideoScopePreset) => {
-    applySettings(preset.settings, true);
-    setPresetFeedback({ text: `「${preset.name}」を適用しました。`, isError: false });
+    runLockedSync(
+      "apply-preset",
+      () => {
+        const applied = applySettings(preset.settings, true);
+        if (applied) {
+          setPresetFeedback({ text: `「${preset.name}」を適用しました。`, isError: false });
+        } else {
+          setPresetFeedback({
+            text: `「${preset.name}」の適用に失敗しました。`,
+            isError: true,
+          });
+        }
+      },
+      (msg) => setPresetFeedback({ text: msg, isError: true }),
+    );
   };
 
   const handleDeletePreset = (id: string) => {
-    const res = deleteScopePreset(presets, id);
-    if (res.ok) persistPresets(res.presets);
-    setPresetFeedback({ text: res.message, isError: !res.ok });
+    runLockedSync(
+      `delete-preset-${id}`,
+      () => {
+        const res = deleteScopePreset(presetsRef.current, id);
+        if (!res.ok) {
+          setPresetFeedback({ text: res.message, isError: true });
+          return;
+        }
+        if (!persistPresets(res.presets)) {
+          setPresetFeedback({
+            text: "監視基準の削除保存に失敗しました（ストレージ書込エラー）。直前の状態に戻しました。",
+            isError: true,
+          });
+          return;
+        }
+        setPresetFeedback({ text: res.message, isError: false });
+      },
+      (msg) => setPresetFeedback({ text: msg, isError: true }),
+    );
   };
 
   const handleCaptureA = () => {
-    setSnapshotA(captureScopeSnapshot("案A", analysis, currentSettings));
-    setIsCompareOpen(true);
+    runLockedSync(
+      "capture-a",
+      () => {
+        setSnapshotA(captureScopeSnapshot("案A", analysis, currentSettings));
+        setIsCompareOpen(true);
+      },
+      reportError,
+    );
   };
 
   const handleCaptureB = () => {
-    setSnapshotB(captureScopeSnapshot("案B", analysis, currentSettings));
-    setIsCompareOpen(true);
+    runLockedSync(
+      "capture-b",
+      () => {
+        setSnapshotB(captureScopeSnapshot("案B", analysis, currentSettings));
+        setIsCompareOpen(true);
+      },
+      reportError,
+    );
   };
 
   const buildShareContent = (fmt: ScopeExportFormat) => {
-    const input = { analysis, settings: currentSettings, presets, snapshotA, snapshotB };
+    const input = {
+      analysis,
+      settings: currentSettings,
+      presets: presetsRef.current,
+      snapshotA,
+      snapshotB,
+    };
     if (fmt === "markdown") {
       return {
         text: buildScopeMarkdownReport(input),
@@ -1161,49 +1783,109 @@ export function VideoScopesPanel({
   };
 
   const handleGenerateExport = (fmt: ScopeExportFormat, download: boolean) => {
-    setExportFormat(fmt);
-    const built = buildShareContent(fmt);
-    setShareText(built.text);
-    if (download) {
-      triggerDownload(built.filename, built.text, built.mime);
-    }
-    setShareFeedback({
-      text:
-        built.warning ?? `${fmt.toUpperCase()} を${download ? "書き出しました" : "生成しました"}。`,
-      isError: false,
-    });
+    runLockedSync(
+      download ? "share-export-download" : `share-fmt-${fmt}`,
+      () => {
+        setExportFormat(fmt);
+        const built = buildShareContent(fmt);
+        setShareInvalid(false);
+        setShareText(built.text);
+        if (download) {
+          const dl = triggerDownload(
+            built.filename,
+            built.text,
+            built.mime,
+            activeObjectUrlsRef.current,
+          );
+          if (!dl.ok) {
+            setShareFeedback({ text: dl.error, isError: true });
+            return;
+          }
+        }
+        setShareFeedback({
+          text:
+            built.warning ??
+            `${fmt.toUpperCase()} を${download ? "書き出しました" : "生成しました"}。`,
+          isError: false,
+        });
+      },
+      (msg) => setShareFeedback({ text: msg, isError: true }),
+    );
   };
 
-  const handleCopyShare = async () => {
-    const content = shareText || buildShareContent(exportFormat).text;
-    if (!shareText) setShareText(content);
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(content);
-        setShareFeedback({ text: "クリップボードへコピーしました。", isError: false });
-      } else {
-        setShareFeedback({
-          text: "クリップボード非対応のためテキスト欄からコピーしてください。",
-          isError: true,
-        });
-      }
-    } catch {
-      setShareFeedback({
-        text: "コピーに失敗しました。手動でコピーしてください。",
-        isError: true,
-      });
-    }
-  };
+  const handleCopyShare = () =>
+    runLockedAsync(
+      "share-copy",
+      async () => {
+        const content = shareText || buildShareContent(exportFormat).text;
+        if (!shareText) setShareText(content);
+        if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+          if (mountedRef.current) {
+            setShareFeedback({
+              text: "クリップボード非対応のためテキスト欄からコピーしてください。",
+              isError: true,
+            });
+          }
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(content);
+          if (mountedRef.current) {
+            setShareFeedback({ text: "クリップボードへコピーしました。", isError: false });
+          }
+        } catch {
+          if (mountedRef.current) {
+            setShareFeedback({
+              text: "コピーに失敗しました。手動でコピーしてください。",
+              isError: true,
+            });
+          }
+        }
+      },
+      (msg) => setShareFeedback({ text: msg, isError: true }),
+    );
 
   const handleImportJson = () => {
-    const res = importScopeJsonPack(shareText, presets, importPolicy);
-    if (res.ok) {
-      persistPresets(res.presets);
-      const detail = res.warnings.length > 0 ? `（${res.warnings[0]}）` : "";
-      setShareFeedback({ text: `${res.message}${detail}`, isError: false });
-    } else {
-      setShareFeedback({ text: res.message, isError: true });
-    }
+    runLockedSync(
+      "share-import",
+      () => {
+        const precheck = validateScopeImportJson(shareText);
+        if (!precheck.ok) {
+          setShareInvalid(true);
+          setShareFeedback({ text: precheck.error, isError: true });
+          return;
+        }
+        const res = importScopeJsonPack(shareText, presetsRef.current, importPolicy);
+        if (!res.ok) {
+          setShareInvalid(true);
+          setShareFeedback({ text: res.message, isError: true });
+          return;
+        }
+        if (res.added + res.overwritten + res.renamed === 0) {
+          setShareInvalid(true);
+          setShareFeedback({
+            text: `取り込み反映件数が 0 件のため下書きを保持しました（${res.message}）。`,
+            isError: true,
+          });
+          return;
+        }
+        if (!persistPresets(res.presets)) {
+          setShareInvalid(true);
+          setShareFeedback({
+            text: "取り込み結果の保存に失敗しました（ストレージ書込エラー）。直前の状態に戻しました。",
+            isError: true,
+          });
+          return;
+        }
+        setShareInvalid(false);
+        const detail = res.warnings.length > 0 ? `（${res.warnings[0]}）` : "";
+        setShareFeedback({ text: `${res.message}${detail}`, isError: false });
+      },
+      (msg) => {
+        setShareInvalid(true);
+        setShareFeedback({ text: msg, isError: true });
+      },
+    );
   };
 
   const hasClipping = waveform.highlightClipped || waveform.shadowClipped;
@@ -1289,6 +1971,7 @@ export function VideoScopesPanel({
             aria-pressed={showSafeGuides}
             data-testid="scope-toggle-safe-guides"
             onClick={handleToggleSafeGuides}
+            onKeyDown={guardButtonKeyRepeat}
             className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
               showSafeGuides
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -1302,6 +1985,7 @@ export function VideoScopesPanel({
             aria-pressed={showSkinToneLine}
             data-testid="scope-toggle-skin-line"
             onClick={handleToggleSkinLine}
+            onKeyDown={guardButtonKeyRepeat}
             className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
               showSkinToneLine
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -1311,14 +1995,17 @@ export function VideoScopesPanel({
             I-Line
           </button>
 
-          <label className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+          <div className="flex flex-wrap items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
             <SlidersHorizontal
               className="h-3 w-3 shrink-0 text-[var(--text-secondary)]"
               strokeWidth={1.75}
             />
-            <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
+            <label
+              htmlFor={gainInputId}
+              className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]"
+            >
               ゲイン
-            </span>
+            </label>
             <input
               type="range"
               min={0.5}
@@ -1338,15 +2025,56 @@ export function VideoScopesPanel({
               )}
               className="st-range w-14"
             />
+            <input
+              id={gainInputId}
+              type="text"
+              inputMode="decimal"
+              aria-label="ゲイン数値入力"
+              aria-invalid={Boolean(gainError)}
+              aria-describedby={gainError ? gainErrorId : undefined}
+              data-testid="scope-gain-input"
+              value={gainDraft}
+              onChange={(e) => handleGainDraftChange(e.target.value)}
+              onBlur={handleGainInputBlur}
+              onKeyDown={(e) => handleTextInputKeyDown(e, revertGainDraft)}
+              className={`h-[18px] w-10 rounded-[2px] border bg-[var(--bg-panel)] px-1 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:outline-none ${
+                gainError
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+              }`}
+            />
             <span
               data-testid="scope-gain-value"
               className="font-timecode w-7 text-right text-[10px] text-[var(--text-primary)]"
             >
               {displayGain.toFixed(1)}x
             </span>
-          </label>
+          </div>
         </div>
       </header>
+
+      {gainError && (
+        <div
+          id={gainErrorId}
+          role="alert"
+          aria-live="assertive"
+          data-testid="scope-gain-error"
+          className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+        >
+          {gainError}
+        </div>
+      )}
+
+      {panelAlert && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          data-testid="scopes-panel-alert"
+          className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+        >
+          {panelAlert}
+        </div>
+      )}
 
       {/* Ops Bar: Undo/Redo, A/B Snapshot Compare, Presets, 3-Format Share (260px safe wrapping) */}
       <div
@@ -1360,6 +2088,7 @@ export function VideoScopesPanel({
             aria-label="監視設定をひとつ戻す"
             disabled={history.past.length === 0}
             onClick={handleUndo}
+            onKeyDown={guardButtonKeyRepeat}
             className={OPS_BTN_CLS}
           >
             <Undo2 className="h-2.5 w-2.5 shrink-0" />
@@ -1371,6 +2100,7 @@ export function VideoScopesPanel({
             aria-label="監視設定をやり直す"
             disabled={history.future.length === 0}
             onClick={handleRedo}
+            onKeyDown={guardButtonKeyRepeat}
             className={OPS_BTN_CLS}
           >
             <Redo2 className="h-2.5 w-2.5 shrink-0" />
@@ -1386,6 +2116,7 @@ export function VideoScopesPanel({
             type="button"
             data-testid="scopes-capture-a-btn"
             onClick={handleCaptureA}
+            onKeyDown={guardButtonKeyRepeat}
             className={snapshotA ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
           >
             <span>{snapshotA ? "A更新" : "A記録"}</span>
@@ -1394,6 +2125,7 @@ export function VideoScopesPanel({
             type="button"
             data-testid="scopes-capture-b-btn"
             onClick={handleCaptureB}
+            onKeyDown={guardButtonKeyRepeat}
             className={snapshotB ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
           >
             <span>{snapshotB ? "B更新" : "B記録"}</span>
@@ -1402,7 +2134,9 @@ export function VideoScopesPanel({
             type="button"
             data-testid="scopes-compare-toggle"
             aria-expanded={isCompareOpen}
+            aria-controls={compareDrawerId}
             onClick={() => setIsCompareOpen((v) => !v)}
+            onKeyDown={guardButtonKeyRepeat}
             className={isCompareOpen ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
           >
             <GitCompare className="h-2.5 w-2.5 shrink-0" />
@@ -1423,10 +2157,12 @@ export function VideoScopesPanel({
             type="button"
             data-testid="scopes-presets-toggle"
             aria-expanded={isPresetsOpen}
+            aria-controls={presetsDrawerId}
             onClick={() => {
               setIsPresetsOpen((v) => !v);
               setIsShareOpen(false);
             }}
+            onKeyDown={guardButtonKeyRepeat}
             className={isPresetsOpen ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
           >
             <Bookmark className="h-2.5 w-2.5 shrink-0" />
@@ -1436,6 +2172,7 @@ export function VideoScopesPanel({
             type="button"
             data-testid="scopes-share-toggle"
             aria-expanded={isShareOpen}
+            aria-controls={shareDrawerId}
             onClick={() => {
               const next = !isShareOpen;
               setIsShareOpen(next);
@@ -1444,6 +2181,7 @@ export function VideoScopesPanel({
                 setShareText(buildShareContent(exportFormat).text);
               }
             }}
+            onKeyDown={guardButtonKeyRepeat}
             className={isShareOpen ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
           >
             <Share2 className="h-2.5 w-2.5 shrink-0" />
@@ -1455,6 +2193,7 @@ export function VideoScopesPanel({
       {/* Collapsible A/B Compare Drawer */}
       {isCompareOpen && (
         <div
+          id={compareDrawerId}
           data-testid="video-scopes-compare-panel"
           className="grid min-w-0 grid-cols-1 gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
         >
@@ -1488,24 +2227,40 @@ export function VideoScopesPanel({
       {/* Collapsible Monitoring Presets Drawer */}
       {isPresetsOpen && (
         <div
+          id={presetsDrawerId}
           data-testid="video-scopes-presets-drawer"
           className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
         >
           <div className="flex flex-col gap-1">
             <input
+              id={presetNameId}
               data-testid="scopes-preset-name-input"
               type="text"
+              aria-label="監視基準名"
+              aria-invalid={presetNameInvalid}
+              aria-describedby={presetFeedback ? presetFeedbackId : undefined}
               value={presetNameDraft}
-              onChange={(e) => setPresetNameDraft(e.target.value)}
+              onChange={(e) => {
+                setPresetNameDraft(e.target.value);
+                if (presetNameInvalid) setPresetNameInvalid(false);
+              }}
+              onKeyDown={(e) => handleTextInputKeyDown(e)}
               placeholder="基準名（例：人物CM検品）"
-              className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className={`h-[22px] w-full rounded-[2px] border bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none ${
+                presetNameInvalid
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+              }`}
             />
             <div className="flex items-center gap-1">
               <input
+                id={presetMemoId}
                 data-testid="scopes-preset-memo-input"
                 type="text"
+                aria-label="用途メモ"
                 value={presetMemoDraft}
                 onChange={(e) => setPresetMemoDraft(e.target.value)}
+                onKeyDown={(e) => handleTextInputKeyDown(e)}
                 placeholder="用途メモ（任意）"
                 className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
@@ -1513,6 +2268,7 @@ export function VideoScopesPanel({
                 type="button"
                 data-testid="scopes-preset-save-btn"
                 onClick={handleSavePreset}
+                onKeyDown={guardButtonKeyRepeat}
                 className={OPS_BTN_ACTIVE_CLS}
               >
                 <Bookmark className="h-2.5 w-2.5 shrink-0" />
@@ -1525,13 +2281,28 @@ export function VideoScopesPanel({
             <div className="relative flex min-w-0 flex-1 items-center">
               <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-secondary)]" />
               <input
+                id={presetSearchId}
                 data-testid="scopes-preset-search-input"
                 type="text"
+                aria-label="監視基準検索"
                 value={presetSearch}
                 onChange={(e) => setPresetSearch(e.target.value)}
+                onKeyDown={(e) => handleTextInputKeyDown(e)}
                 placeholder="名前・メモ検索"
-                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
+              {presetSearch && (
+                <button
+                  type="button"
+                  aria-label="監視基準検索をクリア"
+                  data-testid="scopes-preset-search-clear-btn"
+                  onClick={() => setPresetSearch("")}
+                  onKeyDown={guardButtonKeyRepeat}
+                  className="absolute right-1 inline-flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              )}
             </div>
             <span
               data-testid="scopes-preset-count"
@@ -1543,8 +2314,11 @@ export function VideoScopesPanel({
 
           {presetFeedback && (
             <div
+              id={presetFeedbackId}
+              role={presetFeedback.isError ? "alert" : "status"}
+              aria-live={presetFeedback.isError ? "assertive" : "polite"}
               data-testid="scopes-preset-feedback"
-              className={`rounded-[2px] border px-1.5 py-1 text-[10px] ${
+              className={`min-w-0 break-words rounded-[2px] border px-1.5 py-1 text-[10px] ${
                 presetFeedback.isError
                   ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                   : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -1555,60 +2329,70 @@ export function VideoScopesPanel({
           )}
 
           <div className="max-h-[190px] space-y-1 overflow-y-auto">
-            {visiblePresets.map((preset) => (
-              <div
-                key={preset.id}
-                data-testid="scopes-preset-card"
-                data-preset-favorite={preset.favorite ? "true" : "false"}
-                data-preset-builtin={preset.builtIn ? "true" : "false"}
-                className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-semibold text-[var(--text-primary)]">
-                    {preset.favorite ? "★ " : ""}
-                    {preset.name}
-                  </span>
-                  {preset.builtIn && (
-                    <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-[1px] text-[10px] text-[var(--text-secondary)]">
-                      既定
-                    </span>
-                  )}
-                </div>
-                {preset.memo && (
-                  <div className="truncate text-[var(--text-secondary)]">{preset.memo}</div>
-                )}
-                <div className="font-timecode text-[var(--text-secondary)]">
-                  {formatScopeSettingsSummary(preset.settings)}
-                </div>
-                <div className="flex flex-wrap items-center justify-end gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleFavorite(preset.id)}
-                    className={OPS_BTN_CLS}
+            {(() => {
+              const seen = new Map<string, number>();
+              return visiblePresets.map((preset) => {
+                const occ = seen.get(preset.id) ?? 0;
+                seen.set(preset.id, occ + 1);
+                return (
+                  <div
+                    key={`${preset.id}::${occ}`}
+                    data-testid="scopes-preset-card"
+                    data-preset-favorite={preset.favorite ? "true" : "false"}
+                    data-preset-builtin={preset.builtIn ? "true" : "false"}
+                    className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
                   >
-                    <Star className="h-2.5 w-2.5 shrink-0" />
-                    <span>{preset.favorite ? "解除" : "固定"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleApplyPreset(preset)}
-                    className={OPS_BTN_ACTIVE_CLS}
-                  >
-                    <span>適用</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={preset.builtIn}
-                    title={preset.builtIn ? "既定基準は削除できません" : "この基準を削除"}
-                    onClick={() => handleDeletePreset(preset.id)}
-                    className={OPS_BTN_CLS}
-                  >
-                    <Trash2 className="h-2.5 w-2.5 shrink-0" />
-                    <span>削除</span>
-                  </button>
-                </div>
-              </div>
-            ))}
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate font-semibold text-[var(--text-primary)]">
+                        {preset.favorite ? "★ " : ""}
+                        {preset.name}
+                      </span>
+                      {preset.builtIn && (
+                        <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-[1px] text-[10px] text-[var(--text-secondary)]">
+                          既定
+                        </span>
+                      )}
+                    </div>
+                    {preset.memo && (
+                      <div className="truncate text-[var(--text-secondary)]">{preset.memo}</div>
+                    )}
+                    <div className="font-timecode text-[var(--text-secondary)]">
+                      {formatScopeSettingsSummary(preset.settings)}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleFavorite(preset.id)}
+                        onKeyDown={guardButtonKeyRepeat}
+                        className={OPS_BTN_CLS}
+                      >
+                        <Star className="h-2.5 w-2.5 shrink-0" />
+                        <span>{preset.favorite ? "解除" : "固定"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyPreset(preset)}
+                        onKeyDown={guardButtonKeyRepeat}
+                        className={OPS_BTN_ACTIVE_CLS}
+                      >
+                        <span>適用</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={preset.builtIn}
+                        title={preset.builtIn ? "既定基準は削除できません" : "この基準を削除"}
+                        onClick={() => handleDeletePreset(preset.id)}
+                        onKeyDown={guardButtonKeyRepeat}
+                        className={OPS_BTN_CLS}
+                      >
+                        <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                        <span>削除</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              });
+            })()}
             {visiblePresets.length === 0 && (
               <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-2 text-center text-[var(--text-secondary)]">
                 該当する監視基準がありません。
@@ -1621,6 +2405,7 @@ export function VideoScopesPanel({
       {/* Collapsible 3-Format Share & Safe JSON Import Drawer */}
       {isShareOpen && (
         <div
+          id={shareDrawerId}
           data-testid="video-scopes-share-drawer"
           className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
         >
@@ -1639,6 +2424,7 @@ export function VideoScopesPanel({
                   data-testid={`scopes-share-fmt-${fmt}`}
                   aria-pressed={exportFormat === fmt}
                   onClick={() => handleGenerateExport(fmt, false)}
+                  onKeyDown={guardButtonKeyRepeat}
                   className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                     exportFormat === fmt
                       ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
@@ -1650,9 +2436,13 @@ export function VideoScopesPanel({
               ))}
             </div>
 
-            <label className="inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-secondary)]">
+            <label
+              htmlFor={sharePolicyId}
+              className="inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-secondary)]"
+            >
               <span>重複時の扱い</span>
               <select
+                id={sharePolicyId}
                 data-testid="scopes-import-policy-select"
                 value={importPolicy}
                 onChange={(e) => setImportPolicy(e.target.value as ScopeImportPolicy)}
@@ -1670,6 +2460,7 @@ export function VideoScopesPanel({
               type="button"
               data-testid="scopes-share-export-btn"
               onClick={() => handleGenerateExport(exportFormat, true)}
+              onKeyDown={guardButtonKeyRepeat}
               className={OPS_BTN_CLS}
             >
               <Download className="h-2.5 w-2.5 shrink-0" />
@@ -1678,7 +2469,8 @@ export function VideoScopesPanel({
             <button
               type="button"
               data-testid="scopes-share-copy-btn"
-              onClick={handleCopyShare}
+              onClick={() => void handleCopyShare()}
+              onKeyDown={guardButtonKeyRepeat}
               className={OPS_BTN_CLS}
             >
               <Copy className="h-2.5 w-2.5 shrink-0" />
@@ -1688,6 +2480,7 @@ export function VideoScopesPanel({
               type="button"
               data-testid="scopes-share-import-btn"
               onClick={handleImportJson}
+              onKeyDown={guardButtonKeyRepeat}
               className={OPS_BTN_ACTIVE_CLS}
             >
               <Upload className="h-2.5 w-2.5 shrink-0" />
@@ -1696,18 +2489,33 @@ export function VideoScopesPanel({
           </div>
 
           <textarea
+            id={shareTextareaId}
             data-testid="scopes-share-textarea"
+            aria-label="検品表・JSON 共有パック"
+            aria-invalid={shareInvalid}
+            aria-describedby={shareFeedback ? shareFeedbackId : undefined}
             rows={4}
             value={shareText}
-            onChange={(e) => setShareText(e.target.value)}
+            onChange={(e) => {
+              setShareText(e.target.value);
+              if (shareInvalid) setShareInvalid(false);
+            }}
+            onKeyDown={(e) => handleTextInputKeyDown(e)}
             placeholder="検品表・JSON 共有パックのプレビューまたは貼付"
-            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className={`w-full rounded-[2px] border bg-[var(--bg-surface)] px-1.5 py-1 font-timecode text-[10px] text-[var(--text-primary)] focus:outline-none ${
+              shareInvalid
+                ? "border-[var(--btn-danger-border)]"
+                : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+            }`}
           />
 
           {shareFeedback && (
             <div
+              id={shareFeedbackId}
+              role={shareFeedback.isError ? "alert" : "status"}
+              aria-live={shareFeedback.isError ? "assertive" : "polite"}
               data-testid="scopes-share-feedback"
-              className={`rounded-[2px] border px-1.5 py-1 text-[10px] ${
+              className={`min-w-0 break-words rounded-[2px] border px-1.5 py-1 text-[10px] ${
                 shareFeedback.isError
                   ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                   : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
