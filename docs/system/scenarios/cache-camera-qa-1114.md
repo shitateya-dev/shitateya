@@ -23,22 +23,22 @@
    - `after.cached_segment_hits > after.total_segment_count` または `before.cached_segment_hits > before.total_segment_count` を含むベンチマーク評価では、`evaluate_benchmark_report()` が `passed == false` かつ `cache_hit_ratio` の `within_budget == false` を返し、全 `verdicts` の数値フィールドが有限であること。
    - 正常値（例: `hits = 4, total = 5`）では従来どおり `cache_hit_ratio() == 0.8` となり、他指標が基準内なら `passed == true` となること。
 2. **安全でない識別子での配信 URL 抑制（`PreviewCachePlanner::build_plan` / `is_safe_cache_identifier`）**:
-   - `project_id` にディレクトリ脱出や危険文字（`"../evil"`, `"a/b"`, `"proj id"`, `""`, 129 文字 ASCII）を含むシーケンスでは、`resolve_state` が `Ready` を返しても `seg.media_url` が `None` となること。
-   - 安全な `project_id`（例: `"proj_01-abc"`）では、`Ready` セグメントのみ `Some("shitateya-media://localhost/preview-cache/proj_01-abc/<hash>.mp4")` が付与され、`Pending`・`Error` では `None` となること。
+   - `project_id` にディレクトリ脱出や危険文字（`"../evil"`, `"a/b"`, `"proj id"`, `""`, 129 文字 ASCII）を含むシーケンスでは、`resolve_state` が `Ready` を返しても `seg.media_url` が `None` となり、配信可能 URL のない区画を数えないよう **`ready_count == 0`** となること（`seg.state` 自体は `resolve_state` の戻り値を維持）。
+   - 安全な `project_id`（例: `"proj_01-abc"`）では、`Ready` セグメントのみ `Some("shitateya-media://localhost/preview-cache/proj_01-abc/<hash>.mp4")` が付与されて `ready_count` に計上され、`Pending`・`Error` では `None` となること。
    - 併せて `sequence.fps == 0` を渡した場合でも `plan.fps == 1` に正規化されゼロ除算しないこと。
 3. **MP4 ボックス見出しの全空白 FourCC 拒否（`parse_mp4_box_header` / `is_valid_mp4_header_bytes`）**:
    - 全空白 FourCC（`b"    "`）を含むボックスヘッダを `parse_mp4_box_header()` が `None` で拒否すること。
    - 通常の FourCC（`b"ftyp"`, `b"moov"`, `b"mdat"`, `b"a   "` など空白を一部含む非全空白印字可能 ASCII）や拡張サイズ（`size32 == 1, size64 >= 16` かつ `<= remaining_bytes`）は受理され、`size32 == 1` かつ `size64 < 16`・`size64 > remaining_bytes`・`header.len() < 16`・非 ASCII FourCC は `None` で拒否されること。
-4. **視覚素材パス収集の空白除外（`collect_visual_source_paths`）**:
-   - 画像連番仕様に空文字・空白のみ（`""`, `"   "`）のパスが混在していても、返却一覧に含まれないこと（`collect_segment_dependencies` と一致すること）。
+4. **視覚素材パス収集の空白除外（防御パリティ・非退行: `collect_visual_source_paths`）**:
+   - 画像連番仕様に空文字・空白のみ（`""`, `"   "`）のパスが混在していても、返却一覧に含まれないこと（`ImageSequenceClipSpec::all_referenced_paths()` 側の既存フィルタに加え、呼び出し側でも `collect_segment_dependencies` と同様の空白除外ガードを持たせて防御パリティを維持）。
 
 ---
 
 ## シナリオ 2: 区間切り出し時の入力開始コマ前進と `Hold` 混在キーフレーム末尾補間
 
 1. **先頭トリム時の `source_in_frame` および画像連番 `source_in_ms` 前進（`slice_sequence_for_preview_segment`）**:
-   - コマ指定（`start_frame`, `duration_frames`, `source_in_frame`）と再生速度（`1.0` および `2.0`）を持つ長尺動画クリップが区間境界を跨ぐとき、先頭トリムされた後半区画（例: `[4000, 6000)`）で `source_in_frame` が元値のまま据え置かれず、`元 source_in_frame + round(先頭カットコマ数 * speed)` へ前進すること（`source_in_ms` も従来どおり前進すること）。
-   - 静止画拡張子（例: `frame_0001.png`）を `source_path` に持つ画像連番クリップが先頭トリムされる場合も、`source_in_ms` と `source_in_frame` の双方が再生速度に応じて前進し、切り出し後に連番の先頭コマへ巻き戻らないこと。
+   - `has_frame_timing()` が真（`start_frame`・`duration_frames` を保持）かつ `source_in_frame` を持つ長尺動画クリップが、再生速度（`1.0` および `2.0`）で区間境界を跨ぐとき、先頭トリムされた後半区画（例: `[4000, 6000)`）で `source_in_frame` が元値のまま据え置かれず、`元 source_in_frame + round(先頭カットコマ数 * speed)` へ前進すること（`source_in_ms` も従来どおり前進すること）。
+   - 静止画拡張子（例: `frame_0001.png`）を `source_path` に持つ画像連番クリップが先頭トリムされる場合も、`source_in_ms` と `source_in_frame`（`has_frame_timing()` 真時）の双方が再生速度に応じて前進し（`(!is_still_image_path || has_image_sequence) && model3d.is_none()` の統一条件）、切り出し後に連番の先頭コマへ巻き戻らないこと。
    - 画像連番仕様を持たない通常の静止画クリップでは、従来どおり `source_in_ms` と `source_in_frame` を変更しないこと。
    - 極端なコマ番号境界（`start_frame` が `u64::MAX` 付近）および異常な再生速度（`NaN`・`±Inf`・負・極大値）でもパニック・整数ラップアラウンドを起こさず有限かつ安全な範囲へ収まること。
    - 動画トラックと異なり、`speed_ramp` 付きクリップやアクティブ遷移区間は従来どおり先頭トリムしないこと。
@@ -46,7 +46,7 @@
    - 長尺クリップに `Hold` キーフレームを含むプロパティを設定し、区間終端を跨ぐ非 `Hold` 区間を持つ 2 ケースを切り出す:
      - ケース A: `[0ms=0 Hold, 2500ms=0 EaseInOut, 4500ms=100 Hold]` を区間 `[2500, 4000)` へ切り出し。
      - ケース B: `[0ms=0 Hold, 2500ms=0 Linear, 4500ms=100 EaseInOut]` を区間 `[2500, 4000)` へ切り出し。
-   - 切り出し後のローカル時刻 `0, 500, 1000, 1500` ms の評価値と、元クリップのグローバル時刻 `2500, 3000, 3500, 4000` ms の評価値が一致すること（端点 `0`・`1500` は誤差 `1e-6` 以内、中間点 `500`・`1000` は誤差 `1.5` 以内。末尾 `EaseInOut` の短縮歪み・緩急消失がないこと）。
+   - 切り出し後のローカル時刻 `0, 50, 500, 1000, 1500` ms の評価値と、元クリップのグローバル時刻 `2500, 2550, 3000, 3500, 4000` ms の評価値が一致すること（端点 `0`・`1500` は誤差 `1e-6` 以内、中間点 `50`・`500`・`1000` は誤差 `1.5` 以内。またローカル `t = 0` の `tail_start` キーフレームの `easing` が `EasingKind::Linear` へ正規化され、末尾 `EaseInOut` の短縮歪み・緩急消失・先頭 100ms 内の曲率ズレがないこと）。
 3. **区画分割・キャッシュ解像度・2.5D 選択的無効化の境界非退行**:
    - `partition_preview_segments(0, 2000)` が空配列、`partition_preview_segments(500, 0)` が `250ms` 下限で 2 区画、`partition_preview_segments(u32::MAX, u32::MAX)` が 1 区画 `(0, 0, u32::MAX)` を返すこと。
    - `resolve_preview_cache_dimensions` が `(0, 0)`・`(u32::MAX, u32::MAX)`・`(959, 959)`・`(1920, 1080)` のいずれでも `64px` 以上かつ偶数の寸法を返すこと。
@@ -58,14 +58,14 @@
 
 1. **検証でのオーバーフロー距離・非有限ラジアン・空白追従 ID 拒否（`DepthCameraSpec::validate` / `DepthCameraKeyframe::validate`）**:
    - 位置と注視点の差分が非有限になる組（`[f64::MAX, 0.0, 0.0]` と `[-f64::MAX, 0.0, 0.0]`）および距離二乗が `+Inf` に溢れる組（`[1e200, 0.0, 0.0]` と `[0.0, 0.0, 0.0]`）を `Err` で拒否すること（カメラ仕様・キーフレーム双方）。
-   - `camera_roll_deg` / `roll_deg` にラジアン変換が `+Inf`/`-Inf` へ溢れる巨大有限値（例: `1e308`, `-1e308`）を指定した場合に `Err` で拒否する一方、通常の多回転ロール（例: `720.0`, `-1080.0`）は `Ok(())` のまま受理すること。
+   - `camera_roll_deg` / `roll_deg` に精度が完全喪失する許容上限超（`[-MAX_CAMERA_ROLL_DEG, MAX_CAMERA_ROLL_DEG]`、例: `MAX_CAMERA_ROLL_DEG = 36_000.0` で 100 回転相当）の極大値（例: `36_001.0`, `1e308`, `-1e308`）を指定した場合に `Err` で拒否する一方、通常の多回転ロール（例: `720.0`, `-1080.0`, `±10_000.0`, `±36_000.0`）は `Ok(())` のまま受理すること。
    - `dof_focus_target_clip_id` および `focus_keyframe.focus_target_clip_id` が `Some("")` または `Some("   ")` の場合に `Err` で拒否し、`None` および `Some("clip_main")` は `Ok(())` であること。
    - 各種最小・最大境界値（`MIN_*`・`MAX_*`）が `Ok(())`、範囲外・`NaN`・`±Inf` が `Err` である既存制約を維持すること。
 2. **ベクトル長・正規化・巨大対称座標の方向保持（`DepthCameraBasis::from_pose`）**:
    - 検証を通らない極大対称座標（`position = [f64::MAX, 0.0, 0.0], target = [-f64::MAX, 0.0, 0.0]`）や巨大座標（`position = [1e200, 0.0, 0.0], target = [0.0, 0.0, 0.0]`）を渡しても、`forward` が `[-1.0, 0.0, 0.0]`（誤差 `1e-6` 以内）を保持し、基底が正規直交かつ全成分有限であること（既定の `[0.0, 0.0, -1.0]` へ誤崩壊しないこと）。
-3. **補間前サニタイズ・オーバーフロー防止・前後空白 ID 追従・非有限時刻（`evaluate_camera_pose_at_ms` / `evaluate_at_ms` / `slice_for_window`）**:
-   - 未検証の片側キーフレームに範囲外 `fov_y_deg = 999.0` または `NaN`、他方に `45.0` を置いたとき、中点 `t=500` の結果がサニタイズ済み端点同士の補間値（`999.0 -> 175.0` と `45.0` で `110.0`、`NaN -> 45.0` と `45.0` で `45.0`）になること。
-   - `CubicBezier` オーバーシュート（例: `y1 = 3.0`）と極大有限端点（`position = [1e308, 0.0, 0.0]` / `[-1e308, 0.0, 0.0]`、`roll_deg = 1e308` / `-1e308`）の組み合わせでも、補間結果が全成分有限であること。
+3. **補間前サニタイズ・オーバーフロー時有限維持・前後空白 ID 追従・非有限時刻（`evaluate_camera_pose_at_ms` / `evaluate_at_ms` / `slice_for_window`）**:
+   - 未検証の片側キーフレームに範囲外 `fov_y_deg = 999.0` または `NaN`、他方に既定値 `45.0` 以外の有効値 **`65.0`** を置いたとき、中点 `t=500` の結果がサニタイズ済み端点同士の補間値（`999.0 -> 175.0` と `65.0` で `120.0`、`NaN -> 45.0` と `65.0` で **`55.0`**）になること（修正前は `NaN` 側が `lerp` を汚染して `45.0` へ崩壊する）。
+   - 非退行・飽和確認: `CubicBezier` オーバーシュート（例: `y1 = 3.0`）と極大有限端点（`position = [1e308, 0.0, 0.0]` / `[-1e308, 0.0, 0.0]`、`roll_deg = 1e308` / `-1e308`）の組み合わせでも、補間結果が全成分有限であること（`lerp_finite` での非有限時は有限端点へフォールバックし、極端な `±1e308` の座標を無関係な既定 `[0, 0, 5]` へ飛ばさないこと）。
    - `dof_focus_target_clip_id` または `focus_keyframe.focus_target_clip_id` に前後空白（例: `" clip_subj "`）がある場合でも、`plane_depths_by_clip` の `"clip_subj"` の奥行きへ追従できること。
    - `time_ms` に `NaN`・`-Inf`・`-0.0` を渡した場合は先頭側（`0.0`）、`+Inf` を渡した場合は末尾キーフレームを全成分有限で返すこと。
    - `slice_for_window(u32::MAX, u32::MAX)` を連続呼び出ししても `eval_time_offset_ms` が `u32::MAX` で飽和しパニックしないこと。
@@ -76,7 +76,7 @@
 
 1. **奥行き面回転角クランプと軸別 `sin_cos` 隔離（`DepthPlaneGeometry::from_spec`）**:
    - 未検証の範囲外回転角（例: `rotation_x_deg = 120.0`, `rotation_y_deg = -120.0`, `rotation_z_deg = 720.0`）を渡した結果は、境界値（`89.0`, `-89.0`, `360.0`）でクランプした仕様から生成した幾何と一致すること。
-   - 回転角 1 軸のみ非有限値（例: `rotation_x_deg = f64::NAN, rotation_y_deg = 30.0, rotation_z_deg = 0.0`）の場合でも、有効な Y 軸回転 `30.0°` の法線・基底軸が保持され、全軸単位行列へ丸ごとリセットされないこと。
+   - 防御パリティ・非退行: 回転角 1 軸のみ非有限値（例: `rotation_x_deg = f64::NAN, rotation_y_deg = 30.0, rotation_z_deg = 0.0`）の場合でも、有効な Y 軸回転 `30.0°` の法線・基底軸が保持され、全軸単位行列へ丸ごとリセットされないこと（`from_spec` での事前 `0.0` 化に加え、内部 `rotate_basis_euler_deg` でも各軸の `(sin, cos)` を個別に有限化する）。
    - 有効範囲内（`±89.0°`, `±360.0°`）の通常回転結果が変わらないこと。
 2. **一部前方頂点の投影オーバーフロー時の全画面フォールバック（`DepthPlaneGeometry::projected_screen_bounds`）**:
    - 4 頂点すべてがカメラ前方（`z_cam > DEPTH_CAMERA_NEAR`）にあるものの、少なくとも 1 頂点が極端座標等で `project_world_point` から `None` を返す状態では、投影できた一部頂点だけの過小矩形を返さず全画面 `(0, 0, width, height)` を返すこと。
