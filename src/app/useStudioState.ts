@@ -3428,10 +3428,19 @@ export function useStudioState(
       if (!project) return;
       const list = Array.from(files);
       if (list.length === 0) return;
-      const paths: string[] = [];
-      for (const file of list) {
-        const virtualPath = `local://${file.name}`;
-        paths.push(virtualPath);
+      const paths = list.map((file) => `local://${file.name}`);
+      const result = await runAction(
+        () => client.addMediaAssets({ projectId: project.id, paths }),
+        `メディアを追加しました (${paths.length} 件)`,
+      );
+      if (!result) {
+        return;
+      }
+      setProject(result.project);
+      setIsDirty(true);
+      for (let i = 0; i < list.length; i += 1) {
+        const file = list[i];
+        const virtualPath = paths[i];
         if (file.type.startsWith("image/") && typeof FileReader !== "undefined") {
           const reader = new FileReader();
           reader.onload = () => {
@@ -3448,9 +3457,8 @@ export function useStudioState(
           registerBrowserMediaBlobUrl(virtualPath, URL.createObjectURL(file));
         }
       }
-      await addMediaAssetsFromPaths(paths);
     },
-    [addMediaAssetsFromPaths, project, registerBrowserImage],
+    [client, project, registerBrowserImage, runAction],
   );
 
   const removeMediaAsset = useCallback(

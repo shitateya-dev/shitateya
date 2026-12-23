@@ -278,14 +278,41 @@ function isCorruptOrMissingAssetError(
     lower.includes("unsupported image") ||
     lower.includes("decoding error") ||
     lower.includes("psd") ||
-    lower.includes("svg") ||
-    lower.includes("svgz") ||
-    message.includes("ベクター") ||
     message.includes("壊れた画像") ||
     message.includes("画像ファイル") ||
     message.includes("画像を読み込め") ||
     message.includes("画像が見つかりません")
   ) {
+    return true;
+  }
+
+  // Only treat SVG/vector keywords as corrupt/missing asset errors when they are NOT
+  // permission/I/O or unrelated coordinate/bounds errors, and when the message reflects
+  // an actual SVG validation, security rejection, decode, format, size, or compression issue.
+  const isSvgAssetError =
+    (lower.includes("svg") || lower.includes("svgz") || message.includes("ベクター")) &&
+    !isPermissionOrIoError(code, lower, message) &&
+    (lower.includes("decode") ||
+      lower.includes("inspect") ||
+      lower.includes("parse") ||
+      lower.includes("invalid") ||
+      lower.includes("script") ||
+      lower.includes("entity") ||
+      lower.includes("dtd") ||
+      lower.includes("xml") ||
+      lower.includes("data:") ||
+      message.includes("読み込め") ||
+      message.includes("解析") ||
+      message.includes("認識でき") ||
+      message.includes("拡張子") ||
+      message.includes("圧縮形式") ||
+      message.includes("非対応") ||
+      message.includes("上限") ||
+      message.includes("許可されていません") ||
+      message.includes("セキュリティ") ||
+      message.includes("不正") ||
+      message.includes("空です"));
+  if (isSvgAssetError) {
     return true;
   }
 

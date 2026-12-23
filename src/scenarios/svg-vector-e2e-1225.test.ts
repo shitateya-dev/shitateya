@@ -1,10 +1,9 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isSvgVectorPath, isSvgzPath } from "../app/studioTypes";
-import type { StudioStateController } from "../app/useStudioState";
+import { createBrowserStudioClient } from "../app/studioClient";
+import { isSvgVectorPath, isSvgzPath, type StudioClient } from "../app/studioTypes";
+import { type StudioStateController, useStudioState } from "../app/useStudioState";
 import {
   filterLayersForPanel,
   isSvgVectorLayer,
@@ -13,13 +12,15 @@ import {
 import { layerGroupActions } from "../features/layers/layerGroupStore";
 import { classifyPhotoError } from "../features/photo/photoErrorDiagnostics";
 import { MediaPool } from "../features/timeline/MediaPool";
+import { getTrackPalette } from "../features/timeline/MultiTrackTimeline";
+import { TopBar } from "../features/topbar/TopBar";
 import type {
   LayerDto_Serialize,
   MediaAssetDto_Serialize,
   ProjectSnapshotDto_Serialize,
+  TimelineClipDto_Serialize,
+  TimelineTrackDto_Serialize,
 } from "../generated/bindings";
-
-const REPO_ROOT = process.cwd();
 
 // ---------------------------------------------------------------------------
 // Minimal React 19 createRoot + StrictMode DOM harness
@@ -436,10 +437,42 @@ function makeStudioStub(project: ProjectSnapshotDto_Serialize): StudioStateContr
     appendMediaClipsToTimeline: asyncNoop,
     importPsdFromFile: asyncNoop,
     importPsdViaDialog: asyncNoop,
+    createNewProject: asyncNoop,
+    openProjectViaDialog: asyncNoop,
+    openProjectFromPath: asyncNoop,
+    saveProject: asyncNoop,
+    saveProjectAs: asyncNoop,
+    undo: asyncNoop,
+    redo: asyncNoop,
+    setExportModalOpen: vi.fn(),
     timeline: { tracks: [] },
     selectedClipId: null,
     selectedTrackId: null,
+    isDirty: false,
+    syncStatus: {
+      mcpReady: true,
+      cliReady: true,
+      liveSyncEnabled: true,
+      connectedProjectId: null,
+      lastRevision: 1,
+      recentEventCount: 0,
+    },
+    syncEvents: [],
+    canUndo: false,
+    canRedo: false,
   } as unknown as StudioStateController;
+}
+
+function StudioHarness({
+  client,
+  onStudio,
+}: {
+  client: StudioClient;
+  onStudio: (studio: StudioStateController) => void;
+}) {
+  const studio = useStudioState(client);
+  onStudio(studio);
+  return createElement("div", { "data-testid": "studio-harness" }, studio.statusMessage);
 }
 
 describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表示・エラー診断シナリオ", () => {
@@ -461,8 +494,14 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
       innerWidth: 1280,
       innerHeight: 800,
       localStorage: storage,
+      location: { search: "", href: "http://127.0.0.1/" },
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
       HTMLElement: TestElement,
       HTMLIFrameElement: HTMLIFrameElementStub,
       HTMLInputElement: HTMLInputElementStub,
@@ -479,6 +518,11 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
       },
       KeyboardEvent: class KeyboardEvent {},
       MouseEvent: class MouseEvent {},
+      ResizeObserver: class ResizeObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
     };
     doc.defaultView = win;
     prevGlobals = {
@@ -491,6 +535,8 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
       SVGElement: (globalThis as Record<string, unknown>).SVGElement,
       Element: globalThis.Element,
       Node: globalThis.Node,
+      ResizeObserver: (globalThis as Record<string, unknown>).ResizeObserver,
+      FileReader: (globalThis as Record<string, unknown>).FileReader,
       IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
     };
     Object.assign(globalThis, {
@@ -503,6 +549,7 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
       SVGElement: SVGElementStub,
       Element: TestElement,
       Node: TestNode,
+      ResizeObserver: win.ResizeObserver,
       IS_REACT_ACT_ENVIRONMENT: true,
     });
     layerGroupActions.resetLayerGroupStore("proj_svg");
@@ -531,7 +578,7 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
     expect(isSvgzPath("logo.svg")).toBe(false);
   });
 
-  it("LayersPanel と MediaPool が .svg / .SVG にベクターバッジを表示し、.png / .svgz を誤表示しない", async () => {
+  it("LayersPanel・MediaPool・TopBar の実 DOM が .svg / .SVG を受理・識別し、.png / .svgz を誤表示しない", async () => {
     const layers = [
       makeLayer({ id: "l_svg", name: "brand-logo", sourcePath: "/assets/brand-logo.svg" }),
       makeLayer({ id: "l_upper", name: "BRAND-MARK", sourcePath: "/assets/BRAND-MARK.SVG" }),
@@ -560,11 +607,25 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
         createElement(
           StrictMode,
           null,
+          createElement(TopBar, { studio }),
           createElement(LayersPanel, { studio }),
           createElement(MediaPool, { studio }),
         ),
       );
     });
+
+    // TopBar real DOM <input type="file"> accepts image/svg+xml,.svg
+    const fileInputs = container.querySelectorAll('input[type="file"][accept]');
+    const topBarImageInput = fileInputs.find((el) =>
+      el.getAttribute("accept")?.includes("image/svg+xml"),
+    );
+    expect(topBarImageInput?.getAttribute("accept")).toBe(
+      "image/png,image/jpeg,image/webp,image/svg+xml,.svg",
+    );
+
+    // MediaPool real DOM <input type="file"> explicitly accepts .svg
+    const mediaInput = fileInputs.find((el) => el.getAttribute("accept")?.includes("image/*"));
+    expect(mediaInput?.getAttribute("accept")).toContain(".svg");
 
     // LayersPanel SVG badges
     expect(container.querySelector('[data-layer-svg-badge="l_svg"]')?.textContent).toBe("SVG");
@@ -575,7 +636,7 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
     expect(container.querySelector('[data-layer-svg-badge="l_png"]')).toBeNull();
     expect(container.querySelector('[data-layer-svg-badge="l_svgz"]')).toBeNull();
 
-    // MediaPool SVG badges + explicit .svg accept attribute
+    // MediaPool SVG badges
     expect(container.querySelector('[data-testid="media-svg-badge-a_svg"]')?.textContent).toBe(
       "SVG",
     );
@@ -584,11 +645,6 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
     );
     expect(container.querySelector('[data-testid="media-svg-badge-a_png"]')).toBeNull();
     expect(container.querySelector('[data-testid="media-svg-badge-a_svgz"]')).toBeNull();
-
-    const fileInputs = container.querySelectorAll('input[type="file"][accept]');
-    const mediaInput = fileInputs.find((el) => el.getAttribute("accept")?.includes("image/*"));
-    expect(mediaInput).toBeDefined();
-    expect(mediaInput?.getAttribute("accept")).toContain(".svg");
 
     // Mixed search filtering for SVG / ベクター / vector excludes .png and .svgz
     expect(isSvgVectorLayer(layers[0])).toBe(true);
@@ -601,45 +657,163 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
     }
   });
 
-  it("TopBar・useStudioState・MultiTrackTimeline が .svg を正式に受理し、失敗時は addLayer とキャッシュ登録を中断する", () => {
-    const topBarSrc = readFileSync(resolve(REPO_ROOT, "src/features/topbar/TopBar.tsx"), "utf8");
-    expect(topBarSrc).toContain('accept="image/png,image/jpeg,image/webp,image/svg+xml,.svg"');
+  it("useStudioState の実実行で .svg ダイアログフィルタ確認と破損 SVG 拒否時の中断・キャッシュ非登録・状態不変を保証する", async () => {
+    const baseClient = createBrowserStudioClient();
+    const pickFilePath = vi.fn(async (_opts: unknown) => "/tmp/evil.svg");
+    const pickMultipleFilePaths = vi.fn(async (_opts: unknown) => [] as string[]);
+    const rejectMsg =
+      "セキュリティまたは互換性上の理由により、<script> 要素を含む SVG は読み込めません";
+    const addMediaAssets = vi.fn(async () => {
+      throw new Error(rejectMsg);
+    });
+    const addLayer = vi.fn(async () => {
+      throw new Error("addLayer must never be called after SVG validation failure");
+    });
 
-    const studioStateSrc = readFileSync(resolve(REPO_ROOT, "src/app/useStudioState.ts"), "utf8");
-    // Dialog filters include "svg"
-    expect(studioStateSrc).toMatch(/extensions:\s*\["png",\s*"jpg",\s*"jpeg",\s*"webp",\s*"svg"\]/);
-    expect(studioStateSrc).toMatch(/"avif",\s*\n\s*"svg"/);
-    // addImageViaDialog no longer swallows addMediaAssets failures
-    const dialogBlock = studioStateSrc.slice(
-      studioStateSrc.indexOf("const addImageViaDialog = "),
-      studioStateSrc.indexOf("const addLayerOfKind = "),
-    );
-    expect(dialogBlock).not.toContain(".catch(() => {})");
-    expect(dialogBlock).toMatch(/if\s*\(!mediaRes\)\s*\{\s*return;\s*\}/);
+    const mockClient: StudioClient = {
+      ...baseClient,
+      pickFilePath,
+      pickMultipleFilePaths,
+      addMediaAssets,
+      addLayer,
+    };
 
-    // addImageFromFile validates via addMediaAssets BEFORE FileReader / registerBrowserImage
-    const fileBlock = studioStateSrc.slice(
-      studioStateSrc.indexOf("const addImageFromFile = "),
-      studioStateSrc.indexOf("const addImageFromDataUrl = "),
-    );
-    const addMediaIdx = fileBlock.indexOf("client.addMediaAssets(");
-    const registerIdx = fileBlock.indexOf("registerBrowserImage(");
-    const addLayerIdx = fileBlock.indexOf("client.addLayer(");
-    expect(addMediaIdx).toBeGreaterThan(-1);
-    expect(fileBlock).toMatch(/if\s*\(!mediaRes\)\s*\{\s*return;\s*\}/);
-    expect(registerIdx).toBeGreaterThan(addMediaIdx);
-    expect(addLayerIdx).toBeGreaterThan(addMediaIdx);
+    let fileReaderCalls = 0;
+    class TrackingFileReader {
+      result: string | null = "data:image/svg+xml;base64,PHN2Zz4=";
+      onload: (() => void) | null = null;
+      constructor() {
+        fileReaderCalls += 1;
+      }
+      readAsDataURL() {
+        this.onload?.();
+      }
+    }
+    Object.assign(globalThis, { FileReader: TrackingFileReader });
 
-    const timelineSrc = readFileSync(
-      resolve(REPO_ROOT, "src/features/timeline/MultiTrackTimeline.tsx"),
-      "utf8",
+    const studioRef: { current: StudioStateController | null } = { current: null };
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root?.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(StudioHarness, {
+            client: mockClient,
+            onStudio: (s) => {
+              studioRef.current = s;
+            },
+          }),
+        ),
+      );
+    });
+    // Wait for initial async project bootstrap inside useStudioState
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const initialLayers = studioRef.current?.project?.layers.map((l) => ({
+      id: l.id,
+      sourcePath: l.sourcePath,
+    }));
+    const initialMedia = studioRef.current?.project?.mediaPool.map((m) => ({
+      id: m.id,
+      path: m.path,
+    }));
+    expect(studioRef.current?.project).not.toBeNull();
+
+    // 1. addMediaAssetsViaDialog requests "svg" in dialog extension filter
+    await act(async () => {
+      await studioRef.current?.addMediaAssetsViaDialog();
+    });
+    expect(pickMultipleFilePaths).toHaveBeenCalledTimes(1);
+    const multiOpts = pickMultipleFilePaths.mock.calls[0]?.[0] as {
+      filters?: { extensions: string[] }[];
+    };
+    expect(multiOpts?.filters?.[0]?.extensions).toContain("svg");
+
+    // 2. addImageViaDialog requests "svg", aborts addLayer on rejection, preserves project state
+    await act(async () => {
+      await studioRef.current?.addImageViaDialog();
+    });
+    const singleOpts = pickFilePath.mock.calls[0]?.[0] as {
+      filters?: { extensions: string[] }[];
+    };
+    expect(singleOpts?.filters?.[0]?.extensions).toContain("svg");
+    expect(addMediaAssets).toHaveBeenCalledTimes(1);
+    expect(addLayer).toHaveBeenCalledTimes(0);
+    expect(studioRef.current?.lastError).toContain("<script>");
+    expect(studioRef.current?.statusMessage).toContain("<script>");
+    expect(studioRef.current?.loadedImages.size).toBe(0);
+    expect(studioRef.current?.mediaThumbUrls.size).toBe(0);
+    expect(
+      studioRef.current?.project?.layers.map((l) => ({ id: l.id, sourcePath: l.sourcePath })),
+    ).toEqual(initialLayers);
+    expect(studioRef.current?.project?.mediaPool.map((m) => ({ id: m.id, path: m.path }))).toEqual(
+      initialMedia,
     );
-    expect(timelineSrc).toContain(
-      '["png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff", "psd", "svg"].includes(ext)',
-    );
+
+    // 3. Browser addImageFromFile aborts both addLayer AND FileReader cache registration on rejection
+    const evilFile = new File(["<svg><script>alert(1)</script></svg>"], "evil.svg", {
+      type: "image/svg+xml",
+    });
+    await act(async () => {
+      await studioRef.current?.addImageFromFile(evilFile);
+    });
+    expect(addMediaAssets).toHaveBeenCalledTimes(2);
+    expect(addLayer).toHaveBeenCalledTimes(0);
+    expect(fileReaderCalls).toBe(0);
+    expect(studioRef.current?.loadedImages.size).toBe(0);
+    expect(studioRef.current?.mediaThumbUrls.size).toBe(0);
+    expect(studioRef.current?.lastError).toContain("<script>");
+    expect(
+      studioRef.current?.project?.layers.map((l) => ({ id: l.id, sourcePath: l.sourcePath })),
+    ).toEqual(initialLayers);
+
+    // 4. Browser addMediaAssetsFromFiles also avoids FileReader cache residue on rejection
+    await act(async () => {
+      await studioRef.current?.addMediaAssetsFromFiles([evilFile]);
+    });
+    expect(addMediaAssets).toHaveBeenCalledTimes(3);
+    expect(fileReaderCalls).toBe(0);
+    expect(studioRef.current?.loadedImages.size).toBe(0);
   });
 
-  it("photoErrorDiagnostics が .svg パス抽出と SVG 検証拒否の corrupt_or_missing_asset 分類を行う", () => {
+  it("MultiTrackTimeline の getTrackPalette が .svg / .SVG クリップを写真トラック配色にする", () => {
+    const videoTrack = {
+      id: "v1",
+      kind: "video",
+      clips: [],
+    } as unknown as TimelineTrackDto_Serialize;
+    const svgClip = {
+      id: "c1",
+      name: "Logo",
+      sourcePath: "/assets/brand-logo.svg",
+    } as unknown as TimelineClipDto_Serialize;
+    const upperSvgClip = {
+      id: "c2",
+      name: "UpperLogo",
+      sourcePath: "/assets/BRAND-MARK.SVG",
+    } as unknown as TimelineClipDto_Serialize;
+    const pngClip = {
+      id: "c3",
+      name: "Still",
+      sourcePath: "/assets/still.png",
+    } as unknown as TimelineClipDto_Serialize;
+    const mp4Clip = {
+      id: "c4",
+      name: "Movie",
+      sourcePath: "/assets/movie.mp4",
+    } as unknown as TimelineClipDto_Serialize;
+
+    expect(getTrackPalette(videoTrack, svgClip).bg).toBe("var(--track-photo-bg)");
+    expect(getTrackPalette(videoTrack, upperSvgClip).bg).toBe("var(--track-photo-bg)");
+    expect(getTrackPalette(videoTrack, pngClip).bg).toBe("var(--track-photo-bg)");
+    expect(getTrackPalette(videoTrack, mp4Clip).bg).toBe("var(--track-video-bg)");
+  });
+
+  it("photoErrorDiagnostics が SVG 検証拒否・欠損を正しく分類し、無関係な権限・座標エラーを誤分類しない", () => {
+    // Positive cases
     const diagInvalidInput = classifyPhotoError(
       {
         code: "invalid_input",
@@ -663,5 +837,21 @@ describe("Issue #1225 Part 2: 非破壊 SVG ベクター取り込み・識別表
     );
     expect(diagMissing.category).toBe("corrupt_or_missing_asset");
     expect(diagMissing.assetPath).toBe("/assets/logo.svg");
+
+    // Negative cases: unrelated permission/IO and coordinate errors mentioning "svg"
+    const diagPermission = classifyPhotoError(
+      {
+        code: "io_error",
+        message: "Write image failed '/readonly/svg_exports/out.png': Permission denied",
+      },
+      "export",
+    );
+    expect(diagPermission.category).toBe("permission_or_io");
+
+    const diagOutOfBounds = classifyPhotoError(
+      "SVG layer sample point (9999, 9999) is outside rendered canvas",
+      "eyedropper",
+    );
+    expect(diagOutOfBounds.category).toBe("invalid_parameters");
   });
 });

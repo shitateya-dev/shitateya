@@ -188,23 +188,23 @@ fn mean_abs_pixel_diff(a: &RgbaImage, b: &RgbaImage) -> f64 {
 
 fn has_svg_rejection_reason(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    msg.contains("SVG")
-        || msg.contains("SVGZ")
-        || msg.contains("スクリプト")
+    msg.contains("スクリプト")
         || msg.contains("DTD")
         || msg.contains("ENTITY")
         || msg.contains("エンティティ")
         || msg.contains("拡張子")
         || msg.contains("外部")
+        || msg.contains("危険な URI")
+        || msg.contains("圧縮形式")
+        || msg.contains("SVGZ")
         || msg.contains("上限")
-        || msg.contains("XML")
-        || msg.contains("data:")
-        || lower.contains("svg")
-        || lower.contains("script")
+        || msg.contains("閉じられていません")
+        || msg.contains("認識できません")
+        || lower.contains("<script>")
+        || lower.contains("dtd")
         || lower.contains("entity")
+        || lower.contains("not recognized")
         || lower.contains("extension")
-        || lower.contains("mismatch")
-        || lower.contains("format")
 }
 
 fn cli(args: &[String]) -> i32 {
@@ -628,6 +628,7 @@ fn scenario_2_mcp_and_cli_svg_12_5x_upscale_rotate_adjust_export_roundtrip() {
         cli_str(&["apply", &s(&upper_project), "add_layer", &add_layer_arg]),
         0
     );
+    assert_eq!(cli_str(&["inspect", &s(&upper_project)]), 0);
     let upper_inspected = fresh_mcp.call_ok(
         "inspect_project",
         json!({ "project_path": s(&upper_project) }),
@@ -795,7 +796,10 @@ fn scenario_3_mcp_and_cli_reject_malicious_or_corrupt_svgs_without_destroying_st
 
         let arg = json!({ "paths": [s(&p)] }).to_string();
         let code = cli_str(&["apply", &s(&proj_path), "add_media_assets", &arg]);
-        assert_ne!(code, 0, "CLI must reject {filename}");
+        assert_eq!(
+            code, 1,
+            "CLI must reject {filename} with runtime error exit code 1 (not arg error 2)"
+        );
     }
 
     // Verify project bytes and logical state remain completely untouched after import rejections.
@@ -844,13 +848,13 @@ fn scenario_3_mcp_and_cli_reject_malicious_or_corrupt_svgs_without_destroying_st
         "export_psd rejection lacked explicit SVG reason: {psd_err}"
     );
 
-    assert_ne!(
+    assert_eq!(
         cli_str(&["export-image", &s(&proj_path), &s(&existing_png)]),
-        0
+        1
     );
-    assert_ne!(
+    assert_eq!(
         cli_str(&["export-psd", &s(&proj_path), &s(&existing_psd)]),
-        0
+        1
     );
 
     // 3. Existing .sht, output.png, output.psd bytes unchanged and zero leftover temp files.

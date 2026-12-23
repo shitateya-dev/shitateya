@@ -810,7 +810,7 @@ function applySubtitleCueUpsertOnTracks(
   });
 }
 
-function getTrackPalette(
+export function getTrackPalette(
   track: TimelineTrackDto_Serialize,
   clip?: TimelineClipDto_Serialize,
 ): TrackPalette {
