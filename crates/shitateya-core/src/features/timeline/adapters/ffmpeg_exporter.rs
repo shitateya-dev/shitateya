@@ -20,9 +20,11 @@ use super::particle_renderer::ParticleFifoSession;
 use super::smooth_zoom_renderer::SmoothZoomExportSession;
 #[cfg(not(unix))]
 use super::subtitle_renderer::render_subtitle_cues_to_pngs;
-#[cfg(unix)]
-use super::subtitle_renderer::KaraokeSubtitleFifoSession;
 use super::subtitle_renderer::SubtitleOverlayMedia;
+#[cfg(unix)]
+use super::subtitle_renderer::{
+    animated_subtitle_frame_count, animated_subtitle_timeline_ms, KaraokeSubtitleFifoSession,
+};
 #[cfg(unix)]
 use super::trim_path_renderer::TrimPathFifoSession;
 use crate::features::timeline::application::ports::{
@@ -390,6 +392,25 @@ impl FfmpegVideoExporter {
             output_path: &plan.output_path,
         };
         Self::build_ffmpeg_args_with_finish(plan, subtitle_pngs, &finish)
+    }
+
+    /// Inspect animated subtitle FIFO total frame count using the exact export timing helper.
+    #[cfg(unix)]
+    pub fn inspect_animated_subtitle_frame_count(
+        dur_ms: u32,
+        rate: crate::features::timeline::domain::RationalFps,
+    ) -> u32 {
+        animated_subtitle_frame_count(dur_ms, rate)
+    }
+
+    /// Inspect animated subtitle FIFO timestamp (ms) using the exact export timing helper.
+    #[cfg(unix)]
+    pub fn inspect_animated_subtitle_timeline_ms(
+        start_ms: u32,
+        frame_idx: u32,
+        rate: crate::features::timeline::domain::RationalFps,
+    ) -> u32 {
+        animated_subtitle_timeline_ms(start_ms, frame_idx, rate)
     }
 
     fn format_media_inputs_with_overrides(
@@ -984,7 +1005,7 @@ fn prepare_subtitle_overlays(
             &plan.subtitle_cues,
             plan.width,
             plan.height,
-            plan.fps,
+            plan.rational_fps(),
             out_dir,
         )
     }

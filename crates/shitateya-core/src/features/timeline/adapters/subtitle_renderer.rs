@@ -23,7 +23,7 @@ use crate::features::timeline::domain::{
     build_subtitle_overlay_svg_at_ms_with_font, composite_karaoke_sweep_frame_rgba,
     evaluate_karaoke_cue_state, evaluate_typewriter_cue_visible_count, has_visible_karaoke_text,
     strip_karaoke_delimiters, KaraokeMode, KaraokeSubtitleSpec, KaraokeSweepLineGeometry,
-    SubtitleCue, SubtitleMotion, TimelineError,
+    RationalFps, SubtitleCue, SubtitleMotion, TimelineError,
 };
 use crate::shared::font_catalog::{FontCatalog, FontCatalogError, FontResolution};
 
@@ -367,6 +367,24 @@ pub fn render_subtitle_cues_to_pngs(
 }
 
 /// Manages rawvideo RGBA FIFO pipes for animated karaoke subtitle cues (`Word` / `Char` / `Sweep`)
+/// アニメーション字幕 FIFO 供給で使う総フレーム数（厳密な有理数切り上げ＋末尾余白 1 コマ）。
+pub(crate) fn animated_subtitle_frame_count(dur_ms: u32, rate: RationalFps) -> u32 {
+    let num = u128::from(rate.num.max(1));
+    let den_ms = u128::from(rate.den.max(1)) * 1_000;
+    let safe_dur = u128::from(dur_ms.max(1));
+    let ceil_frames = safe_dur.saturating_mul(num).div_ceil(den_ms).max(1);
+    ceil_frames.min(u128::from(u32::MAX - 1)) as u32 + 1
+}
+
+/// アニメーション字幕 FIFO の指定ローカルフレームに対するタイムライン時刻（ms）。
+pub(crate) fn animated_subtitle_timeline_ms(
+    start_ms: u32,
+    frame_idx: u32,
+    rate: RationalFps,
+) -> u32 {
+    start_ms.saturating_add(rate.frame_to_time_ms(u64::from(frame_idx)))
+}
+
 /// during FFmpeg export, using state-change caching (`Word`/`Char`) and pre-rasterized layer
 /// compositing (`Sweep`) for both exact Preview parity and high export speed.
 #[cfg(unix)]
@@ -375,7 +393,7 @@ pub(crate) struct KaraokeSubtitleFifoSession {
     specs: Vec<(usize, PathBuf, SubtitleCue)>,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     cancel: Arc<AtomicBool>,
     handles: Vec<JoinHandle<Result<(), String>>>,
 }
@@ -386,7 +404,7 @@ impl KaraokeSubtitleFifoSession {
         cues: &[SubtitleCue],
         width: u32,
         height: u32,
-        fps: u32,
+        rate: RationalFps,
         out_dir: &Path,
     ) -> Result<(Vec<SubtitleOverlayMedia>, Option<Self>), TimelineError> {
         fs::create_dir_all(out_dir).map_err(|err| {
@@ -437,7 +455,7 @@ impl KaraokeSubtitleFifoSession {
             specs: fifo_specs,
             width,
             height,
-            fps: fps.max(1),
+            rate,
             cancel: Arc::new(AtomicBool::new(false)),
             handles: Vec::new(),
         });
@@ -450,10 +468,10 @@ impl KaraokeSubtitleFifoSession {
             let cue = cue.clone();
             let width = self.width;
             let height = self.height;
-            let fps = self.fps;
+            let rate = self.rate;
             let cancel = Arc::clone(&self.cancel);
             let handle = thread::spawn(move || {
-                feed_karaoke_cue_to_fifo(&fifo_path, &cue, width, height, fps, &cancel)
+                feed_karaoke_cue_to_fifo(&fifo_path, &cue, width, height, rate, &cancel)
             });
             self.handles.push(handle);
         }
@@ -530,19 +548,18 @@ fn feed_karaoke_cue_to_fifo(
     cue: &SubtitleCue,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     if cue.has_animated_typewriter() {
-        return feed_typewriter_cue_to_fifo(fifo_path, cue, width, height, fps, cancel);
+        return feed_typewriter_cue_to_fifo(fifo_path, cue, width, height, rate, cancel);
     }
     let karaoke = cue
         .karaoke
         .as_ref()
         .ok_or_else(|| "カラオケ字幕設定が欠落しています".to_string())?;
     let dur_ms = cue.end_ms.saturating_sub(cue.start_ms).max(1);
-    let fps_f = f64::from(fps.max(1));
-    let frame_count = ((f64::from(dur_ms) * fps_f) / 1_000.0).ceil().max(1.0) as u32 + 1;
+    let frame_count = animated_subtitle_frame_count(dur_ms, rate);
     let frame_bytes = (width as usize) * (height as usize) * 4;
 
     // Pre-prepare Sweep layers before blocking on FIFO open
@@ -568,9 +585,7 @@ fn feed_karaoke_cue_to_fifo(
             if cancel.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            let timeline_ms = cue
-                .start_ms
-                .saturating_add(((f64::from(frame_idx) * 1_000.0) / fps_f).round() as u32);
+            let timeline_ms = animated_subtitle_timeline_ms(cue.start_ms, frame_idx, rate);
             composite_karaoke_sweep_frame_rgba(
                 &layers.base_rgba,
                 &layers.highlight_rgba,
@@ -595,9 +610,7 @@ fn feed_karaoke_cue_to_fifo(
             if cancel.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            let timeline_ms = cue
-                .start_ms
-                .saturating_add(((f64::from(frame_idx) * 1_000.0) / fps_f).round() as u32);
+            let timeline_ms = animated_subtitle_timeline_ms(cue.start_ms, frame_idx, rate);
             let eval = evaluate_karaoke_cue_state(cue, timeline_ms, karaoke);
             let state_key = (
                 eval.active_token_index,
@@ -629,12 +642,11 @@ fn feed_typewriter_cue_to_fifo(
     cue: &SubtitleCue,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let dur_ms = cue.end_ms.saturating_sub(cue.start_ms).max(1);
-    let fps_f = f64::from(fps.max(1));
-    let frame_count = ((f64::from(dur_ms) * fps_f) / 1_000.0).ceil().max(1.0) as u32 + 1;
+    let frame_count = animated_subtitle_frame_count(dur_ms, rate);
     let frame_bytes = (width as usize) * (height as usize) * 4;
 
     let fifo_file = File::create(fifo_path)
@@ -651,9 +663,7 @@ fn feed_typewriter_cue_to_fifo(
         if cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let timeline_ms = cue
-            .start_ms
-            .saturating_add(((f64::from(frame_idx) * 1_000.0) / fps_f).round() as u32);
+        let timeline_ms = animated_subtitle_timeline_ms(cue.start_ms, frame_idx, rate);
         let visible_count = evaluate_typewriter_cue_visible_count(cue, timeline_ms, width, height);
         if last_visible_count != Some(visible_count) {
             let img = render_subtitle_cue_rgba_at_ms(cue, timeline_ms, width, height)
