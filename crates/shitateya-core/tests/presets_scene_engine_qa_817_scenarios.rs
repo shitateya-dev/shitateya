@@ -116,6 +116,9 @@ fn s1_bezier_inflection_precision_nonfinite_out_of_range_and_sampling_cap() {
             let expected = sample_y_analytic(y1, y2, u);
             let actual = curve.evaluate(t);
             let err = (actual - expected).abs();
+            if delta == 0.0 {
+                assert_eq!(actual, expected, "exact midpoint must have zero error");
+            }
             assert!(
                 actual.is_finite() && err < 1e-5,
                 "inflection (1.0,{y1},0.0,{y2}) at t={t:.16}: actual={actual:.12} expected={expected:.12} err={err:.3e}"
@@ -268,7 +271,19 @@ fn s2_builtin_catalogs_integrity_search_and_full_clip_decomposition() {
                 let plan = preset
                     .decompose_for_clip()
                     .unwrap_or_else(|e| panic!("preset '{}' failed decompose: {e}", preset.id));
-                if let Some(crop) = plan.crop {
+                let is_non_rect_mask = matches!(
+                    preset.id.as_str(),
+                    "builtin_mask_circle_portrait"
+                        | "builtin_mask_rounded_card"
+                        | "builtin_mask_top_gradient_fade"
+                );
+                if is_non_rect_mask {
+                    assert!(
+                        plan.crop.is_none() && !plan.skipped.is_empty(),
+                        "non-rectangular mask '{}' must skip crop_mask",
+                        preset.id
+                    );
+                } else if let Some(crop) = plan.crop {
                     assert!(crop.x.is_finite() && crop.y.is_finite());
                     assert!(crop.width.is_finite() && crop.height.is_finite());
                     assert!(crop.width > 0.0 && crop.height > 0.0);
@@ -812,6 +827,11 @@ fn s4_scene_composition_duplicate_keys_caps_timing_and_invalid_specs() {
     let padded_key = make_minimal_scene(vec![make_minimal_slot(" slot_1 ")], Vec::new());
     assert!(matches!(
         padded_key.validate(),
+        Err(PresetError::InvalidSpec(_))
+    ));
+    let null_key = make_minimal_scene(vec![make_minimal_slot("slot\0bad")], Vec::new());
+    assert!(matches!(
+        null_key.validate(),
         Err(PresetError::InvalidSpec(_))
     ));
     let mut null_label = make_minimal_slot("slot_1");

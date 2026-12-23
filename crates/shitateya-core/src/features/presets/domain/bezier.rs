@@ -184,6 +184,9 @@ impl CubicBezierCurve {
 
         for _ in 0..NEWTON_ITERATIONS {
             let err = self.sample_x(u) - target_x;
+            if err == 0.0 {
+                return u;
+            }
             let dx = self.sample_dx(u);
             if err.abs() < tol && dx.abs() > EARLY_EXIT_MIN_DERIVATIVE {
                 return u;
