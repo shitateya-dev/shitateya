@@ -9,6 +9,7 @@ import {
   Columns2,
   Copy,
   Crosshair,
+  Download,
   Edit3,
   GitCompareArrows,
   History,
@@ -16,11 +17,15 @@ import {
   MapPin,
   MessageSquare,
   MessageSquarePlus,
+  Redo2,
   RotateCcw,
+  Search,
   Send,
+  Share2,
   SlidersHorizontal,
   Square,
   Trash2,
+  Undo2,
   Upload,
   User,
   X,
@@ -63,6 +68,15 @@ import {
   resolveNextOpenAnnotationId,
   type StoryboardSharedReferenceMaster,
 } from "./cutReviewEngine";
+import {
+  CUT_REVIEW_UNDO_LIMIT,
+  type CutReviewImportDuplicatePolicy,
+  exportCutReviewCsv,
+  exportCutReviewJson,
+  exportCutReviewMarkdown,
+  filterAnnotationsBySearch,
+  planCutReviewImport,
+} from "./cutReviewExport";
 import {
   computeStoryboardTimelineLayout,
   type StoryboardCut,
@@ -139,15 +153,57 @@ function annotationStatusBadgeClass(status: CutReviewAnnotationStatus): string {
   }
 }
 
-function annotationStrokeHex(
+function annotationStrokeColor(
   status: CutReviewAnnotationStatus,
   isOut: boolean,
   isFocused: boolean,
 ): string {
-  if (isOut) return "#ef4444";
-  if (isFocused) return "#f59e0b";
-  if (status === "resolved") return "#10b981";
-  return "#3b82f6";
+  if (isOut) return "var(--status-danger)";
+  if (isFocused) return "var(--status-warn)";
+  if (status === "resolved") return "var(--status-ok)";
+  return "var(--accent-focus)";
+}
+
+interface AnnotationHistorySnapshot {
+  readonly cutId: string;
+  readonly localFrameIndex: number;
+  readonly targetVersionId: string;
+  readonly locationPin: { x: number; y: number };
+  readonly markup?: CutAnnotationMarkup;
+  readonly assignee: string;
+  readonly status: CutReviewAnnotationStatus;
+  readonly instruction: string;
+  readonly replies: readonly { author: string; body: string }[];
+}
+
+type ReviewHistoryEntry =
+  | { kind: "add"; annotationId: string; snapshot: AnnotationHistorySnapshot }
+  | { kind: "remove"; annotationId: string; snapshot: AnnotationHistorySnapshot }
+  | {
+      kind: "edit";
+      annotationId: string;
+      beforeInstruction: string;
+      afterInstruction: string;
+    }
+  | {
+      kind: "status";
+      annotationId: string;
+      beforeStatus: CutReviewAnnotationStatus;
+      afterStatus: CutReviewAnnotationStatus;
+    };
+
+function snapshotAnnotation(ann: CutReviewAnnotation): AnnotationHistorySnapshot {
+  return {
+    cutId: ann.cutId,
+    localFrameIndex: ann.localFrameIndex,
+    targetVersionId: ann.targetVersionId,
+    locationPin: { x: ann.locationPin.x, y: ann.locationPin.y },
+    markup: ann.markup ? { ...ann.markup } : undefined,
+    assignee: ann.assignee,
+    status: ann.status,
+    instruction: ann.instruction,
+    replies: (ann.replies ?? []).map((r) => ({ author: r.author, body: r.body })),
+  };
 }
 
 export function CutReviewComparePanel({
@@ -184,8 +240,58 @@ export function CutReviewComparePanel({
   const [rightVersionId, setRightVersionId] = useState<string>("");
   const [filterMode, setFilterMode] = useState<CutReviewFilterMode>("all");
   const [assigneeFilter, setAssigneeFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
+
+  // Dedicated annotation Undo/Redo with remappable IDs (handles parent re-minting IDs on restore)
+  const [undoStack, setUndoStack] = useState<ReviewHistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<ReviewHistoryEntry[]>([]);
+  const idAliasMapRef = useRef<Map<string, string>>(new Map());
+  const selfMutationPendingRef = useRef(0);
+  const prevAnnotationsRef = useRef<readonly CutReviewAnnotation[]>(annotations);
+
+  // 3-format export & safe JSON import drawer state
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [exchangeText, setExchangeText] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<CutReviewImportDuplicatePolicy>("skip");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  const resolveCurrentAnnotationId = (origId: string): string => {
+    let cur = origId;
+    const seen = new Set<string>();
+    while (idAliasMapRef.current.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = idAliasMapRef.current.get(cur) ?? cur;
+    }
+    return cur;
+  };
+
+  const pushHistory = (entry: ReviewHistoryEntry) => {
+    setUndoStack((prev) => [...prev.slice(-(CUT_REVIEW_UNDO_LIMIT - 1)), entry]);
+    setRedoStack([]);
+  };
+
+  const markSelfMutation = () => {
+    selfMutationPendingRef.current += 1;
+  };
+
+  useEffect(() => {
+    if (prevAnnotationsRef.current !== annotations) {
+      prevAnnotationsRef.current = annotations;
+      if (selfMutationPendingRef.current > 0) {
+        selfMutationPendingRef.current -= 1;
+      } else {
+        // External annotations replacement resets panel-local history safely
+        setUndoStack([]);
+        setRedoStack([]);
+        idAliasMapRef.current.clear();
+      }
+    }
+  }, [annotations]);
 
   // Draft annotation state (Pin / Box / Arrow)
   const [draftMarkupKind, setDraftMarkupKind] = useState<CutAnnotationMarkupKind>("pin");
@@ -318,7 +424,7 @@ export function CutReviewComparePanel({
     [annotations],
   );
 
-  const filteredAnnotations = useMemo(
+  const filteredByModeAndAssignee = useMemo(
     () =>
       filterReviewAnnotations(annotations, cuts, fps, {
         filter: filterMode,
@@ -327,6 +433,197 @@ export function CutReviewComparePanel({
       }),
     [annotations, cuts, fps, filterMode, selectedCut?.cutId, assigneeFilter],
   );
+
+  const filteredAnnotations = useMemo(
+    () => filterAnnotationsBySearch(filteredByModeAndAssignee, cuts, searchQuery),
+    [filteredByModeAndAssignee, cuts, searchQuery],
+  );
+
+  const hasActiveFilter =
+    filterMode !== "all" || assigneeFilter !== "all" || searchQuery.trim().length > 0;
+
+  const handleClearFilters = () => {
+    setFilterMode("all");
+    setAssigneeFilter("all");
+    setSearchQuery("");
+  };
+
+  const restoreFromSnapshot = (
+    origId: string,
+    snap: AnnotationHistorySnapshot,
+  ): CutReviewAnnotation | null => {
+    markSelfMutation();
+    const added = onAddAnnotation({
+      cutId: snap.cutId,
+      localFrameIndex: snap.localFrameIndex,
+      targetVersionId: snap.targetVersionId,
+      locationPin: { x: snap.locationPin.x, y: snap.locationPin.y },
+      markup: snap.markup ? { ...snap.markup } : undefined,
+      assignee: snap.assignee,
+      instruction: snap.instruction,
+      status: snap.status,
+    });
+    if (added) {
+      if (added.annotationId !== origId) {
+        idAliasMapRef.current.set(origId, added.annotationId);
+      }
+      if (onAddAnnotationReply) {
+        for (const rep of snap.replies) {
+          onAddAnnotationReply(added.annotationId, rep.author, rep.body);
+        }
+      }
+      setFocusedAnnotationId(added.annotationId);
+    }
+    return added;
+  };
+
+  const handleUndoAnnotation = () => {
+    if (undoStack.length === 0) return;
+    const entry = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-(CUT_REVIEW_UNDO_LIMIT - 1)), entry]);
+
+    if (entry.kind === "add") {
+      markSelfMutation();
+      onRemoveAnnotation(resolveCurrentAnnotationId(entry.annotationId));
+      setExchangeFeedback({ kind: "ok", text: "修正指示の追加を取り消しました。" });
+    } else if (entry.kind === "remove") {
+      restoreFromSnapshot(entry.annotationId, entry.snapshot);
+      setExchangeFeedback({ kind: "ok", text: "削除した修正指示を復元しました。" });
+    } else if (entry.kind === "edit") {
+      markSelfMutation();
+      onEditAnnotationInstruction?.(
+        resolveCurrentAnnotationId(entry.annotationId),
+        entry.beforeInstruction,
+      );
+      setExchangeFeedback({ kind: "ok", text: "修正指示の文面編集を戻しました。" });
+    } else if (entry.kind === "status") {
+      markSelfMutation();
+      onSetAnnotationStatus(resolveCurrentAnnotationId(entry.annotationId), entry.beforeStatus);
+      setExchangeFeedback({ kind: "ok", text: "修正指示の対応状況を戻しました。" });
+    }
+  };
+
+  const handleRedoAnnotation = () => {
+    if (redoStack.length === 0) return;
+    const entry = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-(CUT_REVIEW_UNDO_LIMIT - 1)), entry]);
+
+    if (entry.kind === "add") {
+      restoreFromSnapshot(entry.annotationId, entry.snapshot);
+      setExchangeFeedback({ kind: "ok", text: "修正指示の追加をやり直しました。" });
+    } else if (entry.kind === "remove") {
+      markSelfMutation();
+      onRemoveAnnotation(resolveCurrentAnnotationId(entry.annotationId));
+      setExchangeFeedback({ kind: "ok", text: "修正指示の削除をやり直しました。" });
+    } else if (entry.kind === "edit") {
+      markSelfMutation();
+      onEditAnnotationInstruction?.(
+        resolveCurrentAnnotationId(entry.annotationId),
+        entry.afterInstruction,
+      );
+      setExchangeFeedback({ kind: "ok", text: "修正指示の文面編集をやり直しました。" });
+    } else if (entry.kind === "status") {
+      markSelfMutation();
+      onSetAnnotationStatus(resolveCurrentAnnotationId(entry.annotationId), entry.afterStatus);
+      setExchangeFeedback({ kind: "ok", text: "修正指示の対応状況をやり直しました。" });
+    }
+  };
+
+  const handleRemoveWithHistory = (ann: CutReviewAnnotation) => {
+    const snap = snapshotAnnotation(ann);
+    markSelfMutation();
+    onRemoveAnnotation(ann.annotationId);
+    pushHistory({ kind: "remove", annotationId: ann.annotationId, snapshot: snap });
+  };
+
+  const handleStatusChangeWithHistory = (
+    ann: CutReviewAnnotation,
+    nextStatus: CutReviewAnnotationStatus,
+  ) => {
+    if (ann.status === nextStatus) return;
+    markSelfMutation();
+    onSetAnnotationStatus(ann.annotationId, nextStatus);
+    pushHistory({
+      kind: "status",
+      annotationId: ann.annotationId,
+      beforeStatus: ann.status,
+      afterStatus: nextStatus,
+    });
+  };
+
+  const handleEditWithHistory = (ann: CutReviewAnnotation, nextInstruction: string): boolean => {
+    if (!onEditAnnotationInstruction) return false;
+    const trimmed = nextInstruction.trim();
+    if (!trimmed) return false;
+    if (trimmed === ann.instruction.trim()) return true;
+    markSelfMutation();
+    const ok = onEditAnnotationInstruction(ann.annotationId, trimmed);
+    if (ok) {
+      pushHistory({
+        kind: "edit",
+        annotationId: ann.annotationId,
+        beforeInstruction: ann.instruction,
+        afterInstruction: trimmed,
+      });
+    }
+    return ok;
+  };
+
+  const handleExportMarkdown = () => {
+    setExchangeText(exportCutReviewMarkdown(annotations, cuts, fps));
+    setExchangeFeedback({ kind: "ok", text: "リテイク文書（Markdown）を書き出しました。" });
+  };
+
+  const handleExportCsv = () => {
+    setExchangeText(exportCutReviewCsv(annotations, cuts, fps));
+    setExchangeFeedback({
+      kind: "ok",
+      text: "一覧表（CSV・UTF-8 BOM付・数式防御済）を書き出しました。",
+    });
+  };
+
+  const handleExportJson = () => {
+    setExchangeText(exportCutReviewJson(annotations, cuts, fps));
+    setExchangeFeedback({
+      kind: "ok",
+      text: "共有データ（JSON・内部識別子なし）を書き出しました。",
+    });
+  };
+
+  const handleImportJson = () => {
+    const plan = planCutReviewImport(annotations, cuts, fps, exchangeText, duplicatePolicy);
+    if (plan.error) {
+      setExchangeFeedback({ kind: "error", text: plan.error });
+      return;
+    }
+    for (const action of plan.actions) {
+      if (action.kind === "add") {
+        markSelfMutation();
+        const added = onAddAnnotation({
+          cutId: action.cutId,
+          targetVersionId: action.targetVersionId,
+          localFrameIndex: action.localFrameIndex,
+          locationPin: action.locationPin,
+          markup: action.markup,
+          assignee: action.assignee,
+          status: action.status,
+          instruction: action.instruction,
+        });
+        if (added && onAddAnnotationReply) {
+          for (const rep of action.replies) {
+            onAddAnnotationReply(added.annotationId, rep.author, rep.body);
+          }
+        }
+      } else {
+        markSelfMutation();
+        onEditAnnotationInstruction?.(action.existingAnnotationId, action.instruction);
+        onSetAnnotationStatus(action.existingAnnotationId, action.status);
+      }
+    }
+    setExchangeFeedback({ kind: "ok", text: `取込完了: ${plan.summary}` });
+  };
 
   const entryByCutId = useMemo(
     () => new Map(layout.entries.map((entry) => [entry.cut.cutId, entry])),
@@ -595,6 +892,7 @@ export function CutReviewComparePanel({
                   }),
           );
 
+    markSelfMutation();
     const added = onAddAnnotation({
       cutId: selectedCut.cutId,
       localFrameIndex: clampReviewLocalFrame(draftLocalFrame, selectedCutFrameCount),
@@ -606,6 +904,11 @@ export function CutReviewComparePanel({
       status: "open",
     });
     if (added) {
+      pushHistory({
+        kind: "add",
+        annotationId: added.annotationId,
+        snapshot: snapshotAnnotation(added),
+      });
       setFocusedAnnotationId(added.annotationId);
       setDraftInstruction("");
       setDraftMarkup(undefined);
@@ -750,7 +1053,7 @@ export function CutReviewComparePanel({
             type="button"
             data-testid={testIdPrefix}
             onClick={() => onRollbackCutVersion(selectedCut.cutId, ver.versionId)}
-            className="flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-semibold text-[var(--tone-amber-fg)] hover:brightness-105"
+            className="flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-semibold text-[var(--tone-amber-fg)] enabled:hover:brightness-105"
           >
             <RotateCcw className="h-3 w-3" />
             <span>
@@ -768,7 +1071,7 @@ export function CutReviewComparePanel({
                 markApproved: true,
               })
             }
-            className="flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-semibold text-[var(--tone-emerald-fg)] hover:brightness-105"
+            className="flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-semibold text-[var(--tone-emerald-fg)] enabled:hover:brightness-105"
           >
             <CheckCircle2 className="h-3 w-3" />
             <span>{ver.versionLabel} を採用・承認</span>
@@ -822,7 +1125,7 @@ export function CutReviewComparePanel({
               refY="3"
               orient="auto"
             >
-              <path d="M 0 0 L 6 3 L 0 6 z" fill="#f59e0b" />
+              <path d="M 0 0 L 6 3 L 0 6 z" fill="var(--status-warn)" />
             </marker>
             <marker
               id={`rev-arrow-blue-${version.versionId}`}
@@ -832,7 +1135,7 @@ export function CutReviewComparePanel({
               refY="3"
               orient="auto"
             >
-              <path d="M 0 0 L 6 3 L 0 6 z" fill="#3b82f6" />
+              <path d="M 0 0 L 6 3 L 0 6 z" fill="var(--accent-focus)" />
             </marker>
             <marker
               id={`rev-arrow-green-${version.versionId}`}
@@ -842,7 +1145,7 @@ export function CutReviewComparePanel({
               refY="3"
               orient="auto"
             >
-              <path d="M 0 0 L 6 3 L 0 6 z" fill="#10b981" />
+              <path d="M 0 0 L 6 3 L 0 6 z" fill="var(--status-ok)" />
             </marker>
             <marker
               id={`rev-arrow-red-${version.versionId}`}
@@ -852,7 +1155,7 @@ export function CutReviewComparePanel({
               refY="3"
               orient="auto"
             >
-              <path d="M 0 0 L 6 3 L 0 6 z" fill="#ef4444" />
+              <path d="M 0 0 L 6 3 L 0 6 z" fill="var(--status-danger)" />
             </marker>
           </defs>
           {pinsForPane.map((ann) => {
@@ -865,7 +1168,7 @@ export function CutReviewComparePanel({
             );
             const isOut = vis.state === "out_of_range";
             const isFocused = focusedAnnotationId === ann.annotationId;
-            const stroke = annotationStrokeHex(ann.status, isOut, isFocused);
+            const stroke = annotationStrokeColor(ann.status, isOut, isFocused);
             if (ann.markup.kind === "box") {
               return (
                 <rect
@@ -875,7 +1178,8 @@ export function CutReviewComparePanel({
                   y={ann.markup.y * 100}
                   width={ann.markup.w * 100}
                   height={ann.markup.h * 100}
-                  fill={`${stroke}22`}
+                  fill={stroke}
+                  fillOpacity="0.14"
                   stroke={stroke}
                   strokeWidth={isFocused ? "1.1" : "0.85"}
                   vectorEffect="non-scaling-stroke"
@@ -912,8 +1216,9 @@ export function CutReviewComparePanel({
               y={draftMarkup.y * 100}
               width={draftMarkup.w * 100}
               height={draftMarkup.h * 100}
-              fill="rgba(250, 204, 21, 0.16)"
-              stroke="#facc15"
+              fill="var(--status-warn)"
+              fillOpacity="0.16"
+              stroke="var(--status-warn)"
               strokeWidth="1"
               strokeDasharray="2 1.5"
               vectorEffect="non-scaling-stroke"
@@ -926,7 +1231,7 @@ export function CutReviewComparePanel({
               y1={draftMarkup.fromY * 100}
               x2={draftMarkup.toX * 100}
               y2={draftMarkup.toY * 100}
-              stroke="#facc15"
+              stroke="var(--status-warn)"
               strokeWidth="1.1"
               strokeDasharray="2 1.5"
               markerEnd={`url(#rev-arrow-${version.versionId})`}
@@ -962,12 +1267,12 @@ export function CutReviewComparePanel({
               }}
               className={`absolute z-10 flex h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 text-[10px] font-bold shadow-md transition-transform ${
                 isOut
-                  ? "border-white bg-[#d94646] text-white"
+                  ? "border-[var(--bg-panel)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                   : isFocused
-                    ? "scale-115 border-white bg-[#f59e0b] text-[#111318] ring-2 ring-[#f59e0b]/60"
+                    ? "scale-115 border-[var(--status-warn)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)] ring-2 ring-[var(--status-warn)]/60"
                     : ann.status === "resolved"
-                      ? "border-white bg-[#2c9f67] text-white"
-                      : "border-white bg-[#2563eb] text-white hover:scale-110"
+                      ? "border-[var(--bg-panel)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                      : "border-[var(--bg-panel)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)] hover:scale-110"
               }`}
             >
               {pinNo}
@@ -982,7 +1287,7 @@ export function CutReviewComparePanel({
               left: `${draftPin.x * 100}%`,
               top: `${draftPin.y * 100}%`,
             }}
-            className="pointer-events-none absolute z-10 flex h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-dashed border-[#facc15] bg-[#facc15]/25 text-[10px] font-bold text-[#facc15]"
+            className="pointer-events-none absolute z-10 flex h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-dashed border-[var(--status-warn)] bg-[var(--tone-amber-bg)] text-[10px] font-bold text-[var(--tone-amber-fg)]"
           >
             +
           </div>
@@ -1169,7 +1474,7 @@ export function CutReviewComparePanel({
                 type="button"
                 data-testid="new-version-submit-btn"
                 onClick={handleCreateNewVersion}
-                className="h-[23px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                className="h-[23px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
               >
                 このカットへ新版を追加
               </button>
@@ -1249,9 +1554,9 @@ export function CutReviewComparePanel({
                     </div>
 
                     {/* Interactive Image Stage with Pin / Box / Arrow Drag */}
-                    <div className="relative flex min-h-[120px] flex-1 items-center justify-center overflow-hidden bg-[#101218] p-1">
+                    <div className="relative flex min-h-[120px] flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] p-1">
                       {ver && (
-                        <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-white/10 bg-[#14171e]">
+                        <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
                           <img
                             src={ver.mediaUrl}
                             alt={`${selectedCut.cutCode} ${ver.versionLabel}`}
@@ -1269,7 +1574,7 @@ export function CutReviewComparePanel({
                             className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                           />
                           {renderVersionAnnotationsOverlay(ver)}
-                          <span className="pointer-events-none absolute bottom-1 left-1 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] text-white/90">
+                          <span className="pointer-events-none absolute bottom-1 left-1 z-10 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]">
                             {ver.versionLabel} ·{" "}
                             {draftMarkupKind === "box"
                               ? "ドラッグで囲み枠指定"
@@ -1353,9 +1658,9 @@ export function CutReviewComparePanel({
                 </div>
               </div>
 
-              <div className="relative flex min-h-[140px] flex-1 items-center justify-center overflow-hidden bg-[#101218] p-1.5">
+              <div className="relative flex min-h-[140px] flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] p-1.5">
                 {leftVersion && rightVersion && (
-                  <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-white/15 bg-[#14171e]">
+                  <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
                     {/* 右側ベース層（比較B画像） */}
                     <img
                       src={rightVersion.mediaUrl}
@@ -1409,10 +1714,10 @@ export function CutReviewComparePanel({
                       style={{ left: `${displaySplitPercent}%` }}
                       className="pointer-events-none absolute inset-y-0 z-20 w-[2px] bg-[var(--accent-focus)] shadow"
                     />
-                    <span className="pointer-events-none absolute left-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    <span className="pointer-events-none absolute left-2 top-2 z-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
                       左: {leftVersion.versionLabel}
                     </span>
-                    <span className="pointer-events-none absolute right-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    <span className="pointer-events-none absolute right-2 top-2 z-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
                       右: {rightVersion.versionLabel}
                     </span>
                   </div>
@@ -1453,7 +1758,7 @@ export function CutReviewComparePanel({
                     onClick={() =>
                       setFlipShowingSide((prev) => (prev === "left" ? "right" : "left"))
                     }
-                    className="flex h-[22px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                    className="flex h-[22px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                   >
                     <Layers className="h-3 w-3" />
                     <span>
@@ -1489,9 +1794,9 @@ export function CutReviewComparePanel({
                 {renderVersionActionControls(flipVersion, "cut-review-flip-action", true)}
               </div>
 
-              <div className="relative flex min-h-[140px] flex-1 items-center justify-center overflow-hidden bg-[#101218] p-1.5">
+              <div className="relative flex min-h-[140px] flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] p-1.5">
                 {flipVersion && (
-                  <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-white/15 bg-[#14171e]">
+                  <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
                     <img
                       src={flipVersion.mediaUrl}
                       alt={`${selectedCut.cutCode} ${flipVersion.versionLabel}`}
@@ -1509,7 +1814,7 @@ export function CutReviewComparePanel({
                       className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                     />
                     {renderVersionAnnotationsOverlay(flipVersion, true)}
-                    <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
                       {flipShowingSide === "left" ? "比較A" : "比較B"} · {flipVersion.versionLabel}{" "}
                       ({flipVersion.title})
                     </span>
@@ -1679,22 +1984,79 @@ export function CutReviewComparePanel({
             </div>
           </div>
 
-          {/* 担当者別絞り込み・未完了の連続巡回・確認サマリーコピー */}
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <select
-              aria-label="担当者で絞り込み"
-              data-testid="review-assignee-filter"
-              value={assigneeFilter}
-              onChange={(e) => setAssigneeFilter(e.target.value)}
-              className="h-[21px] max-w-[130px] rounded-[2px] border px-1 text-[10px]"
+          {/* キーワード検索・一致件数・一括解除・専用履歴・書出共有 */}
+          <div className="flex items-center gap-1">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-1.5 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-muted)]"
+              />
+              <input
+                type="search"
+                data-testid="review-search-input"
+                aria-label="修正指示・返信・担当者・カットを検索"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.currentTarget.value)}
+                placeholder="指示・返信・担当・カットで検索"
+                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+            <span
+              data-testid="review-filter-count"
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
             >
-              <option value="all">全担当者</option>
-              {uniqueAssignees.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
+              {filteredAnnotations.length}/{annotations.length}
+            </span>
+            <button
+              type="button"
+              disabled={!hasActiveFilter}
+              data-testid="review-filter-clear-btn"
+              onClick={handleClearFilters}
+              className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+            >
+              解除
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={undoStack.length === 0}
+                data-testid="review-undo-btn"
+                onClick={handleUndoAnnotation}
+                title="直前の修正指示操作を元に戻す"
+                className="flex h-[21px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              >
+                <Undo2 className="h-2.5 w-2.5 shrink-0" />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                disabled={redoStack.length === 0}
+                data-testid="review-redo-btn"
+                onClick={handleRedoAnnotation}
+                title="取り消した修正指示操作をやり直す"
+                className="flex h-[21px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              >
+                <Redo2 className="h-2.5 w-2.5 shrink-0" />
+                <span>進む</span>
+              </button>
+              <button
+                type="button"
+                data-testid="review-exchange-toggle-btn"
+                aria-expanded={exchangeOpen}
+                onClick={() => setExchangeOpen((prev) => !prev)}
+                className={`flex h-[21px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                  exchangeOpen
+                    ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Share2 className="h-2.5 w-2.5 shrink-0" />
+                <span>書出・共有</span>
+              </button>
+            </div>
 
             <div className="flex items-center gap-1">
               <button
@@ -1731,13 +2093,143 @@ export function CutReviewComparePanel({
               </button>
             </div>
           </div>
+
+          {/* 担当者別絞り込み */}
+          <div className="flex items-center justify-between gap-1">
+            <select
+              aria-label="担当者で絞り込み"
+              data-testid="review-assignee-filter"
+              value={assigneeFilter}
+              onChange={(e) => setAssigneeFilter(e.target.value)}
+              className="h-[21px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)]"
+            >
+              <option value="all">全担当者</option>
+              {uniqueAssignees.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Collapsible 3-Format Export & Safe JSON Import Drawer */}
+          {exchangeOpen && (
+            <div
+              data-testid="review-exchange-drawer"
+              className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
+            >
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="review-export-md-btn"
+                  onClick={handleExportMarkdown}
+                  className="flex h-[21px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>MD書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="review-export-csv-btn"
+                  onClick={handleExportCsv}
+                  className="flex h-[21px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>CSV書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="review-export-json-btn"
+                  onClick={handleExportJson}
+                  className="flex h-[21px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>JSON書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="review-import-json-btn"
+                  onClick={handleImportJson}
+                  className="flex h-[21px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                >
+                  <Upload className="h-2.5 w-2.5 shrink-0" />
+                  <span>JSON読込</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[10px] text-[var(--text-secondary)]">重複時:</span>
+                {(
+                  [
+                    { id: "skip", label: "スキップ" },
+                    { id: "overwrite", label: "上書き" },
+                    { id: "rename", label: "別名追加" },
+                  ] as const
+                ).map((opt) => {
+                  const selected = duplicatePolicy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`review-dup-policy-${opt.id}`}
+                      aria-pressed={selected}
+                      onClick={() => setDuplicatePolicy(opt.id)}
+                      className={`h-[20px] whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                        selected
+                          ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <textarea
+                data-testid="review-exchange-textarea"
+                aria-label="リテイク共有データ（Markdown / CSV / JSON）"
+                value={exchangeText}
+                onChange={(e) => setExchangeText(e.currentTarget.value)}
+                placeholder="書き出し結果、または取り込む JSON を貼り付け"
+                rows={4}
+                className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {exchangeFeedback && (
+            <output
+              data-testid="review-exchange-feedback"
+              className={`block rounded-[2px] border px-1.5 py-1 text-[10px] ${
+                exchangeFeedback.kind === "error"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
+              }`}
+            >
+              {exchangeFeedback.text}
+            </output>
+          )}
         </div>
 
         {/* Scrollable Annotation Cards */}
         <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
           {filteredAnnotations.length === 0 ? (
-            <div className="rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-center text-[10px] text-[var(--text-muted)]">
-              該当する修正指示はありません。左の比較画像でピン・囲み枠・矢印を指定し、下のフォームから登録できます。
+            <div className="space-y-1.5 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-center text-[10px] text-[var(--text-muted)]">
+              <p>
+                {hasActiveFilter
+                  ? "絞り込み・検索条件に一致する修正指示がありません。"
+                  : "該当する修正指示はありません。左の比較画像でピン・囲み枠・矢印を指定し、下のフォームから登録できます。"}
+              </p>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  絞り込み条件を解除
+                </button>
+              )}
             </div>
           ) : (
             filteredAnnotations.map((ann) => {
@@ -1767,8 +2259,10 @@ export function CutReviewComparePanel({
                   <div className="flex items-center justify-between gap-1">
                     <div className="flex min-w-0 items-center gap-1">
                       <span
-                        className={`flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white ${
-                          isOut ? "bg-[#d94646]" : "bg-[#2563eb]"
+                        className={`flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                          isOut
+                            ? "border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                            : "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         }`}
                       >
                         {pinNo}
@@ -1799,8 +2293,8 @@ export function CutReviewComparePanel({
                         aria-label={`指示 #${pinNo} の確認状況`}
                         value={ann.status}
                         onChange={(e) =>
-                          onSetAnnotationStatus(
-                            ann.annotationId,
+                          handleStatusChangeWithHistory(
+                            ann,
                             e.target.value as CutReviewAnnotationStatus,
                           )
                         }
@@ -1832,7 +2326,7 @@ export function CutReviewComparePanel({
                       <button
                         type="button"
                         aria-label={`指示 #${pinNo} を削除`}
-                        onClick={() => onRemoveAnnotation(ann.annotationId)}
+                        onClick={() => handleRemoveWithHistory(ann)}
                         className="flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -1862,10 +2356,7 @@ export function CutReviewComparePanel({
                         onKeyDown={(e) => {
                           if (isImeComposingStudioKey(e)) return;
                           if (e.key === "Enter" && editingInstructionDraft.trim()) {
-                            onEditAnnotationInstruction?.(
-                              ann.annotationId,
-                              editingInstructionDraft,
-                            );
+                            handleEditWithHistory(ann, editingInstructionDraft);
                             setEditingAnnotationId(null);
                           } else if (e.key === "Escape") {
                             e.stopPropagation();
@@ -1879,9 +2370,7 @@ export function CutReviewComparePanel({
                         data-testid={`annotation-edit-save-${ann.annotationId}`}
                         disabled={!editingInstructionDraft.trim()}
                         onClick={() => {
-                          if (
-                            onEditAnnotationInstruction?.(ann.annotationId, editingInstructionDraft)
-                          ) {
+                          if (handleEditWithHistory(ann, editingInstructionDraft)) {
                             setEditingAnnotationId(null);
                           }
                         }}
@@ -2005,7 +2494,7 @@ export function CutReviewComparePanel({
                           if (cut) onSelectCut(cut.cutId);
                           handleJumpClick(ann.annotationId);
                         }}
-                        className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-105"
+                        className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] enabled:hover:brightness-105"
                       >
                         <Crosshair className="h-2.5 w-2.5" />
                         <span>この場面・コマへ戻る</span>
