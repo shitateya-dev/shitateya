@@ -398,9 +398,9 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 
 ---
 
-## 5. MCP ツール一覧（全 127 ツール）
+## 5. MCP ツール一覧（全 132 ツール）
 
-`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 127 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
+`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 132 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
@@ -422,6 +422,7 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | **奥行き演出・型抜き合成・粒子演出** | `get_compositing_state`, `set_depth_camera`, `set_clip_depth_plane`, `set_clip_track_matte`, `upsert_particle_layer`, `remove_particle_layer` | 2.5D 奥行きカメラ＆被写界深度・キーフレームとクリップ別奥行き面（`#496`）、アルファ／輝度トラックマット型抜き（`#497`）、決定論的な雨／紙吹雪パーティクル演出と途中区間密度上書き（`#499`）の設定・部分更新・一覧確認・解除 |
 | **親子連動・描き進む線・連番画像** | `get_mograph_state`, `set_clip_parent_anchor`, `upsert_trim_path`, `remove_trim_path`, `import_image_sequence`, `update_image_sequence`, `export_timeline_png_sequence` | クリップの支点・親子連動と姿勢維持の連動解除（`#486`）、曲線・破線・先端追従印付きの描き進む線（`#485`）、透過連番 PNG の自然順読込・欠番処理・単一コマ差替・透過連番書き出し（`#489`） |
 | **複合クリップ・マスク切替・独自 LUT・声の整音** | `create_compound_clip`, `place_compound_clip_reference`, `update_compound_nested_clip`, `manage_compound_clip`, `set_layer_mask_options`, `upsert_custom_lut`, `delete_custom_lut`, `set_track_voice_cleanup` | 1 階層複合クリップの作成・共有配置・内部編集・使用箇所確認・独立化・展開（`#477`）、Photo レイヤーマスクの有効／無効・反転（`#627`・ロック拒否・冪等）、カスタム `.cube` 3D/1D LUT 登録・適用・削除、音声／映像トラックおよび `master` 向け声の整音（プリセット・個別調整・解除） |
+| **背景透過・被写体追尾・手動補正・手ぶれ補正** | `get_clip_keyer_tracking_state`, `set_clip_keyer`, `set_clip_motion_tracking`, `analyze_clip_motion_track`, `analyze_clip_stabilization` | クロマ／ルマキーヤー（`#445`・漏れ色低減・境界調整・反転・厳密 `#RRGGBB` 検証）、被写体追尾・追尾モザイク・ピン追従・部分手動補正（`#450`, `#487`・自動サンプル維持）、実フレーム解析による自動追尾＆手ぶれ補正曲線生成・状態確認・個別／一括解除（冪等） |
 | **プレビュー・書き出し** | `render_timeline_frame`, `export_image`, `export_psd`, `export_video` | 任意時刻のタイムライン PNG プレビュー、PNG/JPEG/WebP 静止画書き出し、Photoshop 互換マルチレイヤー `.psd` 書き出し、FFmpeg MP4 動画書き出し |
 
 ---

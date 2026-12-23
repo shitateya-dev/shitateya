@@ -10,6 +10,7 @@ mod audio;
 mod bible;
 mod cli;
 mod compositing;
+mod keyer_tracking;
 mod library;
 mod mograph;
 mod photo;
@@ -436,6 +437,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = studio_parity::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = keyer_tracking::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 
