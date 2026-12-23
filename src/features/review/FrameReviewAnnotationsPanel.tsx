@@ -402,8 +402,8 @@ export function FrameReviewAnnotationsPanel({
   };
 
   const handleImportSubmit = () => {
-    if (store.busy) return;
-    frameReviewStoreActions.setBusy(true);
+    if (getFrameReviewStoreSnapshot().busy || submitLockRef.current) return;
+    submitLockRef.current = true;
     try {
       const res = frameReviewStoreActions.importPackJson(importText, importMode, rate, projectId);
       if (res.ok) {
@@ -411,7 +411,7 @@ export function FrameReviewAnnotationsPanel({
         setImportOpen(false);
       }
     } finally {
-      frameReviewStoreActions.setBusy(false);
+      submitLockRef.current = false;
     }
   };
 
