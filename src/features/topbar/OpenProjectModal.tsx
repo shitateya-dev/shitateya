@@ -2,6 +2,8 @@ import {
   Clapperboard,
   Clock,
   Copy,
+  Download,
+  FileUp,
   FileVideo,
   Film,
   FolderGit2,
@@ -10,16 +12,20 @@ import {
   HardDrive,
   History,
   Layers,
+  Pencil,
   Pin,
   Plus,
+  Redo2,
   RefreshCw,
   Search,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Tag,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -57,7 +63,6 @@ import {
   DEFAULT_BROWSER_PROJECTS_DIR,
   filterProjectHubEntries,
   formatProjectModifiedLabel,
-  getProjectQuickStartTemplate,
   loadProjectHubMeta,
   PROJECT_HUB_SORT_OPTIONS,
   PROJECT_QUICK_START_TEMPLATES,
@@ -70,6 +75,30 @@ import {
   sortProjectHubEntries,
   togglePinnedProjectPath,
 } from "./projectHubModel";
+import {
+  addCustomTemplate,
+  createEmptyHubHistory,
+  deleteCustomTemplate,
+  exportProjectHubByFormat,
+  getTemplatePurposeLabel,
+  importProjectHubJson,
+  loadCustomTemplatesState,
+  type ProjectHubCustomTemplatesState,
+  type ProjectHubHistoryStack,
+  type ProjectHubImportPolicy,
+  type ProjectHubShareFormat,
+  pushHubHistory,
+  type ResolvedTemplateEntry,
+  redoHubHistory,
+  resolveAllTemplates,
+  resolvedTemplateToQuickStart,
+  type SeriesAssignmentPayload,
+  saveCustomTemplatesState,
+  type TemplatePurposeKind,
+  toggleTemplateFavorite,
+  undoHubHistory,
+  updateCustomTemplate,
+} from "./projectHubTemplatesStore";
 
 export interface OpenProjectModalProps {
   open: boolean;
@@ -154,6 +183,30 @@ export function OpenProjectModal({
   const [filter, setFilter] = useState<ProjectHubFilter>(initialFilter ?? { kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");
   const [hubMeta, setHubMeta] = useState<ProjectHubUserMeta>(() => loadProjectHubMeta());
+  const [templatesState, setTemplatesState] = useState<ProjectHubCustomTemplatesState>(() =>
+    loadCustomTemplatesState(),
+  );
+  const [hubHistory, setHubHistory] = useState<ProjectHubHistoryStack>(() =>
+    createEmptyHubHistory(),
+  );
+  const [templateSearch, setTemplateSearch] = useState("");
+  const [showCustomTemplateDrawer, setShowCustomTemplateDrawer] = useState(false);
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [tplLabelDraft, setTplLabelDraft] = useState("");
+  const [tplMemoDraft, setTplMemoDraft] = useState("");
+  const [tplWidthDraft, setTplWidthDraft] = useState("1920");
+  const [tplHeightDraft, setTplHeightDraft] = useState("1080");
+  const [tplFpsDraft, setTplFpsDraft] = useState("30");
+  const [tplPurposeDraft, setTplPurposeDraft] = useState<TemplatePurposeKind>("video");
+  const [tplFavoriteDraft, setTplFavoriteDraft] = useState(false);
+  const [tplFormError, setTplFormError] = useState<string | null>(null);
+  const [showShareDrawer, setShowShareDrawer] = useState(false);
+  const [shareFormat, setShareFormat] = useState<ProjectHubShareFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<ProjectHubImportPolicy>("skip");
+  const [importDraft, setImportDraft] = useState("");
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
   const [duplicatedEntries, setDuplicatedEntries] = useState<DiscoveredProjectFileDto_Serialize[]>(
     [],
   );
@@ -190,7 +243,14 @@ export function OpenProjectModal({
   };
   const backdropGuard = useStudioBackdropCloseGuard(open, backdropCloseRef);
 
-  type SubEditorId = "defaultDir" | "addFolder" | "addSeries" | "cardAssign" | "tagEditor";
+  type SubEditorId =
+    | "defaultDir"
+    | "addFolder"
+    | "addSeries"
+    | "cardAssign"
+    | "tagEditor"
+    | "customTemplate"
+    | "shareDrawer";
   const subEditorStackRef = useRef(createLifoSubEditorStack<SubEditorId>());
 
   // 各サブ編集欄を個別に同期し、既に開いている別欄のスタック順位を崩さない真の LIFO を保つ
@@ -215,6 +275,14 @@ export function OpenProjectModal({
   }, [open, tagEditorPath]);
 
   useEffect(() => {
+    subEditorStackRef.current.syncOpen("customTemplate", open && showCustomTemplateDrawer);
+  }, [open, showCustomTemplateDrawer]);
+
+  useEffect(() => {
+    subEditorStackRef.current.syncOpen("shareDrawer", open && showShareDrawer);
+  }, [open, showShareDrawer]);
+
+  useEffect(() => {
     if (!open) {
       subEditorStackRef.current.clear();
       setEditingDefaultDir(false);
@@ -225,6 +293,12 @@ export function OpenProjectModal({
       setTagEditorPath(null);
       setNewTagDraft("");
       setTagError(null);
+      setShowCustomTemplateDrawer(false);
+      setEditingTemplateId(null);
+      setTplFormError(null);
+      setShowShareDrawer(false);
+      setShareNotice(null);
+      setShareError(null);
     }
     return () => {
       subEditorStackRef.current.clear();
@@ -257,6 +331,18 @@ export function OpenProjectModal({
         setTagEditorPath(null);
         setNewTagDraft("");
         setTagError(null);
+        return;
+      }
+      if (latestSub === "customTemplate") {
+        setShowCustomTemplateDrawer(false);
+        setEditingTemplateId(null);
+        setTplFormError(null);
+        return;
+      }
+      if (latestSub === "shareDrawer") {
+        setShowShareDrawer(false);
+        setShareNotice(null);
+        setShareError(null);
         return;
       }
       if (blurFocusedTextEntryInModal(modalRef.current)) return;
@@ -300,6 +386,24 @@ export function OpenProjectModal({
     return sortProjectHubEntries(filtered, hubMeta.sortOrder, hubMeta.pinnedPaths);
   }, [allProjects, filter, searchQuery, hubMeta]);
 
+  const resolvedTemplates = useMemo(
+    () => resolveAllTemplates(templatesState, templateSearch),
+    [templatesState, templateSearch],
+  );
+  const totalTemplateCount =
+    PROJECT_QUICK_START_TEMPLATES.length + templatesState.customTemplates.length;
+
+  const shareExportText = useMemo(
+    () =>
+      showShareDrawer
+        ? exportProjectHubByFormat(shareFormat, filteredProjects, hubMeta, templatesState)
+        : "",
+    [showShareDrawer, shareFormat, filteredProjects, hubMeta, templatesState],
+  );
+
+  const canUndoHub = hubHistory.past.length > 0;
+  const canRedoHub = hubHistory.future.length > 0;
+
   const duplicateFileNames = useMemo(() => computeDuplicateFileNames(allProjects), [allProjects]);
   const duplicateTitles = useMemo(() => computeDuplicateProjectTitles(allProjects), [allProjects]);
 
@@ -338,8 +442,243 @@ export function OpenProjectModal({
   if (!open) return null;
 
   const updateHubMeta = (next: ProjectHubUserMeta) => {
+    setHubHistory((prev) => pushHubHistory(prev, { hubMeta, templatesState }));
     setHubMeta(next);
     saveProjectHubMeta(next);
+  };
+
+  const commitTemplatesState = (next: ProjectHubCustomTemplatesState) => {
+    setHubHistory((prev) => pushHubHistory(prev, { hubMeta, templatesState }));
+    setTemplatesState(next);
+    saveCustomTemplatesState(next);
+  };
+
+  const applyAssignmentPayload = async (payload: SeriesAssignmentPayload) => {
+    if (onAssignFileProduction) {
+      await onAssignFileProduction(payload);
+    } else {
+      await studio.assignProjectFileProduction?.(payload);
+    }
+  };
+
+  const handleUndoHub = async () => {
+    if (busy || !canUndoHub) return;
+    const res = undoHubHistory(hubHistory, { hubMeta, templatesState });
+    if (!res.snapshot) return;
+    setActionError(null);
+    if (res.assignmentToApply) {
+      setBusy(true);
+      try {
+        await applyAssignmentPayload(res.assignmentToApply);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    setHubHistory(res.stack);
+    setHubMeta(res.snapshot.hubMeta);
+    saveProjectHubMeta(res.snapshot.hubMeta);
+    setTemplatesState(res.snapshot.templatesState);
+    saveCustomTemplatesState(res.snapshot.templatesState);
+    setHubNotice("直前の整理操作を取り消しました");
+  };
+
+  const handleRedoHub = async () => {
+    if (busy || !canRedoHub) return;
+    const res = redoHubHistory(hubHistory, { hubMeta, templatesState });
+    if (!res.snapshot) return;
+    setActionError(null);
+    if (res.assignmentToApply) {
+      setBusy(true);
+      try {
+        await applyAssignmentPayload(res.assignmentToApply);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    setHubHistory(res.stack);
+    setHubMeta(res.snapshot.hubMeta);
+    saveProjectHubMeta(res.snapshot.hubMeta);
+    setTemplatesState(res.snapshot.templatesState);
+    saveCustomTemplatesState(res.snapshot.templatesState);
+    setHubNotice("取り消した整理操作をやり直しました");
+  };
+
+  const openNewCustomTemplateDrawer = () => {
+    if (showCustomTemplateDrawer && editingTemplateId === null) {
+      setShowCustomTemplateDrawer(false);
+      return;
+    }
+    setEditingTemplateId(null);
+    setTplLabelDraft("");
+    setTplMemoDraft("");
+    setTplWidthDraft("1920");
+    setTplHeightDraft("1080");
+    setTplFpsDraft("30");
+    setTplPurposeDraft("video");
+    setTplFavoriteDraft(false);
+    setTplFormError(null);
+    setShowCustomTemplateDrawer(true);
+  };
+
+  const openEditCustomTemplateDrawer = (entry: ResolvedTemplateEntry) => {
+    if (entry.isBuiltIn) return;
+    setEditingTemplateId(entry.id);
+    setTplLabelDraft(entry.label);
+    setTplMemoDraft(entry.memo);
+    setTplWidthDraft(String(entry.width));
+    setTplHeightDraft(String(entry.height));
+    setTplFpsDraft(String(entry.fps));
+    setTplPurposeDraft(entry.purpose);
+    setTplFavoriteDraft(entry.favorite);
+    setTplFormError(null);
+    setShowCustomTemplateDrawer(true);
+  };
+
+  const handleSaveCustomTemplate = () => {
+    const width = Number(tplWidthDraft);
+    const height = Number(tplHeightDraft);
+    const fps = Number(tplFpsDraft);
+    const draft = {
+      label: tplLabelDraft,
+      memo: tplMemoDraft,
+      width,
+      height,
+      fps,
+      purpose: tplPurposeDraft,
+      favorite: tplFavoriteDraft,
+    };
+    const res = editingTemplateId
+      ? updateCustomTemplate(templatesState, editingTemplateId, draft)
+      : addCustomTemplate(templatesState, draft);
+    if (!res.ok || !res.template) {
+      setTplFormError(
+        res.reason === "empty_label"
+          ? "テンプレート名を入力してください。"
+          : res.reason === "duplicate_label"
+            ? "同じ名前のテンプレートはすでに登録されています。"
+            : res.reason === "invalid_dimensions"
+              ? "幅・高さは 16〜16384 の整数で入力してください。"
+              : res.reason === "invalid_fps"
+                ? "FPS は 1〜240 の整数で入力してください。"
+                : "既定テンプレートは変更できません。",
+      );
+      return;
+    }
+    commitTemplatesState(res.state);
+    setShowCustomTemplateDrawer(false);
+    setEditingTemplateId(null);
+    setTplFormError(null);
+    setHubNotice(
+      editingTemplateId
+        ? `テンプレート「${res.template.label}」を更新しました`
+        : `自作テンプレート「${res.template.label}」を保存しました`,
+    );
+  };
+
+  const handleDeleteCustomTemplate = (entry: ResolvedTemplateEntry) => {
+    if (entry.isBuiltIn) return;
+    const res = deleteCustomTemplate(templatesState, entry.id);
+    if (!res.ok) return;
+    commitTemplatesState(res.state);
+    if (editingTemplateId === entry.id) {
+      setShowCustomTemplateDrawer(false);
+      setEditingTemplateId(null);
+    }
+    setHubNotice(`自作テンプレート「${entry.label}」を削除しました`);
+  };
+
+  const handleToggleFavoriteTemplate = (entry: ResolvedTemplateEntry) => {
+    const next = toggleTemplateFavorite(templatesState, entry.id);
+    commitTemplatesState(next);
+    setHubNotice(
+      entry.favorite
+        ? `「${entry.label}」のお気に入りを解除しました`
+        : `「${entry.label}」をお気に入り固定しました`,
+    );
+  };
+
+  const handleCopyShareExport = async () => {
+    setShareError(null);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareExportText);
+        setShareNotice("クリップボードへコピーしました");
+      } else {
+        setShareNotice("書き出しプレビューからコピーしてください");
+      }
+    } catch {
+      setShareError("クリップボードへのコピーに失敗しました。");
+    }
+  };
+
+  const handleDownloadShareExport = () => {
+    setShareError(null);
+    try {
+      const ext = shareFormat === "markdown" ? "md" : shareFormat === "csv" ? "csv" : "json";
+      const mime =
+        shareFormat === "markdown"
+          ? "text/markdown;charset=utf-8"
+          : shareFormat === "csv"
+            ? "text/csv;charset=utf-8"
+            : "application/json;charset=utf-8";
+      const blob = new Blob([shareExportText], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `project-hub-ledger.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setShareNotice(`project-hub-ledger.${ext} を保存しました`);
+    } catch {
+      setShareError("ファイルの保存に失敗しました。");
+    }
+  };
+
+  const handleApplyJsonImport = () => {
+    setShareError(null);
+    setShareNotice(null);
+    const res = importProjectHubJson(templatesState, importDraft, importPolicy);
+    if (!res.ok) {
+      setShareError(res.error ?? "共有 JSON を読み込めませんでした。");
+      return;
+    }
+    if (res.addedCount + res.overwrittenCount + res.renamedCount > 0) {
+      commitTemplatesState(res.state);
+    }
+    const parts = [
+      `追加 ${res.addedCount}`,
+      `上書き ${res.overwrittenCount}`,
+      `別名 ${res.renamedCount}`,
+      `見送り ${res.skippedCount}`,
+    ];
+    if (res.protectedBuiltInCount > 0) {
+      parts.push(`既定保護 ${res.protectedBuiltInCount}`);
+    }
+    if (res.sanitizedCount > 0) {
+      parts.push(`補正 ${res.sanitizedCount}`);
+    }
+    setShareNotice(`取り込み完了（${parts.join(" / ")}）`);
+    setImportDraft("");
+  };
+
+  const handlePickImportFile = async (file: File | null) => {
+    if (!file) return;
+    setShareError(null);
+    try {
+      const text = await file.text();
+      setImportDraft(text);
+      setShareNotice("共有ファイルを読み込み欄へ反映しました。「読込」で確定します。");
+    } catch {
+      setShareError("ファイルの読み込みに失敗しました。");
+    }
   };
 
   const handleTogglePin = (item: DiscoveredProjectFileDto_Serialize) => {
@@ -389,9 +728,8 @@ export function OpenProjectModal({
     }
   };
 
-  const handleCreateFromTemplate = async (templateId: string) => {
-    const template = getProjectQuickStartTemplate(templateId);
-    if (!template) return;
+  const handleCreateFromTemplate = async (entry: ResolvedTemplateEntry) => {
+    const template = resolvedTemplateToQuickStart(entry);
     setBusy(true);
     setActionError(null);
     try {
@@ -672,23 +1010,30 @@ export function OpenProjectModal({
     }
   };
 
-  const handleAssignFileProduction = async (input: {
-    path: string;
-    seriesId: string | null;
-    episodeId: string | null;
-    deliverableKind: ProductionDeliverableKindDto;
-    shareSeriesSettings: boolean;
-  }) => {
+  const handleAssignFileProduction = async (input: SeriesAssignmentPayload) => {
     setBusy(true);
     setActionError(null);
+    const prevItem = allProjects.find((p) => p.path === input.path);
+    const prevCtx = prevItem?.productionContext;
+    const beforePayload: SeriesAssignmentPayload = {
+      path: input.path,
+      seriesId: prevCtx?.seriesId ?? null,
+      episodeId: prevCtx?.episodeId ?? null,
+      deliverableKind: prevCtx?.deliverableKind ?? "standalone",
+      shareSeriesSettings: Boolean(prevCtx?.sharedScopeId),
+    };
     try {
-      if (onAssignFileProduction) {
-        await onAssignFileProduction(input);
-      } else {
-        await studio.assignProjectFileProduction?.(input);
-      }
+      await applyAssignmentPayload(input);
+      setHubHistory((prev) =>
+        pushHubHistory(prev, {
+          hubMeta,
+          templatesState,
+          seriesAssignment: { before: beforePayload, after: input },
+        }),
+      );
       setEditingCardPath(null);
       setCardAssignmentDraft(null);
+      setHubNotice("作品のシリーズ所属を更新しました（ヘッダーの「戻す」で取り消せます）");
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -776,6 +1121,30 @@ export function OpenProjectModal({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="project-hub-undo-btn"
+              disabled={busy || !canUndoHub}
+              onClick={() => void handleUndoHub()}
+              title="直前の整理操作を取り消し"
+              aria-label="整理操作を取り消し"
+              className="flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>戻す</span>
+            </button>
+            <button
+              type="button"
+              data-testid="project-hub-redo-btn"
+              disabled={busy || !canRedoHub}
+              onClick={() => void handleRedoHub()}
+              title="取り消した整理操作をやり直し"
+              aria-label="整理操作をやり直し"
+              className="flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-3 w-3" />
+              <span>進む</span>
+            </button>
             <button
               type="button"
               data-testid="project-hub-refresh-btn"
@@ -898,7 +1267,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-default-dir-save-btn"
                 disabled={busy}
                 onClick={() => void applyDefaultDir(defaultDirDraft)}
-                className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 適用
               </button>
@@ -945,7 +1314,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-new-folder-confirm-btn"
                 disabled={busy}
                 onClick={() => void applyAddFolder(newFolderPath, newFolderLabel)}
-                className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 登録
               </button>
@@ -1264,36 +1633,407 @@ export function OpenProjectModal({
                     ))}
                   </select>
                 )}
+                <button
+                  type="button"
+                  data-testid="project-hub-share-toggle-btn"
+                  aria-expanded={showShareDrawer}
+                  onClick={() => {
+                    setShowShareDrawer((prev) => !prev);
+                    setShareNotice(null);
+                    setShareError(null);
+                  }}
+                  className={`flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                    showShareDrawer
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Download className="h-3 w-3" />
+                  <span>台帳・共有</span>
+                </button>
               </div>
             </div>
 
-            {/* Quick-Start Production Templates Strip */}
+            {/* Collapsible Ledger Export & JSON Share Import Drawer */}
+            {showShareDrawer && (
+              <div
+                data-testid="project-hub-share-drawer"
+                className="w-full min-w-0 max-w-full shrink-0 space-y-2 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2"
+              >
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex shrink-0 items-center gap-1">
+                    {(
+                      [
+                        { id: "markdown", label: "Markdown" },
+                        { id: "csv", label: "CSV" },
+                        { id: "json", label: "JSON" },
+                      ] as const
+                    ).map((fmt) => (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        data-testid={`project-hub-export-format-${fmt.id}`}
+                        onClick={() => setShareFormat(fmt.id)}
+                        className={`h-[24px] shrink-0 rounded-[3px] border px-2 text-[10px] font-medium ${
+                          shareFormat === fmt.id
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {fmt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="project-hub-export-copy-btn"
+                      onClick={() => void handleCopyShareExport()}
+                      className="flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>コピー</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="project-hub-export-download-btn"
+                      onClick={handleDownloadShareExport}
+                      className="flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>保存</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="台帳・共有パネルを閉じる"
+                      onClick={() => setShowShareDrawer(false)}
+                      className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                <pre
+                  data-testid="project-hub-export-preview"
+                  className="max-h-[96px] w-full min-w-0 max-w-full overflow-auto break-all whitespace-pre-wrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-secondary)]"
+                >
+                  {shareExportText}
+                </pre>
+
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <label
+                      htmlFor="project-hub-import-policy"
+                      className="shrink-0 text-[10px] font-medium text-[var(--text-secondary)]"
+                    >
+                      重複時
+                    </label>
+                    <select
+                      id="project-hub-import-policy"
+                      data-testid="project-hub-import-policy"
+                      value={importPolicy}
+                      onChange={(e) => setImportPolicy(e.target.value as ProjectHubImportPolicy)}
+                      className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)]"
+                    >
+                      <option value="skip">無視</option>
+                      <option value="overwrite">上書き</option>
+                      <option value="rename">別名追加</option>
+                    </select>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <input
+                      ref={importFileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] ?? null;
+                        void handlePickImportFile(file);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid="project-hub-import-file-btn"
+                      onClick={() => importFileInputRef.current?.click()}
+                      className="flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    >
+                      <FileUp className="h-3 w-3" />
+                      <span>ファイル</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="project-hub-import-apply-btn"
+                      onClick={handleApplyJsonImport}
+                      className="h-[24px] shrink-0 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    >
+                      読込
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  data-testid="project-hub-import-textarea"
+                  value={importDraft}
+                  onChange={(e) => {
+                    setImportDraft(e.target.value);
+                    setShareError(null);
+                  }}
+                  rows={2}
+                  placeholder="共有 JSON データを貼り付けて「読込」を押してください（既定 5 種は保護されます）"
+                  className="w-full min-w-0 max-w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+
+                {shareNotice && (
+                  <p
+                    role="status"
+                    data-testid="project-hub-share-notice"
+                    className="rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
+                  >
+                    {shareNotice}
+                  </p>
+                )}
+                {shareError && (
+                  <p
+                    role="alert"
+                    data-testid="project-hub-share-error"
+                    className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    {shareError}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Quick-Start & Custom Production Templates Strip */}
             {filter.kind !== "series" && (
               <div
                 data-testid="project-hub-templates-strip"
-                className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]/60 px-3.5 py-2"
+                className="w-full min-w-0 max-w-full shrink-0 space-y-1.5 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]/60 px-3.5 py-2"
               >
-                <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
-                  <Sparkles className="h-3 w-3 text-[var(--accent-focus)]" />
-                  <span>新規テンプレート</span>
-                </span>
-                {PROJECT_QUICK_START_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    data-testid={`project-hub-template-${tpl.id}`}
-                    disabled={busy}
-                    onClick={() => void handleCreateFromTemplate(tpl.id)}
-                    title={`${tpl.label}（${tpl.specLabel}）で新規作成`}
-                    className="inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
-                  >
-                    <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
-                    <span className="font-medium">{tpl.label}</span>
-                    <span className="hidden text-[10px] text-[var(--text-muted)] xl:inline">
-                      {tpl.specLabel}
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+                      <Sparkles className="h-3 w-3 text-[var(--accent-focus)]" />
+                      <span>新規テンプレート</span>
                     </span>
-                  </button>
-                ))}
+                    <span
+                      data-testid="project-hub-template-count"
+                      className="shrink-0 text-[10px] tabular-nums text-[var(--text-muted)]"
+                    >
+                      表示 {resolvedTemplates.length} / {totalTemplateCount} 件
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <input
+                      data-testid="project-hub-template-search"
+                      type="search"
+                      value={templateSearch}
+                      onChange={(e) => setTemplateSearch(e.target.value)}
+                      placeholder="テンプレート検索..."
+                      className="h-[22px] w-[140px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid="project-hub-custom-template-toggle-btn"
+                      onClick={openNewCustomTemplateDrawer}
+                      className={`inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[3px] border px-2 text-[10px] font-medium ${
+                        showCustomTemplateDrawer
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                      }`}
+                    >
+                      <Plus className="h-2.5 w-2.5" />
+                      <span>自作を保存</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  {resolvedTemplates.length === 0 ? (
+                    <span className="text-[10px] text-[var(--text-muted)]">
+                      条件に一致するテンプレートはありません。
+                    </span>
+                  ) : (
+                    resolvedTemplates.map((tpl) => (
+                      <div
+                        key={tpl.id}
+                        className="inline-flex h-[24px] shrink-0 items-center overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
+                      >
+                        <button
+                          type="button"
+                          data-testid={`project-hub-template-fav-${tpl.id}`}
+                          aria-pressed={tpl.favorite}
+                          aria-label={`${tpl.label}を${tpl.favorite ? "お気に入り解除" : "お気に入り登録"}`}
+                          title={tpl.favorite ? "お気に入り解除" : "先頭へお気に入り固定"}
+                          onClick={() => handleToggleFavoriteTemplate(tpl)}
+                          className={`flex h-full w-[22px] shrink-0 items-center justify-center border-r border-[var(--border-subtle)] transition-colors ${
+                            tpl.favorite
+                              ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                              : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <Star className={`h-2.5 w-2.5 ${tpl.favorite ? "fill-current" : ""}`} />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`project-hub-template-${tpl.id}`}
+                          disabled={busy}
+                          onClick={() => void handleCreateFromTemplate(tpl)}
+                          title={`${tpl.label}（${tpl.specLabel}）${tpl.memo ? ` — ${tpl.memo}` : ""}で新規作成`}
+                          className="inline-flex h-full shrink-0 items-center gap-1 px-2 text-[10px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        >
+                          <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                          <span className="font-medium">{tpl.label}</span>
+                          <span className="hidden text-[10px] text-[var(--text-muted)] xl:inline">
+                            {tpl.specLabel}
+                          </span>
+                        </button>
+                        {!tpl.isBuiltIn && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`project-hub-template-edit-${tpl.id}`}
+                              aria-label={`${tpl.label}を編集`}
+                              title="自作テンプレートを編集"
+                              onClick={() => openEditCustomTemplateDrawer(tpl)}
+                              className="flex h-full w-[20px] shrink-0 items-center justify-center border-l border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              <Pencil className="h-2.5 w-2.5" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`project-hub-template-delete-${tpl.id}`}
+                              aria-label={`${tpl.label}を削除`}
+                              title="自作テンプレートを削除"
+                              onClick={() => handleDeleteCustomTemplate(tpl)}
+                              className="flex h-full w-[20px] shrink-0 items-center justify-center border-l border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--status-danger)]"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {showCustomTemplateDrawer && (
+                  <div
+                    data-testid="project-hub-custom-template-drawer"
+                    className="w-full min-w-0 max-w-full space-y-1.5 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--bg-surface)] p-2"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <input
+                        data-testid="project-hub-tpl-label-input"
+                        type="text"
+                        value={tplLabelDraft}
+                        onChange={(e) => {
+                          setTplLabelDraft(e.target.value);
+                          setTplFormError(null);
+                        }}
+                        placeholder="テンプレート名（例: 社内解説 4K）"
+                        className="h-[24px] min-w-[150px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                      <input
+                        data-testid="project-hub-tpl-memo-input"
+                        type="text"
+                        value={tplMemoDraft}
+                        onChange={(e) => setTplMemoDraft(e.target.value)}
+                        placeholder="メモ（用途・注意点など）"
+                        className="h-[24px] min-w-[150px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                        <label className="inline-flex items-center gap-1">
+                          <span>幅</span>
+                          <input
+                            data-testid="project-hub-tpl-width-input"
+                            type="number"
+                            value={tplWidthDraft}
+                            onChange={(e) => setTplWidthDraft(e.target.value)}
+                            className="h-[24px] w-[62px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-1">
+                          <span>高さ</span>
+                          <input
+                            data-testid="project-hub-tpl-height-input"
+                            type="number"
+                            value={tplHeightDraft}
+                            onChange={(e) => setTplHeightDraft(e.target.value)}
+                            className="h-[24px] w-[62px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-1">
+                          <span>FPS</span>
+                          <input
+                            data-testid="project-hub-tpl-fps-input"
+                            type="number"
+                            value={tplFpsDraft}
+                            onChange={(e) => setTplFpsDraft(e.target.value)}
+                            className="h-[24px] w-[48px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          />
+                        </label>
+                        <select
+                          data-testid="project-hub-tpl-purpose-select"
+                          aria-label="テンプレート用途"
+                          value={tplPurposeDraft}
+                          onChange={(e) =>
+                            setTplPurposeDraft(e.target.value as TemplatePurposeKind)
+                          }
+                          className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)]"
+                        >
+                          {(["video", "photo", "audio"] as const).map((kind) => (
+                            <option key={kind} value={kind}>
+                              {getTemplatePurposeLabel(kind)}
+                            </option>
+                          ))}
+                        </select>
+                        <label className="inline-flex cursor-pointer items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={tplFavoriteDraft}
+                            onChange={(e) => setTplFavoriteDraft(e.target.checked)}
+                          />
+                          <span>★固定</span>
+                        </label>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCustomTemplateDrawer(false);
+                            setEditingTemplateId(null);
+                            setTplFormError(null);
+                          }}
+                          className="h-[24px] shrink-0 rounded-[3px] border border-[var(--border-default)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="project-hub-tpl-save-btn"
+                          onClick={handleSaveCustomTemplate}
+                          className="h-[24px] shrink-0 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        >
+                          {editingTemplateId ? "更新" : "保存"}
+                        </button>
+                      </div>
+                    </div>
+                    {tplFormError && (
+                      <p
+                        role="alert"
+                        data-testid="project-hub-tpl-error"
+                        className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {tplFormError}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1357,7 +2097,7 @@ export function OpenProjectModal({
                   data-testid="project-hub-resume-last-btn"
                   disabled={busy}
                   onClick={() => void handleOpenProjectPath(lastOpenedEntry.path)}
-                  className="h-[26px] shrink-0 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="h-[26px] shrink-0 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   続きから開く
                 </button>
@@ -1497,9 +2237,9 @@ export function OpenProjectModal({
                               data-testid="project-hub-source-badge"
                               className={`inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium ${
                                 item.sourceKind === "registered_folder"
-                                  ? "border-emerald-500/40 bg-emerald-500/10 text-[var(--badge-folder-reg-fg)]"
+                                  ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                                   : item.sourceKind === "default_folder"
-                                    ? "border-sky-500/40 bg-sky-500/10 text-[var(--badge-folder-def-fg)]"
+                                    ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                               }`}
                             >
@@ -1519,7 +2259,7 @@ export function OpenProjectModal({
                             {ctx?.sharedScopeId && ctx.seriesTitle && (
                               <span
                                 data-testid="project-hub-scope-badge"
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-[var(--badge-main-fg)]"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-emerald-fg)]"
                               >
                                 <ShieldCheck className="h-2.5 w-2.5" />
                                 共有範囲: {ctx.seriesTitle}
@@ -1555,7 +2295,7 @@ export function OpenProjectModal({
                                   type="button"
                                   aria-label={`タグ「${tag}」を削除`}
                                   onClick={() => handleRemoveTag(item, tag)}
-                                  className="hover:opacity-75"
+                                  className="hover:text-[var(--text-primary)]"
                                 >
                                   <X className="h-2.5 w-2.5" />
                                 </button>
@@ -1653,7 +2393,7 @@ export function OpenProjectModal({
                             type="button"
                             data-testid="project-hub-tag-add-btn"
                             onClick={() => handleAddTag(item, newTagDraft)}
-                            className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                            className="h-[24px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             追加
                           </button>
@@ -1712,7 +2452,7 @@ export function OpenProjectModal({
                                       : false,
                                 })
                               }
-                              className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                              className="h-[24px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                             >
                               所属を保存
                             </button>
