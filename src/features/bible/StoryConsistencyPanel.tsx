@@ -7,17 +7,24 @@ import {
   Clapperboard,
   ClipboardCheck,
   Clock,
+  Copy,
+  Download,
   FileText,
   GitBranch,
   HelpCircle,
   Lock,
   Plus,
+  Redo2,
   RefreshCw,
   Scale,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
+  Upload,
+  X,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
@@ -37,6 +44,16 @@ import {
   runStoryConsistencyCheck,
   type SourceIntegritySnapshot,
 } from "./storyConsistencyEngine";
+import {
+  type ConsistencyDispositionFilter,
+  type ConsistencyExportFormat,
+  type ConsistencyImportPolicy,
+  DISPOSITION_LABEL_JA,
+  exportConsistencyContent,
+  filterConsistencyFindings,
+  formatConsistencyImportSummary,
+  planConsistencyDecisionImport,
+} from "./storyConsistencyExport";
 import {
   applyStoryConsistencyBenchmarkDemo,
   LICENSED_CONSISTENCY_SAMPLE_ID,
@@ -67,12 +84,20 @@ export interface StoryConsistencyPanelProps {
   ) => void;
 }
 
-const DISPOSITION_LABEL_JA: Record<ConsistencyFinding["disposition"], string> = {
-  open: "未対応",
-  intentional_exception: "意図的例外（除外）",
-  deferred: "保留（判断待ち）",
-  acknowledged_for_manual_fix: "確認済み（手動修正予定）",
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-canvas)] disabled:text-[var(--text-muted)]";
+
+const EXPORT_FORMAT_META: Record<
+  ConsistencyExportFormat,
+  { readonly label: string; readonly ext: string; readonly mime: string }
+> = {
+  markdown: { label: "Markdown", ext: "md", mime: "text/markdown;charset=utf-8" },
+  csv: { label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8" },
+  json: { label: "JSON", ext: "json", mime: "application/json;charset=utf-8" },
 };
+
+const SELECT_FIELD_CLASS =
+  "mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none";
 
 export function StoryConsistencyPanel({
   context,
@@ -104,6 +129,21 @@ export function StoryConsistencyPanel({
     readonly tone: "ok" | "error";
     readonly text: string;
   } | null>(null);
+
+  // Search & disposition filter state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [dispositionFilter, setDispositionFilter] = useState<ConsistencyDispositionFilter>("all");
+
+  // Report export & JSON decision share drawer state
+  const [showExchangeDrawer, setShowExchangeDrawer] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ConsistencyExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<ConsistencyImportPolicy>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Manual draft add form state
   const [showAddDraftForm, setShowAddDraftForm] = useState(false);
@@ -182,27 +222,23 @@ export function StoryConsistencyPanel({
     [scopedRecords, sampleMeta],
   );
 
-  const filteredFindings = useMemo(() => {
-    return checkResult.allFindings.filter((item) => {
-      if (kindFilter === "contradiction_suspect") {
-        if (item.kind !== "contradiction_suspect" || item.disposition === "intentional_exception") {
-          return false;
-        }
-      } else if (kindFilter === "missing_setting") {
-        if (item.kind !== "missing_setting" || item.disposition === "intentional_exception") {
-          return false;
-        }
-      } else if (kindFilter === "excluded_exception") {
-        if (item.disposition !== "intentional_exception") {
-          return false;
-        }
-      }
-      if (categoryFilter !== "all" && item.category !== categoryFilter) {
-        return false;
-      }
-      return true;
-    });
-  }, [checkResult.allFindings, kindFilter, categoryFilter]);
+  const filterResult = useMemo(
+    () =>
+      filterConsistencyFindings(checkResult.allFindings, {
+        kindFilter,
+        categoryFilter,
+        dispositionFilter,
+        query: searchQuery,
+      }),
+    [checkResult.allFindings, kindFilter, categoryFilter, dispositionFilter, searchQuery],
+  );
+
+  const filteredFindings = filterResult.filtered;
+
+  const exportPreview = useMemo(
+    () => (showExchangeDrawer ? exportConsistencyContent(exportFormat, filteredFindings) : ""),
+    [exportFormat, filteredFindings, showExchangeDrawer],
+  );
 
   const selectedFinding = useMemo(() => {
     if (selectedFindingKey) {
@@ -213,6 +249,102 @@ export function StoryConsistencyPanel({
     }
     return filteredFindings[0] ?? checkResult.allFindings[0] ?? null;
   }, [filteredFindings, checkResult.allFindings, selectedFindingKey]);
+
+  const handleClearFilters = () => {
+    setSearchQuery("");
+    setDispositionFilter("all");
+    storyConsistencyActions.setKindFilter("all");
+    storyConsistencyActions.setCategoryFilter("all");
+  };
+
+  const handleCopyExport = async () => {
+    try {
+      await navigator.clipboard.writeText(exportPreview);
+      setExchangeFeedback({
+        tone: "ok",
+        text: `${EXPORT_FORMAT_META[exportFormat].label} レポートをコピーしました。`,
+      });
+    } catch {
+      setExchangeFeedback({
+        tone: "error",
+        text: "コピーに失敗しました。プレビューから選択してください。",
+      });
+    }
+  };
+
+  const handleDownloadExport = () => {
+    const meta = EXPORT_FORMAT_META[exportFormat];
+    const blob = new Blob([exportPreview], { type: meta.mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `consistency-report.${meta.ext}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setExchangeFeedback({
+      tone: "ok",
+      text: `${meta.label} ファイル（consistency-report.${meta.ext}）を保存しました。`,
+    });
+  };
+
+  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      setExchangeFeedback({
+        tone: "ok",
+        text: `ファイル「${file.name}」を読み込みました。「判断を反映」を押してください。`,
+      });
+    } catch {
+      setExchangeFeedback({
+        tone: "error",
+        text: "ファイルの読み込みに失敗しました。",
+      });
+    }
+  };
+
+  const handleRunImport = () => {
+    const plan = planConsistencyDecisionImport({
+      rawJson: importJsonText,
+      allFindings: checkResult.allFindings,
+      policy: importPolicy,
+    });
+    if (!plan.ok) {
+      setExchangeFeedback({ tone: "error", text: plan.errorMessage });
+      return;
+    }
+    for (const act of plan.actions) {
+      if (act.type === "set_exception") {
+        storyConsistencyActions.registerIntentionalException({
+          findingKey: act.findingKey,
+          cutTitle: act.cutTitle,
+          category: act.category,
+          reason: act.reason,
+        });
+      } else if (act.type === "set_decision") {
+        if (act.replacedExisting) {
+          storyConsistencyActions.removeIntentionalException(act.findingKey);
+        }
+        storyConsistencyActions.setFindingDecision({
+          findingKey: act.findingKey,
+          status: act.status,
+          note: act.note,
+        });
+      } else {
+        storyConsistencyActions.removeIntentionalException(act.findingKey);
+        storyConsistencyActions.clearFindingDecision(act.findingKey);
+      }
+    }
+    setExchangeFeedback({
+      tone: "ok",
+      text: formatConsistencyImportSummary(plan.stats),
+    });
+  };
 
   const handleLoadBenchmarkDemo = () => {
     applyStoryConsistencyBenchmarkDemo(context);
@@ -434,15 +566,58 @@ export function StoryConsistencyPanel({
           </span>
 
           {isConfigured && (
-            <button
-              type="button"
-              data-testid="consistency-recheck-btn"
-              onClick={handleRecheck}
-              className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            >
-              <RefreshCw className="h-3 w-3 text-[var(--accent-focus)]" />
-              <span>再確認{recheckCount > 0 ? ` (${recheckCount}回済)` : ""}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid="consistency-undo-btn"
+                disabled={consistencyState.past.length === 0}
+                onClick={() => storyConsistencyActions.undo()}
+                aria-label="直前の判断を元に戻す"
+                title="直前の判断・例外操作を元に戻す"
+                className={`inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              >
+                <Undo2 className="h-3 w-3" />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                data-testid="consistency-redo-btn"
+                disabled={consistencyState.future.length === 0}
+                onClick={() => storyConsistencyActions.redo()}
+                aria-label="取り消した判断をやり直す"
+                title="取り消した判断・例外操作をやり直す"
+                className={`inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              >
+                <Redo2 className="h-3 w-3" />
+                <span>やり直す</span>
+              </button>
+              <button
+                type="button"
+                data-testid="consistency-exchange-toggle-btn"
+                aria-expanded={showExchangeDrawer}
+                onClick={() => {
+                  setShowExchangeDrawer((prev) => !prev);
+                  setExchangeFeedback(null);
+                }}
+                className={`inline-flex h-[26px] items-center gap-1 rounded-[3px] border px-2 text-[10px] font-semibold transition-colors ${
+                  showExchangeDrawer
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Download className="h-3 w-3" />
+                <span>レポート・共有</span>
+              </button>
+              <button
+                type="button"
+                data-testid="consistency-recheck-btn"
+                onClick={handleRecheck}
+                className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <RefreshCw className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>再確認{recheckCount > 0 ? ` (${recheckCount}回済)` : ""}</span>
+              </button>
+            </>
           )}
 
           <button
@@ -643,6 +818,198 @@ export function StoryConsistencyPanel({
                 );
               })}
             </div>
+
+            {/* Keyword Search + Disposition Filter Row */}
+            <div
+              data-testid="consistency-search-bar"
+              className="flex w-full flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+            >
+              <div className="relative flex min-w-[200px] max-w-[300px] flex-1 items-center">
+                <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  data-testid="consistency-search-input"
+                  aria-label="指摘をキーワード検索"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="見出し・説明・カット名・設定名で検索…"
+                  className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+              </div>
+
+              <select
+                data-testid="consistency-disposition-filter"
+                aria-label="対応状況で絞り込む"
+                value={dispositionFilter}
+                onChange={(e) =>
+                  setDispositionFilter(e.target.value as ConsistencyDispositionFilter)
+                }
+                className="h-[24px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              >
+                <option value="all">全対応状況</option>
+                <option value="open">未対応</option>
+                <option value="deferred">保留（判断待ち）</option>
+                <option value="acknowledged_for_manual_fix">確認済み（手動修正予定）</option>
+                <option value="intentional_exception">意図的例外（除外）</option>
+              </select>
+
+              <span
+                data-testid="consistency-filter-count"
+                className={`inline-flex h-[22px] items-center rounded-[3px] border px-1.5 text-[10px] font-medium tabular-nums ${
+                  filterResult.isFiltering
+                    ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                }`}
+              >
+                表示 {filterResult.filteredCount} / {filterResult.totalCount} 件
+              </span>
+
+              {filterResult.isFiltering && (
+                <button
+                  type="button"
+                  data-testid="consistency-filter-clear-btn"
+                  onClick={handleClearFilters}
+                  className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <X className="h-3 w-3" />
+                  <span>条件解除</span>
+                </button>
+              )}
+            </div>
+
+            {/* Collapsible Report Export & JSON Decision Share Drawer */}
+            {showExchangeDrawer && (
+              <div
+                data-testid="consistency-exchange-drawer"
+                className="grid w-full gap-2.5 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 lg:grid-cols-2"
+              >
+                {/* Export Column */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1">
+                      {(["markdown", "csv", "json"] as const).map((fmt) => {
+                        const active = exportFormat === fmt;
+                        return (
+                          <button
+                            key={fmt}
+                            type="button"
+                            data-testid={`consistency-export-format-${fmt}`}
+                            aria-pressed={active}
+                            onClick={() => {
+                              setExportFormat(fmt);
+                              setExchangeFeedback(null);
+                            }}
+                            className={`h-[22px] rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                              active
+                                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {EXPORT_FORMAT_META[fmt].label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="consistency-export-copy-btn"
+                        onClick={() => void handleCopyExport()}
+                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>コピー</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="consistency-export-download-btn"
+                        onClick={handleDownloadExport}
+                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>保存</span>
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    data-testid="consistency-export-preview"
+                    readOnly
+                    aria-label="検査レポートのプレビュー"
+                    rows={4}
+                    value={exportPreview}
+                    className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] focus:outline-none"
+                  />
+                </div>
+
+                {/* JSON Decision Import Column */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="inline-flex items-center gap-1.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                      <span>重複時の扱い</span>
+                      <select
+                        data-testid="consistency-import-policy"
+                        value={importPolicy}
+                        onChange={(e) => setImportPolicy(e.target.value as ConsistencyImportPolicy)}
+                        className="h-[22px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      >
+                        <option value="skip">既存判断を維持（スキップ）</option>
+                        <option value="overwrite">上書き</option>
+                        <option value="open_only">未対応のみ反映</option>
+                      </select>
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <input
+                        ref={importFileInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={(e) => void handleImportFileChange(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        data-testid="consistency-import-file-btn"
+                        onClick={() => importFileInputRef.current?.click()}
+                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Upload className="h-3 w-3" />
+                        <span>ファイル</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="consistency-import-submit-btn"
+                        onClick={handleRunImport}
+                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <span>判断を反映</span>
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    data-testid="consistency-import-input"
+                    aria-label="取り込む判断共有 JSON"
+                    rows={4}
+                    value={importJsonText}
+                    onChange={(e) => setImportJsonText(e.target.value)}
+                    placeholder="shitateya-consistency-decisions v1 の JSON を貼り付け、または「ファイル」から選択…"
+                    className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                </div>
+
+                {exchangeFeedback && (
+                  <div
+                    data-testid="consistency-exchange-feedback"
+                    role={exchangeFeedback.tone === "error" ? "alert" : "status"}
+                    className={`rounded-[4px] border px-2.5 py-1.5 text-[10px] font-medium lg:col-span-2 ${
+                      exchangeFeedback.tone === "error"
+                        ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                        : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    }`}
+                  >
+                    {exchangeFeedback.text}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Main 2-Pane Split */}
@@ -653,8 +1020,18 @@ export function StoryConsistencyPanel({
               className="flex min-h-0 flex-col gap-1.5 overflow-y-auto border-b border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 lg:border-r lg:border-b-0"
             >
               {filteredFindings.length === 0 ? (
-                <div className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 text-center text-[11px] text-[var(--text-secondary)]">
-                  現在の絞り込み条件に該当する指摘はありません。
+                <div className="space-y-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 text-center text-[11px] text-[var(--text-secondary)]">
+                  <div>現在の絞り込み条件に該当する指摘はありません。</div>
+                  {filterResult.isFiltering && (
+                    <button
+                      type="button"
+                      onClick={handleClearFilters}
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>絞り込み条件を解除</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 filteredFindings.map((finding) => {
@@ -677,7 +1054,7 @@ export function StoryConsistencyPanel({
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         <div className="flex flex-wrap items-center gap-1">
                           <span
-                            className={`inline-flex items-center rounded-[2px] border px-1.5 py-0.5 text-[9px] font-bold ${
+                            className={`inline-flex items-center rounded-[2px] border px-1.5 py-0.5 text-[10px] font-bold ${
                               isExcluded
                                 ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                                 : isMissing
@@ -692,7 +1069,7 @@ export function StoryConsistencyPanel({
                                 : "矛盾の疑い"}
                           </span>
                           <span
-                            className={`inline-flex items-center rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold ${catMeta.badgeClass}`}
+                            className={`inline-flex items-center rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${catMeta.badgeClass}`}
                           >
                             {catMeta.labelJa}
                           </span>
@@ -1087,7 +1464,7 @@ export function StoryConsistencyPanel({
                         const found = timelineCuts.find((c) => c.clipId === e.target.value);
                         if (found && !draftCutTitle) setDraftCutTitle(found.clipName);
                       }}
-                      className="mt-1 w-full rounded-[3px] border px-2 py-1.5 text-[11px]"
+                      className={SELECT_FIELD_CLASS}
                     >
                       <option value="">新規カットとして登録</option>
                       {timelineCuts.map((c) => (
@@ -1124,7 +1501,7 @@ export function StoryConsistencyPanel({
                       id="consistency-draft-speaker"
                       value={draftSpeakerId}
                       onChange={(e) => setDraftSpeakerId(e.target.value)}
-                      className="mt-1 w-full rounded-[3px] border px-2 py-1.5 text-[11px]"
+                      className={SELECT_FIELD_CLASS}
                     >
                       <option value="">未選択</option>
                       {characterEntries.map((c) => (
@@ -1514,7 +1891,7 @@ export function StoryConsistencyPanel({
                     data-testid="consistency-eval-license-select"
                     value={evalLicenseStatus}
                     onChange={(e) => setEvalLicenseStatus(e.target.value as BenchmarkLicenseStatus)}
-                    className="mt-1 w-full rounded-[3px] border px-2 py-1.5 text-[11px]"
+                    className={SELECT_FIELD_CLASS}
                   >
                     <option value="licensed">使用許可済み</option>
                     <option value="restricted">社内限定（登録不可）</option>
