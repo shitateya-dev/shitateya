@@ -13,7 +13,9 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent, normalizeNumericDraftText } from "../../app/pointerImeGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import { InspectorSlider } from "../inspector/InspectorSlider";
 import {
   applyLayerStylePreset,
@@ -88,7 +90,59 @@ interface ColorRowProps {
   onChange: (hex: string) => void;
 }
 
+const STRICT_LAYER_STYLE_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+/** Normalizes full-width digits/signs/decimal point and strictly rejects partial/exponent/empty strings. */
+export function parseStrictLayerStyleNumber(raw: string): number | null {
+  const normalized = normalizeNumericDraftText(raw);
+  if (!normalized || !STRICT_LAYER_STYLE_NUMBER_RE.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) return null;
+  return Object.is(parsed, -0) ? 0 : parsed;
+}
+
+/** Normalizes `#rgb` / `#rrggbb` to lowercase 6-digit `#rrggbb` required by native color inputs. */
+export function normalizeStyleColorHex(raw: string, fallback = "#000000"): string {
+  const trimmed = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const [, r, g, b] = trimmed;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return fallback;
+}
+
+function hexRelativeLuminance(hex: string): number {
+  const safe = normalizeStyleColorHex(hex, "#d4d4d8");
+  const r = Number.parseInt(safe.slice(1, 3), 16) / 255;
+  const g = Number.parseInt(safe.slice(3, 5), 16) / 255;
+  const b = Number.parseInt(safe.slice(5, 7), 16) / 255;
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+/** Picks readable preview text ink accounting for color overlay, gradient overlay midpoint, and opacity. */
+export function resolveLayerStylePreviewInk(config: LayerStyleConfig): "#141518" | "#f8fafc" {
+  const baseLum = hexRelativeLuminance("#e5e7eb");
+  if (!config.enabled) return "#141518";
+  if (config.gradientOverlay.enabled) {
+    const lumStart = hexRelativeLuminance(config.gradientOverlay.startHex);
+    const lumEnd = hexRelativeLuminance(config.gradientOverlay.endHex);
+    const alpha = Math.max(0, Math.min(1, config.gradientOverlay.opacity));
+    const effectiveLum = ((lumStart + lumEnd) / 2) * alpha + baseLum * (1 - alpha);
+    return effectiveLum < 0.34 ? "#f8fafc" : "#141518";
+  }
+  if (config.colorOverlay.enabled) {
+    const lum = hexRelativeLuminance(config.colorOverlay.colorHex);
+    const alpha = Math.max(0, Math.min(1, config.colorOverlay.opacity));
+    const effectiveLum = lum * alpha + baseLum * (1 - alpha);
+    return effectiveLum < 0.34 ? "#f8fafc" : "#141518";
+  }
+  return "#141518";
+}
+
 function StyleColorRow({ label, value, testId, disabled = false, onChange }: ColorRowProps) {
+  const safeHex = normalizeStyleColorHex(value, "#000000");
   return (
     <div className="flex items-center justify-between gap-2 py-0.5 text-[11px]">
       <span className="truncate text-[var(--text-secondary)]">{label}</span>
@@ -98,12 +152,12 @@ function StyleColorRow({ label, value, testId, disabled = false, onChange }: Col
           data-testid={testId}
           aria-label={label}
           disabled={disabled}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
+          value={safeHex}
+          onChange={(e) => onChange(normalizeStyleColorHex(e.target.value, safeHex))}
           className="h-5 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         />
         <span className="w-[54px] text-right font-mono text-[10px] uppercase text-[var(--text-primary)] tabular-nums">
-          {value}
+          {safeHex}
         </span>
       </label>
     </div>
@@ -195,6 +249,87 @@ export function LayerStylesPanel({
   const [duplicateMode, setDuplicateMode] = useState<"rename" | "skip">("rename");
   const [opNotice, setOpNotice] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const copyReqSeqRef = useRef(0);
+  const fileReadSeqRef = useRef(0);
+  const focusedEscapeCleanupRef = useRef<(() => void) | null>(null);
+  const suppressNextBlurFieldRef = useRef<"angle" | "altitude" | "scale" | null>(null);
+  const committedAngleRef = useRef(String(config.dropShadow.angleDeg));
+  const committedAltitudeRef = useRef("30");
+  const committedScaleRef = useRef("150");
+  const prevLayerNameRef = useRef(layerName);
+  const prevDisabledRef = useRef(disabled);
+  const layerNameRef = useRef(layerName);
+  const disabledRef = useRef(disabled);
+  const customPresetsRef = useRef(customPresets);
+  const duplicateModeRef = useRef(duplicateMode);
+  layerNameRef.current = layerName;
+  disabledRef.current = disabled;
+  customPresetsRef.current = customPresets;
+  duplicateModeRef.current = duplicateMode;
+
+  const releaseFocusedEscape = useCallback(() => {
+    const cleanup = focusedEscapeCleanupRef.current;
+    focusedEscapeCleanupRef.current = null;
+    cleanup?.();
+  }, []);
+
+  const bindNumericInputFocus = useCallback(
+    (
+      event: React.FocusEvent<HTMLInputElement>,
+      field: "angle" | "altitude" | "scale",
+      onRevert: () => void,
+    ) => {
+      releaseFocusedEscape();
+      suppressNextBlurFieldRef.current = null;
+      const inputEl = event.currentTarget;
+      let active = true;
+      const unregister = registerModalEscapeHandler(() => {
+        if (!active) return;
+        active = false;
+        focusedEscapeCleanupRef.current = null;
+        suppressNextBlurFieldRef.current = field;
+        unregister();
+        onRevert();
+        inputEl?.blur?.();
+      });
+      focusedEscapeCleanupRef.current = () => {
+        if (!active) return;
+        active = false;
+        unregister();
+      };
+    },
+    [releaseFocusedEscape],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copyReqSeqRef.current += 1;
+      fileReadSeqRef.current += 1;
+      releaseFocusedEscape();
+    };
+  }, [releaseFocusedEscape]);
+
+  useEffect(() => {
+    const layerChanged = prevLayerNameRef.current !== layerName;
+    const becameDisabled = !prevDisabledRef.current && disabled;
+    prevLayerNameRef.current = layerName;
+    prevDisabledRef.current = disabled;
+    if (layerChanged || becameDisabled) {
+      copyReqSeqRef.current += 1;
+      fileReadSeqRef.current += 1;
+      releaseFocusedEscape();
+      suppressNextBlurFieldRef.current = null;
+      setOpNotice(null);
+      const nextAngle = String(config.dropShadow.angleDeg);
+      committedAngleRef.current = nextAngle;
+      setGlobalAngle(nextAngle);
+      setGlobalAltitude(committedAltitudeRef.current);
+      setScalePctInput(committedScaleRef.current);
+    }
+  }, [config.dropShadow.angleDeg, disabled, layerName, releaseFocusedEscape]);
 
   const effectiveCopied = copiedStyle ?? localCopied;
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
@@ -222,6 +357,7 @@ export function LayerStylesPanel({
   const enabledCount = countEnabledLayerStyles(config);
   const fxActive = hasActiveLayerStyles(config);
   const preview = serializeLayerStyleCssPreview(config);
+  const previewInk = resolveLayerStylePreviewInk(config);
   const activeMeta =
     LAYER_STYLE_CATALOG.find((item) => item.key === activeStyle) ?? LAYER_STYLE_CATALOG[0];
 
@@ -306,14 +442,29 @@ export function LayerStylesPanel({
 
   const handleApplyGlobalLight = () => {
     if (disabled) return;
-    const res = applyGlobalLight(
-      config,
-      Number.parseFloat(globalAngle),
-      Number.parseFloat(globalAltitude),
-      globalLightLinked,
-    );
-    setGlobalAngle(String(res.angleDeg));
-    setGlobalAltitude(String(res.altitudeDeg));
+    const parsedAngle = parseStrictLayerStyleNumber(globalAngle);
+    if (parsedAngle === null) {
+      setOpNotice({
+        tone: "error",
+        message: "光源角度は有効な数値（-180〜180）で入力してください。",
+      });
+      return;
+    }
+    const parsedAltitude = parseStrictLayerStyleNumber(globalAltitude);
+    if (parsedAltitude === null) {
+      setOpNotice({
+        tone: "error",
+        message: "光源高度は有効な数値（0〜90）で入力してください。",
+      });
+      return;
+    }
+    const res = applyGlobalLight(config, parsedAngle, parsedAltitude, globalLightLinked);
+    const angleStr = String(res.angleDeg);
+    const altitudeStr = String(res.altitudeDeg);
+    committedAngleRef.current = angleStr;
+    committedAltitudeRef.current = altitudeStr;
+    setGlobalAngle(angleStr);
+    setGlobalAltitude(altitudeStr);
     if (globalLightLinked) {
       onChange(res.config);
       setOpNotice({
@@ -327,9 +478,24 @@ export function LayerStylesPanel({
 
   const handleScaleEffects = (rawPct?: number) => {
     if (disabled) return;
-    const pct = rawPct ?? Number.parseFloat(scalePctInput);
+    let pct: number;
+    if (rawPct !== undefined) {
+      pct = rawPct;
+    } else {
+      const parsed = parseStrictLayerStyleNumber(scalePctInput);
+      if (parsed === null) {
+        setOpNotice({
+          tone: "error",
+          message: `拡大縮小倍率は有効な数値（${MIN_SCALE_EFFECTS_PCT}〜${MAX_SCALE_EFFECTS_PCT}%）で入力してください。`,
+        });
+        return;
+      }
+      pct = parsed;
+    }
     const res = scaleLayerStyles(config, pct);
-    setScalePctInput(String(Math.round(res.scalePct)));
+    const pctStr = String(Math.round(res.scalePct));
+    committedScaleRef.current = pctStr;
+    setScalePctInput(pctStr);
     onChange(res.config);
     setOpNotice({
       tone: "ok",
@@ -359,11 +525,41 @@ export function LayerStylesPanel({
       return;
     }
     setJsonText(source);
+    const reqId = copyReqSeqRef.current + 1;
+    copyReqSeqRef.current = reqId;
+    const targetLayer = layerNameRef.current;
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+      setOpNotice({
+        tone: "error",
+        message:
+          "この環境ではクリップボードコピーを利用できません。下の入力欄から手動でコピーしてください。",
+      });
+      return;
+    }
     try {
       await navigator.clipboard.writeText(source);
+      if (
+        !mountedRef.current ||
+        copyReqSeqRef.current !== reqId ||
+        disabledRef.current ||
+        layerNameRef.current !== targetLayer
+      ) {
+        return;
+      }
       setOpNotice({ tone: "ok", message: "JSON をクリップボードへコピーしました。" });
     } catch {
-      setOpNotice({ tone: "ok", message: "下の入力欄からテキストをコピーしてください。" });
+      if (
+        !mountedRef.current ||
+        copyReqSeqRef.current !== reqId ||
+        disabledRef.current ||
+        layerNameRef.current !== targetLayer
+      ) {
+        return;
+      }
+      setOpNotice({
+        tone: "error",
+        message: "クリップボードへのコピーに失敗しました。下の入力欄から手動でコピーしてください。",
+      });
     }
   };
 
@@ -375,7 +571,19 @@ export function LayerStylesPanel({
       return;
     }
     setJsonText(res.json);
-    if (typeof document !== "undefined" && typeof Blob !== "undefined") {
+    try {
+      if (
+        typeof document === "undefined" ||
+        typeof Blob === "undefined" ||
+        typeof URL.createObjectURL !== "function"
+      ) {
+        setOpNotice({
+          tone: "error",
+          message:
+            "この環境ではファイル保存を実行できません。下の入力欄から JSON をコピーしてください。",
+        });
+        return;
+      }
       const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
@@ -385,20 +593,27 @@ export function LayerStylesPanel({
       anchor.click();
       anchor.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setOpNotice({
+        tone: "ok",
+        message: `layer-styles-pack.json（${res.count} 件）を保存しました。`,
+      });
+    } catch {
+      setOpNotice({
+        tone: "error",
+        message: "ファイルの保存に失敗しました。下の入力欄から JSON をコピーしてください。",
+      });
     }
-    setOpNotice({
-      tone: "ok",
-      message: `layer-styles-pack.json（${res.count} 件）を保存しました。`,
-    });
   };
 
   const applyImportJson = (raw: string) => {
-    const res = importCustomLayerStylesJson(raw, customPresets, duplicateMode);
+    if (disabledRef.current) return;
+    const currentCustoms = customPresetsRef.current;
+    const res = importCustomLayerStylesJson(raw, currentCustoms, duplicateModeRef.current);
     if (!res.ok) {
       setOpNotice({ tone: "error", message: res.error ?? "読み込めませんでした。" });
       return;
     }
-    const next = [...res.imported, ...customPresets];
+    const next = [...res.imported, ...currentCustoms];
     persistCustomLayerStyles(next, storage);
     setCustomPresets(next);
     const notes = [`${res.imported.length} 件を読み込みました`];
@@ -409,16 +624,45 @@ export function LayerStylesPanel({
   };
 
   const handleJsonFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (disabled || !file) return;
+    const readId = fileReadSeqRef.current + 1;
+    fileReadSeqRef.current = readId;
     const reader = new FileReader();
+    const isStale = () =>
+      !mountedRef.current || fileReadSeqRef.current !== readId || disabledRef.current;
     reader.onload = () => {
+      if (isStale()) return;
       const content = typeof reader.result === "string" ? reader.result : "";
       setJsonText(content);
       applyImportJson(content);
     };
-    reader.readAsText(file);
-    event.target.value = "";
+    reader.onerror = () => {
+      if (isStale()) return;
+      setOpNotice({
+        tone: "error",
+        message: "選択したファイルの読み込みに失敗しました。ファイル内容と権限を確認してください。",
+      });
+    };
+    reader.onabort = () => {
+      if (isStale()) return;
+      setOpNotice({
+        tone: "error",
+        message: "ファイルの読み込みが中断されました。",
+      });
+    };
+    try {
+      reader.readAsText(file);
+    } catch {
+      if (!isStale()) {
+        setOpNotice({
+          tone: "error",
+          message: "選択したファイルを読み込めませんでした。",
+        });
+      }
+    }
   };
 
   const handleReset = () => {
@@ -622,8 +866,9 @@ export function LayerStylesPanel({
               backgroundColor:
                 preview.backgroundImage === "none" ? preview.backgroundColor : "transparent",
               backgroundImage: preview.backgroundImage,
+              color: previewInk,
             }}
-            className="flex h-[30px] min-w-[96px] items-center justify-center rounded-[4px] px-3 text-[13px] font-extrabold tracking-wider text-[#141518]"
+            className="flex h-[30px] min-w-[96px] items-center justify-center rounded-[4px] px-3 text-[13px] font-extrabold tracking-wider"
           >
             <span style={{ textShadow: preview.textShadow }}>Aa 立体</span>
           </div>
@@ -729,7 +974,7 @@ export function LayerStylesPanel({
                   data-delete-layer-style={custom.name}
                   aria-label={`${custom.name} を削除`}
                   onClick={() => handleDeleteCustom(custom.id, custom.name)}
-                  className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:opacity-100"
+                  className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:opacity-100"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -1287,35 +1532,78 @@ export function LayerStylesPanel({
                 data-testid="layer-styles-global-light-link"
                 checked={globalLightLinked}
                 onChange={(e) => setGlobalLightLinked(e.target.checked)}
+                className="accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
               />
               <span>連動</span>
             </label>
           </div>
-          <div className="flex items-center gap-1">
-            <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center gap-1">
+            <label className="flex min-w-[82px] flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
               <span className="shrink-0">角度</span>
               <input
-                type="number"
+                type="text"
+                inputMode="decimal"
                 disabled={disabled}
                 data-testid="layer-styles-global-angle"
-                min={-180}
-                max={180}
                 value={globalAngle}
-                onChange={(e) => setGlobalAngle(e.target.value)}
-                className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)]"
+                onFocus={(e) =>
+                  bindNumericInputFocus(e, "angle", () => setGlobalAngle(committedAngleRef.current))
+                }
+                onBlur={() => {
+                  releaseFocusedEscape();
+                  if (suppressNextBlurFieldRef.current === "angle") {
+                    suppressNextBlurFieldRef.current = null;
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.repeat && !isImeComposingKeyEvent(e)) {
+                    e.preventDefault();
+                    const inputEl = e.currentTarget;
+                    suppressNextBlurFieldRef.current = "angle";
+                    handleApplyGlobalLight();
+                    inputEl?.blur?.();
+                  }
+                }}
+                onChange={(e) => {
+                  suppressNextBlurFieldRef.current = null;
+                  setGlobalAngle(e.target.value);
+                }}
+                className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </label>
-            <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+            <label className="flex min-w-[82px] flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
               <span className="shrink-0">高度</span>
               <input
-                type="number"
+                type="text"
+                inputMode="decimal"
                 disabled={disabled}
                 data-testid="layer-styles-global-altitude"
-                min={0}
-                max={90}
                 value={globalAltitude}
-                onChange={(e) => setGlobalAltitude(e.target.value)}
-                className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)]"
+                onFocus={(e) =>
+                  bindNumericInputFocus(e, "altitude", () =>
+                    setGlobalAltitude(committedAltitudeRef.current),
+                  )
+                }
+                onBlur={() => {
+                  releaseFocusedEscape();
+                  if (suppressNextBlurFieldRef.current === "altitude") {
+                    suppressNextBlurFieldRef.current = null;
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.repeat && !isImeComposingKeyEvent(e)) {
+                    e.preventDefault();
+                    const inputEl = e.currentTarget;
+                    suppressNextBlurFieldRef.current = "altitude";
+                    handleApplyGlobalLight();
+                    inputEl?.blur?.();
+                  }
+                }}
+                onChange={(e) => {
+                  suppressNextBlurFieldRef.current = null;
+                  setGlobalAltitude(e.target.value);
+                }}
+                className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </label>
             <button
@@ -1338,7 +1626,7 @@ export function LayerStylesPanel({
             <Maximize2 className="h-3 w-3 text-[var(--accent-focus)]" />
             <span>効果の一括拡大縮小（25%〜400%）</span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {([50, 150, 200] as const).map((pct) => (
               <button
                 key={pct}
@@ -1346,21 +1634,41 @@ export function LayerStylesPanel({
                 disabled={disabled}
                 data-testid={`layer-styles-scale-${pct}`}
                 onClick={() => handleScaleEffects(pct)}
-                className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 {pct}%
               </button>
             ))}
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               disabled={disabled}
               data-testid="layer-styles-scale-input"
               aria-label="拡大縮小倍率 (%)"
-              min={MIN_SCALE_EFFECTS_PCT}
-              max={MAX_SCALE_EFFECTS_PCT}
               value={scalePctInput}
-              onChange={(e) => setScalePctInput(e.target.value)}
-              className="h-[22px] w-full min-w-[44px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)]"
+              onFocus={(e) =>
+                bindNumericInputFocus(e, "scale", () => setScalePctInput(committedScaleRef.current))
+              }
+              onBlur={() => {
+                releaseFocusedEscape();
+                if (suppressNextBlurFieldRef.current === "scale") {
+                  suppressNextBlurFieldRef.current = null;
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.repeat && !isImeComposingKeyEvent(e)) {
+                  e.preventDefault();
+                  const inputEl = e.currentTarget;
+                  suppressNextBlurFieldRef.current = "scale";
+                  handleScaleEffects();
+                  inputEl?.blur?.();
+                }
+              }}
+              onChange={(e) => {
+                suppressNextBlurFieldRef.current = null;
+                setScalePctInput(e.target.value);
+              }}
+              className="h-[22px] min-w-[48px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
             <button
               type="button"
@@ -1380,7 +1688,7 @@ export function LayerStylesPanel({
         data-testid="layer-styles-json-share"
         className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
       >
-        <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
           <span>自作スタイルパック JSON 共有</span>
           <select
             disabled={disabled}
@@ -1388,7 +1696,7 @@ export function LayerStylesPanel({
             data-testid="layer-styles-dup-mode"
             value={duplicateMode}
             onChange={(e) => setDuplicateMode(e.target.value as "rename" | "skip")}
-            className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)]"
+            className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <option value="rename">重複は別名追加</option>
             <option value="skip">重複はスキップ</option>
@@ -1433,7 +1741,7 @@ export function LayerStylesPanel({
           value={jsonText}
           onChange={(e) => setJsonText(e.target.value)}
           placeholder="共有用 JSON を貼り付け、または「書き出し」を押してください"
-          className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+          className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         />
         <div className="flex items-center gap-1">
           <button
@@ -1457,6 +1765,7 @@ export function LayerStylesPanel({
           <input
             ref={jsonFileInputRef}
             type="file"
+            disabled={disabled}
             accept=".json,.txt"
             onChange={handleJsonFileChange}
             className="hidden"

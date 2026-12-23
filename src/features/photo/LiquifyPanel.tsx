@@ -18,13 +18,15 @@ import {
   Waves,
   X,
 } from "lucide-react";
-import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createStudioDragSessionController,
+  isImeComposingStudioKey,
   isPrimaryPointerEvent,
   type StudioDragSessionController,
   useStudioRangeSliderDrafts,
 } from "../../app/studioCanvasPointerGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   applySettingsPreservingEnabled,
   cloneLiquifySettings,
@@ -264,8 +266,14 @@ export function LiquifyPanel({
   const [slotB, setSlotB] = useState<LiquifyRecipeSettings | null>(null);
   const [hasClipboard, setHasClipboard] = useState<boolean>(() => sharedLiquifyClipboard !== null);
 
+  const initialLoadedPresetsRef = useRef<ReturnType<typeof loadLiquifyPresetsFromStorage> | null>(
+    null,
+  );
+  if (!initialLoadedPresetsRef.current) {
+    initialLoadedPresetsRef.current = loadLiquifyPresetsFromStorage();
+  }
   const [customPresets, setCustomPresets] = useState<readonly LiquifyCustomPreset[]>(
-    () => loadLiquifyPresetsFromStorage().presets,
+    () => initialLoadedPresetsRef.current?.presets ?? [],
   );
   const [recipeName, setRecipeName] = useState<string>("");
   const [recipeMemo, setRecipeMemo] = useState<string>("");
@@ -274,17 +282,16 @@ export function LiquifyPanel({
   const [shareOpen, setShareOpen] = useState<boolean>(false);
   const [shareJson, setShareJson] = useState<string>("");
   const [duplicatePolicy, setDuplicatePolicy] = useState<LiquifyDuplicatePolicy>("skip");
-  const [feedback, setFeedback] = useState<{ tone: "ok" | "warn"; text: string } | null>(() => {
-    const loaded = loadLiquifyPresetsFromStorage();
-    return loaded.recovered
+  const [feedback, setFeedback] = useState<{ tone: "ok" | "warn"; text: string } | null>(() =>
+    initialLoadedPresetsRef.current?.recovered
       ? {
           tone: "warn",
           text: "保存データが壊れていたため、自作レシピ一覧を初期状態へ復旧しました。",
         }
-      : null;
-  });
+      : null,
+  );
 
-  const intensityDrafts = useStudioRangeSliderDrafts();
+  const intensityDrafts = useStudioRangeSliderDrafts<string | undefined>();
   const { cancelActive: cancelIntensityDrag } = intensityDrafts;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -296,6 +303,9 @@ export function LiquifyPanel({
   const onChangeRef = useRef(onChange);
   const lastMoveEventRef = useRef<Event | null>(null);
   const prevLayerNameRef = useRef<string | undefined>(layerName);
+  const layerNameRef = useRef<string | undefined>(layerName);
+  const controlsDisabledRef = useRef<boolean>(disabled || !safeConfig.enabled);
+  const focusedEscapeCleanupRef = useRef<(() => void) | null>(null);
   const selfMutationPendingRef = useRef<boolean>(false);
   const prevConfigRef = useRef<LiquifyConfig>(safeConfig);
   activeModeRef.current = activeMode;
@@ -303,6 +313,35 @@ export function LiquifyPanel({
   brushStrengthRef.current = brushStrength;
   safeConfigRef.current = safeConfig;
   onChangeRef.current = onChange;
+  layerNameRef.current = layerName;
+  controlsDisabledRef.current = disabled || !safeConfig.enabled;
+
+  const releaseFocusedEscape = useCallback(() => {
+    const cleanup = focusedEscapeCleanupRef.current;
+    focusedEscapeCleanupRef.current = null;
+    cleanup?.();
+  }, []);
+
+  const bindScopedInputEscape = useCallback(
+    (event: React.FocusEvent<HTMLInputElement>) => {
+      releaseFocusedEscape();
+      const inputEl = event.currentTarget;
+      let active = true;
+      const unregister = registerModalEscapeHandler(() => {
+        if (!active) return;
+        active = false;
+        focusedEscapeCleanupRef.current = null;
+        unregister();
+        inputEl?.blur?.();
+      });
+      focusedEscapeCleanupRef.current = () => {
+        if (!active) return;
+        active = false;
+        unregister();
+      };
+    },
+    [releaseFocusedEscape],
+  );
 
   const buildSettingsSnapshot = (
     overrideConfig: LiquifyConfig = safeConfigRef.current,
@@ -325,10 +364,21 @@ export function LiquifyPanel({
     onChangeRef.current(nextConfig);
   };
 
+  const dragControllerRef = useRef<StudioDragSessionController<
+    { readonly config: LiquifyConfig; readonly layerName: string | undefined },
+    { config: LiquifyConfig; anchor: { x: number; y: number } }
+  > | null>(null);
+
   useEffect(() => {
     const layerChanged = prevLayerNameRef.current !== layerName;
     if (layerChanged) {
       prevLayerNameRef.current = layerName;
+      releaseFocusedEscape();
+      dragControllerRef.current?.cancel();
+      cancelIntensityDrag(undefined, true);
+      setDraftConfig(null);
+      setCursorNorm(null);
+      setFeedback(null);
       selfMutationPendingRef.current = false;
       prevConfigRef.current = safeConfig;
       const resetSnap: LiquifyRecipeSettings = {
@@ -359,12 +409,7 @@ export function LiquifyPanel({
       };
       setHistoryState(createLiquifyHistory(externalSnap));
     }
-  }, [layerName, safeConfig]);
-
-  const dragControllerRef = useRef<StudioDragSessionController<
-    LiquifyConfig,
-    { config: LiquifyConfig; anchor: { x: number; y: number } }
-  > | null>(null);
+  }, [cancelIntensityDrag, layerName, releaseFocusedEscape, safeConfig]);
 
   const displayIntensity = intensityDrafts.getValue("liquify.intensity", safeConfig.intensity);
   const displayConfig = useMemo<LiquifyConfig>(() => {
@@ -496,20 +541,26 @@ export function LiquifyPanel({
   if (!dragControllerRef.current) {
     dragControllerRef.current = createStudioDragSessionController({
       hasChanged: (origin, draft) =>
-        draft.config.strokes.length !== origin.strokes.length ||
-        draft.config.strokes.some((stroke, idx) => stroke.id !== origin.strokes[idx]?.id),
+        draft.config.strokes.length !== origin.config.strokes.length ||
+        draft.config.strokes.some((stroke, idx) => stroke.id !== origin.config.strokes[idx]?.id),
       onWindowPointerMove: (event, session) => {
         if (event === lastMoveEventRef.current) return;
+        if (controlsDisabledRef.current || layerNameRef.current !== session.origin.layerName) {
+          return;
+        }
         stepDraftStroke(
           event.pointerId,
           event.clientX,
           event.clientY,
-          session.origin,
+          session.origin.config,
           session.draft,
         );
       },
-      onCommit: (draft) => {
+      onCommit: (draft, origin) => {
         setDraftConfig(null);
+        if (controlsDisabledRef.current || layerNameRef.current !== origin.layerName) {
+          return;
+        }
         emitConfigWithHistory(draft.config);
       },
       onCancel: () => {
@@ -524,16 +575,24 @@ export function LiquifyPanel({
 
   useEffect(() => {
     return () => {
+      releaseFocusedEscape();
       dragControllerRef.current?.dispose();
     };
-  }, []);
+  }, [releaseFocusedEscape]);
 
   useEffect(() => {
     if (controlsDisabled) {
+      releaseFocusedEscape();
       dragControllerRef.current?.cancel();
-      cancelIntensityDrag();
+      cancelIntensityDrag(undefined, true);
     }
-  }, [cancelIntensityDrag, controlsDisabled]);
+  }, [cancelIntensityDrag, controlsDisabled, releaseFocusedEscape]);
+
+  useEffect(() => {
+    if (disabled) {
+      releaseFocusedEscape();
+    }
+  }, [disabled, releaseFocusedEscape]);
 
   const handlePadPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     const controller = dragControllerRef.current;
@@ -561,7 +620,7 @@ export function LiquifyPanel({
     const started = controller.begin({
       pointerId: e.pointerId,
       button: e.button,
-      origin: safeConfig,
+      origin: { config: safeConfig, layerName },
       initialDraft: { config: initialConfig, anchor: pt },
       target: e.currentTarget,
     });
@@ -579,8 +638,9 @@ export function LiquifyPanel({
       return;
     }
     if (controlsDisabled || active.pointerId !== e.pointerId) return;
+    if (layerNameRef.current !== active.origin.layerName) return;
     lastMoveEventRef.current = e.nativeEvent;
-    stepDraftStroke(e.pointerId, e.clientX, e.clientY, active.origin, active.draft);
+    stepDraftStroke(e.pointerId, e.clientX, e.clientY, active.origin.config, active.draft);
   };
 
   const handlePadPointerUp = (e: PointerEvent<HTMLDivElement>) => {
@@ -607,7 +667,9 @@ export function LiquifyPanel({
   const handleReset = () => {
     if (disabled) return;
     if (onReset) {
-      selfMutationPendingRef.current = true;
+      if (!isIdentityLiquifyConfig(safeConfig) || !safeConfig.enabled) {
+        selfMutationPendingRef.current = true;
+      }
       onReset();
       return;
     }
@@ -749,6 +811,7 @@ export function LiquifyPanel({
   };
 
   const handleDeleteCustomPreset = (preset: LiquifyCustomPreset) => {
+    if (disabled) return;
     persistPresets(deleteLiquifyPreset(customPresets, preset.id));
     setFeedback({ tone: "ok", text: `レシピ「${preset.name}」を削除しました。` });
   };
@@ -761,6 +824,7 @@ export function LiquifyPanel({
   };
 
   const handleImportJson = () => {
+    if (disabled) return;
     const res = importLiquifyPresetsJson(customPresets, shareJson, duplicatePolicy);
     setFeedback({ tone: res.ok ? "ok" : "warn", text: res.message });
     if (!res.ok) return;
@@ -932,7 +996,7 @@ export function LiquifyPanel({
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-1">
           <div className="flex min-w-0 items-center gap-1">
             <span className="shrink-0 text-[10px] text-[var(--text-muted)]">2案比較:</span>
             <button
@@ -980,7 +1044,8 @@ export function LiquifyPanel({
       </div>
 
       {feedback && (
-        <output
+        <div
+          role={feedback.tone === "warn" ? "alert" : "status"}
           data-testid="liquify-feedback-message"
           className={`block rounded-[2px] border px-2 py-1 text-[10px] ${
             feedback.tone === "warn"
@@ -989,7 +1054,7 @@ export function LiquifyPanel({
           }`}
         >
           {feedback.text}
-        </output>
+        </div>
       )}
 
       {/* 6 Brush Mode Pills */}
@@ -1134,7 +1199,7 @@ export function LiquifyPanel({
           )}
         </div>
 
-        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
           <span data-testid="liquify-preview-source-label">
             {hasCustomSample ? "実画像連動" : "画像未読込（見本）"} ({previewSource.width}×
             {previewSource.height})
@@ -1184,12 +1249,16 @@ export function LiquifyPanel({
           rangeBindings={intensityDrafts.bindRange(
             "liquify.intensity",
             safeConfig.intensity,
-            undefined,
-            (val) =>
+            layerName,
+            (val, _origin, originLayerName) => {
+              if (controlsDisabledRef.current || layerNameRef.current !== originLayerName) {
+                return;
+              }
               emitConfigWithHistory({
                 ...safeConfigRef.current,
                 intensity: clampLiquifyIntensity(val),
-              }),
+              });
+            },
           )}
         />
 
@@ -1274,8 +1343,16 @@ export function LiquifyPanel({
                 placeholder="レシピ名"
                 value={recipeName}
                 disabled={disabled}
+                onFocus={bindScopedInputEscape}
+                onBlur={releaseFocusedEscape}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.repeat && !isImeComposingStudioKey(e)) {
+                    e.preventDefault();
+                    handleSaveCustomPreset();
+                  }
+                }}
                 onChange={(e) => setRecipeName(e.target.value)}
-                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
               <button
                 type="button"
@@ -1294,8 +1371,16 @@ export function LiquifyPanel({
               placeholder="用途メモ（任意）"
               value={recipeMemo}
               disabled={disabled}
+              onFocus={bindScopedInputEscape}
+              onBlur={releaseFocusedEscape}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.repeat && !isImeComposingStudioKey(e)) {
+                  e.preventDefault();
+                  handleSaveCustomPreset();
+                }
+              }}
               onChange={(e) => setRecipeMemo(e.target.value)}
-              className="h-[20px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              className="h-[20px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </div>
 
@@ -1375,7 +1460,7 @@ export function LiquifyPanel({
               data-testid="liquify-share-drawer"
               className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
             >
-              <div className="flex items-center justify-between gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-1">
                 <span className="text-[10px] font-medium text-[var(--text-secondary)]">
                   設定パック共有
                 </span>
@@ -1391,9 +1476,10 @@ export function LiquifyPanel({
                   </button>
                   <button
                     type="button"
+                    disabled={disabled}
                     data-testid="liquify-import-json-button"
                     onClick={handleImportJson}
-                    className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                    className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Upload className="h-2.5 w-2.5 shrink-0" />
                     <span>読込</span>
@@ -1401,9 +1487,9 @@ export function LiquifyPanel({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-1 text-[10px]">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
                 <span className="shrink-0 text-[var(--text-muted)]">重複時:</span>
-                <div className="flex items-center gap-0.5">
+                <div className="flex flex-wrap items-center gap-0.5">
                   {(
                     [
                       { key: "skip", label: "無視" },
@@ -1416,10 +1502,11 @@ export function LiquifyPanel({
                       <button
                         key={item.key}
                         type="button"
+                        disabled={disabled}
                         data-testid={`liquify-dup-${item.key}`}
                         aria-pressed={selected}
                         onClick={() => setDuplicatePolicy(item.key)}
-                        className={`h-[18px] rounded-[2px] border px-1 text-[10px] transition-colors ${
+                        className={`h-[18px] rounded-[2px] border px-1 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                           selected
                             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--tone-blue-fg)]"
                             : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1435,11 +1522,12 @@ export function LiquifyPanel({
               <textarea
                 data-testid="liquify-share-textarea"
                 aria-label="共有JSONテキスト"
+                disabled={disabled}
                 placeholder="書き出した設定パック、または受け取った共有JSONをここへ貼り付け"
                 value={shareJson}
                 onChange={(e) => setShareJson(e.target.value)}
                 rows={4}
-                className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </div>
           )}
@@ -1466,7 +1554,7 @@ export function LiquifyPanel({
                     <div className="flex min-w-0 items-center gap-1">
                       <button
                         type="button"
-                        aria-label={preset.favorite ? "お気に入り解除" : "お気に入り登録"}
+                        aria-label={`${preset.name} をお気に入り${preset.favorite ? "解除" : "登録"}`}
                         aria-pressed={preset.favorite}
                         onClick={() => handleToggleFavoritePreset(preset.id)}
                         className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
