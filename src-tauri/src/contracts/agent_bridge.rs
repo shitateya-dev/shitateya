@@ -35,5 +35,8 @@ pub struct AppInfoDto {
     pub name: String,
     pub version: String,
     pub media_protocol_scheme: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub media_base_url: Option<String>,
     pub workspaces: Vec<String>,
 }

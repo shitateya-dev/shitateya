@@ -6,6 +6,7 @@
 
 pub mod agent_bridge;
 pub mod asset_library;
+pub mod audio_playback;
 pub mod error;
 pub mod photo;
 pub mod presets;
@@ -15,6 +16,7 @@ pub mod timeline;
 
 pub use agent_bridge::*;
 pub use asset_library::*;
+pub use audio_playback::*;
 pub use error::AppError;
 pub use photo::*;
 pub use presets::*;
