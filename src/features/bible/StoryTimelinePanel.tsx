@@ -8,17 +8,24 @@ import {
   CheckCircle2,
   Clapperboard,
   Clock,
+  Copy,
+  Download,
   GitBranch,
   HelpCircle,
   Layers,
   Lock,
   Plus,
+  Redo2,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
+  Upload,
+  X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
 import type { BibleVersionDocument } from "./bibleVersionEngine";
 import {
@@ -43,6 +50,14 @@ import {
   TEMPORAL_FACT_KIND_ORDER,
   type TemporalFactKind,
 } from "./storyTimelineEngine";
+import {
+  exportStoryTimelineContent,
+  filterStoryTimeline,
+  formatStoryTimelineImportSummary,
+  planStoryTimelineImport,
+  type StoryTimelineExportFormat,
+  type StoryTimelineImportPolicy,
+} from "./storyTimelineExport";
 import { applyFlashbackStoryTimelineDemo } from "./storyTimelinePresets";
 import { storyTimelineActions, useStoryTimelineState } from "./storyTimelineStore";
 import type { WorldBibleContext, WorldBibleEntry } from "./worldBibleEngine";
@@ -59,6 +74,18 @@ export interface StoryTimelinePanelProps {
 }
 
 type InspectorTab = "event_facts" | "cut_binding";
+
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+const EXPORT_FORMAT_META: Record<
+  StoryTimelineExportFormat,
+  { readonly label: string; readonly ext: string; readonly mime: string }
+> = {
+  markdown: { label: "Markdown", ext: "md", mime: "text/markdown;charset=utf-8" },
+  csv: { label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8" },
+  json: { label: "JSON", ext: "json", mime: "application/json;charset=utf-8" },
+};
 
 export function StoryTimelinePanel({
   context,
@@ -111,6 +138,22 @@ export function StoryTimelinePanel({
   const [ambiguousCandidatesDraft, setAmbiguousCandidatesDraft] = useState<string[]>([]);
   const [bindingNoteDraft, setBindingNoteDraft] = useState("");
 
+  // Search & category/kind filter state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [eventCategoryFilter, setEventCategoryFilter] = useState<"all" | StoryEventCategory>("all");
+  const [factKindFilter, setFactKindFilter] = useState<"all" | TemporalFactKind>("all");
+
+  // Export & JSON share drawer state
+  const [showExchangeDrawer, setShowExchangeDrawer] = useState(false);
+  const [exportFormat, setExportFormat] = useState<StoryTimelineExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<StoryTimelineImportPolicy>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const scopedEvents = useMemo(() => getScopedStoryEvents(doc, scopeKey), [doc, scopeKey]);
   const scopedFacts = useMemo(() => getScopedTemporalFacts(doc, scopeKey), [doc, scopeKey]);
 
@@ -121,6 +164,41 @@ export function StoryTimelinePanel({
     }
     return map;
   }, [visibleEntries]);
+
+  const filterResult = useMemo(
+    () =>
+      filterStoryTimeline({
+        events: scopedEvents,
+        facts: scopedFacts,
+        entryLookup,
+        filter: {
+          query: searchQuery,
+          eventCategory: eventCategoryFilter,
+          factKind: factKindFilter,
+        },
+      }),
+    [entryLookup, eventCategoryFilter, factKindFilter, scopedEvents, scopedFacts, searchQuery],
+  );
+
+  const exportPreview = useMemo(
+    () =>
+      showExchangeDrawer
+        ? exportStoryTimelineContent(exportFormat, {
+            events: filterResult.filteredEvents,
+            facts: filterResult.filteredFacts,
+            entryLookup,
+            allEventsForLabels: scopedEvents,
+          })
+        : "",
+    [
+      entryLookup,
+      exportFormat,
+      filterResult.filteredEvents,
+      filterResult.filteredFacts,
+      scopedEvents,
+      showExchangeDrawer,
+    ],
+  );
 
   const characterAndSubjectEntries = useMemo(
     () =>
@@ -321,6 +399,122 @@ export function StoryTimelinePanel({
     setShowAddFactForm(false);
   };
 
+  const handleClearFilters = () => {
+    setSearchQuery("");
+    setEventCategoryFilter("all");
+    setFactKindFilter("all");
+  };
+
+  const handleCopyExport = async () => {
+    try {
+      await navigator.clipboard.writeText(exportPreview);
+      setExchangeFeedback({
+        tone: "ok",
+        text: `${EXPORT_FORMAT_META[exportFormat].label} 年表をクリップボードへコピーしました。`,
+      });
+    } catch {
+      setExchangeFeedback({
+        tone: "error",
+        text: "コピーに失敗しました。プレビューから選択してください。",
+      });
+    }
+  };
+
+  const handleDownloadExport = () => {
+    const meta = EXPORT_FORMAT_META[exportFormat];
+    const blob = new Blob([exportPreview], { type: meta.mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `story-timeline.${meta.ext}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setExchangeFeedback({
+      tone: "ok",
+      text: `${meta.label} ファイル（story-timeline.${meta.ext}）を保存しました。`,
+    });
+  };
+
+  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      setExchangeFeedback({
+        tone: "ok",
+        text: `ファイル「${file.name}」を読み込みました。「取り込み実行」を押してください。`,
+      });
+    } catch {
+      setExchangeFeedback({
+        tone: "error",
+        text: "ファイルの読み込みに失敗しました。",
+      });
+    }
+  };
+
+  const handleRunImport = () => {
+    const plan = planStoryTimelineImport({
+      rawJson: importJsonText,
+      visibleEntries,
+      existingEvents: scopedEvents,
+      existingFacts: scopedFacts,
+      policy: importPolicy,
+    });
+    if (!plan.ok) {
+      setExchangeFeedback({ tone: "error", text: plan.errorMessage });
+      return;
+    }
+
+    const eventIdByTitle = new Map<string, string>();
+    for (const ev of scopedEvents) {
+      eventIdByTitle.set(ev.title.trim().toLowerCase(), ev.eventId);
+    }
+
+    for (const ev of plan.eventsToUpsert) {
+      const saved = storyTimelineActions.upsertEvent({
+        eventId: ev.existingEventId,
+        title: ev.title,
+        dateLabel: ev.dateLabel,
+        eraLabel: ev.eraLabel,
+        category: ev.category,
+        summary: ev.summary,
+        involvedEntryIds: ev.involvedEntryIds,
+        locationEntryId: ev.locationEntryId,
+      });
+      if (saved) {
+        eventIdByTitle.set(saved.title.trim().toLowerCase(), saved.eventId);
+      }
+    }
+
+    for (const fact of plan.factsToUpsert) {
+      const startEventId = fact.startEventTitle
+        ? (eventIdByTitle.get(fact.startEventTitle.trim().toLowerCase()) ?? null)
+        : null;
+      const endEventId = fact.endEventTitle
+        ? (eventIdByTitle.get(fact.endEventTitle.trim().toLowerCase()) ?? null)
+        : null;
+      storyTimelineActions.upsertFact({
+        factId: fact.existingFactId,
+        subjectEntryId: fact.subjectEntryId,
+        relatedEntryId: fact.relatedEntryId,
+        factKind: fact.factKind,
+        label: fact.label,
+        detail: fact.detail,
+        startEventId,
+        endEventId,
+      });
+    }
+
+    setExchangeFeedback({
+      tone: "ok",
+      text: formatStoryTimelineImportSummary(plan.stats),
+    });
+  };
+
   // 年表未使用作品向けの穏やかな空状態（後方互換・入力強制なし）
   if (scopedEvents.length === 0 && !showAddEventForm) {
     return (
@@ -406,7 +600,48 @@ export function StoryTimelinePanel({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="story-timeline-undo-btn"
+            disabled={timelineState.past.length === 0}
+            onClick={() => storyTimelineActions.undo()}
+            aria-label="直前の年表変更を元に戻す"
+            title="直前の出来事・状態の操作を元に戻す"
+            className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Undo2 className="h-3 w-3" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="story-timeline-redo-btn"
+            disabled={timelineState.future.length === 0}
+            onClick={() => storyTimelineActions.redo()}
+            aria-label="取り消した年表変更をやり直す"
+            title="取り消した出来事・状態の操作をやり直す"
+            className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Redo2 className="h-3 w-3" />
+            <span>やり直す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="story-timeline-exchange-toggle-btn"
+            aria-expanded={showExchangeDrawer}
+            onClick={() => {
+              setShowExchangeDrawer((prev) => !prev);
+              setExchangeFeedback(null);
+            }}
+            className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-semibold transition-colors ${
+              showExchangeDrawer
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Download className="h-3 w-3" />
+            <span>書出・共有</span>
+          </button>
           <button
             type="button"
             data-testid="story-timeline-add-event-toggle-btn"
@@ -439,6 +674,211 @@ export function StoryTimelinePanel({
           </button>
         </div>
       </div>
+
+      {/* 検索・種別絞り込みバー */}
+      <div
+        data-testid="story-timeline-filter-bar"
+        className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5"
+      >
+        <div className="relative flex min-w-[190px] max-w-[280px] flex-1 items-center">
+          <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            data-testid="story-timeline-search-input"
+            aria-label="出来事・状態をキーワード検索"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="出来事・時期・人物・状態内容で検索…"
+            className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+        </div>
+
+        <select
+          data-testid="story-timeline-event-category-filter"
+          aria-label="出来事種別で絞り込む"
+          value={eventCategoryFilter}
+          onChange={(e) => setEventCategoryFilter(e.target.value as "all" | StoryEventCategory)}
+          className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[10.5px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+        >
+          <option value="all">全出来事種別</option>
+          {STORY_EVENT_CATEGORY_ORDER.map((cat) => (
+            <option key={cat} value={cat}>
+              {STORY_EVENT_CATEGORY_META[cat].labelJa}
+            </option>
+          ))}
+        </select>
+
+        <select
+          data-testid="story-timeline-fact-kind-filter"
+          aria-label="状態種別で絞り込む"
+          value={factKindFilter}
+          onChange={(e) => setFactKindFilter(e.target.value as "all" | TemporalFactKind)}
+          className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[10.5px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+        >
+          <option value="all">全状態種別</option>
+          {TEMPORAL_FACT_KIND_ORDER.map((kind) => (
+            <option key={kind} value={kind}>
+              {TEMPORAL_FACT_KIND_META[kind].labelJa}
+            </option>
+          ))}
+        </select>
+
+        <span
+          data-testid="story-timeline-filter-count"
+          className={`inline-flex h-[22px] items-center rounded-[3px] border px-1.5 text-[10px] font-medium tabular-nums ${
+            filterResult.isFiltering
+              ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+          }`}
+        >
+          出来事 {filterResult.filteredEvents.length} / {filterResult.totalEvents} · 状態{" "}
+          {filterResult.filteredFacts.length} / {filterResult.totalFacts}
+        </span>
+
+        {filterResult.isFiltering && (
+          <button
+            type="button"
+            data-testid="story-timeline-filter-clear-btn"
+            onClick={handleClearFilters}
+            className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <X className="h-3 w-3" />
+            <span>条件解除</span>
+          </button>
+        )}
+      </div>
+
+      {/* 開閉式 3形式書出＆JSON 共有ドロワー */}
+      {showExchangeDrawer && (
+        <div
+          data-testid="story-timeline-exchange-drawer"
+          className="grid shrink-0 gap-2.5 border-b border-[var(--border-default)] bg-[var(--bg-subbar)] px-3 py-2.5 lg:grid-cols-2"
+        >
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1">
+                {(["markdown", "csv", "json"] as const).map((fmt) => {
+                  const active = exportFormat === fmt;
+                  return (
+                    <button
+                      key={fmt}
+                      type="button"
+                      data-testid={`story-timeline-export-format-${fmt}`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        setExportFormat(fmt);
+                        setExchangeFeedback(null);
+                      }}
+                      className={`h-[22px] rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                        active
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {EXPORT_FORMAT_META[fmt].label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="story-timeline-export-copy-btn"
+                  onClick={() => void handleCopyExport()}
+                  className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>コピー</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="story-timeline-export-download-btn"
+                  onClick={handleDownloadExport}
+                  className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>保存</span>
+                </button>
+              </div>
+            </div>
+            <textarea
+              data-testid="story-timeline-export-preview"
+              readOnly
+              aria-label="年表書き出しプレビュー"
+              rows={4}
+              value={exportPreview}
+              className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <label className="inline-flex items-center gap-1.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                <span>重複時の扱い</span>
+                <select
+                  data-testid="story-timeline-import-policy"
+                  value={importPolicy}
+                  onChange={(e) => setImportPolicy(e.target.value as StoryTimelineImportPolicy)}
+                  className="h-[22px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+                >
+                  <option value="skip">既存をスキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="add_only">新規のみ追加</option>
+                </select>
+              </label>
+              <div className="flex items-center gap-1">
+                <input
+                  ref={importFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleImportFileChange(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  data-testid="story-timeline-import-file-btn"
+                  onClick={() => importFileInputRef.current?.click()}
+                  className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>ファイル</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="story-timeline-import-submit-btn"
+                  onClick={handleRunImport}
+                  className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <span>取り込み実行</span>
+                </button>
+              </div>
+            </div>
+            <textarea
+              data-testid="story-timeline-import-input"
+              aria-label="取り込む年表共有 JSON"
+              rows={4}
+              value={importJsonText}
+              onChange={(e) => setImportJsonText(e.target.value)}
+              placeholder="shitateya-story-timeline v1 の JSON を貼り付け、または「ファイル」から選択…"
+              className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+
+          {exchangeFeedback && (
+            <div
+              data-testid="story-timeline-exchange-feedback"
+              role={exchangeFeedback.tone === "error" ? "alert" : "status"}
+              className={`rounded-[4px] border px-2.5 py-1.5 text-[10px] font-medium lg:col-span-2 ${
+                exchangeFeedback.tone === "error"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              }`}
+            >
+              {exchangeFeedback.text}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* メイン 3 カラム（左: 物語年表 / 中央: カット一覧＆当時スナップショット / 右: 詳細編集） */}
       <div className="grid min-h-0 flex-1 grid-cols-12 overflow-hidden">
@@ -549,112 +989,129 @@ export function StoryTimelinePanel({
 
           {/* 出来事カード一覧 */}
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
-            {scopedEvents.map((ev, idx) => {
-              const catMeta = STORY_EVENT_CATEGORY_META[ev.category];
-              const isSelected = selectedEvent?.eventId === ev.eventId;
-              const startCount = scopedFacts.filter((f) => f.startEventId === ev.eventId).length;
-              const endCount = scopedFacts.filter((f) => f.endEventId === ev.eventId).length;
-              const involvedNames = ev.involvedEntryIds
-                .map((id) => entryLookup.get(id)?.title)
-                .filter((name): name is string => Boolean(name));
+            {filterResult.filteredEvents.length === 0 ? (
+              <div className="space-y-2 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 text-center text-[10.5px] text-[var(--text-secondary)]">
+                <div>一致する出来事はありません。</div>
+                {filterResult.isFiltering && (
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>条件解除</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              filterResult.filteredEvents.map((ev) => {
+                const idx = scopedEvents.findIndex((item) => item.eventId === ev.eventId);
+                const catMeta = STORY_EVENT_CATEGORY_META[ev.category];
+                const isSelected = selectedEvent?.eventId === ev.eventId;
+                const startCount = scopedFacts.filter((f) => f.startEventId === ev.eventId).length;
+                const endCount = scopedFacts.filter((f) => f.endEventId === ev.eventId).length;
+                const involvedNames = ev.involvedEntryIds
+                  .map((id) => entryLookup.get(id)?.title)
+                  .filter((name): name is string => Boolean(name));
 
-              return (
-                <div
-                  key={ev.eventId}
-                  data-testid="story-timeline-event-card"
-                  className={`rounded-[5px] border p-2.5 transition-colors ${
-                    isSelected
-                      ? "border-[var(--accent-focus)] bg-[var(--bg-surface)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                      : "border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  <div className="mb-1 flex items-start justify-between gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        storyTimelineActions.selectEvent(ev.eventId);
-                        setViewMode("event");
-                      }}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <div className="mb-1 flex flex-wrap items-center gap-1">
-                        <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-bold tabular-nums text-[var(--text-primary)]">
-                          #{idx + 1}
-                        </span>
-                        <span
-                          className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${catMeta.badgeClass}`}
-                        >
-                          {catMeta.labelJa}
-                        </span>
-                        {ev.dateLabel && (
-                          <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-                            {ev.dateLabel}
+                return (
+                  <div
+                    key={ev.eventId}
+                    data-testid="story-timeline-event-card"
+                    className={`rounded-[5px] border p-2.5 transition-colors ${
+                      isSelected
+                        ? "border-[var(--accent-focus)] bg-[var(--bg-surface)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <div className="mb-1 flex items-start justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          storyTimelineActions.selectEvent(ev.eventId);
+                          setViewMode("event");
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="mb-1 flex flex-wrap items-center gap-1">
+                          <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-bold tabular-nums text-[var(--text-primary)]">
+                            #{idx + 1}
                           </span>
-                        )}
-                      </div>
-                      <div className="text-[11.5px] font-semibold leading-snug text-[var(--text-primary)]">
-                        {ev.title}
-                      </div>
-                      {ev.eraLabel && (
-                        <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
-                          {ev.eraLabel}
+                          <span
+                            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${catMeta.badgeClass}`}
+                          >
+                            {catMeta.labelJa}
+                          </span>
+                          {ev.dateLabel && (
+                            <span className="text-[10px] font-medium text-[var(--text-secondary)]">
+                              {ev.dateLabel}
+                            </span>
+                          )}
                         </div>
-                      )}
-                    </button>
-
-                    {/* 順序変更ボタン（事前影響プレビューを起動） */}
-                    <div className="flex shrink-0 flex-col gap-0.5">
-                      <button
-                        type="button"
-                        data-testid={`story-timeline-move-up-${idx}`}
-                        disabled={idx === 0}
-                        title="物語上の順序を 1 つ前へ移動（影響確認を開く）"
-                        aria-label={`出来事「${ev.title}」を前へ移動`}
-                        onClick={() =>
-                          setPendingReorder({ eventId: ev.eventId, targetOrder: idx - 1 })
-                        }
-                        className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
-                      >
-                        <ArrowUp className="h-3 w-3" />
+                        <div className="text-[11.5px] font-semibold leading-snug text-[var(--text-primary)]">
+                          {ev.title}
+                        </div>
+                        {ev.eraLabel && (
+                          <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                            {ev.eraLabel}
+                          </div>
+                        )}
                       </button>
-                      <button
-                        type="button"
-                        data-testid={`story-timeline-move-down-${idx}`}
-                        disabled={idx === scopedEvents.length - 1}
-                        title="物語上の順序を 1 つ後ろへ移動（影響確認を開く）"
-                        aria-label={`出来事「${ev.title}」を後ろへ移動`}
-                        onClick={() =>
-                          setPendingReorder({ eventId: ev.eventId, targetOrder: idx + 1 })
-                        }
-                        className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
 
-                  {involvedNames.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {involvedNames.map((name) => (
-                        <span
-                          key={name}
-                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                      {/* 順序変更ボタン（事前影響プレビューを起動） */}
+                      <div className="flex shrink-0 flex-col gap-0.5">
+                        <button
+                          type="button"
+                          data-testid={`story-timeline-move-up-${idx}`}
+                          disabled={idx === 0}
+                          title="物語上の順序を 1 つ前へ移動（影響確認を開く）"
+                          aria-label={`出来事「${ev.title}」を前へ移動`}
+                          onClick={() =>
+                            setPendingReorder({ eventId: ev.eventId, targetOrder: idx - 1 })
+                          }
+                          className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
-                          {name}
-                        </span>
-                      ))}
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`story-timeline-move-down-${idx}`}
+                          disabled={idx === scopedEvents.length - 1}
+                          title="物語上の順序を 1 つ後ろへ移動（影響確認を開く）"
+                          aria-label={`出来事「${ev.title}」を後ろへ移動`}
+                          onClick={() =>
+                            setPendingReorder({ eventId: ev.eventId, targetOrder: idx + 1 })
+                          }
+                          className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </div>
                     </div>
-                  )}
 
-                  {(startCount > 0 || endCount > 0) && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-secondary)]">
-                      {startCount > 0 && <span>開始する状態 {startCount} 件</span>}
-                      {endCount > 0 && <span>終了・切替 {endCount} 件</span>}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                    {involvedNames.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {involvedNames.map((name) => (
+                          <span
+                            key={name}
+                            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                          >
+                            {name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {(startCount > 0 || endCount > 0) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-secondary)]">
+                        {startCount > 0 && <span>開始する状態 {startCount} 件</span>}
+                        {endCount > 0 && <span>終了・切替 {endCount} 件</span>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
           </div>
         </aside>
 
@@ -1337,7 +1794,8 @@ export function StoryTimelinePanel({
                 <div className="space-y-2 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[var(--text-primary)]">
-                      有効期間付き状態（{scopedFacts.length} 件）
+                      有効期間付き状態（{filterResult.filteredFacts.length}
+                      {filterResult.isFiltering ? ` / ${scopedFacts.length}` : ""} 件）
                     </span>
                     <button
                       type="button"
@@ -1451,52 +1909,58 @@ export function StoryTimelinePanel({
 
                   {/* 登録済み状態一覧 */}
                   <div className="space-y-1.5 pt-1">
-                    {scopedFacts.map((fact) => {
-                      const subj = entryLookup.get(fact.subjectEntryId)?.title ?? "対象設定";
-                      const kindMeta = TEMPORAL_FACT_KIND_META[fact.factKind];
-                      const startEv = fact.startEventId
-                        ? scopedEvents.find((e) => e.eventId === fact.startEventId)
-                        : null;
-                      const endEv = fact.endEventId
-                        ? scopedEvents.find((e) => e.eventId === fact.endEventId)
-                        : null;
-                      return (
-                        <div
-                          key={fact.factId}
-                          className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2 text-[10px]"
-                        >
-                          <div className="flex items-start justify-between gap-1">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1">
-                                <span
-                                  className={`rounded-[2px] border px-1 py-0.5 text-[10px] font-semibold ${kindMeta.badgeClass}`}
-                                >
-                                  {kindMeta.shortLabelJa}
-                                </span>
-                                <span className="font-semibold text-[var(--text-primary)]">
-                                  {subj}
-                                </span>
+                    {filterResult.filteredFacts.length === 0 ? (
+                      <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5 text-center text-[10px] text-[var(--text-secondary)]">
+                        一致する状態履歴はありません。
+                      </div>
+                    ) : (
+                      filterResult.filteredFacts.map((fact) => {
+                        const subj = entryLookup.get(fact.subjectEntryId)?.title ?? "対象設定";
+                        const kindMeta = TEMPORAL_FACT_KIND_META[fact.factKind];
+                        const startEv = fact.startEventId
+                          ? scopedEvents.find((e) => e.eventId === fact.startEventId)
+                          : null;
+                        const endEv = fact.endEventId
+                          ? scopedEvents.find((e) => e.eventId === fact.endEventId)
+                          : null;
+                        return (
+                          <div
+                            key={fact.factId}
+                            className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2 text-[10px]"
+                          >
+                            <div className="flex items-start justify-between gap-1">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span
+                                    className={`rounded-[2px] border px-1 py-0.5 text-[10px] font-semibold ${kindMeta.badgeClass}`}
+                                  >
+                                    {kindMeta.shortLabelJa}
+                                  </span>
+                                  <span className="font-semibold text-[var(--text-primary)]">
+                                    {subj}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 font-medium text-[var(--text-primary)]">
+                                  {fact.label}
+                                </div>
+                                <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                                  {startEv ? startEv.title : "開始前"} 〜{" "}
+                                  {endEv ? endEv.title : "継続"}
+                                </div>
                               </div>
-                              <div className="mt-0.5 font-medium text-[var(--text-primary)]">
-                                {fact.label}
-                              </div>
-                              <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
-                                {startEv ? startEv.title : "開始前"} 〜{" "}
-                                {endEv ? endEv.title : "継続"}
-                              </div>
+                              <button
+                                type="button"
+                                aria-label={`状態「${fact.label}」を削除`}
+                                onClick={() => storyTimelineActions.removeFact(fact.factId)}
+                                className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              aria-label={`状態「${fact.label}」を削除`}
-                              onClick={() => storyTimelineActions.removeFact(fact.factId)}
-                              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               </>
