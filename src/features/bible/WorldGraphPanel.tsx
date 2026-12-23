@@ -244,7 +244,13 @@ export function WorldGraphPanel({
     setSearchQuery(next);
   };
 
-  const scopeKey = `${context.seriesId?.trim() ?? ""}|${context.sharedScopeId ?? ""}|${context.projectId?.trim() ?? ""}|${context.episodeId?.trim() ?? ""}`;
+  const sharedScopeToken =
+    context.sharedScopeId === null
+      ? "__null__"
+      : context.sharedScopeId === undefined
+        ? "__undef__"
+        : context.sharedScopeId.trim();
+  const scopeKey = `${context.seriesId?.trim() ?? ""}|${sharedScopeToken}|${context.projectId?.trim() ?? ""}|${context.episodeId?.trim() ?? ""}`;
   const prevScopeKeyRef = useRef(scopeKey);
 
   useEffect(() => {

@@ -473,7 +473,13 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
   const effectiveEpisodeLabel =
     context.episodeTitle?.trim() ||
     (context.episodeNumber ? `第${context.episodeNumber}話` : "本編（各話）");
-  const scopeKey = `${context.seriesId?.trim() ?? ""}|${context.sharedScopeId ?? ""}|${effectiveProjectId}|${effectiveEpisodeId}`;
+  const sharedScopeToken =
+    context.sharedScopeId === null
+      ? "__null__"
+      : context.sharedScopeId === undefined
+        ? "__undef__"
+        : context.sharedScopeId.trim();
+  const scopeKey = `${context.seriesId?.trim() ?? ""}|${sharedScopeToken}|${effectiveProjectId}|${effectiveEpisodeId}`;
   const prevScopeKeyRef = useRef(scopeKey);
 
   useEffect(() => {
@@ -965,22 +971,36 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
     };
   }, []);
 
+  const isCutAdminInfoVisible =
+    effectiveLevel === "cut" && Boolean(selectedCut) && showCutAdminInfo;
+
+  useEffect(() => {
+    if (effectiveLevel === "cut" && selectedCut) return;
+    cutAdminGenRef.current += 1;
+    clearCutAdminTimer();
+    cutAdminCopyInFlightRef.current = false;
+    setShowCutAdminInfo(false);
+    setCopiedCutAdminId(false);
+    setCopyingCutAdminId(false);
+    setCutAdminFeedback(null);
+  }, [clearCutAdminTimer, effectiveLevel, selectedCut]);
+
   const hasEscapeTarget =
     addingScene ||
     addingCut ||
-    showCutAdminInfo ||
+    isCutAdminInfoVisible ||
     exchangeOpen ||
     (searchFocused && searchQuery.length > 0);
   const escapeStateRef = useRef({
     addingScene,
     addingCut,
-    showCutAdminInfo,
+    showCutAdminInfo: isCutAdminInfoVisible,
     exchangeOpen,
   });
   escapeStateRef.current = {
     addingScene,
     addingCut,
-    showCutAdminInfo,
+    showCutAdminInfo: isCutAdminInfoVisible,
     exchangeOpen,
   };
 
@@ -1855,7 +1875,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                   </button>
                 )}
               </div>
-              {effectiveLevel === "cut" && selectedCut && showCutAdminInfo && (
+              {isCutAdminInfoVisible && selectedCut && (
                 <div
                   data-testid="casting-cut-admin-info-panel"
                   className="mt-1.5 flex flex-wrap items-center gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"

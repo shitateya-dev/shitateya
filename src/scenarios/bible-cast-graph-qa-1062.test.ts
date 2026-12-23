@@ -369,6 +369,9 @@ class MockWindow {
       ...ev,
       stopImmediatePropagation() {
         stoppedImmediate = true;
+        if (typeof ev.stopImmediatePropagation === "function") {
+          (ev.stopImmediatePropagation as () => void)();
+        }
       },
       preventDefault() {
         if (typeof ev.preventDefault === "function") (ev.preventDefault as () => void)();
@@ -944,6 +947,44 @@ describe("場面割り当て表（ShotCastingBoard）全面 QA シナリオ (Iss
       });
       expect(container.querySelector('[data-testid="casting-exchange-drawer"]')).toBeNull();
       expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // フォーム・ドロワー全閉＋検索欄フォーカス中のみでの Escape 検索クリア → ショートカット封鎖ゼロ
+      await act(async () => {
+        dispatchEscapeKeyUp();
+        searchInput.focus();
+        typeValue(searchInput, "単独検索");
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+      await act(async () => {
+        dispatchWindowEscape({ target: searchInput });
+      });
+      expect(searchInput.value).toBe("");
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // 管理情報を開いたまま非カット階層（作品）へ移っても Escape ハンドラが残留せず、
+      // その状態で書出ドロワーを開けば 1 回の Escape で即座に閉じる
+      await act(async () => {
+        dispatchEscapeKeyUp();
+        mustQuery(container, '[data-testid="casting-cut-admin-info-toggle"]').click();
+      });
+      expect(
+        container.querySelector('[data-testid="casting-cut-admin-info-panel"]'),
+      ).not.toBeNull();
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+      await act(async () => {
+        mustQuery(container, '[data-testid="casting-scope-project"]').click();
+      });
+      expect(container.querySelector('[data-testid="casting-cut-admin-info-panel"]')).toBeNull();
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+      await act(async () => {
+        mustQuery(container, '[data-testid="casting-exchange-toggle"]').click();
+      });
+      expect(container.querySelector('[data-testid="casting-exchange-drawer"]')).not.toBeNull();
+      await act(async () => {
+        dispatchWindowEscape({ target: doc.body });
+      });
+      expect(container.querySelector('[data-testid="casting-exchange-drawer"]')).toBeNull();
+      expect(hasActiveModalEscapeHandler()).toBe(false);
     } finally {
       detach();
     }
@@ -987,11 +1028,71 @@ describe("場面割り当て表（ShotCastingBoard）全面 QA シナリオ (Iss
     });
     expect(adminCopyBtn.textContent).toContain("コピー済み");
 
-    // 1500ms 経過で解除
+    // 1b. カットのみ切替時: 管理コピー表示・通知・タイマーは清掃し、検索語・exchangeText・exchangeFeedback は保持
+    await act(async () => {
+      const cut2 = shotCastingActions.addManualCut({ name: "C02_次カット", durationMs: 2000 });
+      shotCastingActions.selectScope("cut", { clipId: cut.clipId });
+      expect(cut2.clipId).not.toBe(cut.clipId);
+    });
+    await act(async () => {
+      typeValue(mustQuery(container, '[data-testid="casting-search-input"]'), "C0");
+      mustQuery(container, '[data-testid="casting-exchange-toggle"]').click();
+    });
+    await act(async () => {
+      mustQuery(container, '[data-testid="casting-export-btn"]').click();
+    });
+    const keptExchangeText = mustQuery(
+      container,
+      '[data-testid="casting-exchange-textarea"]',
+    ).value;
+    const allCutButtons = container
+      .querySelectorAll('[data-testid^="casting-cut-"]')
+      .filter((el) => {
+        const tid = el.getAttribute("data-testid") ?? "";
+        return (
+          !tid.includes("admin") &&
+          !tid.includes("scene") &&
+          !tid.includes("override") &&
+          !tid.includes("exclude")
+        );
+      });
+    const secondCutBtn = allCutButtons[1];
+    if (!secondCutBtn) throw new Error("Expected second cut button");
+    await act(async () => {
+      secondCutBtn.click();
+    });
+    expect(adminCopyBtn.textContent).not.toContain("コピー済み");
+    expect(container.querySelector('[data-testid="casting-cut-admin-feedback"]')).toBeNull();
+    expect(mustQuery(container, '[data-testid="casting-search-input"]').value).toBe("C0");
+    expect(mustQuery(container, '[data-testid="casting-exchange-textarea"]').value).toBe(
+      keptExchangeText,
+    );
+    expect(container.querySelector('[data-testid="casting-exchange-feedback"]')).not.toBeNull();
+
+    // 元のカットへ戻して 1500ms 経過（残留タイマーなし）＋ sharedScopeId undefined <-> null 切替で清掃されること
     await act(async () => {
       vi.advanceTimersByTime(1500);
     });
-    expect(adminCopyBtn.textContent).not.toContain("コピー済み");
+    await act(async () => {
+      root.render(
+        createElement(ShotCastingBoard, {
+          context: { ...CONTEXT_A, sharedScopeId: undefined },
+          bibleEntries: entries,
+          timeline: null,
+        }),
+      );
+    });
+    await act(async () => {
+      root.render(
+        createElement(ShotCastingBoard, {
+          context: { ...CONTEXT_A, sharedScopeId: null },
+          bibleEntries: entries,
+          timeline: null,
+        }),
+      );
+    });
+    expect(container.querySelector('[data-testid="casting-exchange-drawer"]')).toBeNull();
+    expect(mustQuery(container, '[data-testid="casting-search-input"]').value).toBe("");
 
     // 2. A → B → A 切替時に古い pending コピー応答を遮断
     await act(async () => {
