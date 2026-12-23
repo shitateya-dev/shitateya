@@ -738,6 +738,10 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     const onCaptureKeyUp = (event: Event) => {
       if ((event as KeyboardEvent).key === "Escape") {
         escapeHoldConsumedRef.current = false;
+        if (!isSliderDragging()) {
+          wasSliderDraggingRef.current = false;
+          sliderNormalEndRef.current = true;
+        }
       }
     };
     const onWindowBlur = () => {
@@ -772,7 +776,16 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [open]);
+  }, [open, isSliderDragging]);
+
+  const sliderDraftActive = isSliderDragging();
+  useEffect(() => {
+    if (wasSliderDraggingRef.current && !sliderNormalEndRef.current && !sliderDraftActive) {
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+      escapeHoldConsumedRef.current = true;
+    }
+  }, [sliderDraftActive]);
 
   useEffect(() => {
     if (!open) return;

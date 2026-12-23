@@ -1168,11 +1168,31 @@ describe("Issue #1171: DepthCameraStudioModal & InbetweenEvalStudioModal 徹底 
       "dl btn",
     );
 
+    // Same-tick double export (md + dl) is suppressed to 1 call, while different action (export -> copy) works!
     await act(async () => {
       dispatchEvent(mdBtn, "click");
+      dispatchEvent(dlBtn, "click");
       await Promise.resolve();
     });
+    expect(clickedAnchors).toHaveLength(0);
+    const shareArea = must(
+      harness.container.querySelector('[data-testid="depth-share-textarea"]'),
+      "share textarea",
+    );
+    expect(shareArea.value.length).toBeGreaterThan(0);
+
+    // Separate tick download executes cleanly with delayed revoke
     await act(async () => {
+      dispatchEvent(dlBtn, "click");
+      await Promise.resolve();
+    });
+    expect(clickedAnchors).toHaveLength(1);
+    expect(createdUrls).toHaveLength(1);
+    expect(revokedUrls).toHaveLength(0);
+
+    // Truly same-tick legitimate sequential operations across distinct actions (export -> copy)
+    await act(async () => {
+      dispatchEvent(mdBtn, "click");
       dispatchEvent(copyBtn, "click");
       await Promise.resolve();
     });
@@ -1184,7 +1204,7 @@ describe("Issue #1171: DepthCameraStudioModal & InbetweenEvalStudioModal 徹底 
       ).getAttribute("role"),
     ).toBe("status");
 
-    // Clipboard undefined -> error alert (no fake success!)
+    // Clipboard undefined -> error alert (no fake success!) and stays visible past auto-clear timer
     Object.defineProperty(globalThis.navigator, "clipboard", {
       configurable: true,
       value: undefined,
@@ -1196,6 +1216,15 @@ describe("Issue #1171: DepthCameraStudioModal & InbetweenEvalStudioModal 徹底 
       must(
         harness.container.querySelector('[data-testid="depth-tool-feedback"]'),
         "fb",
+      ).getAttribute("role"),
+    ).toBe("alert");
+    await act(async () => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(
+      must(
+        harness.container.querySelector('[data-testid="depth-tool-feedback"]'),
+        "fb still visible after timer",
       ).getAttribute("role"),
     ).toBe("alert");
 
@@ -1215,14 +1244,7 @@ describe("Issue #1171: DepthCameraStudioModal & InbetweenEvalStudioModal 徹底 
       ).getAttribute("role"),
     ).toBe("alert");
 
-    // Download uses delayed revoke (NOT immediate sync revoke!) and unmounting flushes remaining URL
-    await act(async () => {
-      dispatchEvent(dlBtn, "click");
-    });
-    expect(clickedAnchors).toHaveLength(1);
-    expect(createdUrls).toHaveLength(1);
-    expect(revokedUrls).toHaveLength(0);
-
+    // Unmounting flushes pending delayed revoke immediately
     await act(async () => {
       root?.unmount();
       root = null;
@@ -1354,13 +1376,73 @@ describe("Issue #1171: DepthCameraStudioModal & InbetweenEvalStudioModal 徹底 
       harness.document.dispatchVisibility("visible");
     });
 
-    // Outside-input pointerup clears slider drag tracking cleanly so next single Escape closes
+    // B4 Case A: Drag -> Escape -> pointerup -> repeat Escape MUST stay latched! Then keyup releases -> Escape closes.
     await act(async () => {
-      dispatchEvent(rangeInput, "pointerdown", { pointerId: 8, button: 0 });
-      harness.dispatchWindow("pointerup", { pointerId: 8, button: 0 });
+      dispatchEvent(rangeInput, "pointerdown", { pointerId: 11, button: 0 });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+    });
+    await act(async () => {
+      dispatchEvent(rangeInput, "pointerup", { pointerId: 11, button: 0 });
+      harness.dispatchWindow("pointerup", { pointerId: 11, button: 0 });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: true });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      harness.dispatchWindow("keyup", { key: "Escape", code: "Escape" });
+    });
+
+    // B4 Case B: Drag -> single Escape -> keyup (before pointerup) -> next single Escape MUST close immediately!
+    await act(async () => {
+      dispatchEvent(rangeInput, "pointerdown", { pointerId: 12, button: 0 });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keyup", { key: "Escape", code: "Escape" });
+    });
+    await act(async () => {
       harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
     });
     expect(onClose).toHaveBeenCalledTimes(2);
+
+    // Reopen & verify outside-input pointerup clears slider drag tracking cleanly
+    await act(async () => {
+      root?.render(
+        createElement(
+          ShortcutHost,
+          { studio },
+          createElement(DepthCameraStudioModal, { studio, open: false, onClose }),
+        ),
+      );
+    });
+    await act(async () => {
+      root?.render(
+        createElement(
+          ShortcutHost,
+          { studio },
+          createElement(DepthCameraStudioModal, { studio, open: true, onClose }),
+        ),
+      );
+    });
+    await act(async () => {
+      dispatchEvent(
+        must(harness.container.querySelector('[data-testid="depth-modal-tab-focus"]'), "focus tab"),
+        "click",
+      );
+    });
+    const reopenedRanges = harness.container.querySelectorAll('input[type="range"]');
+    const reopenedRange = must(reopenedRanges[reopenedRanges.length - 1], "reopened dof range");
+    await act(async () => {
+      dispatchEvent(reopenedRange, "pointerdown", { pointerId: 8, button: 0 });
+      harness.dispatchWindow("pointerup", { pointerId: 8, button: 0 });
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+    });
+    expect(onClose).toHaveBeenCalledTimes(3);
 
     // Reopen & verify in-flight copy blocks Escape and backdrop close
     await act(async () => {
@@ -1407,7 +1489,7 @@ describe("Issue #1171: DepthCameraStudioModal & InbetweenEvalStudioModal 徹底 
     await act(async () => {
       harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
     });
-    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(3);
     expect(
       must(
         harness.container.querySelector('[data-testid="depth-tool-feedback"]'),
@@ -1882,5 +1964,389 @@ describe("Issue #1171: DepthCameraStudioModal & InbetweenEvalStudioModal 徹底 
       root = null;
     });
     expect(revokedUrls).toEqual(createdUrls);
+  });
+
+  it("S3 (Neon B1-B6 徹底検証): スライダー継続・履歴保持・実 ShortcutHost 経路 Escape・overwrite 0件非汚染・FileReader 異常系・別タブ処理中通知", async () => {
+    const projectId = "proj-1171-neon";
+    const onClose = vi.fn();
+    harness.localStorage.setItem(
+      INBETWEEN_SAVED_REPORTS_STORAGE_KEY,
+      JSON.stringify([
+        {
+          titleJa: "既存比較案",
+          sceneCount: 1,
+          adoptedCount: 1,
+          rejectedCount: 0,
+          editedCount: 0,
+          unresolvedCount: 0,
+          savedAtIso: "2026-12-23",
+        },
+      ]),
+    );
+    root = createRoot(harness.container as unknown as Element);
+    await act(async () => {
+      root?.render(
+        createElement(
+          ShortcutHost,
+          {
+            studio: makeStudio({
+              project: { id: projectId, name: "IB" } as StudioStateController["project"],
+            }),
+          },
+          createElement(InbetweenEvalStudioModal, {
+            open: true,
+            projectId,
+            initialRightTab: "frame",
+            onClose,
+          }),
+        ),
+      );
+    });
+
+    const modal = must(
+      harness.container.querySelector('[data-testid="inbetween-eval-studio-modal"]'),
+      "ib modal",
+    );
+    const dialogBody = modal.childNodes[0] as TestElement;
+
+    // Inner click must NOT close or trigger error
+    await act(async () => {
+      dispatchEvent(dialogBody, "pointerdown", { pointerId: 1, button: 0 });
+      dispatchEvent(dialogBody, "pointerup", { pointerId: 1, button: 0 });
+    });
+    expect(onClose).toHaveBeenCalledTimes(0);
+
+    // B1: Slider drag stays active across pointerdown -> change -> pointerup and commits value!
+    await act(async () => {
+      dispatchEvent(
+        must(harness.container.querySelector('[data-testid="inbetween-mode-split"]'), "split btn"),
+        "click",
+      );
+    });
+    const splitSlider = must(
+      harness.container.querySelector('[data-testid="inbetween-split-slider"]'),
+      "split slider",
+    );
+    await act(async () => {
+      dispatchEvent(splitSlider, "pointerdown", { pointerId: 2, button: 0 });
+    });
+    await act(async () => {
+      setInputValue(splitSlider, "70");
+    });
+    await act(async () => {
+      dispatchEvent(splitSlider, "pointerup", { pointerId: 2, button: 0 });
+    });
+    expect(getInbetweenEvalState().byProject[projectId]?.splitPercent).toBe(70);
+
+    // B4 Case A: Drag -> Escape -> pointerup -> repeat Escape stays latched -> keyup -> Escape closes
+    await act(async () => {
+      dispatchEvent(splitSlider, "pointerdown", { pointerId: 3, button: 0 });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+    });
+    await act(async () => {
+      dispatchEvent(splitSlider, "pointerup", { pointerId: 3, button: 0 });
+      harness.dispatchWindow("pointerup", { pointerId: 3, button: 0 });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: true });
+    });
+    expect(onClose).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      harness.dispatchWindow("keyup", { key: "Escape", code: "Escape" });
+    });
+
+    // B4 Case B: Drag -> single Escape -> keyup (before pointerup) -> next single Escape closes!
+    await act(async () => {
+      dispatchEvent(splitSlider, "pointerdown", { pointerId: 4, button: 0 });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keyup", { key: "Escape", code: "Escape" });
+    });
+    await act(async () => {
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // B2: Adopt frame + activate filter -> switch to report -> edit timing -> Undo/filter MUST survive!
+    await act(async () => {
+      dispatchEvent(
+        must(harness.container.querySelector('[data-testid="inbetween-adopt-frame-btn"]'), "adopt"),
+        "click",
+      );
+      dispatchEvent(
+        must(harness.container.querySelector('[data-testid="inbetween-filter-adopted"]'), "filter"),
+        "click",
+      );
+      dispatchEvent(
+        must(
+          harness.container.querySelector('[data-testid="inbetween-studio-tab-report"]'),
+          "report tab",
+        ),
+        "click",
+      );
+    });
+    const undoBtn = must(
+      harness.container.querySelector('[data-testid="inbetween-undo-btn"]'),
+      "undo",
+    );
+    expect(undoBtn.disabled).toBe(false);
+    const reviewInput = must(
+      harness.container.querySelector('[data-testid="inbetween-timing-review-input"]'),
+      "review input",
+    );
+    await act(async () => {
+      setInputValue(reviewInput, "15");
+    });
+    await act(async () => {
+      dispatchEvent(reviewInput, "blur", {}, { bubbles: false });
+    });
+    expect(
+      getInbetweenEvalState().byProject[projectId]?.scenes.turnaround.timing.reviewMinutes,
+    ).toBe(15);
+    expect(undoBtn.disabled).toBe(false);
+    expect(
+      must(
+        harness.container.querySelector('[data-testid="inbetween-filter-adopted"]'),
+        "adopted filter",
+      ).getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // B3 + NB1: Real ShortcutHost Escape on timing input (BOTH invalid and valid drafts!)
+    // ZERO false role="alert", ZERO store commit, draft reverted, repeat Escape blocked, keyup releases!
+    for (const draft of ["999abc", "25"]) {
+      await act(async () => {
+        reviewInput.focus();
+        setInputValue(reviewInput, draft);
+      });
+      await act(async () => {
+        harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+      });
+      expect(reviewInput.value).toBe("15");
+      expect(
+        getInbetweenEvalState().byProject[projectId]?.scenes.turnaround.timing.reviewMinutes,
+      ).toBe(15);
+      expect(harness.container.querySelector('[data-testid="inbetween-timing-error"]')).toBeNull();
+      expect(
+        harness.container.querySelector('[data-testid="inbetween-share-feedback"]'),
+      ).toBeNull();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: true });
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        harness.dispatchWindow("keyup", { key: "Escape", code: "Escape" });
+      });
+    }
+
+    // <select> focus protects Escape
+    const policySelect = must(
+      harness.container.querySelector('[data-testid="inbetween-import-policy"]'),
+      "policy",
+    );
+    await act(async () => {
+      policySelect.focus();
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    policySelect.blur();
+
+    // B5: overwrite policy with frames: [] and unchanged/omitted timing MUST reject and NOT pollute savedReports
+    const textarea = must(
+      harness.container.querySelector('[data-testid="inbetween-import-textarea"]'),
+      "import textarea",
+    );
+    const applyBtn = must(
+      harness.container.querySelector('[data-testid="inbetween-import-apply-btn"]'),
+      "apply btn",
+    );
+    const countReports = () => {
+      const list = harness.container.querySelector('[data-testid="inbetween-saved-reports-list"]');
+      return list ? list.childNodes.filter((n) => n instanceof TestElement).length : 0;
+    };
+    const beforeOverwriteCount = countReports();
+    expect(beforeOverwriteCount).toBe(1);
+    const overwriteNoopJson = JSON.stringify(
+      {
+        format: INBETWEEN_REPORT_FORMAT,
+        version: INBETWEEN_REPORT_VERSION,
+        titleJa: "上書き0件テスト",
+        scenes: [
+          {
+            motionKind: "turnaround",
+            timing: { handDrawnMinutes: 27, reviewMinutes: 15, repairMinutes: 0 },
+            frames: [],
+          },
+        ],
+      },
+      null,
+      "\t",
+    );
+    await act(async () => {
+      setInputValue(policySelect, "overwrite");
+      setInputValue(textarea, overwriteNoopJson);
+    });
+    await act(async () => {
+      dispatchEvent(applyBtn, "click");
+    });
+    expect(countReports()).toBe(beforeOverwriteCount);
+    expect(
+      must(
+        harness.container.querySelector('[data-testid="inbetween-share-feedback"]'),
+        "fb",
+      ).getAttribute("role"),
+    ).toBe("alert");
+
+    // Pretty-printed valid JSON with actual change -> status (NO false control char warning!)
+    const prettyValidImport = JSON.stringify(
+      {
+        format: INBETWEEN_REPORT_FORMAT,
+        version: INBETWEEN_REPORT_VERSION,
+        titleJa: "整形正規取込",
+        scenes: [
+          {
+            motionKind: "turnaround",
+            timing: { handDrawnMinutes: 30, reviewMinutes: 10, repairMinutes: 2 },
+            frames: [],
+          },
+        ],
+      },
+      null,
+      "\t",
+    ).replace(/\n/g, "\r\n");
+    await act(async () => {
+      setInputValue(textarea, prettyValidImport);
+    });
+    await act(async () => {
+      dispatchEvent(applyBtn, "click");
+    });
+    expect(
+      must(
+        harness.container.querySelector('[data-testid="inbetween-share-feedback"]'),
+        "fb",
+      ).getAttribute("role"),
+    ).toBe("status");
+    expect(
+      getInbetweenEvalState().byProject[projectId]?.scenes.turnaround.timing.reviewMinutes,
+    ).toBe(10);
+
+    // Decoded control char in JSON -> alert & draft preserved
+    const badCtrlJson = `{"format":"${INBETWEEN_REPORT_FORMAT}","version":1,"titleJa":"bad\\u0007","scenes":[]}`;
+    await act(async () => {
+      setInputValue(textarea, badCtrlJson);
+    });
+    await act(async () => {
+      dispatchEvent(applyBtn, "click");
+    });
+    expect(textarea.value).toBe(badCtrlJson);
+    expect(
+      must(
+        harness.container.querySelector('[data-testid="inbetween-share-feedback"]'),
+        "fb",
+      ).getAttribute("role"),
+    ).toBe("alert");
+
+    // Clipboard undefined -> alert
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+    await act(async () => {
+      dispatchEvent(
+        must(harness.container.querySelector('[data-testid="inbetween-copy-report-btn"]'), "copy"),
+        "click",
+      );
+    });
+    expect(
+      must(
+        harness.container.querySelector('[data-testid="inbetween-share-feedback"]'),
+        "fb",
+      ).getAttribute("role"),
+    ).toBe("alert");
+
+    // FileReader missing / onerror / onabort
+    Reflect.deleteProperty(globalThis as Record<string, unknown>, "FileReader");
+    const fileInput = must(harness.container.querySelector('input[type="file"]'), "file input");
+    fileInput.files = [{ name: "no-fr.json", type: "application/json", size: 10 }];
+    await act(async () => {
+      dispatchEvent(fileInput, "change");
+      await Promise.resolve();
+    });
+    expect(
+      must(
+        harness.container.querySelector('[data-testid="inbetween-share-feedback"]'),
+        "fb",
+      ).getAttribute("role"),
+    ).toBe("alert");
+
+    class ErrorReader {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      result: unknown = null;
+      abort = vi.fn();
+      readAsText() {
+        this.onerror?.();
+      }
+    }
+    (globalThis as Record<string, unknown>).FileReader = ErrorReader;
+    fileInput.files = [{ name: "err-fr.json", type: "application/json", size: 10 }];
+    await act(async () => {
+      dispatchEvent(fileInput, "change");
+      await Promise.resolve();
+    });
+    expect(
+      must(
+        harness.container.querySelector('[data-testid="inbetween-share-feedback"]'),
+        "fb",
+      ).getAttribute("role"),
+    ).toBe("alert");
+
+    // NB2: Pending copy while switched to frame tab -> Escape & close button show visible inbetween-busy-notice!
+    let resolveCopy!: () => void;
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn(
+          () =>
+            new Promise<void>((res) => {
+              resolveCopy = res;
+            }),
+        ),
+      },
+    });
+    await act(async () => {
+      dispatchEvent(
+        must(harness.container.querySelector('[data-testid="inbetween-copy-report-btn"]'), "copy"),
+        "click",
+      );
+      dispatchEvent(
+        must(
+          harness.container.querySelector('[data-testid="inbetween-studio-tab-frame"]'),
+          "frame tab",
+        ),
+        "click",
+      );
+    });
+    await act(async () => {
+      harness.dispatchWindow("keydown", { key: "Escape", code: "Escape", repeat: false });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const busyBanner = must(
+      harness.container.querySelector('[data-testid="inbetween-busy-notice"]'),
+      "busy notice",
+    );
+    expect(busyBanner.getAttribute("role")).toBe("alert");
+    expect(busyBanner.getAttribute("aria-live")).toBe("assertive");
+    await act(async () => {
+      resolveCopy();
+      await Promise.resolve();
+    });
+    expect(harness.container.querySelector('[data-testid="inbetween-busy-notice"]')).toBeNull();
   });
 });

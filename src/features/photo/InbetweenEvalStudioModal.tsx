@@ -518,6 +518,7 @@ export function InbetweenEvalStudioModal({
     handDrawnMinutes: String(activeScene.timing.handDrawnMinutes),
   }));
   const [timingError, setTimingError] = useState<string | null>(null);
+  const [busyGuardNotice, setBusyGuardNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const skipNextTimingBlurRef = useRef<{
     reviewMinutes: boolean;
@@ -570,6 +571,21 @@ export function InbetweenEvalStudioModal({
   const escapeActionRef = useRef<() => void>(() => {});
   const backdropMouseDownRef = useRef(false);
   const sliderDrafts = useStudioRangeSliderDrafts<number | undefined>();
+  const { cancelActive: rawCancelSliderDrag, isAnyDragging: isSliderDragging } = sliderDrafts;
+  const cancelSliderDrag = useCallback(
+    (expectedPointerId?: number, suppressTrailingChanges?: boolean) => {
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+      return rawCancelSliderDrag(expectedPointerId, suppressTrailingChanges);
+    },
+    [rawCancelSliderDrag],
+  );
+  const savedReportsRef = useRef(savedReports);
+  savedReportsRef.current = savedReports;
+  const importPolicyRef = useRef(importPolicy);
+  importPolicyRef.current = importPolicy;
+  const activeSceneTimingRef = useRef(activeScene.timing);
+  activeSceneTimingRef.current = activeScene.timing;
 
   const clearCopyTimer = useCallback(() => {
     if (copyTimerRef.current !== null && typeof window !== "undefined") {
@@ -622,11 +638,16 @@ export function InbetweenEvalStudioModal({
 
   const backdropGuardRef = useRef(
     createDualBackdropCloseGuard({
-      isBusy: () => copyInFlightRef.current || importFileInFlightRef.current,
+      isBusy: () =>
+        isClosingRef.current || copyInFlightRef.current || importFileInFlightRef.current,
       onClose: () => {
-        if (copyInFlightRef.current || importFileInFlightRef.current) {
+        if (isClosingRef.current || copyInFlightRef.current || importFileInFlightRef.current) {
           return;
         }
+        isClosingRef.current = true;
+        queueMicrotask(() => {
+          isClosingRef.current = false;
+        });
         inbetweenEvalActions.setPlaying(false);
         onCloseRef.current();
       },
@@ -679,12 +700,13 @@ export function InbetweenEvalStudioModal({
     setCopiedReport(false);
     setShareFeedback(null);
     setTimingError(null);
-    sliderDrafts.cancelActive();
+    setBusyGuardNotice(null);
+    cancelSliderDrag();
     backdropGuardRef.current.reset();
     if (!open && getInbetweenEvalState().playing) {
       inbetweenEvalActions.setPlaying(false);
     }
-  }, [abortActiveFileReader, activeScopeKey, open, clearCopyTimer, sliderDrafts]);
+  }, [abortActiveFileReader, activeScopeKey, open, clearCopyTimer, cancelSliderDrag]);
 
   useEffect(() => {
     if (!historyScopeKey) return;
@@ -692,6 +714,10 @@ export function InbetweenEvalStudioModal({
     setHistoryFuture([]);
     setFrameFilter("all");
     setTimingError(null);
+  }, [historyScopeKey]);
+
+  useEffect(() => {
+    if (!historyScopeKey) return;
     skipNextTimingBlurRef.current = {
       reviewMinutes: false,
       repairMinutes: false,
@@ -814,6 +840,10 @@ export function InbetweenEvalStudioModal({
     const onCaptureKeyUp = (event: Event) => {
       if ((event as KeyboardEvent).key === "Escape") {
         escapeHoldConsumedRef.current = false;
+        if (!isSliderDragging()) {
+          wasSliderDraggingRef.current = false;
+          sliderNormalEndRef.current = true;
+        }
       }
     };
     const onWindowBlur = () => {
@@ -848,24 +878,28 @@ export function InbetweenEvalStudioModal({
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [open]);
+  }, [open, isSliderDragging]);
+
+  const sliderDraftActive = isSliderDragging();
+  useEffect(() => {
+    if (wasSliderDraggingRef.current && !sliderNormalEndRef.current && !sliderDraftActive) {
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+      escapeHoldConsumedRef.current = true;
+    }
+  }, [sliderDraftActive]);
 
   escapeActionRef.current = () => {
     if (escapeHoldConsumedRef.current) return;
     if (isSelectElementFocused()) return;
     if (importFileInFlightRef.current || copyInFlightRef.current) {
       escapeHoldConsumedRef.current = true;
-      setShareFeedback({
-        tone: "error",
-        text: "処理中のため、完了するまで画面を閉じられません。",
-      });
+      setBusyGuardNotice("処理中のため、完了するまで画面を閉じられません。");
       return;
     }
-    if (sliderDrafts.isAnyDragging()) {
+    if (isSliderDragging()) {
       escapeHoldConsumedRef.current = true;
-      wasSliderDraggingRef.current = false;
-      sliderNormalEndRef.current = true;
-      sliderDrafts.cancelActive(undefined, true);
+      cancelSliderDrag(undefined, true);
       return;
     }
     if (wasSliderDraggingRef.current && !sliderNormalEndRef.current) {
@@ -873,6 +907,28 @@ export function InbetweenEvalStudioModal({
       sliderNormalEndRef.current = true;
       escapeHoldConsumedRef.current = true;
       return;
+    }
+    const activeEl =
+      typeof document !== "undefined"
+        ? (document.activeElement as {
+            getAttribute?: (name: string) => string | null;
+          } | null)
+        : null;
+    const timingFieldAttr =
+      activeEl && dialogRef.current?.contains(activeEl as Node)
+        ? activeEl.getAttribute?.("data-timing-field")
+        : null;
+    if (
+      timingFieldAttr === "reviewMinutes" ||
+      timingFieldAttr === "repairMinutes" ||
+      timingFieldAttr === "handDrawnMinutes"
+    ) {
+      skipNextTimingBlurRef.current[timingFieldAttr] = true;
+      setTimingError(null);
+      setTimingDrafts((prev) => ({
+        ...prev,
+        [timingFieldAttr]: String(activeSceneTimingRef.current[timingFieldAttr]),
+      }));
     }
     if (blurFocusedTextEntryInModal(dialogRef.current)) {
       escapeHoldConsumedRef.current = true;
@@ -988,7 +1044,6 @@ export function InbetweenEvalStudioModal({
     const parsed = parseStrictTimingInput(raw, min, max, labelJa);
     if (!parsed.ok) {
       setTimingError(parsed.error);
-      setShareFeedback({ tone: "error", text: parsed.error });
       setTimingDrafts((prev) => ({ ...prev, [field]: String(committed) }));
       return;
     }
@@ -1025,7 +1080,6 @@ export function InbetweenEvalStudioModal({
       const parsed = parseStrictTimingInput(raw, min, max, labelJa);
       if (!parsed.ok) {
         setTimingError(parsed.error);
-        setShareFeedback({ tone: "error", text: parsed.error });
         setTimingDrafts((prev) => ({ ...prev, [field]: String(committed) }));
       } else {
         setTimingError(null);
@@ -1086,6 +1140,7 @@ export function InbetweenEvalStudioModal({
     } finally {
       if (scopeEpochRef.current === epoch) {
         copyInFlightRef.current = false;
+        setBusyGuardNotice(null);
       }
     }
   };
@@ -1162,22 +1217,32 @@ export function InbetweenEvalStudioModal({
     }
 
     const currProject = resolveProjectInbetweenEval(getInbetweenEvalState(), projectId);
-    const res = planInbetweenReportImport(rawText, currProject, savedReports, importPolicy);
+    const currentPolicy = importPolicyRef.current;
+    const currentSavedReports = savedReportsRef.current;
+    const res = planInbetweenReportImport(rawText, currProject, currentSavedReports, currentPolicy);
     if (!res.ok) {
       setShareFeedback({ tone: "error", text: res.error });
       return false;
     }
 
+    const effectiveTimingChanges = res.timingUpdates.filter((tu) => {
+      const prevTiming = currProject.scenes[tu.motionKind].timing;
+      return (
+        tu.timing.handDrawnMinutes !== prevTiming.handDrawnMinutes ||
+        tu.timing.reviewMinutes !== prevTiming.reviewMinutes ||
+        tu.timing.repairMinutes !== prevTiming.repairMinutes
+      );
+    });
     const effectiveChangeCount =
       res.stats.added +
       res.stats.overwritten +
       res.costumeUpdates.length +
-      res.timingUpdates.length +
+      effectiveTimingChanges.length +
       res.frameActions.length;
     const validRenameFrameCount = res.pack.scenes.reduce((acc, sc) => acc + sc.frames.length, 0);
     if (
-      (importPolicy !== "rename" && effectiveChangeCount === 0) ||
-      (importPolicy === "rename" && validRenameFrameCount === 0)
+      (currentPolicy !== "rename" && effectiveChangeCount === 0) ||
+      (currentPolicy === "rename" && validRenameFrameCount === 0)
     ) {
       setShareFeedback({
         tone: "error",
@@ -1186,13 +1251,14 @@ export function InbetweenEvalStudioModal({
       return false;
     }
 
-    const before = captureInbetweenUndoSnapshot(currProject.scenes[projectState.activeMotionKind]);
+    const activeKind = currProject.activeMotionKind;
+    const before = captureInbetweenUndoSnapshot(currProject.scenes[activeKind]);
     const beforeSig = inbetweenUndoSignature(before);
 
     for (const cu of res.costumeUpdates) {
       inbetweenEvalActions.switchSceneCostume(cu.costume, projectId, cu.motionKind);
     }
-    for (const tu of res.timingUpdates) {
+    for (const tu of effectiveTimingChanges) {
       inbetweenEvalActions.updateTimingRecord(tu.timing, projectId, tu.motionKind);
     }
     for (const action of res.frameActions) {
@@ -1221,15 +1287,14 @@ export function InbetweenEvalStudioModal({
     }
 
     const after = captureInbetweenUndoSnapshot(
-      resolveProjectInbetweenEval(getInbetweenEvalState(), projectId).scenes[
-        projectState.activeMotionKind
-      ],
+      resolveProjectInbetweenEval(getInbetweenEvalState(), projectId).scenes[activeKind],
     );
     if (inbetweenUndoSignature(after) !== beforeSig) {
       setHistoryPast((prev) => pushInbetweenUndoHistory(prev, before, INBETWEEN_MAX_HISTORY));
       setHistoryFuture([]);
     }
 
+    savedReportsRef.current = res.savedReports;
     setSavedReports(res.savedReports);
     saveInbetweenReports(res.savedReports);
     if (updateTextareaOnSuccess) {
@@ -1325,13 +1390,15 @@ export function InbetweenEvalStudioModal({
     } finally {
       if (scopeEpochRef.current === epoch) {
         importFileInFlightRef.current = false;
+        setBusyGuardNotice(null);
       }
     }
   };
 
   const handleDeleteSavedReport = (titleJa: string) => {
     runWithSyncLock("deleteReport", () => {
-      const next = savedReports.filter((r) => r.titleJa !== titleJa);
+      const next = savedReportsRef.current.filter((r) => r.titleJa !== titleJa);
+      savedReportsRef.current = next;
       setSavedReports(next);
       saveInbetweenReports(next);
       setShareFeedback({ tone: "ok", text: `比較案「${titleJa}」を削除しました。` });
@@ -1420,14 +1487,14 @@ export function InbetweenEvalStudioModal({
               data-testid="inbetween-studio-close-btn"
               onClick={() => {
                 if (importFileInFlightRef.current || copyInFlightRef.current) {
-                  setShareFeedback({
-                    tone: "error",
-                    text: "処理中のため、完了するまで画面を閉じられません。",
-                  });
+                  setBusyGuardNotice("処理中のため、完了するまで画面を閉じられません。");
                   return;
                 }
                 if (isClosingRef.current) return;
                 isClosingRef.current = true;
+                queueMicrotask(() => {
+                  isClosingRef.current = false;
+                });
                 inbetweenEvalActions.setPlaying(false);
                 onClose();
               }}
@@ -1496,6 +1563,17 @@ export function InbetweenEvalStudioModal({
             </span>
           </div>
         </div>
+
+        {busyGuardNotice && (
+          <div
+            data-testid="inbetween-busy-notice"
+            role="alert"
+            aria-live="assertive"
+            className="flex items-center justify-between gap-2 border-b border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3.5 py-1.5 text-[11px] font-medium text-[var(--btn-danger-fg)]"
+          >
+            <span>{busyGuardNotice}</span>
+          </div>
+        )}
 
         {/* 通知バナー（原画/止め不変ガード・手直し完了通知） */}
         {storeState.lastNotice && (
@@ -2170,6 +2248,7 @@ export function InbetweenEvalStudioModal({
                       type="text"
                       inputMode="decimal"
                       data-testid="inbetween-timing-review-input"
+                      data-timing-field="reviewMinutes"
                       value={timingDrafts.reviewMinutes}
                       onKeyDown={(e) =>
                         handleTimingKeyDown(e, "reviewMinutes", 0, 1200, "確認時間")
@@ -2188,6 +2267,7 @@ export function InbetweenEvalStudioModal({
                       type="text"
                       inputMode="decimal"
                       data-testid="inbetween-timing-repair-input"
+                      data-timing-field="repairMinutes"
                       value={timingDrafts.repairMinutes}
                       onKeyDown={(e) =>
                         handleTimingKeyDown(e, "repairMinutes", 0, 1200, "修正時間")
@@ -2206,6 +2286,7 @@ export function InbetweenEvalStudioModal({
                       type="text"
                       inputMode="decimal"
                       data-testid="inbetween-timing-handdrawn-input"
+                      data-timing-field="handDrawnMinutes"
                       value={timingDrafts.handDrawnMinutes}
                       onKeyDown={(e) =>
                         handleTimingKeyDown(e, "handDrawnMinutes", 1, 1200, "手描き時間")
