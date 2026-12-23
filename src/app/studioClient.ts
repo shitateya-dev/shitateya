@@ -1055,6 +1055,7 @@ export function createBrowserStudioClient(options?: {
         name: "Shitateya",
         version: "0.0.1",
         mediaProtocolScheme: "shitateya-media",
+        mediaBaseUrl: null,
         workspaces: ["photo", "timeline"],
       };
     },

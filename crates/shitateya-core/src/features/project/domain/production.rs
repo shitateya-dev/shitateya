@@ -421,10 +421,10 @@ pub fn reconcile_production_context(
                 ctx.episode_title = Some(ep.title.clone());
             }
         }
-        // Strictly prevent foreign shared_scope_id contamination across series.
+        // Strictly prevent foreign shared_scope_id contamination across series (fail closed).
         if let Some(ref scope) = ctx.shared_scope_id {
             if scope != &series.shared_scope_id {
-                ctx.shared_scope_id = Some(series.shared_scope_id.clone());
+                ctx.shared_scope_id = None;
             }
         }
     }

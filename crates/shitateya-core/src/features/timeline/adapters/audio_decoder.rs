@@ -335,3 +335,88 @@ impl AudioClipDecoderPort for FfmpegAudioClipDecoder {
         }
     }
 }
+
+const SUPPORTED_AUDIO_DECODE_EXTENSIONS: &[&str] = &[
+    "wav", "mp3", "m4a", "aac", "ogg", "opus", "flac", "aiff", "aif", "caf", "wma", "webm", "mp4",
+    "mov", "mkv",
+];
+
+/// Decodes a standalone media/audio file into 48 kHz stereo interleaved `f32` PCM
+/// for native desktop audition playback (e.g. Shared Asset Library preview).
+/// Rejects missing files, unsupported extensions, unreadable containers, and files
+/// with no audio stream.
+pub fn decode_audio_file_pcm(source_path: &str) -> Result<DecodedClipAudio, TimelineError> {
+    let path = Path::new(source_path);
+    if !path.is_file() {
+        return Err(TimelineError::NotFound(format!(
+            "音声ファイルが見つかりません: {}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown")
+        )));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !SUPPORTED_AUDIO_DECODE_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(TimelineError::Export(format!(
+            "対応していない音声形式です（.{ext}）"
+        )));
+    }
+
+    let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
+        .map_err(|err| TimelineError::Export(err.to_string()))?;
+
+    let output = Command::new(&ffmpeg.path)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            source_path,
+            "-vn",
+            "-ar",
+            &AUDIO_SAMPLE_RATE.to_string(),
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_f32le",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|err| {
+            TimelineError::Export(format!("音声デコード用 ffmpeg の起動に失敗しました: {err}"))
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(TimelineError::Export(format!(
+            "音声ファイルのデコードに失敗しました: {}",
+            if stderr.is_empty() {
+                "再生できない形式または破損ファイルです"
+            } else {
+                &stderr
+            }
+        )));
+    }
+
+    if output.stdout.len() < 8 {
+        return Err(TimelineError::Export(
+            "音声ストリームが空か、音声データを含まないファイルです".to_string(),
+        ));
+    }
+
+    let samples: Vec<f32> = output
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&b| f32::from_le_bytes(b))
+        .collect();
+
+    Ok(DecodedClipAudio::from_interleaved(samples))
+}

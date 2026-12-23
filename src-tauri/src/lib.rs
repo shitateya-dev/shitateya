@@ -1,6 +1,8 @@
 pub mod commands;
 pub mod contracts;
 pub mod headless;
+pub mod media_http_server;
+pub mod native_audio;
 pub mod observability;
 
 use std::io::{Read, Seek, SeekFrom};
@@ -40,6 +42,11 @@ use crate::commands::asset_library::{
 use crate::commands::audio_dsp::{
     evaluate_audio_dsp_curve, list_audio_dsp_presets, measure_audio_dsp_spectrum,
     process_audio_dsp_file,
+};
+use crate::commands::audio_playback::{
+    get_native_audio_status, native_audio_pause, native_audio_seek,
+    native_audio_seek_library_preview, native_audio_start_library_preview,
+    native_audio_start_timeline, native_audio_stop, native_audio_update_params,
 };
 use crate::commands::photo::{
     add_layer, add_layer_effect, add_media_assets, add_shape_layer, add_text_layer,
@@ -311,39 +318,49 @@ fn serve_mp4_with_range(
     range_header: Option<&str>,
     is_head: bool,
 ) -> Response<Vec<u8>> {
+    serve_file_with_range(file_path, "video/mp4", range_header, is_head)
+}
+
+fn serve_file_with_range(
+    file_path: &std::path::Path,
+    content_type: &str,
+    range_header: Option<&str>,
+    is_head: bool,
+) -> Response<Vec<u8>> {
+    const MAX_PROTOCOL_RANGE_BYTES: u64 = 16 * 1024 * 1024;
     let Ok(mut file) = std::fs::File::open(file_path) else {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .body(b"preview cache segment not found".to_vec())
+            .header("X-Content-Type-Options", "nosniff")
+            .body(b"media resource not found".to_vec())
             .unwrap_or_else(|_| Response::new(Vec::new()));
     };
     let Ok(meta) = file.metadata() else {
         return Response::builder()
             .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .body(b"preview cache metadata error".to_vec())
+            .header("X-Content-Type-Options", "nosniff")
+            .body(b"media metadata error".to_vec())
             .unwrap_or_else(|_| Response::new(Vec::new()));
     };
     let total_len = meta.len();
 
     if let Some(raw_range) = range_header {
-        let Some((start, end)) = parse_http_byte_range(raw_range, total_len) else {
+        let Some((start, raw_end)) = parse_http_byte_range(raw_range, total_len) else {
             return Response::builder()
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(ACCEPT_RANGES, "bytes")
                 .header(CONTENT_RANGE, format!("bytes */{total_len}"))
-                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header("X-Content-Type-Options", "nosniff")
                 .body(Vec::new())
                 .unwrap_or_else(|_| Response::new(Vec::new()));
         };
+        let end = raw_end.min(start.saturating_add(MAX_PROTOCOL_RANGE_BYTES - 1));
         let chunk_len = end - start + 1;
         let mut buf = Vec::new();
         if !is_head {
             if file.seek(SeekFrom::Start(start)).is_err() {
                 return Response::builder()
                     .status(StatusCode::INTERNAL_SERVER_ERROR)
-                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                     .body(Vec::new())
                     .unwrap_or_else(|_| Response::new(Vec::new()));
             }
@@ -351,41 +368,52 @@ fn serve_mp4_with_range(
             if file.take(chunk_len).read_to_end(&mut buf).is_err() {
                 return Response::builder()
                     .status(StatusCode::INTERNAL_SERVER_ERROR)
-                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                     .body(Vec::new())
                     .unwrap_or_else(|_| Response::new(Vec::new()));
             }
         }
         return Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
-            .header(CONTENT_TYPE, "video/mp4")
+            .header(CONTENT_TYPE, content_type)
             .header(ACCEPT_RANGES, "bytes")
             .header(CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
             .header(CONTENT_LENGTH, chunk_len.to_string())
-            .header(CACHE_CONTROL, "public, max-age=31536000, immutable")
-            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(CACHE_CONTROL, "private, max-age=60")
+            .header("X-Content-Type-Options", "nosniff")
             .body(buf)
             .unwrap_or_else(|_| Response::new(Vec::new()));
     }
 
+    let capped_len = total_len.min(MAX_PROTOCOL_RANGE_BYTES);
     let mut body = Vec::new();
     if !is_head {
-        body.reserve(total_len as usize);
-        if file.read_to_end(&mut body).is_err() {
+        body.reserve(capped_len as usize);
+        if file.take(capped_len).read_to_end(&mut body).is_err() {
             return Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(Vec::new())
                 .unwrap_or_else(|_| Response::new(Vec::new()));
         }
     }
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, "video/mp4")
+    let status = if capped_len < total_len {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, content_type)
         .header(ACCEPT_RANGES, "bytes")
-        .header(CONTENT_LENGTH, total_len.to_string())
-        .header(CACHE_CONTROL, "public, max-age=31536000, immutable")
-        .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(CONTENT_LENGTH, capped_len.to_string())
+        .header(CACHE_CONTROL, "private, max-age=60")
+        .header("X-Content-Type-Options", "nosniff");
+    if capped_len < total_len && capped_len > 0 {
+        builder = builder.header(
+            CONTENT_RANGE,
+            format!("bytes 0-{}/{total_len}", capped_len - 1),
+        );
+    }
+    builder
         .body(body)
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
@@ -565,6 +593,14 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             evaluate_audio_dsp_curve,
             process_audio_dsp_file,
             measure_audio_dsp_spectrum,
+            get_native_audio_status,
+            native_audio_start_timeline,
+            native_audio_update_params,
+            native_audio_seek,
+            native_audio_pause,
+            native_audio_stop,
+            native_audio_start_library_preview,
+            native_audio_seek_library_preview,
             inspect_scene3d_mesh_file,
             render_scene3d_frame_png,
             export_scene3d_animation_video,
@@ -630,7 +666,7 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
     let setup_watcher = watcher.clone();
 
     tauri::Builder::default()
-        .manage(AppState::with_launch_path(launch_project_path))
+        .manage(AppState::with_desktop_services(launch_project_path))
         .manage(watcher)
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(
@@ -677,22 +713,55 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
                         } else if segments.len() >= 2 && segments[0] == "timeline-frame" {
                             let frame_index = parse_query_u64(query.as_deref(), "frameIndex");
                             let time_ms = parse_query_u32(query.as_deref(), "timeMs").unwrap_or(0);
-                            let max_width =
-                                parse_query_u32(query.as_deref(), "maxWidth").or(Some(960));
+                            let max_width = parse_query_u32(query.as_deref(), "maxWidth")
+                                .map(|w| w.clamp(64, 3840))
+                                .or(Some(960));
+                            let format = crate::media_http_server::parse_frame_format_query(
+                                query.as_deref(),
+                            );
                             let rendered = match frame_index {
-                                Some(idx) => {
-                                    core.render_timeline_frame_at_index(segments[1], idx, max_width)
-                                }
-                                None => core.render_timeline_frame(segments[1], time_ms, max_width),
+                                Some(idx) => core.render_timeline_frame_at_index_with_format(
+                                    segments[1],
+                                    idx,
+                                    max_width,
+                                    format,
+                                ),
+                                None => core.render_timeline_frame_with_format(
+                                    segments[1],
+                                    time_ms,
+                                    max_width,
+                                    format,
+                                ),
                             };
                             if let Ok(frame) = rendered {
                                 return Response::builder()
                                     .status(StatusCode::OK)
                                     .header(CONTENT_TYPE, frame.mime_type)
                                     .header(CACHE_CONTROL, "no-store")
-                                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                    .header("X-Content-Type-Options", "nosniff")
                                     .body(frame.bytes)
                                     .unwrap_or_else(|_| Response::new(Vec::new()));
+                            }
+                        } else if segments.len() == 2 && segments[0] == "library-media" {
+                            if let Some(decoded_id) =
+                                crate::media_http_server::decode_safe_segment(segments[1])
+                            {
+                                if let Ok((_entry, file_path)) =
+                                    core.resolve_asset_library_file_by_id(&decoded_id)
+                                {
+                                    if let Some(mime) =
+                                        crate::media_http_server::content_type_for_media_path(
+                                            &file_path,
+                                        )
+                                    {
+                                        return serve_file_with_range(
+                                            &file_path,
+                                            mime,
+                                            range_header.as_deref(),
+                                            is_head,
+                                        );
+                                    }
+                                }
                             }
                         } else if segments.len() >= 2 && segments[0] == "timeline-audio" {
                             let start_frame =

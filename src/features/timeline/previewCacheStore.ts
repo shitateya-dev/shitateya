@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { resolveMediaUrl } from "../../app/mediaUrl";
 import type {
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
@@ -379,7 +380,9 @@ export function buildLocalPreviewCachePlan(params: {
       state,
       mediaUrl:
         state === "ready"
-          ? `shitateya-media://localhost/preview-cache/${timeline.projectId}/${hash}.mp4`
+          ? resolveMediaUrl(
+              `shitateya-media://localhost/preview-cache/${timeline.projectId}/${hash}.mp4`,
+            )
           : null,
     });
     index += 1;
@@ -842,11 +845,18 @@ export function usePreviewCacheDiagnostics(
 
 export const previewCacheStoreActions = {
   setPlan(plan: PreviewCachePlan): void {
+    const normalizedPlan: PreviewCachePlan = {
+      ...plan,
+      segments: plan.segments.map((seg) => ({
+        ...seg,
+        mediaUrl: seg.mediaUrl ? resolveMediaUrl(seg.mediaUrl) : seg.mediaUrl,
+      })),
+    };
     storeState = {
       ...storeState,
       plansByProject: {
         ...storeState.plansByProject,
-        [plan.projectId]: plan,
+        [normalizedPlan.projectId]: normalizedPlan,
       },
     };
     emitChange();

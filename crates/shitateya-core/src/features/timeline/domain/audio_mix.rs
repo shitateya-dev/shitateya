@@ -192,14 +192,42 @@ fn clip_start_frame(clip: &AudioClipPlan) -> u64 {
 }
 
 #[inline]
+fn sanitize_f32(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sanitize_f64(v: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+#[inline]
 pub fn db_to_linear_gain(db: f64) -> f64 {
-    10_f64.powf(db / 20.0)
+    if db.is_nan() {
+        return 1.0;
+    }
+    let gain = 10_f64.powf(db / 20.0);
+    if gain.is_finite() {
+        gain
+    } else if db.is_sign_negative() {
+        0.0
+    } else {
+        1.0
+    }
 }
 
 /// Exact stereo pan law shared with the FFmpeg pan filter (`c0 = clamp(1-pan,0,1)`, `c1 = clamp(1+pan,0,1)`).
 #[inline]
 pub fn stereo_pan_gains(pan: f64) -> (f64, f64) {
-    if pan.abs() <= 1e-4 {
+    if pan.is_nan() || pan.abs() <= 1e-4 {
         return (1.0, 1.0);
     }
     let clamped = pan.clamp(-1.0, 1.0);
@@ -214,6 +242,9 @@ pub fn stereo_pan_gains(pan: f64) -> (f64, f64) {
 /// constant `10^(attenuation_db/20)` in `[t0, t1]`, linear recovery in `[t1, t_post]`).
 #[inline]
 pub fn ducking_window_linear_gain(window: &DuckingWindow, time_sec: f64) -> f64 {
+    if !time_sec.is_finite() {
+        return 1.0;
+    }
     let linear_gain = db_to_linear_gain(window.attenuation_db);
     let t0 = f64::from(window.start_ms) / 1_000.0;
     let t1 = f64::from(window.end_ms) / 1_000.0;
@@ -541,24 +572,28 @@ pub fn mix_audio_window(
                             proc.process_stereo_frame(in_l, in_r)
                         }
                     };
-                    let mut sl = pl * gain * pan_l;
-                    let mut sr = pr * gain * pan_r;
+                    let mut sl = sanitize_f64(pl * gain * pan_l);
+                    let mut sr = sanitize_f64(pr * gain * pan_r);
                     if enforce_post_fader_limiter {
                         (sl, sr) = clamp_brickwall_stereo(sl, sr);
                     }
-                    track_buf[out_idx] += sl as f32;
-                    track_buf[out_idx + 1] += sr as f32;
+                    track_buf[out_idx] = sanitize_f32(track_buf[out_idx] + sanitize_f32(sl as f32));
+                    track_buf[out_idx + 1] =
+                        sanitize_f32(track_buf[out_idx + 1] + sanitize_f32(sr as f32));
                 } else if has_pan_kfs {
                     let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
-                    let sl = f64::from(src_samples[src_idx]) * gain * pan_l;
-                    let sr = f64::from(src_samples[src_idx + 1]) * gain * pan_r;
-                    track_buf[out_idx] += sl as f32;
-                    track_buf[out_idx + 1] += sr as f32;
+                    let sl = sanitize_f64(f64::from(src_samples[src_idx]) * gain * pan_l);
+                    let sr = sanitize_f64(f64::from(src_samples[src_idx + 1]) * gain * pan_r);
+                    track_buf[out_idx] = sanitize_f32(track_buf[out_idx] + sanitize_f32(sl as f32));
+                    track_buf[out_idx + 1] =
+                        sanitize_f32(track_buf[out_idx + 1] + sanitize_f32(sr as f32));
                 } else {
                     let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
-                    let gain_f32 = gain as f32;
-                    track_buf[out_idx] += src_samples[src_idx] * gain_f32;
-                    track_buf[out_idx + 1] += src_samples[src_idx + 1] * gain_f32;
+                    let gain_f32 = sanitize_f32(gain as f32);
+                    let sl = sanitize_f32(sanitize_f32(src_samples[src_idx]) * gain_f32);
+                    let sr = sanitize_f32(sanitize_f32(src_samples[src_idx + 1]) * gain_f32);
+                    track_buf[out_idx] = sanitize_f32(track_buf[out_idx] + sl);
+                    track_buf[out_idx + 1] = sanitize_f32(track_buf[out_idx + 1] + sr);
                 }
             }
         }
@@ -601,18 +636,22 @@ pub fn mix_audio_window(
                     }
                 }
             }
-            let l = (f64::from(track_buf[idx]) * base_gain_l * duck_gain) as f32;
-            let r = (f64::from(track_buf[idx + 1]) * base_gain_r * duck_gain) as f32;
+            let l = sanitize_f32(
+                (f64::from(sanitize_f32(track_buf[idx])) * base_gain_l * duck_gain) as f32,
+            );
+            let r = sanitize_f32(
+                (f64::from(sanitize_f32(track_buf[idx + 1])) * base_gain_r * duck_gain) as f32,
+            );
             let abs_l = l.abs();
             let abs_r = r.abs();
-            if abs_l > track_peak_l {
+            if abs_l.is_finite() && abs_l > track_peak_l {
                 track_peak_l = abs_l;
             }
-            if abs_r > track_peak_r {
+            if abs_r.is_finite() && abs_r > track_peak_r {
                 track_peak_r = abs_r;
             }
-            master[idx] += l;
-            master[idx + 1] += r;
+            master[idx] = sanitize_f32(master[idx] + l);
+            master[idx + 1] = sanitize_f32(master[idx + 1] + r);
         }
 
         track_telemetry.push(AudioTrackPeakTelemetry {
@@ -634,8 +673,8 @@ pub fn mix_audio_window(
     let mut master_peak_left = 0.0_f32;
     let mut master_peak_right = 0.0_f32;
     for pair in master.as_chunks::<AUDIO_CHANNELS>().0 {
-        let abs_l = pair[0].abs();
-        let abs_r = pair[1].abs();
+        let abs_l = sanitize_f32(pair[0]).abs();
+        let abs_r = sanitize_f32(pair[1]).abs();
         if abs_l > master_peak_left {
             master_peak_left = abs_l;
         }
@@ -713,6 +752,9 @@ pub fn decode_audio_chunk_binary(bytes: &[u8]) -> Option<DecodedBinaryAudioChunk
 
     let sample_rate = read_u32(4);
     let channels = u16::try_from(read_u32(8)).ok()?;
+    if channels == 0 {
+        return None;
+    }
     let frame_count = read_u32(12) as usize;
     let master_peak_left = read_f32(16);
     let master_peak_right = read_f32(20);
@@ -721,8 +763,8 @@ pub fn decode_audio_chunk_binary(bytes: &[u8]) -> Option<DecodedBinaryAudioChunk
 
     let expected_samples = frame_count.checked_mul(usize::from(channels))?;
     let expected_payload = expected_samples.checked_mul(4)?;
-    let payload =
-        bytes.get(AUDIO_CHUNK_HEADER_BYTES..AUDIO_CHUNK_HEADER_BYTES + expected_payload)?;
+    let payload_end = AUDIO_CHUNK_HEADER_BYTES.checked_add(expected_payload)?;
+    let payload = bytes.get(AUDIO_CHUNK_HEADER_BYTES..payload_end)?;
     let mut samples = Vec::with_capacity(expected_samples);
     for &chunk in payload.as_chunks::<4>().0 {
         samples.push(f32::from_le_bytes(chunk));

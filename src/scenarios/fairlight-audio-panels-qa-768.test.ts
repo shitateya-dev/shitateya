@@ -804,7 +804,7 @@ describe("Issue #768: Fairlight 音声 6 パネルの直接操作・IME・非同
     expect(html).toContain(
       'data-testid="stereo-balance-indicator" class="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[var(--text-primary)]"',
     );
-    expect(html).toContain('fill="var(--meter-well-bg)"');
+    expect(html).toContain('fill="var(--bg-panel)"');
     expect(html).not.toMatch(/text-\[(?:8|8\.5|9|9\.5)px\]/);
     expect(html).not.toMatch(/font-size="[789](\.\d+)?"/);
   });

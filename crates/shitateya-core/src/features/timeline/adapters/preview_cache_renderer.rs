@@ -101,13 +101,18 @@ impl PreviewCacheManager {
     }
 
     /// Resolves a validated, existing cached MP4 segment path inside the cache root.
-    /// Rejects any invalid or path-traversal identifiers.
+    /// Rejects any invalid, symlink-escaping, or path-traversal identifiers.
     pub fn resolve_segment_file(&self, project_id: &str, hash: &str) -> Option<PathBuf> {
         if !is_safe_cache_identifier(project_id) || !is_safe_cache_identifier(hash) {
             return None;
         }
         let path = self.root_dir.join(project_id).join(format!("{hash}.mp4"));
-        is_valid_cached_mp4_file(&path).then_some(path)
+        let canonical_root = std::fs::canonicalize(&self.root_dir).ok()?;
+        let canonical_path = std::fs::canonicalize(&path).ok()?;
+        if !canonical_path.starts_with(&canonical_root) {
+            return None;
+        }
+        is_valid_cached_mp4_file(&canonical_path).then_some(canonical_path)
     }
 
     /// Computes the current [`PreviewCachePlan`] without spawning background work.

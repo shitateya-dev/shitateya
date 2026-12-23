@@ -1,6 +1,7 @@
 pub mod agent_bridge;
 pub mod asset_library;
 pub mod audio_dsp;
+pub mod audio_playback;
 pub mod photo;
 pub mod presets;
 pub mod project_hub;
@@ -14,18 +15,51 @@ use std::sync::{Arc, Mutex};
 use shitateya_core::app::ShitateyaApp;
 
 use crate::contracts::AppError;
+use crate::media_http_server::MediaHttpServer;
+use crate::native_audio::NativeAudioEngine;
 
 pub struct AppState {
     pub core: Arc<ShitateyaApp>,
     pub launch_project_path: Mutex<Option<String>>,
+    pub media_http_server: Option<Arc<MediaHttpServer>>,
+    pub native_audio: Arc<NativeAudioEngine>,
 }
 
 impl AppState {
     pub fn with_launch_path(launch_project_path: Option<String>) -> Self {
+        Self::with_services(launch_project_path, false)
+    }
+
+    pub fn with_desktop_services(launch_project_path: Option<String>) -> Self {
+        Self::with_services(launch_project_path, true)
+    }
+
+    fn with_services(launch_project_path: Option<String>, start_http_server: bool) -> Self {
+        let core = Arc::new(ShitateyaApp::new());
+        let media_http_server = if start_http_server {
+            match MediaHttpServer::start(Arc::clone(&core)) {
+                Ok(server) => Some(Arc::new(server)),
+                Err(err) => {
+                    eprintln!("[shitateya] media HTTP server startup failed: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let native_audio = Arc::new(NativeAudioEngine::new(Arc::clone(&core)));
         Self {
-            core: Arc::new(ShitateyaApp::new()),
+            core,
             launch_project_path: Mutex::new(launch_project_path),
+            media_http_server,
+            native_audio,
         }
+    }
+
+    pub fn media_base_url(&self) -> Option<String> {
+        self.media_http_server
+            .as_ref()
+            .map(|server| server.base_url().to_string())
     }
 }
 
