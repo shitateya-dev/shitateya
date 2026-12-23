@@ -183,9 +183,9 @@ impl VoiceCleanupSpec {
     pub fn has_active_processing(&self) -> bool {
         self.rumble_cut_hz > 0
             || self.hum_removal_mode != HumRemovalMode::Off
-            || self.voice_isolation_pct > 0.1
-            || self.de_esser_reduction_db > 0.05
-            || self.clarity_boost_db > 0.05
+            || finite_or(self.voice_isolation_pct, 0.0) > 0.1
+            || finite_or(self.de_esser_reduction_db, 0.0) > 0.05
+            || finite_or(self.clarity_boost_db, 0.0) > 0.05
     }
 
     /// Returns `true` when Voice Cleanup is enabled, not bypassed, and has at least one active stage.
@@ -297,7 +297,7 @@ pub fn build_voice_cleanup_filter_stages(
     }
 
     // 3. Voice Isolation (preserves 250Hz–3.8kHz vocal formants while suppressing rumble & HF hiss)
-    let iso = (spec.voice_isolation_pct / 100.0).clamp(0.0, 1.0);
+    let iso = (finite_or(spec.voice_isolation_pct, 0.0) / 100.0).clamp(0.0, 1.0);
     if iso > 0.001 {
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::LowShelf,
@@ -320,24 +320,24 @@ pub fn build_voice_cleanup_filter_stages(
     }
 
     // 4. De-Esser narrow high-Q bell dip targeting sibilance (4.0kHz–10.0kHz)
-    if spec.de_esser_reduction_db > 0.05 {
+    let de_esser_reduction_db = finite_or(spec.de_esser_reduction_db, 0.0);
+    if de_esser_reduction_db > 0.05 {
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::Peaking,
             frequency_hz: f64::from(spec.de_esser_freq_hz).min(max_safe_freq),
             q: 3.6,
-            gain_db: -spec
-                .de_esser_reduction_db
-                .clamp(0.0, MAX_DEESSER_REDUCTION_DB),
+            gain_db: -de_esser_reduction_db.clamp(0.0, MAX_DEESSER_REDUCTION_DB),
         });
     }
 
     // 5. Gentle Vocal Clarity presence boost around 2.8kHz
-    if spec.clarity_boost_db > 0.05 {
+    let clarity_boost_db = finite_or(spec.clarity_boost_db, 0.0);
+    if clarity_boost_db > 0.05 {
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::Peaking,
             frequency_hz: 2_800.0_f64.min(max_safe_freq),
             q: 1.35,
-            gain_db: spec.clarity_boost_db.clamp(0.0, MAX_CLARITY_BOOST_DB),
+            gain_db: clarity_boost_db.clamp(0.0, MAX_CLARITY_BOOST_DB),
         });
     }
 
@@ -364,7 +364,7 @@ pub fn build_voice_cleanup_ffmpeg_filters(spec: &VoiceCleanupSpec) -> Vec<String
         }
     }
 
-    let iso = (spec.voice_isolation_pct / 100.0).clamp(0.0, 1.0);
+    let iso = (finite_or(spec.voice_isolation_pct, 0.0) / 100.0).clamp(0.0, 1.0);
     if iso > 0.001 {
         let low_cut_db = -8.0 * iso;
         let formant_db = 2.2 * iso;
@@ -374,18 +374,18 @@ pub fn build_voice_cleanup_ffmpeg_filters(spec: &VoiceCleanupSpec) -> Vec<String
         filters.push(format!("highshelf=f=5200:t=q:w=0.7071:g={hf_hiss_db:.2}"));
     }
 
-    if spec.de_esser_reduction_db > 0.05 {
-        let gain_db = -spec
-            .de_esser_reduction_db
-            .clamp(0.0, MAX_DEESSER_REDUCTION_DB);
+    let de_esser_reduction_db = finite_or(spec.de_esser_reduction_db, 0.0);
+    if de_esser_reduction_db > 0.05 {
+        let gain_db = -de_esser_reduction_db.clamp(0.0, MAX_DEESSER_REDUCTION_DB);
         filters.push(format!(
             "equalizer=f={}:t=q:w=3.6:g={gain_db:.2}",
             spec.de_esser_freq_hz
         ));
     }
 
-    if spec.clarity_boost_db > 0.05 {
-        let gain_db = spec.clarity_boost_db.clamp(0.0, MAX_CLARITY_BOOST_DB);
+    let clarity_boost_db = finite_or(spec.clarity_boost_db, 0.0);
+    if clarity_boost_db > 0.05 {
+        let gain_db = clarity_boost_db.clamp(0.0, MAX_CLARITY_BOOST_DB);
         filters.push(format!("equalizer=f=2800:t=q:w=1.35:g={gain_db:.2}"));
     }
 
@@ -536,9 +536,24 @@ impl StereoVoiceBiquad {
 }
 
 #[inline]
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
+#[inline]
 fn sanitize_sample(v: f64) -> f64 {
-    if v.is_finite() {
-        v
+    finite_or(v, 0.0)
+}
+
+#[inline]
+fn sanitize_f32_sample(v: f64) -> f32 {
+    let f = v as f32;
+    if f.is_finite() {
+        f
     } else {
         0.0
     }
@@ -592,8 +607,8 @@ impl VoiceCleanupProcessor {
         }
         for pair in interleaved_stereo.as_chunks_mut::<2>().0 {
             let (out_l, out_r) = self.process_stereo_frame(f64::from(pair[0]), f64::from(pair[1]));
-            pair[0] = out_l as f32;
-            pair[1] = out_r as f32;
+            pair[0] = sanitize_f32_sample(out_l);
+            pair[1] = sanitize_f32_sample(out_r);
         }
     }
 }
