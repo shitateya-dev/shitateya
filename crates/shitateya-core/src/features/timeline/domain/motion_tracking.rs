@@ -6,6 +6,8 @@
 //! real decoded-frame motion analysis (`motion_analyzer`) so preview and exported
 //! video match bit-for-bit.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::{ClipTransform, TimelineError};
@@ -150,9 +152,13 @@ impl ClipStabilizationSpec {
                 "ClipStabilizationSpec ref_width and ref_height must be at least 16".to_string(),
             ));
         }
-        if !self.applied_zoom.is_finite() || !self.required_zoom.is_finite() {
+        if !self.applied_zoom.is_finite()
+            || !self.required_zoom.is_finite()
+            || self.applied_zoom < 1.0
+            || self.required_zoom < 1.0
+        {
             return Err(TimelineError::InvalidSpec(
-                "ClipStabilizationSpec zoom metrics must be finite".to_string(),
+                "ClipStabilizationSpec zoom metrics must be finite and at least 1.0".to_string(),
             ));
         }
         for sample in &self.samples {
@@ -238,6 +244,11 @@ impl TrackPointSpec {
         {
             return Err(TimelineError::InvalidSpec(
                 "TrackPointSpec numeric fields must be finite".to_string(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.confidence) {
+            return Err(TimelineError::InvalidSpec(
+                "TrackPointSpec confidence must be within [0.0, 1.0]".to_string(),
             ));
         }
         Ok(())
@@ -457,12 +468,52 @@ impl MotionTrackManualOverrideSpec {
         if !ox.is_finite() || !oy.is_finite() || !weight.is_finite() {
             return None;
         }
-        Some((ox, oy, weight))
+        Some((
+            normalize_zero(ox),
+            normalize_zero(oy),
+            normalize_zero(weight),
+        ))
+    }
+}
+
+fn normalize_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
     }
 }
 
 fn lerp_finite(a: f64, b: f64, u: f64) -> f64 {
-    a * (1.0 - u) + b * u
+    let safe_a = if a.is_finite() {
+        normalize_zero(a)
+    } else {
+        0.0
+    };
+    let safe_b = if b.is_finite() {
+        normalize_zero(b)
+    } else {
+        0.0
+    };
+    if !u.is_finite() {
+        return safe_a;
+    }
+    let t = u.clamp(0.0, 1.0);
+    if t == 0.0 {
+        return safe_a;
+    }
+    if t == 1.0 {
+        return safe_b;
+    }
+    if safe_a == safe_b {
+        return safe_a;
+    }
+    let val = safe_a * (1.0 - t) + safe_b * t;
+    if val.is_finite() {
+        normalize_zero(val)
+    } else {
+        safe_a
+    }
 }
 
 fn interpolate_override_keyframes(
@@ -506,7 +557,7 @@ fn interpolate_override_keyframes(
             (m.offset_x, m.offset_y)
         }
     };
-    (ox.is_finite() && oy.is_finite()).then_some((ox, oy))
+    (ox.is_finite() && oy.is_finite()).then_some((normalize_zero(ox), normalize_zero(oy)))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -600,8 +651,15 @@ impl ClipMotionTrackSpec {
         for pt in &self.points {
             pt.validate()?;
         }
+        let mut seen_override_ids = BTreeSet::new();
         for ov in &self.manual_overrides {
             ov.validate()?;
+            if !seen_override_ids.insert(ov.id.trim()) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Duplicate manual override id '{}' in ClipMotionTrackSpec",
+                    ov.id.trim()
+                )));
+            }
         }
         Ok(())
     }
@@ -807,9 +865,9 @@ fn round_to(value: f64, digits: i32) -> f64 {
     let factor = 10_f64.powi(digits);
     let rounded = (value * factor).round() / factor;
     if rounded.is_finite() {
-        rounded
+        normalize_zero(rounded)
     } else {
-        0.0
+        normalize_zero(value)
     }
 }
 
@@ -820,9 +878,9 @@ fn round_up_to(value: f64, digits: i32) -> f64 {
     let factor = 10_f64.powi(digits);
     let rounded = (value * factor).ceil() / factor;
     if rounded.is_finite() {
-        rounded
+        normalize_zero(rounded)
     } else {
-        1.0
+        normalize_zero(value)
     }
 }
 
@@ -873,18 +931,22 @@ fn smooth_series_1d(
 ) -> Vec<f64> {
     let n = values.len();
     if n <= 1 || radius == 0 {
-        return values.to_vec();
+        return values.iter().copied().map(normalize_zero).collect();
     }
     let weights = build_smoothing_weights(radius, kernel);
     let r = radius as isize;
     let mut out = Vec::with_capacity(n);
-    for i in 0..n {
+    for (i, &fallback) in values.iter().enumerate() {
         let mut acc = 0.0;
         for k in -r..=r {
             let sample_idx = reflect_index(i as isize + k, n);
             acc += values[sample_idx] * weights[(k + r) as usize];
         }
-        out.push(acc);
+        out.push(if acc.is_finite() {
+            normalize_zero(acc)
+        } else {
+            normalize_zero(fallback)
+        });
     }
     out
 }
@@ -896,7 +958,7 @@ fn compute_detrended_variance_1d(values: &[f64]) -> f64 {
     }
     let nf = n as f64;
     let mean_t = (nf - 1.0) * 0.5;
-    let mean_y = values.iter().sum::<f64>() / nf;
+    let mean_y = values.iter().copied().fold(0.0_f64, |acc, v| acc + v / nf);
     if !mean_y.is_finite() {
         return 0.0;
     }
@@ -920,7 +982,7 @@ fn compute_detrended_variance_1d(values: &[f64]) -> f64 {
     }
     let variance = residual_sq / nf;
     if variance.is_finite() {
-        variance
+        normalize_zero(variance)
     } else {
         0.0
     }
@@ -1024,22 +1086,26 @@ fn sanitize_ordered_motion_samples(
         .into_iter()
         .map(|(_, mut s)| {
             if s.time_ms.is_finite() && s.time_ms >= 0.0 {
-                last_time = s.time_ms;
+                last_time = normalize_zero(s.time_ms);
+                s.time_ms = last_time;
             } else {
                 s.time_ms = last_time;
             }
             if s.x.is_finite() {
-                last_x = s.x;
+                last_x = normalize_zero(s.x);
+                s.x = last_x;
             } else {
                 s.x = last_x;
             }
             if s.y.is_finite() {
-                last_y = s.y;
+                last_y = normalize_zero(s.y);
+                s.y = last_y;
             } else {
                 s.y = last_y;
             }
             if s.rotation_deg.is_finite() {
-                last_rot = s.rotation_deg;
+                last_rot = normalize_zero(s.rotation_deg);
+                s.rotation_deg = last_rot;
             } else {
                 s.rotation_deg = last_rot;
             }
@@ -1226,7 +1292,7 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
         let corr_x = {
             let d = smooth_xs[i] - raw_xs[i];
             if d.is_finite() {
-                d
+                normalize_zero(d)
             } else {
                 0.0
             }
@@ -1234,7 +1300,7 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
         let corr_y = {
             let d = smooth_ys[i] - raw_ys[i];
             if d.is_finite() {
-                d
+                normalize_zero(d)
             } else {
                 0.0
             }
@@ -1242,7 +1308,7 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
         let corr_rot = {
             let d = smooth_rots[i] - raw_rots[i];
             if d.is_finite() {
-                d
+                normalize_zero(d)
             } else {
                 0.0
             }
@@ -1253,15 +1319,15 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
 
         offsets.push(StabilizationFrameOffset {
             frame_index: sample.frame_index,
-            time_ms: sample.time_ms,
-            raw_x: raw_xs[i],
-            raw_y: raw_ys[i],
-            smooth_x: smooth_xs[i],
-            smooth_y: smooth_ys[i],
+            time_ms: normalize_zero(sample.time_ms),
+            raw_x: normalize_zero(raw_xs[i]),
+            raw_y: normalize_zero(raw_ys[i]),
+            smooth_x: normalize_zero(smooth_xs[i]),
+            smooth_y: normalize_zero(smooth_ys[i]),
             correction_x: corr_x,
             correction_y: corr_y,
-            raw_rotation_deg: raw_rots[i],
-            smooth_rotation_deg: smooth_rots[i],
+            raw_rotation_deg: normalize_zero(raw_rots[i]),
+            smooth_rotation_deg: normalize_zero(smooth_rots[i]),
             correction_rotation_deg: corr_rot,
         });
     }
@@ -1390,18 +1456,51 @@ pub fn evaluate_stabilization_transform(
     local_time_ms: f64,
 ) -> ClipTransform {
     let mut out = base.clone();
-    if !out.zoom.is_finite() {
-        out.zoom = 1.0;
-    }
-    if !out.pan_x.is_finite() {
-        out.pan_x = 0.0;
-    }
-    if !out.pan_y.is_finite() {
-        out.pan_y = 0.0;
-    }
-    if !out.rotation_deg.is_finite() {
-        out.rotation_deg = 0.0;
-    }
+    out.crop_x = if out.crop_x.is_finite() {
+        normalize_zero(out.crop_x.clamp(0.0, 0.99))
+    } else {
+        0.0
+    };
+    out.crop_y = if out.crop_y.is_finite() {
+        normalize_zero(out.crop_y.clamp(0.0, 0.99))
+    } else {
+        0.0
+    };
+    out.crop_width = if out.crop_width.is_finite() {
+        normalize_zero(out.crop_width.clamp(0.01, (1.0 - out.crop_x).max(0.01)))
+    } else {
+        (1.0 - out.crop_x).max(0.01)
+    };
+    out.crop_height = if out.crop_height.is_finite() {
+        normalize_zero(out.crop_height.clamp(0.01, (1.0 - out.crop_y).max(0.01)))
+    } else {
+        (1.0 - out.crop_y).max(0.01)
+    };
+    out.opacity = if out.opacity.is_finite() {
+        normalize_zero(out.opacity.clamp(0.0, 1.0))
+    } else {
+        1.0
+    };
+    out.zoom = if out.zoom.is_finite() {
+        normalize_zero(out.zoom.clamp(0.1, 10.0))
+    } else {
+        1.0
+    };
+    out.pan_x = if out.pan_x.is_finite() {
+        normalize_zero(out.pan_x.clamp(-2.0, 2.0))
+    } else {
+        0.0
+    };
+    out.pan_y = if out.pan_y.is_finite() {
+        normalize_zero(out.pan_y.clamp(-2.0, 2.0))
+    } else {
+        0.0
+    };
+    out.rotation_deg = if out.rotation_deg.is_finite() {
+        normalize_zero(out.rotation_deg.clamp(-3600.0, 3600.0))
+    } else {
+        0.0
+    };
     if !spec.is_active() || !local_time_ms.is_finite() {
         return out;
     }
@@ -1430,24 +1529,28 @@ pub fn evaluate_stabilization_transform(
 
     let next_zoom = out.zoom * applied_zoom;
     out.zoom = if next_zoom.is_finite() {
-        next_zoom.clamp(0.1, 10.0)
+        normalize_zero(next_zoom.clamp(0.1, 10.0))
     } else {
         1.0
     };
     let next_pan_x = out.pan_x + (corr_x / ref_w) * out.zoom;
     let next_pan_y = out.pan_y + (corr_y / ref_h) * out.zoom;
     out.pan_x = if next_pan_x.is_finite() {
-        next_pan_x.clamp(-2.0, 2.0)
+        normalize_zero(next_pan_x.clamp(-2.0, 2.0))
     } else {
         0.0
     };
     out.pan_y = if next_pan_y.is_finite() {
-        next_pan_y.clamp(-2.0, 2.0)
+        normalize_zero(next_pan_y.clamp(-2.0, 2.0))
     } else {
         0.0
     };
     let next_rot = out.rotation_deg + corr_rot;
-    out.rotation_deg = if next_rot.is_finite() { next_rot } else { 0.0 };
+    out.rotation_deg = if next_rot.is_finite() {
+        normalize_zero(next_rot.clamp(-3600.0, 3600.0))
+    } else {
+        0.0
+    };
     out
 }
 
@@ -1587,6 +1690,14 @@ pub fn evaluate_tracked_position_with_overrides(
     local_time_ms: f64,
 ) -> Option<TrackPointSpec> {
     let mut pt = interpolate_track_point(&track.points, local_time_ms)?;
+    pt.time_ms = normalize_zero(pt.time_ms);
+    pt.x = normalize_zero(pt.x);
+    pt.y = normalize_zero(pt.y);
+    pt.center_x = normalize_zero(pt.center_x);
+    pt.center_y = normalize_zero(pt.center_y);
+    pt.dx = normalize_zero(pt.dx);
+    pt.dy = normalize_zero(pt.dy);
+    pt.confidence = normalize_zero(pt.confidence);
     if track.manual_overrides.is_empty() {
         return Some(pt);
     }
@@ -1600,9 +1711,14 @@ pub fn evaluate_tracked_position_with_overrides(
         let (delta_x, delta_y) = match ov.mode {
             MotionTrackOverrideMode::RelativeOffset => (ov_x * weight, ov_y * weight),
             MotionTrackOverrideMode::AbsoluteOffset => {
-                ((ov_x - pt.dx) * weight, (ov_y - pt.dy) * weight)
+                let target_dx = lerp_finite(pt.dx, ov_x, weight);
+                let target_dy = lerp_finite(pt.dy, ov_y, weight);
+                (target_dx - pt.dx, target_dy - pt.dy)
             }
         };
+        if !delta_x.is_finite() || !delta_y.is_finite() {
+            continue;
+        }
         let next_dx = pt.dx + delta_x;
         let next_dy = pt.dy + delta_y;
         let next_x = pt.x + delta_x;
@@ -1618,12 +1734,12 @@ pub fn evaluate_tracked_position_with_overrides(
         {
             continue;
         }
-        pt.dx = next_dx;
-        pt.dy = next_dy;
-        pt.x = next_x;
-        pt.y = next_y;
-        pt.center_x = next_cx;
-        pt.center_y = next_cy;
+        pt.dx = normalize_zero(next_dx);
+        pt.dy = normalize_zero(next_dy);
+        pt.x = normalize_zero(next_x);
+        pt.y = normalize_zero(next_y);
+        pt.center_x = normalize_zero(next_cx);
+        pt.center_y = normalize_zero(next_cy);
         pt.lost = false;
     }
     Some(pt)
@@ -1668,12 +1784,12 @@ pub fn evaluate_track_pin_offset(
     let pixel_dx = base_dx + off_x;
     let pixel_dy = base_dy + off_y;
     let nx = if pixel_dx.is_finite() {
-        (pixel_dx / ref_w).clamp(-2.0, 2.0)
+        normalize_zero((pixel_dx / ref_w).clamp(-2.0, 2.0))
     } else {
         0.0
     };
     let ny = if pixel_dy.is_finite() {
-        (pixel_dy / ref_h).clamp(-2.0, 2.0)
+        normalize_zero((pixel_dy / ref_h).clamp(-2.0, 2.0))
     } else {
         0.0
     };
@@ -1736,6 +1852,9 @@ pub fn apply_tracked_mosaic_blur_rgba(
     let scale_mult = att.scale_multiplier.clamp(0.2, 4.0);
     let box_w_ref = (track.region.width * scale_mult).max(2.0);
     let box_h_ref = (track.region.height * scale_mult).max(2.0);
+    if !box_w_ref.is_finite() || !box_h_ref.is_finite() {
+        return;
+    }
 
     let sx = f64::from(width) / ref_w;
     let sy = f64::from(height) / ref_h;
@@ -1744,11 +1863,22 @@ pub fn apply_tracked_mosaic_blur_rgba(
     let cy = tracked_cy * sy;
     let bw = box_w_ref * sx;
     let bh = box_h_ref * sy;
+    if !cx.is_finite() || !cy.is_finite() || !bw.is_finite() || !bh.is_finite() {
+        return;
+    }
 
-    let x0 = ((cx - bw * 0.5).floor() as i64).clamp(0, i64::from(width)) as usize;
-    let y0 = ((cy - bh * 0.5).floor() as i64).clamp(0, i64::from(height)) as usize;
-    let x1 = ((cx + bw * 0.5).ceil() as i64).clamp(x0 as i64, i64::from(width)) as usize;
-    let y1 = ((cy + bh * 0.5).ceil() as i64).clamp(y0 as i64, i64::from(height)) as usize;
+    let left = cx - bw * 0.5;
+    let right = cx + bw * 0.5;
+    let top = cy - bh * 0.5;
+    let bottom = cy + bh * 0.5;
+    if !left.is_finite() || !right.is_finite() || !top.is_finite() || !bottom.is_finite() {
+        return;
+    }
+
+    let x0 = (left.floor() as i64).clamp(0, i64::from(width)) as usize;
+    let y0 = (top.floor() as i64).clamp(0, i64::from(height)) as usize;
+    let x1 = (right.ceil() as i64).clamp(x0 as i64, i64::from(width)) as usize;
+    let y1 = (bottom.ceil() as i64).clamp(y0 as i64, i64::from(height)) as usize;
 
     if x1 <= x0 || y1 <= y0 {
         return;
@@ -1937,26 +2067,42 @@ fn patch_sad_rgb(
 }
 
 fn parabolic_subpixel_min(left: f64, center: f64, right: f64) -> f64 {
-    let denom = left - 2.0 * center + right;
-    if denom.abs() <= 1e-9 || denom <= 0.0 {
+    if !left.is_finite() || !center.is_finite() || !right.is_finite() {
         return 0.0;
     }
-    (0.5 * (left - right) / denom).clamp(-0.5, 0.5)
+    let denom = left - 2.0 * center + right;
+    if !denom.is_finite() || denom <= 1e-9 {
+        return 0.0;
+    }
+    let offset = 0.5 * (left - right) / denom;
+    if offset.is_finite() {
+        normalize_zero(offset.clamp(-0.5, 0.5))
+    } else {
+        0.0
+    }
 }
 
 fn parabolic_subpixel_max(left: f64, center: f64, right: f64) -> f64 {
-    let denom = left - 2.0 * center + right;
-    if denom.abs() <= 1e-9 || denom >= 0.0 {
+    if !left.is_finite() || !center.is_finite() || !right.is_finite() {
         return 0.0;
     }
-    (0.5 * (left - right) / denom).clamp(-0.5, 0.5)
+    let denom = left - 2.0 * center + right;
+    if !denom.is_finite() || denom >= -1e-9 {
+        return 0.0;
+    }
+    let offset = 0.5 * (left - right) / denom;
+    if offset.is_finite() {
+        normalize_zero(offset.clamp(-0.5, 0.5))
+    } else {
+        0.0
+    }
 }
 
 fn sanitize_time_ms(t: f64, fallback: f64) -> f64 {
     if t.is_finite() && t >= 0.0 {
-        t
+        normalize_zero(t)
     } else {
-        fallback
+        normalize_zero(fallback)
     }
 }
 
@@ -1988,7 +2134,7 @@ pub fn estimate_camera_motion_across_rgba_frames(
             .map(|(i, f)| {
                 last_t = sanitize_time_ms(f.time_ms, last_t);
                 CameraMotionSampleSpec {
-                    frame_index: i as u32,
+                    frame_index: u32::try_from(i).unwrap_or(u32::MAX),
                     time_ms: last_t,
                     x: 0.0,
                     y: 0.0,
@@ -2052,7 +2198,7 @@ pub fn estimate_camera_motion_across_rgba_frames(
             || frame.rgba.len() < expected_len
         {
             samples.push(CameraMotionSampleSpec {
-                frame_index: idx as u32,
+                frame_index: u32::try_from(idx).unwrap_or(u32::MAX),
                 time_ms: last_time_ms,
                 x: round_to(cum_x, 3),
                 y: round_to(cum_y, 3),
@@ -2246,7 +2392,7 @@ pub fn estimate_camera_motion_across_rgba_frames(
         }
 
         samples.push(CameraMotionSampleSpec {
-            frame_index: idx as u32,
+            frame_index: u32::try_from(idx).unwrap_or(u32::MAX),
             time_ms: last_time_ms,
             x: round_to(cum_x, 3),
             y: round_to(cum_y, 3),
@@ -2509,7 +2655,7 @@ pub fn track_region_across_rgba_frames(
 
         last_time_ms = sanitize_time_ms(frame.time_ms, last_time_ms);
         points.push(TrackPointSpec {
-            frame_index: idx as u32,
+            frame_index: u32::try_from(idx).unwrap_or(u32::MAX),
             time_ms: last_time_ms,
             x: round_to(refined_x, 3),
             y: round_to(refined_y, 3),
@@ -2523,4 +2669,80 @@ pub fn track_region_across_rgba_frames(
     }
 
     points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_neg_zero(v: f64) -> bool {
+        v.to_bits() == (-0.0_f64).to_bits()
+    }
+
+    #[test]
+    fn parabolic_subpixel_guards_nan_inf_flat_and_neg_zero() {
+        for bad in [
+            (f64::NAN, 1.0, 1.0),
+            (1.0, f64::NAN, 1.0),
+            (1.0, 1.0, f64::NAN),
+            (f64::INFINITY, 1.0, 1.0),
+            (1.0, f64::NEG_INFINITY, 1.0),
+            (1.0, 1.0, 1.0),
+            (1.0, 2.0, 1.0),
+        ] {
+            let mn = parabolic_subpixel_min(bad.0, bad.1, bad.2);
+            let mx = parabolic_subpixel_max(bad.0, bad.1, bad.2);
+            assert!(mn.is_finite() && (-0.5..=0.5).contains(&mn) && !is_neg_zero(mn));
+            assert!(mx.is_finite() && (-0.5..=0.5).contains(&mx) && !is_neg_zero(mx));
+        }
+        assert!((parabolic_subpixel_min(2.0, 1.0, 2.0) - 0.0).abs() < 1e-12);
+        assert!(!is_neg_zero(parabolic_subpixel_min(2.0, 1.0, 2.0)));
+        assert!(!is_neg_zero(parabolic_subpixel_max(1.0, 2.0, 1.0)));
+        assert!(parabolic_subpixel_min(3.0, 1.0, 1.5) > 0.0);
+        assert!(parabolic_subpixel_max(1.0, 3.0, 2.5) > 0.0);
+    }
+
+    #[test]
+    fn round_and_lerp_helpers_preserve_huge_finite_values_and_normalize_zero() {
+        assert_eq!(round_to(1e305, 4), 1e305);
+        assert_eq!(round_up_to(1e305, 4), 1e305);
+        assert_eq!(round_to(f64::NAN, 3), 0.0);
+        assert_eq!(round_to(f64::INFINITY, 3), 0.0);
+        assert_eq!(round_up_to(f64::NAN, 3), 1.0);
+        assert_eq!(round_up_to(f64::NEG_INFINITY, 3), 1.0);
+        assert!(!is_neg_zero(round_to(-0.00001, 3)));
+        assert!(!is_neg_zero(round_to(-0.0, 3)));
+        assert!(!is_neg_zero(round_up_to(-0.0, 4)));
+
+        assert_eq!(lerp_finite(10.0, 20.0, 0.0), 10.0);
+        assert_eq!(lerp_finite(10.0, 20.0, 1.0), 20.0);
+        assert_eq!(lerp_finite(10.0, 20.0, -5.0), 10.0);
+        assert_eq!(lerp_finite(10.0, 20.0, 5.0), 20.0);
+        assert_eq!(lerp_finite(10.0, 10.0, 0.3), 10.0);
+        assert_eq!(lerp_finite(-1e308, 1e308, 0.25), -0.5e308);
+        assert_eq!(lerp_finite(f64::NAN, 20.0, 0.0), 0.0);
+        assert_eq!(lerp_finite(10.0, f64::INFINITY, 1.0), 0.0);
+        assert_eq!(lerp_finite(10.0, 20.0, f64::NAN), 10.0);
+        assert_eq!(lerp_finite(f64::NAN, f64::NAN, f64::NAN), 0.0);
+        assert!(!is_neg_zero(lerp_finite(-0.0, -0.0, 0.5)));
+    }
+
+    #[test]
+    fn smoothing_and_variance_handle_extreme_finite_series() {
+        let constant_huge = [1e308, 1e308, 1e308, 1e308];
+        let smoothed_g =
+            smooth_series_1d(&constant_huge, 1, StabilizationSmoothingKernel::Gaussian);
+        let smoothed_m = smooth_series_1d(
+            &constant_huge,
+            1,
+            StabilizationSmoothingKernel::MovingAverage,
+        );
+        for v in smoothed_g.iter().chain(smoothed_m.iter()) {
+            assert!(v.is_finite() && *v == 1e308);
+        }
+        assert_eq!(compute_detrended_variance_1d(&constant_huge), 0.0);
+        assert_eq!(compute_detrended_variance_1d(&[1e308, -1e308]), 0.0);
+        assert!(!is_neg_zero(compute_detrended_variance_1d(&[-0.0, -0.0])));
+        assert!(!is_neg_zero(sanitize_time_ms(-0.0, -0.0)));
+    }
 }
