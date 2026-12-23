@@ -97,7 +97,8 @@ impl<'a> AssetLinkFlows<'a> {
                 missing.push(reference);
                 continue;
             }
-            if reference.path.to_ascii_lowercase().ends_with(".gltf") {
+            let lower = reference.path.to_ascii_lowercase();
+            if lower.ends_with(".gltf") {
                 if let Ok(bytes) = self.files.read_bytes(&reference.path) {
                     let parent = parent_dir_string(&reference.path);
                     for rel_uri in extract_gltf_companion_uris(&bytes) {
@@ -109,6 +110,40 @@ impl<'a> AssetLinkFlows<'a> {
                                 path: comp_path,
                                 used_by: reference.used_by.clone(),
                             });
+                        }
+                    }
+                }
+            } else if lower.ends_with(".obj") {
+                if let Ok(bytes) = self.files.read_bytes(&reference.path) {
+                    let parent = parent_dir_string(&reference.path);
+                    for mtl_rel in extract_obj_mtllib_uris(&bytes) {
+                        let mtl_path = resolve_reference(&mtl_rel, &parent);
+                        if !self.files.is_file(&mtl_path) {
+                            if !missing.iter().any(|m: &AssetReference| m.path == mtl_path) {
+                                missing.push(AssetReference {
+                                    path: mtl_path,
+                                    used_by: reference.used_by.clone(),
+                                });
+                            }
+                            continue;
+                        }
+                        if let Ok(mtl_bytes) = self.files.read_bytes(&mtl_path) {
+                            let mtl_parent = parent_dir_string(&mtl_path);
+                            for tex_rel in extract_mtl_texture_uris(&mtl_bytes) {
+                                let tex_from_mtl = resolve_reference(&tex_rel, &mtl_parent);
+                                let tex_from_obj = resolve_reference(&tex_rel, &parent);
+                                if !self.files.is_file(&tex_from_mtl)
+                                    && !self.files.is_file(&tex_from_obj)
+                                    && !missing
+                                        .iter()
+                                        .any(|m: &AssetReference| m.path == tex_from_mtl)
+                                {
+                                    missing.push(AssetReference {
+                                        path: tex_from_mtl,
+                                        used_by: reference.used_by.clone(),
+                                    });
+                                }
+                            }
                         }
                     }
                 }
