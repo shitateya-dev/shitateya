@@ -3,7 +3,9 @@ import {
   BookmarkPlus,
   ClipboardCopy,
   ClipboardPaste,
+  Copy,
   Download,
+  FileDown,
   Redo2,
   RotateCcw,
   Search,
@@ -18,6 +20,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -26,9 +29,11 @@ import {
   attachActiveDragAbortListeners,
   isImeComposingKeyEvent,
   matchesActivePointerId,
+  normalizeNumericDraftText,
   releasePointerCaptureSafely,
   trySetPointerCapture,
 } from "../../app/pointerImeGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import {
   type ColorWheelOffsetDto,
@@ -43,10 +48,15 @@ import {
   countWheelsDiffFields,
   exportPhotoWheelsPackJson,
   filterWheelsLooks,
+  getPhotoWheelsPresetStoreState,
+  normalizeWheelsLookNameKey,
+  PHOTO_WHEELS_PACK_SCHEMA,
+  PHOTO_WHEELS_PRESETS_STORAGE_KEY,
   PHOTO_WHEELS_UNDO_LIMIT,
   type PhotoWheelsCustomLook,
   type PhotoWheelsDuplicateMode,
   photoWheelsPresetActions,
+  stripWheelsControlChars,
   usePhotoWheelsPresetStore,
   type WheelsLookParams,
 } from "./photoColorWheelsPresetStore";
@@ -87,6 +97,15 @@ const SQRT3_HALF = SQRT3 / 2;
 const NEUTRAL_EPSILON = 0.004;
 const WHEEL_EXACT_EPSILON = 1e-6;
 
+const LOOK_NAME_MAX_LEN = 80;
+const LOOK_NOTE_MAX_LEN = 200;
+const LOOK_SEARCH_MAX_LEN = 120;
+const JSON_MAX_UTF8_BYTES = 1_048_576;
+const JSON_MAX_DEPTH = 16;
+const JSON_MAX_CONTAINER_NODES = 10_000;
+const POLLUTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const STRICT_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 // Calibrated 120-degree optical hue ring aligned with wheelVectorToRgbOffsetDto:
 // 0deg (12h, +y) Magenta -> 60deg (2h) Red -> 120deg (4h) Yellow
 // -> 180deg (6h, -y) Green -> 240deg (8h) Cyan -> 300deg (10h) Blue
@@ -103,6 +122,340 @@ function roundTo(value: number, digits = 3): number {
   const factor = 10 ** digits;
   const rounded = Math.round(safe * factor) / factor;
   return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function containsControlOrInvisibleChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029 || code === 0xfeff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function makeUniqueKeyCounter() {
+  const counts = new Map<string, number>();
+  return (base: string): string => {
+    const next = (counts.get(base) ?? 0) + 1;
+    counts.set(base, next);
+    return next === 1 ? base : `${base}__dup_${next}`;
+  };
+}
+
+function hasRawJsonKeyHazard(raw: string): string | null {
+  let i = 0;
+  const len = raw.length;
+  const stack: ("object" | "array")[] = [];
+  let expectKey = false;
+  let containerCount = 0;
+
+  while (i < len) {
+    const ch = raw[i];
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1;
+      continue;
+    }
+    if (ch === "{") {
+      containerCount += 1;
+      if (containerCount > JSON_MAX_CONTAINER_NODES) {
+        return `JSON の構造ノード数が上限（${JSON_MAX_CONTAINER_NODES.toLocaleString()}）を超えています。`;
+      }
+      stack.push("object");
+      if (stack.length > JSON_MAX_DEPTH) {
+        return `JSON のネスト深さが上限（${JSON_MAX_DEPTH}）を超えています。`;
+      }
+      expectKey = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      containerCount += 1;
+      if (containerCount > JSON_MAX_CONTAINER_NODES) {
+        return `JSON の構造ノード数が上限（${JSON_MAX_CONTAINER_NODES.toLocaleString()}）を超えています。`;
+      }
+      stack.push("array");
+      if (stack.length > JSON_MAX_DEPTH) {
+        return `JSON のネスト深さが上限（${JSON_MAX_DEPTH}）を超えています。`;
+      }
+      expectKey = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      stack.pop();
+      expectKey = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ":") {
+      expectKey = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      expectKey = stack[stack.length - 1] === "object";
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      let escaped = false;
+      while (i < len) {
+        const c = raw[i];
+        if (escaped) {
+          escaped = false;
+          i += 1;
+          continue;
+        }
+        if (c === "\\") {
+          escaped = true;
+          i += 1;
+          continue;
+        }
+        if (c === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      if (expectKey) {
+        let j = i;
+        while (
+          j < len &&
+          (raw[j] === " " || raw[j] === "\t" || raw[j] === "\r" || raw[j] === "\n")
+        ) {
+          j += 1;
+        }
+        if (raw[j] === ":") {
+          let decoded = "";
+          try {
+            decoded = JSON.parse(raw.slice(start, i)) as string;
+          } catch {
+            return "JSON のキー文字列が不正です。";
+          }
+          if (POLLUTION_KEYS.has(decoded)) {
+            return `危険なキー「${decoded}」を含む共有データは取り込めません。`;
+          }
+          if (containsControlOrInvisibleChar(decoded)) {
+            return "JSON のキーに制御文字・不可視文字が含まれているため取り込めません。";
+          }
+        }
+        expectKey = false;
+      }
+      continue;
+    }
+    // Raw number literal check (rejects overflow like 1e309 -> Infinity)
+    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      const start = i;
+      i += 1;
+      while (i < len && /[0-9eE+\-.]/.test(raw[i])) {
+        i += 1;
+      }
+      const token = raw.slice(start, i);
+      const num = Number(token);
+      if (!Number.isFinite(num)) {
+        return `有限でない数値（${token}）が含まれているため取り込めません。`;
+      }
+      expectKey = false;
+      continue;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function validateParsedJsonStructure(root: unknown): string | null {
+  const stack: { value: unknown; depth: number }[] = [{ value: root, depth: 0 }];
+  let containerCount = 0;
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    const { value, depth } = current;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        return "非有限の数値（NaN / Infinity）が含まれているため取り込めません。";
+      }
+      continue;
+    }
+    if (!value || typeof value !== "object") continue;
+    const nextDepth = depth + 1;
+    if (nextDepth > JSON_MAX_DEPTH) {
+      return `JSON のネスト深さが上限（${JSON_MAX_DEPTH}）を超えています。`;
+    }
+    containerCount += 1;
+    if (containerCount > JSON_MAX_CONTAINER_NODES) {
+      return `JSON の構造ノード数が上限（${JSON_MAX_CONTAINER_NODES.toLocaleString()}）を超えています。`;
+    }
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i -= 1) {
+        stack.push({ value: value[i], depth: nextDepth });
+      }
+    } else {
+      const keys = Object.keys(value);
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        const key = keys[i];
+        if (POLLUTION_KEYS.has(key)) {
+          return `危険なキー「${key}」を含む共有データは取り込めません。`;
+        }
+        if (containsControlOrInvisibleChar(key)) {
+          return "JSON のキーに制御文字・不可視文字が含まれているため取り込めません。";
+        }
+        stack.push({
+          value: (value as Record<string, unknown>)[key],
+          depth: nextDepth,
+        });
+      }
+    }
+  }
+  return null;
+}
+
+interface WheelsJsonGateResult {
+  readonly ok: boolean;
+  readonly error?: string;
+}
+
+function validateWheelsPackJsonStrict(rawText: string): WheelsJsonGateResult {
+  if (!rawText.trim()) {
+    return { ok: false, error: "取り込む共有データを貼り付けてください。" };
+  }
+  if (containsControlOrInvisibleChar(rawText.replace(/[\r\n\t]/g, ""))) {
+    // Allow control chars inside JSON string values; raw key scanner rejects key control chars below.
+  }
+  const bytes = utf8ByteLength(rawText);
+  if (bytes > JSON_MAX_UTF8_BYTES) {
+    return {
+      ok: false,
+      error: `共有データのサイズ（${bytes.toLocaleString()} バイト）が上限（1 MiB / ${JSON_MAX_UTF8_BYTES.toLocaleString()} バイト）を超えています。`,
+    };
+  }
+  const rawHazard = hasRawJsonKeyHazard(rawText);
+  if (rawHazard) {
+    return { ok: false, error: rawHazard };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "共有データの形式が正しくないため取り込めません（破損JSON）。" };
+  }
+  const structError = validateParsedJsonStructure(parsed);
+  if (structError) {
+    return { ok: false, error: structError };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "共有データの形式が正しくありません。" };
+  }
+  const obj = parsed as { schema?: unknown; looks?: unknown };
+  if (obj.schema !== PHOTO_WHEELS_PACK_SCHEMA) {
+    return { ok: false, error: "カラーホイールルック共有パックの形式ではありません。" };
+  }
+  if (!Array.isArray(obj.looks) || obj.looks.length === 0) {
+    return { ok: false, error: "取り込むルック項目が空です（0件）。" };
+  }
+  const seenNames = new Set<string>();
+  let validCount = 0;
+  for (let i = 0; i < obj.looks.length; i += 1) {
+    const item = obj.looks[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as { name?: unknown };
+    const cleanedName = stripWheelsControlChars(rec.name).slice(0, LOOK_NAME_MAX_LEN);
+    if (!cleanedName) continue;
+    const nameKey = normalizeWheelsLookNameKey(cleanedName);
+    if (seenNames.has(nameKey)) {
+      return {
+        ok: false,
+        error: `パック内に重複するルック名「${cleanedName}」が含まれています。`,
+      };
+    }
+    seenNames.add(nameKey);
+    validCount += 1;
+  }
+  if (validCount === 0) {
+    return {
+      ok: false,
+      error: "検証の結果、取り込める有効なルックが 0 件でした（全件除外）。",
+    };
+  }
+  return { ok: true };
+}
+
+function resolveWheelsStorageLikeStore(): Storage | null {
+  try {
+    if (typeof globalThis.localStorage !== "undefined" && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    if (typeof globalThis.sessionStorage !== "undefined" && globalThis.sessionStorage) {
+      return globalThis.sessionStorage;
+    }
+  } catch {
+    // Ignore restricted environments
+  }
+  return null;
+}
+
+function verifyWheelsPersistedState(
+  expectedLooks: readonly PhotoWheelsCustomLook[],
+): string | null {
+  const storage = resolveWheelsStorageLikeStore();
+  if (!storage) {
+    // 記憶域が解決できない環境はメモリのみ運用（既存契約）のため失敗扱いにしない
+    return null;
+  }
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(PHOTO_WHEELS_PRESETS_STORAGE_KEY);
+  } catch {
+    return "メモリ上は反映済みですが、保存先の読み戻しに失敗しました。再読み込みすると失われる可能性があります。";
+  }
+  if (!raw) {
+    return "メモリ上は反映済みですが、保存先へ書き込みを確認できませんでした。再読み込みすると失われる可能性があります。";
+  }
+  try {
+    const expectedFavoriteIds = expectedLooks.filter((l) => l.favorite).map((l) => l.id);
+    const expectedPayload = JSON.stringify({
+      schema: PHOTO_WHEELS_PACK_SCHEMA,
+      looks: expectedLooks,
+      favoriteIds: expectedFavoriteIds,
+    });
+    const parsed = JSON.parse(raw);
+    const normalizedExpected = JSON.parse(expectedPayload);
+    if (JSON.stringify(parsed) !== JSON.stringify(normalizedExpected)) {
+      return "メモリ上は反映済みですが、保存先の内容が最新状態と一致しませんでした。再読み込みすると失われる可能性があります。";
+    }
+  } catch {
+    return "メモリ上は反映済みですが、保存先のデータが破損している可能性があります。再読み込みすると失われる可能性があります。";
+  }
+  return null;
+}
+
+function validateLookFieldText(
+  raw: string,
+  label: string,
+  maxLen: number,
+  required = false,
+): string | null {
+  if (containsControlOrInvisibleChar(raw)) {
+    return `${label}に制御文字・不可視文字は使用できません。`;
+  }
+  if (raw.length > maxLen) {
+    return `${label}は ${maxLen} 文字以内で入力してください（現在 ${raw.length} 文字）。`;
+  }
+  if (required && raw.trim().length === 0) {
+    return `${label}を入力してください。`;
+  }
+  return null;
 }
 
 export function createDefaultPhotoColorWheels(): PhotoColorWheelsState {
@@ -386,18 +739,20 @@ export function computePhotoWheelPointFromDrag(
   rect: { left: number; top: number; width: number; height: number },
   paddingPx = 6,
 ): { x: number; y: number } {
-  const centerX = rect.left + rect.width / 2;
-  const centerY = rect.top + rect.height / 2;
-  const usableRadius = Math.max(1, Math.min(rect.width, rect.height) / 2 - paddingPx);
-  const rawX = (clientX - centerX) / usableRadius;
-  const rawY = -(clientY - centerY) / usableRadius;
-  return clampPhotoWheelPoint(rawX, rawY);
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+    return { x: 0, y: 0 };
+  }
+  const safeW = Number.isFinite(rect.width) && rect.width > 0 ? rect.width : 1;
+  const safeH = Number.isFinite(rect.height) && rect.height > 0 ? rect.height : 1;
+  const safePad = Number.isFinite(paddingPx) ? Math.max(0, paddingPx) : 0;
+  const centerX = (Number.isFinite(rect.left) ? rect.left : 0) + safeW / 2;
+  const centerY = (Number.isFinite(rect.top) ? rect.top : 0) + safeH / 2;
+  const maxRadius = Math.max(1, Math.min(safeW, safeH) / 2 - safePad);
+  const dx = (clientX - centerX) / maxRadius;
+  const dy = (centerY - clientY) / maxRadius;
+  return clampPhotoWheelPoint(dx, dy);
 }
 
-/**
- * Converts a normalized 2D wheel vector (unit disk) + luma into a zero-sum RGB offset DTO
- * bounded strictly to [-1.0, 1.0] to match Rust `ColorWheelOffset::validate`.
- */
 export function wheelVectorToRgbOffsetDto(vector: PhotoWheelVector): ColorWheelOffsetDto {
   const pt = clampPhotoWheelPoint(vector.x, vector.y);
   const r = roundTo(clamp(pt.x * SQRT3_HALF + pt.y * 0.5, -1, 1), 3);
@@ -411,9 +766,6 @@ export function wheelVectorToRgbOffsetDto(vector: PhotoWheelVector): ColorWheelO
   };
 }
 
-/**
- * Projects a backend `ColorWheelOffsetDto` back onto the 2D unit-disk wheel vector.
- */
 export function rgbOffsetDtoToWheelVector(
   offset: ColorWheelOffsetDto | null | undefined,
 ): PhotoWheelVector {
@@ -505,7 +857,7 @@ export function isPhotoColorWheelsNeutral(wheels: PhotoColorWheelsState): boolea
 }
 
 export interface PhotoColorWheelsIpcBackend {
-  setColorWheels: (input: SetColorWheelsInput) => Promise<ProjectSnapshotDto_Serialize>;
+  setColorWheels(input: SetColorWheelsInput): Promise<ProjectSnapshotDto_Serialize>;
 }
 
 export async function executeSetPhotoColorWheels(
@@ -527,6 +879,11 @@ function formatSigned(val: number, digits = 2): string {
   const safe = Number.isFinite(val) ? val : 0;
   const fixed = Math.abs(safe) < 10 ** -digits / 2 ? (0).toFixed(digits) : safe.toFixed(digits);
   return safe > 10 ** -digits / 2 ? `+${fixed}` : fixed;
+}
+
+function formatPrecisionNumber(val: number): string {
+  const rounded = roundTo(val, 3);
+  return String(rounded);
 }
 
 function computeTintGlowRgba(offset: ColorWheelOffsetDto): string {
@@ -704,7 +1061,7 @@ function SinglePhotoColorWheel({
     if (typeof window !== "undefined") {
       const onWinUp = (ev: PointerEvent) => {
         if (!matchesActivePointerId(e.pointerId, ev.pointerId)) return;
-        ctrl.end(ev.pointerId);
+        ctrl.end(e.pointerId);
       };
       const onWinCancel = (ev: PointerEvent) => {
         if (!matchesActivePointerId(e.pointerId, ev.pointerId)) return;
@@ -757,6 +1114,7 @@ function SinglePhotoColorWheel({
     } else if (e.key === "0" || e.key === "Backspace" || e.key === "Delete") {
       e.preventDefault();
       e.stopPropagation();
+      if (e.repeat) return;
       handleSafeReset();
     }
   };
@@ -778,9 +1136,9 @@ function SinglePhotoColorWheel({
       }`}
     >
       {/* Wheel Header + Individual Reset */}
-      <div className="mb-1 flex w-full items-center justify-between gap-0.5 px-0.5">
-        <div className="flex min-w-0 items-baseline gap-0.5">
-          <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+      <div className="mb-1 flex w-full flex-wrap items-center justify-between gap-0.5 px-0.5">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-0.5">
+          <span className="min-w-0 break-words text-[10px] font-semibold text-[var(--text-primary)]">
             {meta.label}
           </span>
           <span className="hidden text-[10px] tracking-[0.03em] text-[var(--text-muted)] sm:inline">
@@ -791,6 +1149,13 @@ function SinglePhotoColorWheel({
           type="button"
           disabled={disabled || !isModified}
           onClick={handleSafeReset}
+          onKeyDown={(e) => {
+            if (isImeComposingKeyEvent(e)) return;
+            if (e.repeat && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
           aria-label={`${meta.label} (${meta.englishLabel}) ホイールをリセット`}
           title={`${meta.label} (${meta.englishLabel}) をリセット`}
           className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] ${
@@ -808,7 +1173,7 @@ function SinglePhotoColorWheel({
         className="relative aspect-square w-full max-w-[76px] rounded-full p-[3.5px]"
         style={{ background: PHOTO_WHEEL_RING_GRADIENT }}
       >
-        <div className="relative h-full w-full overflow-hidden rounded-full border border-[#0f1013] bg-[#141518]">
+        <div className="relative h-full w-full overflow-hidden rounded-full border border-[var(--border-default)] bg-[var(--bg-canvas)]">
           <svg
             ref={svgRef}
             viewBox="0 0 84 84"
@@ -831,20 +1196,27 @@ function SinglePhotoColorWheel({
             {/* Dynamic chromatic tint backdrop */}
             <circle cx="42" cy="42" r="39" fill={tintGlow} />
             {/* Precision concentric guide rings */}
-            <circle cx="42" cy="42" r="33" fill="none" stroke="#262a32" strokeWidth="1" />
+            <circle
+              cx="42"
+              cy="42"
+              r="33"
+              fill="none"
+              stroke="var(--border-default)"
+              strokeWidth="1"
+            />
             <circle
               cx="42"
               cy="42"
               r="16.5"
               fill="none"
-              stroke="#242830"
+              stroke="var(--border-subtle)"
               strokeWidth="0.75"
               strokeDasharray="2 2"
             />
             {/* Neutral center crosshairs */}
-            <line x1="6" y1="42" x2="78" y2="42" stroke="#282c35" strokeWidth="0.8" />
-            <line x1="42" y1="6" x2="42" y2="78" stroke="#282c35" strokeWidth="0.8" />
-            <circle cx="42" cy="42" r="1.5" fill="#4f5666" />
+            <line x1="6" y1="42" x2="78" y2="42" stroke="var(--border-default)" strokeWidth="0.8" />
+            <line x1="42" y1="6" x2="42" y2="78" stroke="var(--border-default)" strokeWidth="0.8" />
+            <circle cx="42" cy="42" r="1.5" fill="var(--text-muted)" />
             {/* Chroma displacement vector */}
             {(Math.abs(displayedVector.x) > 0.01 || Math.abs(displayedVector.y) > 0.01) && (
               <line
@@ -852,7 +1224,7 @@ function SinglePhotoColorWheel({
                 y1="42"
                 x2={puckX}
                 y2={puckY}
-                stroke="#4b8df8"
+                stroke="var(--accent-focus)"
                 strokeWidth="1.2"
                 strokeOpacity="0.85"
               />
@@ -863,13 +1235,27 @@ function SinglePhotoColorWheel({
                 cx="0"
                 cy="0"
                 r="5.2"
-                fill="#141518"
-                fillOpacity="0.82"
-                stroke={isModified ? "#4b8df8" : "#c4c9d4"}
+                fill="var(--bg-panel)"
+                fillOpacity="0.9"
+                stroke={isModified ? "var(--accent-focus)" : "var(--text-secondary)"}
                 strokeWidth="1.4"
               />
-              <line x1="-2.8" y1="0" x2="2.8" y2="0" stroke="#e6e8ec" strokeWidth="0.9" />
-              <line x1="0" y1="-2.8" x2="0" y2="2.8" stroke="#e6e8ec" strokeWidth="0.9" />
+              <line
+                x1="-2.8"
+                y1="0"
+                x2="2.8"
+                y2="0"
+                stroke="var(--text-primary)"
+                strokeWidth="0.9"
+              />
+              <line
+                x1="0"
+                y1="-2.8"
+                x2="0"
+                y2="2.8"
+                stroke="var(--text-primary)"
+                strokeWidth="0.9"
+              />
             </g>
           </svg>
         </div>
@@ -878,7 +1264,7 @@ function SinglePhotoColorWheel({
       {/* Master Luma Jog Slider */}
       <div className="mt-1.5 w-full space-y-0.5 px-0.5">
         <div className="relative flex h-3.5 items-center">
-          <div className="pointer-events-none relative h-[4px] w-full overflow-hidden rounded-[1px] border border-[var(--border-default)] bg-[#141518]">
+          <div className="pointer-events-none relative h-[4px] w-full overflow-hidden rounded-[1px] border border-[var(--border-default)] bg-[var(--bg-canvas)]">
             <span className="absolute bottom-0 left-1/2 top-0 w-[1px] bg-[var(--text-muted)]" />
             <span
               className="absolute bottom-0 top-0 bg-[var(--accent-focus)]"
@@ -942,9 +1328,9 @@ function SinglePhotoColorWheel({
             className="st-range absolute inset-0 h-full w-full"
           />
         </div>
-        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-0.5 text-[10px] text-[var(--text-muted)] tabular-nums">
           <span>Y</span>
-          <span className="text-[var(--text-secondary)]">
+          <span className="break-words text-[var(--text-secondary)]">
             {formatSigned(displayedVector.luma, 2)}
           </span>
         </div>
@@ -954,19 +1340,19 @@ function SinglePhotoColorWheel({
       <div className="mt-0.5 grid w-full grid-cols-3 gap-0 text-center text-[10px] tracking-tighter tabular-nums text-[var(--text-muted)]">
         <span
           title={`R ${formatSigned(rgbOffset.r ?? 0, 2)}`}
-          className="whitespace-nowrap text-[var(--axis-x-fg)]"
+          className="min-w-0 break-words text-[var(--axis-x-fg)]"
         >
           {formatSigned(rgbOffset.r ?? 0, 2)}
         </span>
         <span
           title={`G ${formatSigned(rgbOffset.g ?? 0, 2)}`}
-          className="whitespace-nowrap text-[var(--axis-y-fg)]"
+          className="min-w-0 break-words text-[var(--axis-y-fg)]"
         >
           {formatSigned(rgbOffset.g ?? 0, 2)}
         </span>
         <span
           title={`B ${formatSigned(rgbOffset.b ?? 0, 2)}`}
-          className="whitespace-nowrap text-[var(--axis-z-fg)]"
+          className="min-w-0 break-words text-[var(--axis-z-fg)]"
         >
           {formatSigned(rgbOffset.b ?? 0, 2)}
         </span>
@@ -988,10 +1374,13 @@ interface PanelFeedback {
   readonly text: string;
 }
 
+type PrecisionField = "x" | "y" | "luma";
+type FocusedFieldId = "x" | "y" | "luma" | "name" | "note" | "search" | "share" | null;
+
 const DISABLED_BTN_CLASS =
   "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
 
-const ACTION_BTN_CLASS = `flex h-[22px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`;
+const ACTION_BTN_CLASS = `flex min-h-[22px] min-w-0 items-center justify-center gap-1 break-words rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`;
 
 const DUP_MODE_OPTIONS: readonly {
   readonly id: PhotoWheelsDuplicateMode;
@@ -1010,6 +1399,18 @@ function cloneWheelsState(wheels: PhotoColorWheelsState): PhotoColorWheelsState 
   };
 }
 
+function guardButtonRepeat(e: ReactKeyboardEvent<HTMLButtonElement>): boolean {
+  if (isImeComposingKeyEvent(e)) {
+    return true;
+  }
+  if (e.repeat && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    e.stopPropagation();
+    return true;
+  }
+  return false;
+}
+
 export function PhotoColorWheelsPanel({
   studio,
   project: projectProp,
@@ -1017,6 +1418,7 @@ export function PhotoColorWheelsPanel({
   onChange,
   onSyncColorWheels,
 }: PhotoColorWheelsPanelProps) {
+  const uid = useId().replace(/:/g, "");
   const effectiveProject = projectProp !== undefined ? projectProp : studio.project;
   const projectKey = effectiveProject?.id ?? "__none__";
   const [localByProject, setLocalByProject] = useState<Record<string, PhotoColorWheelsState>>({});
@@ -1028,14 +1430,29 @@ export function PhotoColorWheelsPanel({
   const [slotB, setSlotB] = useState<PhotoColorWheelsState | null>(null);
   const [activeSlot, setActiveSlot] = useState<"a" | "b" | null>(null);
 
+  const [precisionTarget, setPrecisionTarget] = useState<PhotoColorWheelId>("lift");
+  const [precisionDrafts, setPrecisionDrafts] = useState<Partial<Record<PrecisionField, string>>>(
+    {},
+  );
+  const [precisionErrors, setPrecisionErrors] = useState<Partial<Record<PrecisionField, string>>>(
+    {},
+  );
+
   const [lookNameInput, setLookNameInput] = useState<string>("");
+  const [lookNameError, setLookNameError] = useState<string | null>(null);
   const [lookNoteInput, setLookNoteInput] = useState<string>("");
+  const [lookNoteError, setLookNoteError] = useState<string | null>(null);
   const [lookSearch, setLookSearch] = useState<string>("");
+  const [appliedLookSearch, setAppliedLookSearch] = useState<string>("");
+  const [lookSearchError, setLookSearchError] = useState<string | null>(null);
   const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
+
   const [shareOpen, setShareOpen] = useState<boolean>(false);
   const [shareText, setShareText] = useState<string>("");
+  const [shareError, setShareError] = useState<string | null>(null);
   const [duplicateMode, setDuplicateMode] = useState<PhotoWheelsDuplicateMode>("skip");
   const [feedback, setFeedback] = useState<PanelFeedback | null>(null);
+  const [focusedField, setFocusedField] = useState<FocusedFieldId>(null);
 
   const activeWheels = useMemo<PhotoColorWheelsState>(() => {
     if (controlledWheels) return controlledWheels;
@@ -1047,14 +1464,143 @@ export function PhotoColorWheelsPanel({
   const lastEmittedRef = useRef<PhotoColorWheelsState | null>(null);
   const latestWheelsRef = useRef<PhotoColorWheelsState>(activeWheels);
   const prevProjectKeyRef = useRef<string>(projectKey);
-  latestWheelsRef.current = activeWheels;
+  const latestUndoPastRef = useRef(undoPast);
+  const latestUndoFutureRef = useRef(undoFuture);
+  const latestSlotARef = useRef(slotA);
+  const latestSlotBRef = useRef(slotB);
+  const latestActiveSlotRef = useRef(activeSlot);
+  const latestLocalByProjectRef = useRef(localByProject);
+  const latestOnChangeRef = useRef(onChange);
+  const latestOnSyncRef = useRef(onSyncColorWheels);
+  const latestPrecisionTargetRef = useRef(precisionTarget);
+  const latestPrecisionDraftsRef = useRef(precisionDrafts);
+  const latestShareTextRef = useRef(shareText);
+  const latestShareOpenRef = useRef(shareOpen);
+  const latestLookNameRef = useRef(lookNameInput);
+  const latestLookNoteRef = useRef(lookNoteInput);
 
-  // Isolate Undo/Redo and A/B snapshots from external changes without touching the parent inspector.
+  latestWheelsRef.current = activeWheels;
+  latestUndoPastRef.current = undoPast;
+  latestUndoFutureRef.current = undoFuture;
+  latestSlotARef.current = slotA;
+  latestSlotBRef.current = slotB;
+  latestActiveSlotRef.current = activeSlot;
+  latestLocalByProjectRef.current = localByProject;
+  latestOnChangeRef.current = onChange;
+  latestOnSyncRef.current = onSyncColorWheels;
+  latestPrecisionTargetRef.current = precisionTarget;
+  latestPrecisionDraftsRef.current = precisionDrafts;
+  latestShareTextRef.current = shareText;
+  latestShareOpenRef.current = shareOpen;
+  latestLookNameRef.current = lookNameInput;
+  latestLookNoteRef.current = lookNoteInput;
+
+  const focusedFieldRef = useRef<FocusedFieldId>(null);
+  const revertingRef = useRef(false);
+  const commitGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const activeLocksRef = useRef<Set<string>>(new Set());
+  const pendingObjectUrlsRef = useRef<Set<string>>(new Set());
+  const pendingTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  const precisionXRef = useRef<HTMLInputElement>(null);
+  const precisionYRef = useRef<HTMLInputElement>(null);
+  const precisionLumaRef = useRef<HTMLInputElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const noteInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const shareTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const revokeObjectUrlNow = useCallback((url: string) => {
+    pendingObjectUrlsRef.current.delete(url);
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore revoke errors
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of pendingTimersRef.current) {
+        clearTimeout(timer);
+      }
+      pendingTimersRef.current.clear();
+      for (const url of pendingObjectUrlsRef.current) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+      pendingObjectUrlsRef.current.clear();
+    };
+  }, []);
+
+  const runLocked = useCallback((op: string, targetId: string, fn: () => void): boolean => {
+    const key = `${op}::${targetId}`;
+    if (activeLocksRef.current.has(key)) return false;
+    activeLocksRef.current.add(key);
+    try {
+      fn();
+    } finally {
+      queueMicrotask(() => {
+        activeLocksRef.current.delete(key);
+      });
+    }
+    return true;
+  }, []);
+
+  const runLockedAsync = useCallback(
+    async (op: string, targetId: string, fn: () => Promise<void>): Promise<boolean> => {
+      const key = `${op}::${targetId}`;
+      if (activeLocksRef.current.has(key)) return false;
+      activeLocksRef.current.add(key);
+      try {
+        await fn();
+      } finally {
+        queueMicrotask(() => {
+          activeLocksRef.current.delete(key);
+        });
+      }
+      return true;
+    },
+    [],
+  );
+
+  // Isolate Undo/Redo, A/B snapshots, drafts, errors, and drawer state across projects.
   useEffect(() => {
     const projectChanged = prevProjectKeyRef.current !== projectKey;
     prevProjectKeyRef.current = projectKey;
     const emitted = lastEmittedRef.current;
-    if (projectChanged || (emitted !== null && !areColorWheelsEqual(activeWheels, emitted))) {
+    if (projectChanged) {
+      commitGenRef.current += 1;
+      setUndoPast([]);
+      setUndoFuture([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+      setPrecisionTarget("lift");
+      setPrecisionDrafts({});
+      setPrecisionErrors({});
+      setLookNameInput("");
+      setLookNameError(null);
+      setLookNoteInput("");
+      setLookNoteError(null);
+      setLookSearch("");
+      setAppliedLookSearch("");
+      setLookSearchError(null);
+      setFavoritesOnly(false);
+      setShareOpen(false);
+      setShareText("");
+      setShareError(null);
+      setDuplicateMode("skip");
+      setFeedback(null);
+      focusedFieldRef.current = null;
+      setFocusedField(null);
+    } else if (emitted !== null && !areColorWheelsEqual(activeWheels, emitted)) {
       setUndoPast([]);
       setUndoFuture([]);
       setSlotA(null);
@@ -1064,187 +1610,716 @@ export function PhotoColorWheelsPanel({
     lastEmittedRef.current = cloneWheelsState(activeWheels);
   }, [activeWheels, projectKey]);
 
+  const revertFocusedField = useCallback(
+    (field: FocusedFieldId) => {
+      if (!field) return;
+      revertingRef.current = true;
+      try {
+        if (field === "x" || field === "y" || field === "luma") {
+          setPrecisionDrafts((prev) => {
+            if (!(field in prev)) return prev;
+            const next = { ...prev };
+            delete next[field];
+            return next;
+          });
+          setPrecisionErrors((prev) => {
+            if (!(field in prev)) return prev;
+            const next = { ...prev };
+            delete next[field];
+            return next;
+          });
+          const refMap: Record<PrecisionField, HTMLInputElement | null> = {
+            x: precisionXRef.current,
+            y: precisionYRef.current,
+            luma: precisionLumaRef.current,
+          };
+          refMap[field]?.blur();
+        } else if (field === "name") {
+          setLookNameError(null);
+          nameInputRef.current?.blur();
+        } else if (field === "note") {
+          setLookNoteError(null);
+          noteInputRef.current?.blur();
+        } else if (field === "search") {
+          setLookSearch(appliedLookSearch);
+          setLookSearchError(null);
+          searchInputRef.current?.blur();
+        } else if (field === "share") {
+          setShareError(null);
+          shareTextareaRef.current?.blur();
+        }
+        focusedFieldRef.current = null;
+        setFocusedField(null);
+      } finally {
+        queueMicrotask(() => {
+          revertingRef.current = false;
+        });
+      }
+    },
+    [appliedLookSearch],
+  );
+
+  const revertFocusedFieldRef = useRef(revertFocusedField);
+  revertFocusedFieldRef.current = revertFocusedField;
+
+  // LIFO Escape registration: 1) share drawer (registered while open)
+  useEffect(() => {
+    if (!shareOpen) return;
+    return registerModalEscapeHandler(() => {
+      setShareOpen(false);
+    });
+  }, [shareOpen]);
+
+  // LIFO Escape registration: 2) focused input field (registered above drawer)
+  useEffect(() => {
+    if (!focusedField) return;
+    return registerModalEscapeHandler(() => {
+      revertFocusedFieldRef.current(focusedFieldRef.current);
+    });
+  }, [focusedField]);
+
   const isNeutral = areColorWheelsEqual(activeWheels, createDefaultPhotoColorWheels());
   const disabled = !effectiveProject;
 
-  const commitWheels = (next: PhotoColorWheelsState, recordUndo = true) => {
+  const commitWheels = (
+    next: PhotoColorWheelsState,
+    options?: {
+      recordUndo?: boolean;
+      overrideUndoPast?: readonly PhotoColorWheelsState[];
+      overrideUndoFuture?: readonly PhotoColorWheelsState[];
+      overrideSlotA?: PhotoColorWheelsState | null;
+      overrideSlotB?: PhotoColorWheelsState | null;
+      overrideActiveSlot?: "a" | "b" | null;
+      successFeedback?: string;
+    },
+  ): boolean => {
+    const recordUndo = options?.recordUndo ?? true;
     const before = latestWheelsRef.current;
-    if (areColorWheelsEqual(next, before)) return;
-    lastEmittedRef.current = cloneWheelsState(next);
-    if (recordUndo) {
-      setUndoPast((prev) => {
-        const merged = [...prev, cloneWheelsState(before)];
-        if (merged.length > PHOTO_WHEELS_UNDO_LIMIT) {
-          merged.splice(0, merged.length - PHOTO_WHEELS_UNDO_LIMIT);
+    if (areColorWheelsEqual(next, before)) return false;
+
+    const prevUndoPast = latestUndoPastRef.current;
+    const prevUndoFuture = latestUndoFutureRef.current;
+    const prevSlotA = latestSlotARef.current;
+    const prevSlotB = latestSlotBRef.current;
+    const prevActiveSlot = latestActiveSlotRef.current;
+    const prevLocalByProject = latestLocalByProjectRef.current;
+    const prevLastEmitted = lastEmittedRef.current;
+
+    const gen = commitGenRef.current + 1;
+    commitGenRef.current = gen;
+
+    const rollbackWithAlert = (errMsg: string, isStale: boolean) => {
+      if (!mountedRef.current) return;
+      if (isStale) {
+        setFeedback({ tone: "error", text: `${errMsg}（その後の最新操作は保持しました）` });
+        return;
+      }
+      lastEmittedRef.current = prevLastEmitted ? cloneWheelsState(prevLastEmitted) : null;
+      setUndoPast(prevUndoPast);
+      setUndoFuture(prevUndoFuture);
+      setSlotA(prevSlotA);
+      setSlotB(prevSlotB);
+      setActiveSlot(prevActiveSlot);
+      if (!controlledWheels) {
+        setLocalByProject(prevLocalByProject);
+      }
+      let compNote = "";
+      if (latestOnChangeRef.current) {
+        try {
+          latestOnChangeRef.current(cloneWheelsState(before), toColorWheelsSpecDto(before));
+        } catch {
+          compNote = "（親状態の補償通知も失敗しました）";
         }
-        return merged;
-      });
-      setUndoFuture([]);
-    }
+      }
+      setFeedback({ tone: "error", text: `${errMsg}${compNote}` });
+    };
+
+    const nextUndoPast =
+      options?.overrideUndoPast ??
+      (recordUndo
+        ? [...prevUndoPast, cloneWheelsState(before)].slice(-PHOTO_WHEELS_UNDO_LIMIT)
+        : prevUndoPast);
+    const nextUndoFuture = options?.overrideUndoFuture ?? (recordUndo ? [] : prevUndoFuture);
+    const nextSlotA = options?.overrideSlotA !== undefined ? options.overrideSlotA : prevSlotA;
+    const nextSlotB = options?.overrideSlotB !== undefined ? options.overrideSlotB : prevSlotB;
+    const nextActiveSlot =
+      options?.overrideActiveSlot !== undefined ? options.overrideActiveSlot : prevActiveSlot;
+
+    lastEmittedRef.current = cloneWheelsState(next);
+    setUndoPast(nextUndoPast);
+    setUndoFuture(nextUndoFuture);
+    setSlotA(nextSlotA);
+    setSlotB(nextSlotB);
+    setActiveSlot(nextActiveSlot);
     if (!controlledWheels) {
       setLocalByProject((prev) => ({
         ...prev,
-        [projectKey]: next,
+        [projectKey]: cloneWheelsState(next),
       }));
     }
-    const dto = toColorWheelsSpecDto(next);
-    onChange?.(next, dto);
+    latestWheelsRef.current = cloneWheelsState(next);
+    latestUndoPastRef.current = nextUndoPast;
+    latestUndoFutureRef.current = nextUndoFuture;
+    latestSlotARef.current = nextSlotA;
+    latestSlotBRef.current = nextSlotB;
+    latestActiveSlotRef.current = nextActiveSlot;
 
-    if (!effectiveProject) return;
-    if (onSyncColorWheels) {
-      void onSyncColorWheels(toSetColorWheelsInput(effectiveProject.id, next));
-      return;
+    const dto = toColorWheelsSpecDto(next);
+    try {
+      latestOnChangeRef.current?.(cloneWheelsState(next), dto);
+    } catch {
+      rollbackWithAlert("カラーホイール変更の反映に失敗したため、直前の状態に戻しました。", false);
+      return false;
     }
-    if (studio.clientMode === "tauri") {
-      void executeSetPhotoColorWheels(effectiveProject.id, next);
+
+    if (effectiveProject) {
+      const syncFn = latestOnSyncRef.current;
+      if (syncFn) {
+        try {
+          const maybePromise = syncFn(toSetColorWheelsInput(effectiveProject.id, next));
+          if (maybePromise && typeof (maybePromise as Promise<void>).then === "function") {
+            void (maybePromise as Promise<void>).catch(() => {
+              const isStale = commitGenRef.current !== gen;
+              rollbackWithAlert(
+                "カラーホイール同期に失敗したため、直前の状態に戻しました。",
+                isStale,
+              );
+            });
+          }
+        } catch {
+          rollbackWithAlert("カラーホイール同期に失敗したため、直前の状態に戻しました。", false);
+          return false;
+        }
+      } else if (studio.clientMode === "tauri") {
+        void executeSetPhotoColorWheels(effectiveProject.id, next);
+      }
     }
+
+    if (options?.successFeedback) {
+      setFeedback({ tone: "ok", text: options.successFeedback });
+    }
+    return true;
   };
 
   const handleWheelChange = (wheelId: PhotoColorWheelId, nextVector: PhotoWheelVector) => {
-    commitWheels(updatePhotoColorWheel(activeWheels, wheelId, nextVector));
+    commitWheels(updatePhotoColorWheel(latestWheelsRef.current, wheelId, nextVector));
   };
 
   const handleWheelReset = (wheelId: PhotoColorWheelId) => {
-    if (areWheelVectorsEqual(activeWheels[wheelId], ZERO_PHOTO_WHEEL_VECTOR)) return;
-    commitWheels(resetSinglePhotoColorWheel(activeWheels, wheelId));
+    runLocked("resetWheel", wheelId, () => {
+      if (areWheelVectorsEqual(latestWheelsRef.current[wheelId], ZERO_PHOTO_WHEEL_VECTOR)) return;
+      commitWheels(resetSinglePhotoColorWheel(latestWheelsRef.current, wheelId));
+    });
   };
 
   const handleResetAll = () => {
-    if (isNeutral) return;
-    commitWheels(createDefaultPhotoColorWheels());
+    runLocked("resetAll", projectKey, () => {
+      if (areColorWheelsEqual(latestWheelsRef.current, createDefaultPhotoColorWheels())) return;
+      commitWheels(createDefaultPhotoColorWheels());
+    });
   };
 
   const handleUndo = () => {
-    if (disabled || undoPast.length === 0) return;
-    const target = undoPast[undoPast.length - 1];
-    setUndoPast((prev) => prev.slice(0, -1));
-    setUndoFuture((prev) =>
-      [cloneWheelsState(activeWheels), ...prev].slice(0, PHOTO_WHEELS_UNDO_LIMIT),
-    );
-    commitWheels(cloneWheelsState(target), false);
-    setFeedback({ tone: "ok", text: "直前のカラーホイール設定に戻しました。" });
+    runLocked("undo", projectKey, () => {
+      const past = latestUndoPastRef.current;
+      if (disabled || past.length === 0) return;
+      const target = past[past.length - 1];
+      const nextPast = past.slice(0, -1);
+      const nextFuture = [
+        cloneWheelsState(latestWheelsRef.current),
+        ...latestUndoFutureRef.current,
+      ].slice(0, PHOTO_WHEELS_UNDO_LIMIT);
+      commitWheels(cloneWheelsState(target), {
+        recordUndo: false,
+        overrideUndoPast: nextPast,
+        overrideUndoFuture: nextFuture,
+        successFeedback: "直前のカラーホイール設定に戻しました。",
+      });
+    });
   };
 
   const handleRedo = () => {
-    if (disabled || undoFuture.length === 0) return;
-    const target = undoFuture[0];
-    setUndoFuture((prev) => prev.slice(1));
-    setUndoPast((prev) =>
-      [...prev, cloneWheelsState(activeWheels)].slice(-PHOTO_WHEELS_UNDO_LIMIT),
-    );
-    commitWheels(cloneWheelsState(target), false);
-    setFeedback({ tone: "ok", text: "取り消したカラーホイール設定をやり直しました。" });
+    runLocked("redo", projectKey, () => {
+      const future = latestUndoFutureRef.current;
+      if (disabled || future.length === 0) return;
+      const target = future[0];
+      const nextFuture = future.slice(1);
+      const nextPast = [
+        ...latestUndoPastRef.current,
+        cloneWheelsState(latestWheelsRef.current),
+      ].slice(-PHOTO_WHEELS_UNDO_LIMIT);
+      commitWheels(cloneWheelsState(target), {
+        recordUndo: false,
+        overrideUndoPast: nextPast,
+        overrideUndoFuture: nextFuture,
+        successFeedback: "取り消したカラーホイール設定をやり直しました。",
+      });
+    });
   };
 
   const handleCopy = () => {
-    if (disabled) return;
-    photoWheelsPresetActions.copyParams(activeWheels as WheelsLookParams);
-    setFeedback({ tone: "ok", text: "現在のカラーホイール設定をコピーしました。" });
+    runLocked("copy", projectKey, () => {
+      if (disabled) return;
+      photoWheelsPresetActions.copyParams(latestWheelsRef.current as WheelsLookParams);
+      setFeedback({ tone: "ok", text: "現在のカラーホイール設定をコピーしました。" });
+    });
   };
 
   const handlePaste = () => {
-    if (disabled || !presetStore.clipboard) return;
-    commitWheels(cloneWheelsState(presetStore.clipboard.params));
-    setFeedback({ tone: "ok", text: "コピー済みのカラーホイール設定を貼り付けました。" });
+    runLocked("paste", projectKey, () => {
+      if (disabled || !presetStore.clipboard) return;
+      commitWheels(cloneWheelsState(presetStore.clipboard.params), {
+        successFeedback: "コピー済みのカラーホイール設定を貼り付けました。",
+      });
+    });
   };
 
   const handleCaptureSlotA = () => {
-    if (disabled) return;
-    setSlotA(cloneWheelsState(activeWheels));
-    setSlotB(null);
-    setActiveSlot("a");
-    setFeedback({ tone: "ok", text: "現在の設定を案Aとして控えました。" });
+    runLocked("captureA", projectKey, () => {
+      if (disabled) return;
+      setSlotA(cloneWheelsState(latestWheelsRef.current));
+      setSlotB(null);
+      setActiveSlot("a");
+      setFeedback({ tone: "ok", text: "現在の設定を案Aとして控えました。" });
+    });
   };
 
   const handleToggleAb = () => {
-    if (disabled || !slotA) return;
-    if (activeSlot === "a" && slotB) {
-      setActiveSlot("b");
-      commitWheels(cloneWheelsState(slotB));
-      setFeedback({ tone: "ok", text: "案Bを表示中です。" });
-      return;
-    }
-    if (activeSlot === "a" && areWheelsParamsEqual(slotA, activeWheels)) {
-      setFeedback({ tone: "ok", text: "案Aと現在の設定に差分がありません。" });
-      return;
-    }
-    setSlotB(cloneWheelsState(activeWheels));
-    setActiveSlot("a");
-    commitWheels(cloneWheelsState(slotA));
-    setFeedback({ tone: "ok", text: "案Aを表示中です。" });
+    runLocked("toggleAb", projectKey, () => {
+      const currentA = latestSlotARef.current;
+      if (disabled || !currentA) return;
+      if (latestActiveSlotRef.current === "a" && latestSlotBRef.current) {
+        commitWheels(cloneWheelsState(latestSlotBRef.current), {
+          overrideActiveSlot: "b",
+          successFeedback: "案Bを表示中です。",
+        });
+        return;
+      }
+      if (
+        latestActiveSlotRef.current === "a" &&
+        areWheelsParamsEqual(currentA, latestWheelsRef.current)
+      ) {
+        setFeedback({ tone: "ok", text: "案Aと現在の設定に差分がありません。" });
+        return;
+      }
+      const nextB = cloneWheelsState(latestWheelsRef.current);
+      commitWheels(cloneWheelsState(currentA), {
+        overrideSlotB: nextB,
+        overrideActiveSlot: "a",
+        successFeedback: "案Aを表示中です。",
+      });
+    });
   };
 
   const handleClearAb = () => {
-    if (disabled) return;
-    setSlotA(null);
-    setSlotB(null);
-    setActiveSlot(null);
-    setFeedback({ tone: "ok", text: "2案比較の控えを解除しました。" });
+    runLocked("clearAb", projectKey, () => {
+      if (disabled) return;
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+      setFeedback({ tone: "ok", text: "2案比較の控えを解除しました。" });
+    });
+  };
+
+  const validateAndCommitPrecisionField = (field: PrecisionField, rawDraft: string): boolean => {
+    if (disabled) return false;
+    if (containsControlOrInvisibleChar(rawDraft)) {
+      setPrecisionErrors((prev) => ({
+        ...prev,
+        [field]: "制御文字・不可視文字は入力できません。",
+      }));
+      return false;
+    }
+    const normalized = normalizeNumericDraftText(rawDraft);
+    if (!normalized || !STRICT_NUMBER_RE.test(normalized)) {
+      setPrecisionErrors((prev) => ({
+        ...prev,
+        [field]: "有効な数値（-1〜1）を入力してください。",
+      }));
+      return false;
+    }
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed)) {
+      setPrecisionErrors((prev) => ({
+        ...prev,
+        [field]: "有限な数値を入力してください。",
+      }));
+      return false;
+    }
+    if (parsed < -1 || parsed > 1) {
+      setPrecisionErrors((prev) => ({
+        ...prev,
+        [field]: "値は -1〜1 の範囲で入力してください。",
+      }));
+      return false;
+    }
+
+    const wheelId = latestPrecisionTargetRef.current;
+    const currentVec = latestWheelsRef.current[wheelId];
+    const nextVec: PhotoWheelVector = { ...currentVec, [field]: roundTo(parsed, 3) };
+
+    if (field === "x" || field === "y") {
+      const partnerField: "x" | "y" = field === "x" ? "y" : "x";
+      const partnerLabel = partnerField.toUpperCase();
+      const partnerVal = currentVec[partnerField];
+      const radius = Math.hypot(nextVec.x, nextVec.y);
+      if (radius > 1 + 1e-9) {
+        const maxAllowed = roundTo(Math.sqrt(Math.max(0, 1 - partnerVal * partnerVal)), 3);
+        setPrecisionErrors((prev) => ({
+          ...prev,
+          [field]: `${partnerLabel} が ${formatPrecisionNumber(partnerVal)} のため ${field.toUpperCase()} は ±${formatPrecisionNumber(maxAllowed)} 以内で入力してください（円盤外は拒否）。`,
+        }));
+        return false;
+      }
+    }
+
+    setPrecisionErrors((prev) => {
+      if (!(field in prev)) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+
+    if (!areWheelVectorsEqual(nextVec, currentVec)) {
+      const ok = commitWheels(updatePhotoColorWheel(latestWheelsRef.current, wheelId, nextVec));
+      if (!ok) return false;
+    }
+    setPrecisionDrafts((prev) => {
+      if (!(field in prev)) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    return true;
+  };
+
+  const handlePrecisionChange = (field: PrecisionField, value: string) => {
+    latestPrecisionDraftsRef.current = { ...latestPrecisionDraftsRef.current, [field]: value };
+    setPrecisionDrafts((prev) => ({ ...prev, [field]: value }));
+    if (precisionErrors[field]) {
+      setPrecisionErrors((prev) => {
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
+  };
+
+  const handlePrecisionBlur = (field: PrecisionField) => {
+    if (focusedFieldRef.current === field) {
+      focusedFieldRef.current = null;
+      setFocusedField(null);
+    }
+    if (revertingRef.current) return;
+    const draft = latestPrecisionDraftsRef.current[field];
+    if (draft === undefined) return;
+    const ok = validateAndCommitPrecisionField(field, draft);
+    if (!ok) {
+      // blur 時は途中入力・範囲外を直前有効値へ復帰しエラーをクリアする
+      setPrecisionDrafts((prev) => {
+        if (!(field in prev)) return prev;
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+      setPrecisionErrors((prev) => {
+        if (!(field in prev)) return prev;
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
+  };
+
+  const handlePrecisionKeyDown = (
+    e: ReactKeyboardEvent<HTMLInputElement>,
+    field: PrecisionField,
+  ) => {
+    if (isImeComposingKeyEvent(e)) return;
+    if (e.key === "Delete" || e.key === "Backspace") {
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      const draft =
+        latestPrecisionDraftsRef.current[field] ??
+        formatPrecisionNumber(latestWheelsRef.current[latestPrecisionTargetRef.current][field]);
+      validateAndCommitPrecisionField(field, draft);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      revertFocusedField(field);
+    }
+  };
+
+  const handleLookNameChange = (value: string) => {
+    latestLookNameRef.current = value;
+    setLookNameInput(value);
+    setLookNameError(validateLookFieldText(value, "ルック名", LOOK_NAME_MAX_LEN, false));
+  };
+
+  const handleLookNoteChange = (value: string) => {
+    latestLookNoteRef.current = value;
+    setLookNoteInput(value);
+    setLookNoteError(validateLookFieldText(value, "用途メモ", LOOK_NOTE_MAX_LEN, false));
+  };
+
+  const handleLookSearchChange = (value: string) => {
+    setLookSearch(value);
+    const err = validateLookFieldText(value, "検索語", LOOK_SEARCH_MAX_LEN, false);
+    setLookSearchError(err);
+    if (!err) {
+      setAppliedLookSearch(value);
+    }
   };
 
   const handleSaveLook = () => {
-    if (disabled) return;
-    const result = photoWheelsPresetActions.saveLook(
-      lookNameInput,
-      lookNoteInput,
-      activeWheels as WheelsLookParams,
-    );
-    if (!result.ok || !result.look) {
-      setFeedback({ tone: "error", text: result.error ?? "ルックを保存できませんでした。" });
-      return;
-    }
-    setLookNameInput("");
-    setLookNoteInput("");
-    setFeedback({ tone: "ok", text: `自作ルック「${result.look.name}」を保存しました。` });
+    runLocked("saveLook", projectKey, () => {
+      if (disabled) return;
+      const curName = latestLookNameRef.current;
+      const curNote = latestLookNoteRef.current;
+      const nameErr = validateLookFieldText(curName, "ルック名", LOOK_NAME_MAX_LEN, true);
+      const noteErr = validateLookFieldText(curNote, "用途メモ", LOOK_NOTE_MAX_LEN, false);
+      setLookNameError(nameErr);
+      setLookNoteError(noteErr);
+      if (nameErr || noteErr) {
+        setFeedback({ tone: "error", text: nameErr ?? noteErr ?? "入力内容を確認してください。" });
+        return;
+      }
+      const result = photoWheelsPresetActions.saveLook(
+        curName,
+        curNote,
+        latestWheelsRef.current as WheelsLookParams,
+      );
+      if (!result.ok || !result.look) {
+        setFeedback({ tone: "error", text: result.error ?? "ルックを保存できませんでした。" });
+        return;
+      }
+      const persistErr = verifyWheelsPersistedState(getPhotoWheelsPresetStoreState().looks);
+      if (persistErr) {
+        setFeedback({ tone: "error", text: persistErr });
+        return;
+      }
+      latestLookNameRef.current = "";
+      latestLookNoteRef.current = "";
+      setLookNameInput("");
+      setLookNoteInput("");
+      setLookNameError(null);
+      setLookNoteError(null);
+      setFeedback({ tone: "ok", text: `自作ルック「${result.look.name}」を保存しました。` });
+    });
   };
 
   const handleApplyLook = (look: PhotoWheelsCustomLook) => {
-    if (disabled) return;
-    commitWheels(cloneWheelsState(look.params));
-    setFeedback({ tone: "ok", text: `自作ルック「${look.name}」を適用しました。` });
+    runLocked("applyLook", look.id, () => {
+      if (disabled) return;
+      commitWheels(cloneWheelsState(look.params), {
+        successFeedback: `自作ルック「${look.name}」を適用しました。`,
+      });
+    });
   };
 
   const handleToggleFavorite = (look: PhotoWheelsCustomLook) => {
-    if (disabled) return;
-    const fav = photoWheelsPresetActions.toggleFavorite(look.id);
-    setFeedback({
-      tone: "ok",
-      text: fav
-        ? `「${look.name}」をお気に入りに固定しました。`
-        : `「${look.name}」のお気に入りを解除しました。`,
+    runLocked("toggleFavorite", look.id, () => {
+      if (disabled) return;
+      const fav = photoWheelsPresetActions.toggleFavorite(look.id);
+      const persistErr = verifyWheelsPersistedState(getPhotoWheelsPresetStoreState().looks);
+      if (persistErr) {
+        setFeedback({ tone: "error", text: persistErr });
+        return;
+      }
+      setFeedback({
+        tone: "ok",
+        text: fav
+          ? `「${look.name}」をお気に入りに固定しました。`
+          : `「${look.name}」のお気に入りを解除しました。`,
+      });
     });
   };
 
   const handleDeleteLook = (look: PhotoWheelsCustomLook) => {
-    if (disabled) return;
-    if (photoWheelsPresetActions.deleteLook(look.id)) {
-      setFeedback({ tone: "ok", text: `自作ルック「${look.name}」を削除しました。` });
-    }
+    runLocked("deleteLook", look.id, () => {
+      if (disabled) return;
+      if (photoWheelsPresetActions.deleteLook(look.id)) {
+        const persistErr = verifyWheelsPersistedState(getPhotoWheelsPresetStoreState().looks);
+        if (persistErr) {
+          setFeedback({ tone: "error", text: persistErr });
+          return;
+        }
+        setFeedback({ tone: "ok", text: `自作ルック「${look.name}」を削除しました。` });
+      }
+    });
   };
 
   const handleExportPack = () => {
-    if (disabled) return;
-    const exported = exportPhotoWheelsPackJson(presetStore.looks);
-    if (!exported.ok || !exported.json) {
-      setFeedback({ tone: "error", text: exported.error ?? "書き出しに失敗しました。" });
-      return;
-    }
-    setShareText(exported.json);
-    setFeedback({
-      tone: "ok",
-      text: `自作ルック ${exported.count ?? 0}件を共有用データに書き出しました。`,
+    runLocked("exportPack", projectKey, () => {
+      if (disabled) return;
+      const exported = exportPhotoWheelsPackJson(presetStore.looks);
+      if (!exported.ok || !exported.json) {
+        setShareError(exported.error ?? "書き出しに失敗しました。");
+        setFeedback({ tone: "error", text: exported.error ?? "書き出しに失敗しました。" });
+        return;
+      }
+      const bytes = utf8ByteLength(exported.json);
+      if (bytes > JSON_MAX_UTF8_BYTES) {
+        const msg = `書き出しデータ（${bytes.toLocaleString()} バイト）が取り込み上限（1 MiB）を超えています。`;
+        setShareError(msg);
+        setFeedback({ tone: "error", text: msg });
+        return;
+      }
+      const hazard = hasRawJsonKeyHazard(exported.json);
+      if (hazard) {
+        setShareError(hazard);
+        setFeedback({ tone: "error", text: hazard });
+        return;
+      }
+      latestShareTextRef.current = exported.json;
+      setShareText(exported.json);
+      setShareError(null);
+      setFeedback({
+        tone: "ok",
+        text: `自作ルック ${exported.count ?? 0}件を共有用データに書き出しました。`,
+      });
+    });
+  };
+
+  const handleCopyShareText = () => {
+    void runLockedAsync("copyShare", projectKey, async () => {
+      if (disabled) return;
+      const text = latestShareTextRef.current;
+      if (!text.trim()) {
+        const msg = "複製する共有データがありません。先に「書出」または貼り付けを行ってください。";
+        setShareError(msg);
+        setFeedback({ tone: "error", text: msg });
+        return;
+      }
+      const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        const msg =
+          "お使いの環境はクリップボード複製に対応していません。下の欄から手動でコピーしてください。";
+        setShareError(msg);
+        setFeedback({ tone: "error", text: msg });
+        return;
+      }
+      try {
+        await clipboard.writeText(text);
+        if (!mountedRef.current) return;
+        setShareError(null);
+        setFeedback({ tone: "ok", text: "共有データをクリップボードへ複製しました。" });
+      } catch {
+        if (!mountedRef.current) return;
+        const msg = "クリップボードへの複製に失敗しました。下の欄から手動でコピーしてください。";
+        setShareError(msg);
+        setFeedback({ tone: "error", text: msg });
+      }
+    });
+  };
+
+  const handleDownloadShareText = () => {
+    runLocked("downloadShare", projectKey, () => {
+      if (disabled) {
+        setFeedback({ tone: "error", text: "プロジェクト未選択のためファイル保存できません。" });
+        return;
+      }
+      const text = latestShareTextRef.current;
+      if (!text.trim()) {
+        const msg = "保存する共有データがありません。先に「書出」または貼り付けを行ってください。";
+        setShareError(msg);
+        setFeedback({ tone: "error", text: msg });
+        return;
+      }
+      if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+        const msg = "お使いの環境はファイル保存に対応していません。";
+        setShareError(msg);
+        setFeedback({ tone: "error", text: msg });
+        return;
+      }
+      let objectUrl: string | null = null;
+      let anchor: HTMLAnchorElement | null = null;
+      let started = false;
+      try {
+        const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+        objectUrl = URL.createObjectURL(blob);
+        pendingObjectUrlsRef.current.add(objectUrl);
+        anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = "photo-color-wheels-looks.json";
+        anchor.rel = "noopener";
+        anchor.style.display = "none";
+        document.body.appendChild(anchor);
+        anchor.click();
+        started = true;
+        const urlToRevoke = objectUrl;
+        const timer = setTimeout(() => {
+          pendingTimersRef.current.delete(timer);
+          revokeObjectUrlNow(urlToRevoke);
+        }, 1000);
+        pendingTimersRef.current.add(timer);
+        setShareError(null);
+        setFeedback({ tone: "ok", text: "共有データのダウンロードを開始しました。" });
+      } catch {
+        if (objectUrl && !started) {
+          revokeObjectUrlNow(objectUrl);
+        }
+        const msg = "ファイル保存の開始に失敗しました。";
+        setShareError(msg);
+        setFeedback({ tone: "error", text: msg });
+      } finally {
+        if (anchor?.parentNode) {
+          try {
+            anchor.parentNode.removeChild(anchor);
+          } catch {
+            // Ignore remove errors
+          }
+        }
+      }
     });
   };
 
   const handleImportPack = () => {
-    if (disabled) return;
-    const result = photoWheelsPresetActions.importPackJson(shareText, duplicateMode);
-    setFeedback({ tone: result.ok ? "ok" : "error", text: result.message });
+    runLocked("importPack", projectKey, () => {
+      if (disabled) return;
+      const gate = validateWheelsPackJsonStrict(latestShareTextRef.current);
+      if (!gate.ok) {
+        const err = gate.error ?? "共有データの検証に失敗しました。";
+        setShareError(err);
+        setFeedback({ tone: "error", text: err });
+        return;
+      }
+      const result = photoWheelsPresetActions.importPackJson(
+        latestShareTextRef.current,
+        duplicateMode,
+      );
+      if (!result.ok) {
+        const err = result.error ?? result.message;
+        setShareError(err);
+        setFeedback({ tone: "error", text: err });
+        return;
+      }
+      const persistErr = verifyWheelsPersistedState(getPhotoWheelsPresetStoreState().looks);
+      if (persistErr) {
+        setShareError(persistErr);
+        setFeedback({ tone: "error", text: persistErr });
+        return;
+      }
+      const warnings: string[] = [];
+      if (result.skipped > 0) warnings.push(`スキップ ${result.skipped}件`);
+      if (result.adjusted > 0) warnings.push(`範囲補正 ${result.adjusted}件`);
+      const suffix = warnings.length > 0 ? `（警告: ${warnings.join(" / ")}）` : "";
+      setShareError(null);
+      setFeedback({ tone: "ok", text: `${result.message}${suffix}` });
+    });
   };
 
   const filteredLooks = useMemo(
-    () => filterWheelsLooks(presetStore.looks, lookSearch, favoritesOnly),
-    [favoritesOnly, lookSearch, presetStore.looks],
+    () => filterWheelsLooks(presetStore.looks, appliedLookSearch, favoritesOnly),
+    [favoritesOnly, appliedLookSearch, presetStore.looks],
   );
 
   const abDiffCount = useMemo(() => {
@@ -1256,13 +2331,26 @@ export function PhotoColorWheelsPanel({
   }, [activeSlot, activeWheels, slotA, slotB]);
 
   const hasClipboard = presetStore.clipboard !== null;
+  const activePrecisionVec = activeWheels[precisionTarget];
+  const activePrecisionMeta =
+    PHOTO_COLOR_WHEEL_SPECS.find((m) => m.id === precisionTarget) ?? PHOTO_COLOR_WHEEL_SPECS[0];
+
+  const ids = {
+    precisionXErr: `pw-px-err-${uid}`,
+    precisionYErr: `pw-py-err-${uid}`,
+    precisionLumaErr: `pw-pl-err-${uid}`,
+    nameErr: `pw-name-err-${uid}`,
+    noteErr: `pw-note-err-${uid}`,
+    searchErr: `pw-search-err-${uid}`,
+    shareErr: `pw-share-err-${uid}`,
+  };
 
   return (
-    <div data-testid="photo-color-wheels-panel" className="space-y-2 px-2 py-2">
+    <div data-testid="photo-color-wheels-panel" className="min-w-0 space-y-2 px-2 py-2">
       {/* Status & Global Reset Bar */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="text-[10px] font-medium text-[var(--text-secondary)]">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="min-w-0 break-words text-[10px] font-medium text-[var(--text-secondary)]">
             3-way プライマリ
           </span>
           <span
@@ -1280,12 +2368,15 @@ export function PhotoColorWheelsPanel({
           type="button"
           disabled={disabled || isNeutral}
           onClick={handleResetAll}
+          onKeyDown={(e) => {
+            guardButtonRepeat(e);
+          }}
           aria-label="3-way カラーホイールをすべてリセット"
           title="Lift / Gamma / Gain をすべて初期化"
-          className={`flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          className={`flex min-h-[20px] min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
         >
-          <RotateCcw className="h-2.5 w-2.5" />
-          <span>全リセット</span>
+          <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+          <span className="break-words">全リセット</span>
         </button>
       </div>
 
@@ -1294,13 +2385,16 @@ export function PhotoColorWheelsPanel({
         data-testid="photo-wheels-ops-toolbar"
         className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
       >
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
           <button
             type="button"
             data-testid="photo-wheels-undo-btn"
             disabled={disabled || undoPast.length === 0}
             title="直前のカラーホイール設定に戻す"
             onClick={handleUndo}
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
             className={ACTION_BTN_CLASS}
           >
             <Undo2 className="h-2.5 w-2.5 shrink-0" />
@@ -1312,6 +2406,9 @@ export function PhotoColorWheelsPanel({
             disabled={disabled || undoFuture.length === 0}
             title="取り消した設定をやり直す"
             onClick={handleRedo}
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
             className={ACTION_BTN_CLASS}
           >
             <Redo2 className="h-2.5 w-2.5 shrink-0" />
@@ -1323,6 +2420,9 @@ export function PhotoColorWheelsPanel({
             disabled={disabled}
             title="現在のカラーホイール設定をコピー"
             onClick={handleCopy}
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
             className={ACTION_BTN_CLASS}
           >
             <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
@@ -1334,6 +2434,9 @@ export function PhotoColorWheelsPanel({
             disabled={disabled || !hasClipboard}
             title={hasClipboard ? "コピーした設定を貼り付け" : "先に設定をコピーしてください"}
             onClick={handlePaste}
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
             className={ACTION_BTN_CLASS}
           >
             <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
@@ -1347,7 +2450,10 @@ export function PhotoColorWheelsPanel({
             data-testid="photo-wheels-ab-capture-a-btn"
             disabled={disabled}
             onClick={handleCaptureSlotA}
-            className={`min-w-0 flex-1 ${ACTION_BTN_CLASS}`}
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
+            className={`flex-1 ${ACTION_BTN_CLASS}`}
           >
             <BookmarkPlus className="h-2.5 w-2.5 shrink-0" />
             <span>案A控え</span>
@@ -1358,7 +2464,10 @@ export function PhotoColorWheelsPanel({
             disabled={disabled || !slotA}
             aria-pressed={activeSlot === "b"}
             onClick={handleToggleAb}
-            className={`flex h-[22px] min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold transition-colors ${
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
+            className={`flex min-h-[22px] min-w-0 flex-1 items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
               slotA
                 ? activeSlot === "b"
                   ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
@@ -1367,7 +2476,9 @@ export function PhotoColorWheelsPanel({
             } ${DISABLED_BTN_CLASS}`}
           >
             <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
-            <span>{slotA ? (activeSlot === "a" ? "案A中" : "案B中") : "A/B"}</span>
+            <span className="break-words">
+              {slotA ? (activeSlot === "a" ? "案A中" : "案B中") : "A/B"}
+            </span>
           </button>
           <button
             type="button"
@@ -1375,7 +2486,10 @@ export function PhotoColorWheelsPanel({
             aria-expanded={shareOpen}
             disabled={disabled}
             onClick={() => setShareOpen((prev) => !prev)}
-            className={`flex h-[22px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
+            className={`flex min-h-[22px] min-w-0 items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
               shareOpen
                 ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1387,10 +2501,10 @@ export function PhotoColorWheelsPanel({
         </div>
 
         {slotA && (
-          <div className="flex items-center justify-between gap-1 pt-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
             <span
               data-testid="photo-wheels-ab-diff-badge"
-              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-[1px] text-[10px] font-semibold text-[var(--tone-amber-fg)]"
+              className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-[1px] text-[10px] font-semibold text-[var(--tone-amber-fg)]"
             >
               差分 {abDiffCount}項目
             </span>
@@ -1399,7 +2513,10 @@ export function PhotoColorWheelsPanel({
               data-testid="photo-wheels-ab-clear-btn"
               disabled={disabled}
               onClick={handleClearAb}
-              className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+              onKeyDown={(e) => {
+                guardButtonRepeat(e);
+              }}
+              className={`min-h-[18px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
             >
               控え解除
             </button>
@@ -1410,7 +2527,8 @@ export function PhotoColorWheelsPanel({
       {feedback && (
         <output
           data-testid="photo-wheels-feedback"
-          className={`block rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+          role={feedback.tone === "error" ? "alert" : "status"}
+          className={`block break-words rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
             feedback.tone === "error"
               ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
               : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -1425,16 +2543,19 @@ export function PhotoColorWheelsPanel({
           data-testid="photo-wheels-exchange-drawer"
           className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
         >
-          <div className="flex items-center justify-between gap-1">
-            <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="min-w-0 break-words text-[10px] font-semibold text-[var(--text-primary)]">
               ルックパック共有
             </span>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 data-testid="photo-wheels-export-pack-btn"
                 disabled={disabled}
                 onClick={handleExportPack}
+                onKeyDown={(e) => {
+                  guardButtonRepeat(e);
+                }}
                 className={ACTION_BTN_CLASS}
               >
                 <Download className="h-2.5 w-2.5 shrink-0" />
@@ -1442,10 +2563,39 @@ export function PhotoColorWheelsPanel({
               </button>
               <button
                 type="button"
+                data-testid="photo-wheels-copy-pack-btn"
+                disabled={disabled}
+                onClick={handleCopyShareText}
+                onKeyDown={(e) => {
+                  guardButtonRepeat(e);
+                }}
+                className={ACTION_BTN_CLASS}
+              >
+                <Copy className="h-2.5 w-2.5 shrink-0" />
+                <span>複製</span>
+              </button>
+              <button
+                type="button"
+                data-testid="photo-wheels-download-pack-btn"
+                disabled={disabled}
+                onClick={handleDownloadShareText}
+                onKeyDown={(e) => {
+                  guardButtonRepeat(e);
+                }}
+                className={ACTION_BTN_CLASS}
+              >
+                <FileDown className="h-2.5 w-2.5 shrink-0" />
+                <span>保存</span>
+              </button>
+              <button
+                type="button"
                 data-testid="photo-wheels-import-pack-btn"
                 disabled={disabled}
                 onClick={handleImportPack}
-                className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+                onKeyDown={(e) => {
+                  guardButtonRepeat(e);
+                }}
+                className={`flex min-h-[22px] min-w-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
               >
                 <Upload className="h-2.5 w-2.5 shrink-0" />
                 <span>取込</span>
@@ -1457,7 +2607,7 @@ export function PhotoColorWheelsPanel({
             className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
             aria-label="取り込み重複時の扱い"
           >
-            <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">重複時:</span>
+            <span className="text-[10px] text-[var(--text-muted)]">重複時:</span>
             {DUP_MODE_OPTIONS.map((mode) => {
               const selected = duplicateMode === mode.id;
               return (
@@ -1468,7 +2618,10 @@ export function PhotoColorWheelsPanel({
                   aria-pressed={selected}
                   disabled={disabled}
                   onClick={() => setDuplicateMode(mode.id)}
-                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[10px] font-medium transition-colors ${
+                  onKeyDown={(e) => {
+                    guardButtonRepeat(e);
+                  }}
+                  className={`rounded-[2px] border px-1.5 py-[1px] text-[10px] font-medium transition-colors ${
                     selected
                       ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1481,15 +2634,57 @@ export function PhotoColorWheelsPanel({
           </fieldset>
 
           <textarea
+            ref={shareTextareaRef}
             data-testid="photo-wheels-exchange-textarea"
             value={shareText}
             disabled={disabled}
             rows={4}
-            onChange={(e) => setShareText(e.currentTarget.value)}
+            aria-invalid={shareError ? "true" : undefined}
+            aria-describedby={shareError ? ids.shareErr : undefined}
+            onFocus={() => {
+              focusedFieldRef.current = "share";
+              setFocusedField("share");
+            }}
+            onBlur={() => {
+              if (focusedFieldRef.current === "share") {
+                focusedFieldRef.current = null;
+                setFocusedField(null);
+              }
+            }}
+            onChange={(e) => {
+              const nextText = e.currentTarget.value;
+              latestShareTextRef.current = nextText;
+              setShareText(nextText);
+              if (shareError) setShareError(null);
+            }}
+            onKeyDown={(e) => {
+              if (isImeComposingKeyEvent(e)) return;
+              if (e.key === "Delete" || e.key === "Backspace") {
+                e.stopPropagation();
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.repeat) return;
+                revertFocusedField("share");
+              }
+            }}
             placeholder="共有用データを貼付、または「書出」で生成"
             aria-label="カラーホイールルック共有データ"
-            className={`w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+            className={`w-full resize-y rounded-[2px] border bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${
+              shareError ? "border-[var(--btn-danger-border)]" : "border-[var(--border-default)]"
+            } ${DISABLED_BTN_CLASS}`}
           />
+          {shareError && (
+            <p
+              id={ids.shareErr}
+              role="alert"
+              className="m-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {shareError}
+            </p>
+          )}
         </div>
       )}
 
@@ -1508,18 +2703,133 @@ export function PhotoColorWheelsPanel({
         ))}
       </div>
 
+      {/* Precision Numeric Input Controls */}
+      <div
+        data-testid="photo-wheels-precision-section"
+        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span className="min-w-0 break-words text-[10px] font-medium text-[var(--text-secondary)]">
+            精密入力（±1）
+          </span>
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="tablist"
+            aria-label="精密入力対象ホイール"
+          >
+            {PHOTO_COLOR_WHEEL_SPECS.map((meta) => {
+              const selected = precisionTarget === meta.id;
+              return (
+                <button
+                  key={meta.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  data-testid={`photo-wheels-precision-target-${meta.id}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    setPrecisionTarget(meta.id);
+                    setPrecisionDrafts({});
+                    setPrecisionErrors({});
+                  }}
+                  onKeyDown={(e) => {
+                    guardButtonRepeat(e);
+                  }}
+                  className={`rounded-[2px] border px-1.5 py-[1px] text-[10px] font-medium transition-colors ${
+                    selected
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  } ${DISABLED_BTN_CLASS}`}
+                >
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1">
+          {(["x", "y", "luma"] as const).map((field) => {
+            const label = field === "x" ? "X" : field === "y" ? "Y" : "輝度";
+            const errMsg = precisionErrors[field];
+            const errId =
+              field === "x"
+                ? ids.precisionXErr
+                : field === "y"
+                  ? ids.precisionYErr
+                  : ids.precisionLumaErr;
+            const inputRef =
+              field === "x" ? precisionXRef : field === "y" ? precisionYRef : precisionLumaRef;
+            const testId = `photo-wheels-precision-${field}-input`;
+            const value =
+              precisionDrafts[field] !== undefined
+                ? precisionDrafts[field]
+                : formatPrecisionNumber(activePrecisionVec[field]);
+            return (
+              <label key={field} className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  {activePrecisionMeta.label} {label}
+                </span>
+                <input
+                  ref={inputRef}
+                  type="text"
+                  inputMode="decimal"
+                  data-testid={testId}
+                  value={value}
+                  disabled={disabled}
+                  aria-label={`${activePrecisionMeta.label} ${label}`}
+                  aria-invalid={errMsg ? "true" : undefined}
+                  aria-describedby={errMsg ? errId : undefined}
+                  onFocus={() => {
+                    focusedFieldRef.current = field;
+                    setFocusedField(field);
+                  }}
+                  onChange={(e) => handlePrecisionChange(field, e.currentTarget.value)}
+                  onBlur={() => handlePrecisionBlur(field)}
+                  onKeyDown={(e) => handlePrecisionKeyDown(e, field)}
+                  className={`h-[22px] w-full min-w-0 rounded-[2px] border bg-[var(--bg-surface)] px-1 text-[10px] font-timecode text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none [appearance:textfield] ${
+                    errMsg ? "border-[var(--btn-danger-border)]" : "border-[var(--border-default)]"
+                  } ${DISABLED_BTN_CLASS}`}
+                />
+              </label>
+            );
+          })}
+        </div>
+
+        {(["x", "y", "luma"] as const).map((field) => {
+          const errMsg = precisionErrors[field];
+          if (!errMsg) return null;
+          const errId =
+            field === "x"
+              ? ids.precisionXErr
+              : field === "y"
+                ? ids.precisionYErr
+                : ids.precisionLumaErr;
+          return (
+            <p
+              key={errId}
+              id={errId}
+              role="alert"
+              className="m-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {errMsg}
+            </p>
+          );
+        })}
+      </div>
+
       {/* Custom Looks */}
       <div
         data-testid="photo-wheels-custom-looks-section"
         className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
       >
-        <div className="flex items-center justify-between gap-1">
-          <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span className="min-w-0 break-words text-[10px] font-semibold text-[var(--text-primary)]">
             自作カラールック
           </span>
           <span
             data-testid="photo-wheels-custom-count"
-            className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)]"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)]"
           >
             {presetStore.looks.length} 件
           </span>
@@ -1527,51 +2837,172 @@ export function PhotoColorWheelsPanel({
 
         <div className="space-y-1">
           <input
+            ref={nameInputRef}
             type="text"
             data-testid="photo-wheels-save-name-input"
             value={lookNameInput}
             disabled={disabled}
-            onChange={(e) => setLookNameInput(e.currentTarget.value)}
+            aria-invalid={lookNameError ? "true" : undefined}
+            aria-describedby={lookNameError ? ids.nameErr : undefined}
+            onFocus={() => {
+              focusedFieldRef.current = "name";
+              setFocusedField("name");
+            }}
+            onBlur={() => {
+              if (focusedFieldRef.current === "name") {
+                focusedFieldRef.current = null;
+                setFocusedField(null);
+              }
+            }}
+            onChange={(e) => handleLookNameChange(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (isImeComposingKeyEvent(e)) return;
+              if (e.key === "Delete" || e.key === "Backspace") {
+                e.stopPropagation();
+                return;
+              }
+              if (e.key === "Enter") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.repeat) return;
+                handleSaveLook();
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.repeat) return;
+                revertFocusedField("name");
+              }
+            }}
             placeholder="ルック名（例: 夕景ティール&オレンジ）"
             aria-label="保存するルック名"
-            className={`h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+            className={`h-[22px] w-full rounded-[2px] border bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${
+              lookNameError ? "border-[var(--btn-danger-border)]" : "border-[var(--border-default)]"
+            } ${DISABLED_BTN_CLASS}`}
           />
+          {lookNameError && (
+            <p
+              id={ids.nameErr}
+              role="alert"
+              className="m-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {lookNameError}
+            </p>
+          )}
           <input
+            ref={noteInputRef}
             type="text"
             data-testid="photo-wheels-save-note-input"
             value={lookNoteInput}
             disabled={disabled}
-            onChange={(e) => setLookNoteInput(e.currentTarget.value)}
+            aria-invalid={lookNoteError ? "true" : undefined}
+            aria-describedby={lookNoteError ? ids.noteErr : undefined}
+            onFocus={() => {
+              focusedFieldRef.current = "note";
+              setFocusedField("note");
+            }}
+            onBlur={() => {
+              if (focusedFieldRef.current === "note") {
+                focusedFieldRef.current = null;
+                setFocusedField(null);
+              }
+            }}
+            onChange={(e) => handleLookNoteChange(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (isImeComposingKeyEvent(e)) return;
+              if (e.key === "Delete" || e.key === "Backspace") {
+                e.stopPropagation();
+                return;
+              }
+              if (e.key === "Enter") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.repeat) return;
+                handleSaveLook();
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.repeat) return;
+                revertFocusedField("note");
+              }
+            }}
             placeholder="用途メモ（例: 逆光ポートレート向け）"
             aria-label="保存するルックメモ"
-            className={`h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+            className={`h-[22px] w-full rounded-[2px] border bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${
+              lookNoteError ? "border-[var(--btn-danger-border)]" : "border-[var(--border-default)]"
+            } ${DISABLED_BTN_CLASS}`}
           />
+          {lookNoteError && (
+            <p
+              id={ids.noteErr}
+              role="alert"
+              className="m-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {lookNoteError}
+            </p>
+          )}
           <button
             type="button"
             data-testid="photo-wheels-save-look-btn"
             disabled={disabled}
             onClick={handleSaveLook}
-            className={`flex h-[22px] w-full items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
+            className={`flex min-h-[22px] w-full items-center justify-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
           >
             現在のルックを保存
           </button>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <label className="relative min-w-0 flex-1">
             <Search
               className="pointer-events-none absolute top-1/2 left-1.5 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-muted)]"
               aria-hidden="true"
             />
             <input
+              ref={searchInputRef}
               type="text"
               data-testid="photo-wheels-look-search"
               value={lookSearch}
               disabled={disabled}
-              onChange={(e) => setLookSearch(e.currentTarget.value)}
+              aria-invalid={lookSearchError ? "true" : undefined}
+              aria-describedby={lookSearchError ? ids.searchErr : undefined}
+              onFocus={() => {
+                focusedFieldRef.current = "search";
+                setFocusedField("search");
+              }}
+              onBlur={() => {
+                if (focusedFieldRef.current === "search") {
+                  focusedFieldRef.current = null;
+                  setFocusedField(null);
+                }
+              }}
+              onChange={(e) => handleLookSearchChange(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return;
+                if (e.key === "Delete" || e.key === "Backspace" || e.key === "Enter") {
+                  e.stopPropagation();
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (e.repeat) return;
+                  revertFocusedField("search");
+                }
+              }}
               placeholder="名前・メモ検索"
               aria-label="自作ルックを検索"
-              className={`h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+              className={`h-[22px] w-full rounded-[2px] border bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${
+                lookSearchError
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-default)]"
+              } ${DISABLED_BTN_CLASS}`}
             />
           </label>
           <button
@@ -1580,7 +3011,10 @@ export function PhotoColorWheelsPanel({
             aria-pressed={favoritesOnly}
             disabled={disabled}
             onClick={() => setFavoritesOnly((prev) => !prev)}
-            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+            onKeyDown={(e) => {
+              guardButtonRepeat(e);
+            }}
+            className={`flex min-h-[22px] items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
               favoritesOnly
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1590,11 +3024,20 @@ export function PhotoColorWheelsPanel({
             <span>★のみ</span>
           </button>
         </div>
+        {lookSearchError && (
+          <p
+            id={ids.searchErr}
+            role="alert"
+            className="m-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+          >
+            {lookSearchError}
+          </p>
+        )}
 
         {filteredLooks.length === 0 ? (
           <p
             data-testid="photo-wheels-custom-empty"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5 text-[10px] text-[var(--text-muted)]"
+            className="break-words rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5 text-[10px] text-[var(--text-muted)]"
           >
             {presetStore.looks.length === 0
               ? "自作ルックはまだありません。名前とメモを付けて保存できます。"
@@ -1602,72 +3045,88 @@ export function PhotoColorWheelsPanel({
           </p>
         ) : (
           <div data-testid="photo-wheels-custom-list" className="space-y-1">
-            {filteredLooks.map((look) => (
-              <div
-                key={look.id}
-                data-testid="photo-wheels-custom-card"
-                className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
-              >
-                <div className="flex min-w-0 items-center gap-1">
-                  {look.favorite && (
-                    <Star
-                      className="h-2.5 w-2.5 shrink-0 fill-current text-[var(--tone-amber-fg)]"
-                      aria-label="お気に入り"
-                    />
+            {(() => {
+              const uniqueKey = makeUniqueKeyCounter();
+              return filteredLooks.map((look) => (
+                <div
+                  key={uniqueKey(look.id)}
+                  data-testid="photo-wheels-custom-card"
+                  className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
+                >
+                  <div className="flex min-w-0 items-start gap-1">
+                    {look.favorite && (
+                      <Star
+                        className="mt-[1px] h-2.5 w-2.5 shrink-0 fill-current text-[var(--tone-amber-fg)]"
+                        aria-label="お気に入り"
+                      />
+                    )}
+                    <span className="min-w-0 break-words text-[10px] font-semibold text-[var(--text-primary)]">
+                      {look.name}
+                    </span>
+                  </div>
+                  {look.note && (
+                    <p className="m-0 break-words text-[10px] text-[var(--text-secondary)]">
+                      {look.note}
+                    </p>
                   )}
-                  <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
-                    {look.name}
-                  </span>
+                  <div className="flex flex-wrap items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      data-testid="photo-wheels-custom-apply-btn"
+                      disabled={disabled}
+                      onClick={() => handleApplyLook(look)}
+                      onKeyDown={(e) => {
+                        guardButtonRepeat(e);
+                      }}
+                      className={`min-h-[20px] rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      適用
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="photo-wheels-custom-fav-btn"
+                      aria-pressed={look.favorite}
+                      aria-label={`${look.name}をお気に入り切り替え`}
+                      disabled={disabled}
+                      onClick={() => handleToggleFavorite(look)}
+                      onKeyDown={(e) => {
+                        guardButtonRepeat(e);
+                      }}
+                      className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
+                        look.favorite
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      } ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Star className={`h-2.5 w-2.5 ${look.favorite ? "fill-current" : ""}`} />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="photo-wheels-custom-delete-btn"
+                      aria-label={`${look.name}を削除`}
+                      disabled={disabled}
+                      onClick={() => handleDeleteLook(look)}
+                      onKeyDown={(e) => {
+                        guardButtonRepeat(e);
+                      }}
+                      className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
                 </div>
-                {look.note && (
-                  <p className="truncate text-[10px] text-[var(--text-secondary)]">{look.note}</p>
-                )}
-                <div className="flex items-center justify-end gap-1">
-                  <button
-                    type="button"
-                    data-testid="photo-wheels-custom-apply-btn"
-                    disabled={disabled}
-                    onClick={() => handleApplyLook(look)}
-                    className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)] ${DISABLED_BTN_CLASS}`}
-                  >
-                    適用
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="photo-wheels-custom-fav-btn"
-                    aria-pressed={look.favorite}
-                    aria-label={`${look.name}をお気に入り切り替え`}
-                    disabled={disabled}
-                    onClick={() => handleToggleFavorite(look)}
-                    className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
-                      look.favorite
-                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    } ${DISABLED_BTN_CLASS}`}
-                  >
-                    <Star className={`h-2.5 w-2.5 ${look.favorite ? "fill-current" : ""}`} />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="photo-wheels-custom-delete-btn"
-                    aria-label={`${look.name}を削除`}
-                    disabled={disabled}
-                    onClick={() => handleDeleteLook(look)}
-                    className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] ${DISABLED_BTN_CLASS}`}
-                  >
-                    <Trash2 className="h-2.5 w-2.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              ));
+            })()}
           </div>
         )}
       </div>
 
       {/* Footer Telemetry / Sync Hint */}
-      <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-        <span>R / G / B ＆ Y 独立補正</span>
-        <span>{studio.clientMode === "tauri" ? "IPC リアルタイム同期" : "ローカルプレビュー"}</span>
+      <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+        <span className="min-w-0 break-words">R / G / B ＆ Y 独立補正</span>
+        <span className="min-w-0 break-words">
+          {studio.clientMode === "tauri" ? "IPC リアルタイム同期" : "ローカルプレビュー"}
+        </span>
       </div>
     </div>
   );
