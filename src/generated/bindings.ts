@@ -124,6 +124,8 @@ export const commands = {
 	removeSubtitleCue: (input: RemoveSubtitleCueInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_subtitle_cue", { input }, options),
 	importSubtitlesSrt: (input: ImportSubtitlesSrtInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("import_subtitles_srt", { input }, options),
 	exportSubtitlesSrt: (input: ExportSubtitlesSrtInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_subtitles_srt", { input }, options),
+	exportTimelineInterchange: (input: ExportTimelineInterchangeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportTimelineInterchangeResultDto>("export_timeline_interchange", { input }, options),
+	importTimelineInterchange: (input: ImportTimelineInterchangeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ImportTimelineInterchangeResultDto_Serialize>("import_timeline_interchange", { input }, options),
 	renderTimelineFrame: (input: RenderTimelineFrameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineFrameMetaDto_Serialize>("render_timeline_frame", { input }, options),
 	inspectPreviewCache: (input: InspectPreviewCacheInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewCachePlanDto_Serialize>("inspect_preview_cache", { input }, options),
 	preparePreviewCache: (input: PreparePreviewCacheInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewCachePlanDto_Serialize>("prepare_preview_cache", { input }, options),
@@ -2209,6 +2211,31 @@ export type ExportSubtitlesSrtInput_Serialize = {
 	trackId: string | null,
 };
 
+export type ExportTimelineInterchangeInput = ExportTimelineInterchangeInput_Serialize | ExportTimelineInterchangeInput_Deserialize;
+
+export type ExportTimelineInterchangeInput_Deserialize = {
+	projectId: string,
+	format: TimelineInterchangeFormatDto,
+	title?: string | null,
+	includeAudio?: boolean,
+	includeMarkers?: boolean,
+	startTimecodeFrame?: number,
+};
+
+export type ExportTimelineInterchangeInput_Serialize = {
+	projectId: string,
+	format: TimelineInterchangeFormatDto,
+	title?: string,
+	includeAudio: boolean,
+	includeMarkers: boolean,
+	startTimecodeFrame: number,
+};
+
+export type ExportTimelineInterchangeResultDto = {
+	content: string,
+	summary: InterchangeSummaryDto,
+};
+
 export type ExportTimelinePngSequenceInput = ExportTimelinePngSequenceInput_Serialize | ExportTimelinePngSequenceInput_Deserialize;
 
 export type ExportTimelinePngSequenceInput_Deserialize = {
@@ -2571,6 +2598,40 @@ export type ImportSubtitlesSrtInput = {
 	replaceExisting: boolean,
 };
 
+export type ImportTimelineInterchangeInput = ImportTimelineInterchangeInput_Serialize | ImportTimelineInterchangeInput_Deserialize;
+
+export type ImportTimelineInterchangeInput_Deserialize = {
+	projectId: string,
+	format: TimelineInterchangeFormatDto,
+	content: string,
+	replaceExisting?: boolean,
+	fpsNum?: number | null,
+	fpsDen?: number | null,
+	dropFrame?: boolean | null,
+};
+
+export type ImportTimelineInterchangeInput_Serialize = {
+	projectId: string,
+	format: TimelineInterchangeFormatDto,
+	content: string,
+	replaceExisting: boolean,
+	fpsNum?: number,
+	fpsDen?: number,
+	dropFrame?: boolean,
+};
+
+export type ImportTimelineInterchangeResultDto = ImportTimelineInterchangeResultDto_Serialize | ImportTimelineInterchangeResultDto_Deserialize;
+
+export type ImportTimelineInterchangeResultDto_Deserialize = {
+	timeline: TimelineSnapshotDto_Deserialize,
+	summary: InterchangeSummaryDto,
+};
+
+export type ImportTimelineInterchangeResultDto_Serialize = {
+	timeline: TimelineSnapshotDto_Serialize,
+	summary: InterchangeSummaryDto,
+};
+
 export type InspectPreviewCacheInput = InspectPreviewCacheInput_Serialize | InspectPreviewCacheInput_Deserialize;
 
 export type InspectPreviewCacheInput_Deserialize = {
@@ -2585,6 +2646,21 @@ export type InspectPreviewCacheInput_Serialize = {
 
 export type InspectScene3DMeshFileInput = {
 	path: string,
+};
+
+export type InterchangeSummaryDto = {
+	format: TimelineInterchangeFormatDto,
+	title: string,
+	fpsNum: number,
+	fpsDen: number,
+	dropFrame: boolean,
+	videoTrackCount: number,
+	audioTrackCount: number,
+	clipCount: number,
+	markerCount: number,
+	transitionCount: number,
+	speedModifiedCount: number,
+	warnings: string[],
 };
 
 export type KaraokeModeDto = "off" | "word" | "char" | "sweep";
@@ -4672,6 +4748,8 @@ export type TimelineFrameMetaDto_Serialize = {
 	byteSize: number,
 	activeClipIds: string[],
 };
+
+export type TimelineInterchangeFormatDto = "edl" | "fcpxml";
 
 export type TimelineMarkerDto = TimelineMarkerDto_Serialize | TimelineMarkerDto_Deserialize;
 

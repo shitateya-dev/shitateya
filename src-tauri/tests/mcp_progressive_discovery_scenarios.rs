@@ -2,9 +2,9 @@
 //!
 //! 正本は `docs/system/scenarios/mcp-progressive-discovery-762.md`。
 //! 実 `shitateya` バイナリ（stdio JSON-RPC 2.0 MCP サーバー & CLI）と `McpSession` を通して、
-//! 既定 `compact` 10件・12,000B 以下・`full` 141件比 85% 以上削減、
+//! 既定 `compact` 10件・12,000B 以下・`full` 143件比 85% 以上削減、
 //! `search_tools` -> `describe_tool` -> `call_tool` の厳密検証・再帰拒否・Undo/Redo 共有、
-//! 既存 141 機能の直接呼び出し後方互換、CLI フラグ／環境変数優先順位、
+//! 既存 143 機能の直接呼び出し後方互換、CLI フラグ／環境変数優先順位、
 //! ゼロトークン CLI 発見（`list-ops` / `describe-op`）を検証する。
 
 use std::collections::HashSet;
@@ -185,8 +185,8 @@ fn scenario_1_compact_wire_budget_full_parity_and_138_reachability() {
     );
     assert_eq!(
         full_tools.len(),
-        144,
-        "full mode must expose 141 catalog + 3 meta = 144 tools"
+        146,
+        "full mode must expose 143 catalog + 3 meta = 146 tools"
     );
     assert!(
         compact_bytes <= COMPACT_TOOLS_LIST_MAX_BYTES,
@@ -228,30 +228,30 @@ fn scenario_1_compact_wire_budget_full_parity_and_138_reachability() {
         );
     }
 
-    // All 141 catalog tools are uniquely categorized, searchable, describable, and reachable
+    // All 143 catalog tools are uniquely categorized, searchable, describable, and reachable
     let app = ShitateyaApp::with_in_memory_presets();
     let session = McpSession::new(&app);
     let catalog = default_mcp_tools();
-    assert_eq!(catalog.len(), 141);
+    assert_eq!(catalog.len(), 143);
 
     let overview = call_ok(&session, 10, "search_tools", json!({}));
-    assert_eq!(overview["total_catalog_count"], 141);
+    assert_eq!(overview["total_catalog_count"], 143);
     let cats = overview["categories"].as_array().expect("categories array");
     assert_eq!(cats.len(), 14);
     let cat_sum: u64 = cats.iter().filter_map(|c| c["count"].as_u64()).sum();
     assert_eq!(
-        cat_sum, 141,
-        "14 categories must partition all 141 catalog tools"
+        cat_sum, 143,
+        "14 categories must partition all 143 catalog tools"
     );
 
-    let all_found = call_ok(&session, 11, "search_tools", json!({ "limit": 141 }));
+    let all_found = call_ok(&session, 11, "search_tools", json!({ "limit": 143 }));
     let found_names: HashSet<&str> = all_found["tools"]
         .as_array()
         .expect("found tools")
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(found_names.len(), 141);
+    assert_eq!(found_names.len(), 143);
 
     for (idx, desc) in catalog.iter().enumerate() {
         assert!(found_names.contains(desc.name.as_str()));
@@ -311,7 +311,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
 
     // --- search_tools ---
     let overview = call_ok(&session, 1, "search_tools", json!({}));
-    assert_eq!(overview["total_catalog_count"], 141);
+    assert_eq!(overview["total_catalog_count"], 143);
     assert_eq!(overview["returned_count"], 20);
     assert_eq!(overview["truncated"], true);
     for entry in overview["tools"].as_array().expect("tools") {
@@ -406,7 +406,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         json!({ "limit": 0 }),
         json!({ "limit": -1 }),
         json!({ "limit": 1.5 }),
-        json!({ "limit": 142 }),
+        json!({ "limit": 144 }),
         json!({ "limit": "5" }),
         json!({ "query": 123 }),
     ] {
@@ -422,7 +422,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         &session,
         10,
         "search_tools",
-        json!({ "query": "object", "limit": 141 }),
+        json!({ "query": "object", "limit": 143 }),
     );
     assert!(
         !object_hits["tools"]
@@ -437,7 +437,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         &session,
         10,
         "search_tools",
-        json!({ "query": "duck", "limit": 141 }),
+        json!({ "query": "duck", "limit": 143 }),
     );
     assert!(
         !duck_hits["tools"]
@@ -452,7 +452,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         &session,
         10,
         "search_tools",
-        json!({ "query": "chrom", "limit": 141 }),
+        json!({ "query": "chrom", "limit": 143 }),
     );
     assert!(
         !chrom_hits["tools"]
@@ -768,7 +768,7 @@ fn scenario_3_backward_compatibility_direct_non_resident_calls_in_compact_mode()
         }),
     );
 
-    // batch_edit dry_run in compact mode validates against all 141 tools
+    // batch_edit dry_run in compact mode validates against all 143 tools
     let dry = call_ok(
         &session,
         7,
@@ -809,7 +809,7 @@ fn scenario_4_cli_exposure_flags_toolsets_and_env_precedence() {
         let (out, lines) = run_mcp_stdio(args, &[], &list_req);
         assert_eq!(out.status.code(), Some(0));
         let resp: Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 144);
+        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 146);
     }
 
     // --toolset core,color = 3 meta + 7 core + 8 color = 18
@@ -823,18 +823,18 @@ fn scenario_4_cli_exposure_flags_toolsets_and_env_precedence() {
         assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 18);
     }
 
-    // --toolset core,video = 3 meta + 7 core + 31 timeline = 41
+    // --toolset core,video = 3 meta + 7 core + 33 timeline = 43
     let (out, lines) = run_mcp_stdio(&["--toolset", "core,video"], &[], &list_req);
     assert_eq!(out.status.code(), Some(0));
     let resp: Value = serde_json::from_str(&lines[0]).unwrap();
-    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 41);
+    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 43);
 
     // Env fallback + CLI precedence (including invalid env overridden by valid CLI)
     let (env_full_out, env_full_lines) =
         run_mcp_stdio(&[], &[("SHITATEYA_MCP_TOOL_EXPOSURE", "FULL")], &list_req);
     assert_eq!(env_full_out.status.code(), Some(0));
     let resp: Value = serde_json::from_str(&env_full_lines[0]).unwrap();
-    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 144);
+    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 146);
 
     let (env_blank_out, env_blank_lines) =
         run_mcp_stdio(&[], &[("SHITATEYA_MCP_TOOL_EXPOSURE", "   ")], &list_req);
@@ -914,19 +914,19 @@ fn scenario_5_zero_token_cli_discovery_list_ops_and_describe_op() {
     assert!(cmds.iter().any(|c| c == "list-ops"));
     assert!(cmds.iter().any(|c| c == "describe-op"));
 
-    // Legacy cli tools retains 141 items with snake_case input_schema
+    // Legacy cli tools retains 143 items with snake_case input_schema
     let tools_out = run_cli(&["tools"]);
     assert_eq!(tools_out.status.code(), Some(0));
     let legacy_tools: Vec<Value> = serde_json::from_slice(&tools_out.stdout).expect("cli tools");
-    assert_eq!(legacy_tools.len(), 141);
+    assert_eq!(legacy_tools.len(), 143);
     assert!(legacy_tools[0].get("input_schema").is_some());
 
     // list-ops full catalog (no truncation, no meta-tools)
     let list_json_out = run_cli(&["list-ops", "--json"]);
     assert_eq!(list_json_out.status.code(), Some(0));
     let list_json: Value = serde_json::from_slice(&list_json_out.stdout).expect("list-ops json");
-    assert_eq!(list_json["total_catalog_count"], 141);
-    assert_eq!(list_json["returned_count"], 141);
+    assert_eq!(list_json["total_catalog_count"], 143);
+    assert_eq!(list_json["returned_count"], 143);
     assert_eq!(list_json["truncated"], false);
     assert!(list_json["tools"]
         .as_array()
