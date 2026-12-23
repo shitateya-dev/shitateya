@@ -19,7 +19,8 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { InbetweenEvalPanel } from "./InbetweenEvalPanel";
 import {
   isHoldFrameAtIndex,
@@ -104,6 +105,44 @@ export function OnionSkinPanel({
   const history = resolveProjectOnionSkinHistory(storeState, projectId);
   const currentSlot = resolveCurrentFrameSlot(projectState);
   const currentDrawing = resolveCurrentDrawing(projectState);
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSliderDrag } = sliderDrafts;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+
+  const displayBeforeCount = sliderDrafts.getValue(
+    "onion.beforeCount",
+    projectState.config.beforeCount,
+  );
+  const displayAfterCount = sliderDrafts.getValue(
+    "onion.afterCount",
+    projectState.config.afterCount,
+  );
+  const displayStartOpacity = sliderDrafts.getValue(
+    "onion.startOpacity",
+    Math.round(projectState.config.startOpacity * 100),
+  );
+  const displayPenWidth = sliderDrafts.getValue("onion.penWidth", projectState.pen.baseWidthPx);
+  const displayStabilization = sliderDrafts.getValue(
+    "onion.stabilization",
+    projectState.pen.stabilization,
+  );
+
+  // 無効化・案件切替・タブ切替・アンマウント時は未確定スライダードラッグを破棄する
+  const prevProjectIdRef = useRef(projectId);
+  useEffect(() => {
+    const projectChanged = prevProjectIdRef.current !== projectId;
+    prevProjectIdRef.current = projectId;
+    if (projectChanged || disabled || activeTab !== "onion") {
+      cancelSliderDrag();
+    }
+  }, [activeTab, cancelSliderDrag, disabled, projectId]);
+
+  useEffect(() => {
+    return () => {
+      cancelSliderDrag();
+    };
+  }, [cancelSliderDrag]);
 
   const neighbors = useMemo(
     () =>
@@ -128,7 +167,11 @@ export function OnionSkinPanel({
 
   // 自動前後フリップ確認（前 → 現在 → 次 → 現在 を往復）
   useEffect(() => {
-    if (!storeState.flipLoopActive || disabled) return;
+    if (!storeState.flipLoopActive || !getOnionSkinState().flipLoopActive) return;
+    if (disabled || activeTab !== "onion") {
+      onionSkinActions.setFlipLoopActive(false);
+      return;
+    }
     const anchorProject = resolveProjectOnionSkin(getOnionSkinState(), projectId);
     const baseIndex = anchorProject.currentFrameIndex;
     const anchorNeighbors = resolveOnionSkinNeighbors(anchorProject.frames, baseIndex, {
@@ -155,8 +198,9 @@ export function OnionSkinPanel({
     return () => {
       window.clearInterval(timer);
       onionSkinActions.setCurrentFrameIndex(baseIndex, projectId);
+      onionSkinActions.setFlipLoopActive(false);
     };
-  }, [storeState.flipLoopActive, disabled, projectId]);
+  }, [storeState.flipLoopActive, disabled, activeTab, projectId]);
 
   const strokeCount = currentDrawing?.strokes.length ?? 0;
   const baseStrokeCount = currentDrawing?.baseStrokes.length ?? 0;
@@ -177,11 +221,13 @@ export function OnionSkinPanel({
           role="tab"
           aria-selected={activeTab === "onion"}
           data-testid="onion-skin-tab-onion"
-          onClick={() => setActiveTab("onion")}
-          className={`rounded-[2px] px-1.5 py-1 text-[10px] font-semibold transition-colors ${
+          onClick={() => {
+            if (activeTab !== "onion") setActiveTab("onion");
+          }}
+          className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-semibold transition-colors ${
             activeTab === "onion"
-              ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] ring-1 ring-[var(--accent-focus)]/50"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+              : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           透過・作画
@@ -191,11 +237,13 @@ export function OnionSkinPanel({
           role="tab"
           aria-selected={activeTab === "inbetween"}
           data-testid="onion-skin-tab-inbetween"
-          onClick={() => setActiveTab("inbetween")}
-          className={`rounded-[2px] px-1.5 py-1 text-[10px] font-semibold transition-colors ${
+          onClick={() => {
+            if (activeTab !== "inbetween") setActiveTab("inbetween");
+          }}
+          className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-semibold transition-colors ${
             activeTab === "inbetween"
-              ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] ring-1 ring-[var(--accent-focus)]/50"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+              : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           中割り評価
@@ -225,9 +273,9 @@ export function OnionSkinPanel({
                 data-testid="onion-skin-enabled-toggle"
                 disabled={disabled}
                 onClick={() => onionSkinActions.toggleEnabled(projectId)}
-                className={`flex flex-1 items-center justify-center gap-1 rounded-[3px] border px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                className={`flex min-w-[110px] flex-1 items-center justify-center gap-1 rounded-[3px] border px-2 py-1 text-[10.5px] font-medium transition-colors ${
                   projectState.config.enabled
-                    ? "border-[var(--accent-focus)] bg-[var(--accent-focus)]/18 text-[var(--text-primary)]"
+                    ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                 } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
               >
@@ -254,8 +302,8 @@ export function OnionSkinPanel({
 
           {/* 連番コマ列＆クイック絵めくり */}
           <div className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-            <div className="flex items-center justify-between gap-1">
-              <span className="flex items-center gap-1 text-[10.5px] font-semibold text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="flex min-w-0 items-center gap-1 text-[10.5px] font-semibold text-[var(--text-secondary)]">
                 <Layers className="h-3 w-3 shrink-0" />
                 <span>
                   コマ {projectState.currentFrameIndex + 1}/{projectState.frames.length}・
@@ -315,7 +363,7 @@ export function OnionSkinPanel({
                 title="前後の絵を自動で素早く往復して輪郭の揺れを確認"
                 className={`flex items-center justify-center gap-0.5 rounded-[3px] border px-1.5 py-1 text-[10px] transition-colors ${
                   storeState.flipLoopActive
-                    ? "border-[var(--accent-focus)] bg-[var(--accent-focus)]/20 text-[var(--text-primary)]"
+                    ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
               >
@@ -352,10 +400,13 @@ export function OnionSkinPanel({
                     type="button"
                     data-testid={`onion-skin-frame-btn-${idx}`}
                     disabled={disabled}
-                    onClick={() => onionSkinActions.setCurrentFrameIndex(idx, projectId)}
-                    className={`flex min-w-0 items-center justify-between gap-1 rounded-[3px] border px-1.5 py-1 text-left text-[10px] transition-colors ${
+                    onClick={() => {
+                      if (disabled || idx === projectState.currentFrameIndex) return;
+                      onionSkinActions.setCurrentFrameIndex(idx, projectId);
+                    }}
+                    className={`flex min-w-0 items-center justify-between gap-1 rounded-[3px] border px-1.5 py-1 text-left text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       isCurrent
-                        ? "border-[var(--accent-focus)] bg-[var(--accent-focus)]/20 font-semibold text-[var(--text-primary)]"
+                        ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] font-semibold text-[var(--tone-blue-fg)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
@@ -414,10 +465,10 @@ export function OnionSkinPanel({
                 disabled={disabled}
                 title="現在の絵の線画を引き継いで独立した新コマを直後へ複製"
                 onClick={() => onionSkinActions.duplicateCurrentDrawingAfterCurrent(projectId)}
-                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex min-w-0 items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Copy className="h-2.5 w-2.5 shrink-0" />
-                <span>複製</span>
+                <span className="whitespace-nowrap">複製</span>
               </button>
               <button
                 type="button"
@@ -425,10 +476,10 @@ export function OnionSkinPanel({
                 disabled={disabled || projectState.currentFrameIndex <= 0}
                 title="現在のコマを 1 つ前へ移動"
                 onClick={() => onionSkinActions.moveCurrentFrame("prev", projectId)}
-                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex min-w-0 items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <ArrowLeft className="h-2.5 w-2.5 shrink-0" />
-                <span>前へ</span>
+                <span className="whitespace-nowrap">前へ</span>
               </button>
               <button
                 type="button"
@@ -438,9 +489,9 @@ export function OnionSkinPanel({
                 }
                 title="現在のコマを 1 つ後ろへ移動"
                 onClick={() => onionSkinActions.moveCurrentFrame("next", projectId)}
-                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex min-w-0 items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
-                <span>後へ</span>
+                <span className="whitespace-nowrap">後へ</span>
                 <ArrowRight className="h-2.5 w-2.5 shrink-0" />
               </button>
               <button
@@ -453,10 +504,10 @@ export function OnionSkinPanel({
                     : "現在選択中のコマを削除（元に戻すで復元可能）"
                 }
                 onClick={() => onionSkinActions.deleteCurrentFrame(projectId)}
-                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--btn-danger-fg)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex min-w-0 items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--btn-danger-fg)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Trash2 className="h-2.5 w-2.5 shrink-0" />
-                <span>削除</span>
+                <span className="whitespace-nowrap">削除</span>
               </button>
             </div>
           </div>
@@ -473,7 +524,7 @@ export function OnionSkinPanel({
                 onChange={(e) =>
                   onionSkinActions.updateConfig({ skipHoldFrames: e.target.checked }, projectId)
                 }
-                className="accent-[var(--accent-focus)]"
+                className="accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
 
@@ -481,9 +532,7 @@ export function OnionSkinPanel({
               <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                 <span className="flex justify-between">
                   <span>前の枚数</span>
-                  <span className="font-mono tabular-nums">
-                    {projectState.config.beforeCount}枚
-                  </span>
+                  <span className="font-mono tabular-nums">{displayBeforeCount}枚</span>
                 </span>
                 <input
                   type="range"
@@ -491,21 +540,24 @@ export function OnionSkinPanel({
                   min={ONION_SKIN_COUNT_MIN}
                   max={ONION_SKIN_COUNT_MAX}
                   step={1}
-                  value={projectState.config.beforeCount}
+                  value={displayBeforeCount}
                   disabled={disabled}
-                  onChange={(e) =>
-                    onionSkinActions.updateConfig(
-                      { beforeCount: Number(e.target.value) },
-                      projectId,
-                    )
-                  }
-                  className="w-full accent-[var(--accent-focus)]"
+                  {...sliderDrafts.bindRange(
+                    "onion.beforeCount",
+                    projectState.config.beforeCount,
+                    undefined,
+                    (val) => {
+                      if (disabledRef.current) return;
+                      onionSkinActions.updateConfig({ beforeCount: val }, projectId);
+                    },
+                  )}
+                  className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                 />
               </label>
               <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                 <span className="flex justify-between">
                   <span>次の枚数</span>
-                  <span className="font-mono tabular-nums">{projectState.config.afterCount}枚</span>
+                  <span className="font-mono tabular-nums">{displayAfterCount}枚</span>
                 </span>
                 <input
                   type="range"
@@ -513,12 +565,18 @@ export function OnionSkinPanel({
                   min={ONION_SKIN_COUNT_MIN}
                   max={ONION_SKIN_COUNT_MAX}
                   step={1}
-                  value={projectState.config.afterCount}
+                  value={displayAfterCount}
                   disabled={disabled}
-                  onChange={(e) =>
-                    onionSkinActions.updateConfig({ afterCount: Number(e.target.value) }, projectId)
-                  }
-                  className="w-full accent-[var(--accent-focus)]"
+                  {...sliderDrafts.bindRange(
+                    "onion.afterCount",
+                    projectState.config.afterCount,
+                    undefined,
+                    (val) => {
+                      if (disabledRef.current) return;
+                      onionSkinActions.updateConfig({ afterCount: val }, projectId);
+                    },
+                  )}
+                  className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                 />
               </label>
             </div>
@@ -526,9 +584,7 @@ export function OnionSkinPanel({
             <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
               <span className="flex justify-between">
                 <span>開始不透明度</span>
-                <span className="font-mono tabular-nums">
-                  {Math.round(projectState.config.startOpacity * 100)}%
-                </span>
+                <span className="font-mono tabular-nums">{displayStartOpacity}%</span>
               </span>
               <input
                 type="range"
@@ -536,15 +592,18 @@ export function OnionSkinPanel({
                 min={10}
                 max={85}
                 step={5}
-                value={Math.round(projectState.config.startOpacity * 100)}
+                value={displayStartOpacity}
                 disabled={disabled}
-                onChange={(e) =>
-                  onionSkinActions.updateConfig(
-                    { startOpacity: Number(e.target.value) / 100 },
-                    projectId,
-                  )
-                }
-                className="w-full accent-[var(--accent-focus)]"
+                {...sliderDrafts.bindRange(
+                  "onion.startOpacity",
+                  Math.round(projectState.config.startOpacity * 100),
+                  undefined,
+                  (val) => {
+                    if (disabledRef.current) return;
+                    onionSkinActions.updateConfig({ startOpacity: val / 100 }, projectId);
+                  },
+                )}
+                className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
 
@@ -552,18 +611,24 @@ export function OnionSkinPanel({
             <div className="grid grid-cols-2 gap-1.5 pt-0.5">
               <div className="flex flex-col gap-1">
                 <span className="text-[10px] text-[var(--text-secondary)]">前の絵の色</span>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   {BEFORE_COLOR_PRESETS.map((preset) => (
                     <button
                       key={preset.hex}
                       type="button"
                       disabled={disabled}
                       title={`前の絵: ${preset.label}`}
-                      onClick={() =>
-                        onionSkinActions.updateConfig({ beforeColor: preset.hex }, projectId)
-                      }
-                      className={`h-4 w-4 rounded-[2px] border ${
-                        projectState.config.beforeColor === preset.hex
+                      onClick={() => {
+                        if (
+                          disabled ||
+                          projectState.config.beforeColor.toLowerCase() === preset.hex.toLowerCase()
+                        ) {
+                          return;
+                        }
+                        onionSkinActions.updateConfig({ beforeColor: preset.hex }, projectId);
+                      }}
+                      className={`h-4 w-4 rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100 ${
+                        projectState.config.beforeColor.toLowerCase() === preset.hex.toLowerCase()
                           ? "border-[var(--text-primary)] ring-1 ring-[var(--accent-focus)]"
                           : "border-[var(--border-default)]"
                       }`}
@@ -575,27 +640,40 @@ export function OnionSkinPanel({
                     aria-label="前の絵のカスタム色"
                     value={projectState.config.beforeColor}
                     disabled={disabled}
-                    onChange={(e) =>
-                      onionSkinActions.updateConfig({ beforeColor: e.target.value }, projectId)
-                    }
-                    className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+                    onChange={(e) => {
+                      if (
+                        disabled ||
+                        projectState.config.beforeColor.toLowerCase() ===
+                          e.target.value.toLowerCase()
+                      ) {
+                        return;
+                      }
+                      onionSkinActions.updateConfig({ beforeColor: e.target.value }, projectId);
+                    }}
+                    className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
                   />
                 </div>
               </div>
               <div className="flex flex-col gap-1">
                 <span className="text-[10px] text-[var(--text-secondary)]">次の絵の色</span>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   {AFTER_COLOR_PRESETS.map((preset) => (
                     <button
                       key={preset.hex}
                       type="button"
                       disabled={disabled}
                       title={`次の絵: ${preset.label}`}
-                      onClick={() =>
-                        onionSkinActions.updateConfig({ afterColor: preset.hex }, projectId)
-                      }
-                      className={`h-4 w-4 rounded-[2px] border ${
-                        projectState.config.afterColor === preset.hex
+                      onClick={() => {
+                        if (
+                          disabled ||
+                          projectState.config.afterColor.toLowerCase() === preset.hex.toLowerCase()
+                        ) {
+                          return;
+                        }
+                        onionSkinActions.updateConfig({ afterColor: preset.hex }, projectId);
+                      }}
+                      className={`h-4 w-4 rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100 ${
+                        projectState.config.afterColor.toLowerCase() === preset.hex.toLowerCase()
                           ? "border-[var(--text-primary)] ring-1 ring-[var(--accent-focus)]"
                           : "border-[var(--border-default)]"
                       }`}
@@ -607,10 +685,17 @@ export function OnionSkinPanel({
                     aria-label="次の絵のカスタム色"
                     value={projectState.config.afterColor}
                     disabled={disabled}
-                    onChange={(e) =>
-                      onionSkinActions.updateConfig({ afterColor: e.target.value }, projectId)
-                    }
-                    className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+                    onChange={(e) => {
+                      if (
+                        disabled ||
+                        projectState.config.afterColor.toLowerCase() ===
+                          e.target.value.toLowerCase()
+                      ) {
+                        return;
+                      }
+                      onionSkinActions.updateConfig({ afterColor: e.target.value }, projectId);
+                    }}
+                    className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
                   />
                 </div>
               </div>
@@ -647,52 +732,65 @@ export function OnionSkinPanel({
             </div>
 
             {/* ペン / 消しゴム + インク色 */}
-            <div className="flex items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   data-testid="onion-skin-tool-pen-btn"
                   disabled={disabled}
-                  onClick={() => onionSkinActions.updatePenSettings({ tool: "pen" }, projectId)}
-                  className={`flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
+                  onClick={() => {
+                    if (disabled || projectState.pen.tool === "pen") return;
+                    onionSkinActions.updatePenSettings({ tool: "pen" }, projectId);
+                  }}
+                  className={`flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     projectState.pen.tool === "pen"
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-focus)]/18 text-[var(--text-primary)]"
+                      ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                   }`}
                 >
-                  <PenTool className="h-3 w-3" />
+                  <PenTool className="h-3 w-3 shrink-0" />
                   <span>ペン</span>
                 </button>
                 <button
                   type="button"
                   data-testid="onion-skin-tool-eraser-btn"
                   disabled={disabled}
-                  onClick={() => onionSkinActions.updatePenSettings({ tool: "eraser" }, projectId)}
-                  className={`flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
+                  onClick={() => {
+                    if (disabled || projectState.pen.tool === "eraser") return;
+                    onionSkinActions.updatePenSettings({ tool: "eraser" }, projectId);
+                  }}
+                  className={`flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     projectState.pen.tool === "eraser"
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-focus)]/18 text-[var(--text-primary)]"
+                      ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                   }`}
                 >
-                  <Eraser className="h-3 w-3" />
+                  <Eraser className="h-3 w-3 shrink-0" />
                   <span>消しゴム</span>
                 </button>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {INK_COLOR_PRESETS.map((ink) => (
                   <button
                     key={ink.hex}
                     type="button"
                     disabled={disabled}
                     title={ink.label}
-                    onClick={() =>
+                    onClick={() => {
+                      if (
+                        disabled ||
+                        (projectState.pen.colorHex.toLowerCase() === ink.hex.toLowerCase() &&
+                          projectState.pen.tool === "pen")
+                      ) {
+                        return;
+                      }
                       onionSkinActions.updatePenSettings(
                         { colorHex: ink.hex, tool: "pen" },
                         projectId,
-                      )
-                    }
-                    className={`h-4 w-4 rounded-full border ${
-                      projectState.pen.colorHex === ink.hex
+                      );
+                    }}
+                    className={`h-4 w-4 rounded-full border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100 ${
+                      projectState.pen.colorHex.toLowerCase() === ink.hex.toLowerCase()
                         ? "border-[var(--text-primary)] ring-1 ring-[var(--accent-focus)]"
                         : "border-[var(--border-default)]"
                     }`}
@@ -706,7 +804,7 @@ export function OnionSkinPanel({
             <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
               <span className="flex justify-between">
                 <span>ペン線幅</span>
-                <span className="font-mono tabular-nums">{projectState.pen.baseWidthPx}px</span>
+                <span className="font-mono tabular-nums">{displayPenWidth}px</span>
               </span>
               <input
                 type="range"
@@ -714,22 +812,25 @@ export function OnionSkinPanel({
                 min={ONION_SKIN_PEN_WIDTH_MIN}
                 max={ONION_SKIN_PEN_WIDTH_MAX}
                 step={1}
-                value={projectState.pen.baseWidthPx}
+                value={displayPenWidth}
                 disabled={disabled}
-                onChange={(e) =>
-                  onionSkinActions.updatePenSettings(
-                    { baseWidthPx: Number(e.target.value) },
-                    projectId,
-                  )
-                }
-                className="w-full accent-[var(--accent-focus)]"
+                {...sliderDrafts.bindRange(
+                  "onion.penWidth",
+                  projectState.pen.baseWidthPx,
+                  undefined,
+                  (val) => {
+                    if (disabledRef.current) return;
+                    onionSkinActions.updatePenSettings({ baseWidthPx: val }, projectId);
+                  },
+                )}
+                className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
 
             <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
               <span className="flex justify-between">
                 <span>手ブレ補正（線補正）</span>
-                <span className="font-mono tabular-nums">{projectState.pen.stabilization}%</span>
+                <span className="font-mono tabular-nums">{displayStabilization}%</span>
               </span>
               <input
                 type="range"
@@ -737,15 +838,18 @@ export function OnionSkinPanel({
                 min={ONION_SKIN_STABILIZATION_MIN}
                 max={ONION_SKIN_STABILIZATION_MAX}
                 step={5}
-                value={projectState.pen.stabilization}
+                value={displayStabilization}
                 disabled={disabled}
-                onChange={(e) =>
-                  onionSkinActions.updatePenSettings(
-                    { stabilization: Number(e.target.value) },
-                    projectId,
-                  )
-                }
-                className="w-full accent-[var(--accent-focus)]"
+                {...sliderDrafts.bindRange(
+                  "onion.stabilization",
+                  projectState.pen.stabilization,
+                  undefined,
+                  (val) => {
+                    if (disabledRef.current) return;
+                    onionSkinActions.updatePenSettings({ stabilization: val }, projectId);
+                  },
+                )}
+                className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
 
@@ -762,7 +866,7 @@ export function OnionSkinPanel({
                     projectId,
                   )
                 }
-                className="accent-[var(--accent-focus)]"
+                className="accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
 
@@ -774,7 +878,7 @@ export function OnionSkinPanel({
               onClick={() => onionSkinActions.toggleShowOriginalComparison(projectId)}
               className={`flex items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1 text-[10px] font-medium transition-colors ${
                 projectState.showOriginalComparison
-                  ? "border-amber-500/80 bg-amber-500/18 text-[var(--text-primary)]"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
             >
