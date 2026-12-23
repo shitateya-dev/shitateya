@@ -1,15 +1,26 @@
 import {
+  Bookmark,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  Copy,
+  Download,
   Eye,
   EyeOff,
   PenTool,
+  Redo2,
   RotateCcw,
   Scissors,
+  Share2,
   SplitSquareHorizontal,
+  Star,
   Trash2,
   Undo2,
+  Upload,
+  X,
 } from "lucide-react";
-import { useEffect } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
@@ -34,6 +45,30 @@ import {
   togglePenCutoutEnabled,
   updatePenCutoutPoint,
 } from "./penCutoutEngine";
+import {
+  applyPenCutoutParamsToConfig,
+  arePenCutoutParamsEqual,
+  countPenCutoutDiffs,
+  createEmptyPenCutoutHistory,
+  createEmptyPenCutoutPresetStore,
+  deleteCustomPenCutoutRecipe,
+  exportPenCutoutPackJson,
+  extractPenCutoutParams,
+  filterPenCutoutRecipes,
+  formatPenCutoutParamsSummary,
+  importPenCutoutPackJson,
+  listAllPenCutoutRecipes,
+  loadPenCutoutClipboard,
+  loadPenCutoutPresetStore,
+  type PenCutoutImportConflictPolicy,
+  type PenCutoutRecipeParams,
+  pushPenCutoutHistory,
+  saveCustomPenCutoutRecipe,
+  savePenCutoutClipboard,
+  stepRedoPenCutoutHistory,
+  stepUndoPenCutoutHistory,
+  togglePenCutoutRecipeFavorite,
+} from "./penCutoutPresetStore";
 
 export interface PenCutoutPanelProps {
   config: PenCutoutConfig;
@@ -136,7 +171,7 @@ function PenCutoutSlider({
           {bipolar && (
             <span
               aria-hidden="true"
-              className="absolute top-[-3px] left-1/2 h-[8px] w-[1px] -translate-x-1/2 bg-[var(--text-muted)]"
+              className="absolute top-[-3px] left-1/2 h-[8px] w-[1px] -translate-x-1/2 bg-[var(--text-secondary)]"
             />
           )}
           <span
@@ -163,6 +198,12 @@ function PenCutoutSlider({
   );
 }
 
+const COMPACT_BTN_CLASS =
+  "flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+const COMPACT_BTN_ACTIVE_CLASS =
+  "flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
 /**
  * Compact Japanese Non-Destructive Pen / Polygonal Lasso & Smooth Bézier Cutout Mask Panel.
  */
@@ -182,6 +223,34 @@ export function PenCutoutPanel({
   const canClose = !config.closed && pointCount >= PEN_CUTOUT_MIN_CLOSED_POINTS;
   const sliderDrafts = useStudioRangeSliderDrafts();
 
+  const currentParams = useMemo(() => extractPenCutoutParams(config), [config]);
+
+  const [presetStore, setPresetStore] = useState(createEmptyPenCutoutPresetStore);
+  const [clipboardParams, setClipboardParams] = useState<PenCutoutRecipeParams | null>(null);
+  const [history, setHistory] = useState(createEmptyPenCutoutHistory);
+  const [slotA, setSlotA] = useState<PenCutoutRecipeParams | null>(null);
+  const [slotB, setSlotB] = useState<PenCutoutRecipeParams | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B" | null>(null);
+
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [recipeQuery, setRecipeQuery] = useState("");
+  const [newRecipeName, setNewRecipeName] = useState("");
+  const [newRecipeMemo, setNewRecipeMemo] = useState("");
+  const [notice, setNotice] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+
+  const [conflictPolicy, setConflictPolicy] = useState<PenCutoutImportConflictPolicy>("skip");
+  const [importText, setImportText] = useState("");
+  const [shareNotice, setShareNotice] = useState<{ kind: "info" | "error"; text: string } | null>(
+    null,
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPresetStore(loadPenCutoutPresetStore());
+    setClipboardParams(loadPenCutoutClipboard());
+  }, []);
+
   useEffect(() => {
     if (controlsDisabled) {
       sliderDrafts.cancelActive();
@@ -198,8 +267,26 @@ export function PenCutoutPanel({
           ? `描画中(${pointCount}点)`
           : "未作成";
 
+  const commitWithHistory = (next: PenCutoutConfig) => {
+    if (arePenCutoutConfigsEqual(config, next)) return;
+    setHistory((prev) => pushPenCutoutHistory(prev, currentParams));
+    setActiveSlot(null);
+    onChange(next);
+  };
+
+  const applyParamsWithHistory = (target: PenCutoutRecipeParams, recordHistory: boolean) => {
+    if (arePenCutoutParamsEqual(currentParams, target)) return;
+    sliderDrafts.cancelActive();
+    if (recordHistory) {
+      setHistory((prev) => pushPenCutoutHistory(prev, currentParams));
+    }
+    onChange(applyPenCutoutParamsToConfig(config, target));
+  };
+
   const handleReset = () => {
     if (disabled) return;
+    setHistory((prev) => pushPenCutoutHistory(prev, currentParams));
+    setActiveSlot(null);
     if (onReset) {
       onReset();
       return;
@@ -210,8 +297,7 @@ export function PenCutoutPanel({
   const handleApplyPreset = (presetId: PenCutoutPresetId) => {
     if (disabled) return;
     const next = applyPenCutoutPreset(presetId, config);
-    if (arePenCutoutConfigsEqual(config, next)) return;
-    onChange(next);
+    commitWithHistory(next);
   };
 
   const handlePointCoordChange = (pointId: string, axis: "x" | "y", raw: string) => {
@@ -222,24 +308,186 @@ export function PenCutoutPanel({
     const next = updatePenCutoutPoint(config, pointId, { [axis]: parsed });
     const nextPt = next.points.find((p) => p.id === pointId);
     if (prevPt && nextPt && Math.abs(prevPt[axis] - nextPt[axis]) < 1e-9) return;
-    onChange(next);
+    commitWithHistory(next);
   };
+
+  const handleUndoParams = () => {
+    const stepped = stepUndoPenCutoutHistory(history, currentParams);
+    if (!stepped) return;
+    setHistory(stepped.history);
+    setActiveSlot(null);
+    applyParamsWithHistory(stepped.nextParams, false);
+    setNotice({ kind: "info", text: "切り抜き設定を1つ戻しました。" });
+  };
+
+  const handleRedoParams = () => {
+    const stepped = stepRedoPenCutoutHistory(history, currentParams);
+    if (!stepped) return;
+    setHistory(stepped.history);
+    setActiveSlot(null);
+    applyParamsWithHistory(stepped.nextParams, false);
+    setNotice({ kind: "info", text: "切り抜き設定をやり直しました。" });
+  };
+
+  const handleCopySettings = () => {
+    const saved = savePenCutoutClipboard(currentParams);
+    setClipboardParams(saved);
+    setNotice({ kind: "info", text: "現在の設定をコピーしました。" });
+  };
+
+  const handlePasteSettings = () => {
+    if (!clipboardParams || controlsDisabled) return;
+    setActiveSlot(null);
+    applyParamsWithHistory(clipboardParams, true);
+    setNotice({ kind: "info", text: "コピー済みの設定を貼り付けました。" });
+  };
+
+  const handleSaveSlot = (slot: "A" | "B") => {
+    if (slot === "A") setSlotA(currentParams);
+    else setSlotB(currentParams);
+    setActiveSlot(slot);
+    setNotice({ kind: "info", text: `${slot}案に現在の設定を記録しました。` });
+  };
+
+  const handleApplySlot = (slot: "A" | "B") => {
+    const target = slot === "A" ? slotA : slotB;
+    if (!target || controlsDisabled) return;
+    setActiveSlot(slot);
+    applyParamsWithHistory(target, true);
+    setNotice({ kind: "info", text: `${slot}案の設定に切り替えました。` });
+  };
+
+  const handleSaveRecipe = () => {
+    const res = saveCustomPenCutoutRecipe(presetStore, {
+      label: newRecipeName,
+      memo: newRecipeMemo,
+      params: currentParams,
+    });
+    if (!res.ok) {
+      setNotice({ kind: "error", text: res.error });
+      return;
+    }
+    setPresetStore(res.state);
+    setNewRecipeName("");
+    setNewRecipeMemo("");
+    setNotice({ kind: "info", text: `「${res.recipe.label}」を保存しました。` });
+  };
+
+  const handleToggleFavorite = (recipeId: string) => {
+    setPresetStore((prev) => togglePenCutoutRecipeFavorite(prev, recipeId));
+  };
+
+  const handleDeleteRecipe = (recipeId: string, label: string) => {
+    const res = deleteCustomPenCutoutRecipe(presetStore, recipeId);
+    if (!res.ok) {
+      setNotice({ kind: "error", text: res.error });
+      return;
+    }
+    setPresetStore(res.state);
+    setNotice({ kind: "info", text: `「${label}」を削除しました。` });
+  };
+
+  const exportResult = useMemo(
+    () => exportPenCutoutPackJson(presetStore.customRecipes),
+    [presetStore.customRecipes],
+  );
+
+  const handleCopyJson = async () => {
+    if (!exportResult.ok) {
+      setShareNotice({ kind: "error", text: exportResult.error });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(exportResult.json);
+        setShareNotice({
+          kind: "info",
+          text: `独自レシピ ${exportResult.count}件 をコピーしました。`,
+        });
+      } else {
+        setShareNotice({ kind: "error", text: "クリップボードへ書き込めませんでした。" });
+      }
+    } catch {
+      setShareNotice({ kind: "error", text: "クリップボードへのコピーに失敗しました。" });
+    }
+  };
+
+  const handleDownloadJson = () => {
+    if (!exportResult.ok) {
+      setShareNotice({ kind: "error", text: exportResult.error });
+      return;
+    }
+    try {
+      const blob = new Blob([exportResult.json], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "pen-cutout-recipes.json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+      setShareNotice({
+        kind: "info",
+        text: `独自レシピ ${exportResult.count}件 を書き出しました。`,
+      });
+    } catch {
+      setShareNotice({ kind: "error", text: "設定ファイルの書き出しに失敗しました。" });
+    }
+  };
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      setImportText(text);
+      setShareNotice({
+        kind: "info",
+        text: "ファイルを読み込みました。取り込みを押してください。",
+      });
+    };
+    reader.onerror = () => {
+      setShareNotice({ kind: "error", text: "ファイルの読み込みに失敗しました。" });
+    };
+    reader.readAsText(file);
+    event.target.value = "";
+  };
+
+  const handleImportJson = () => {
+    const res = importPenCutoutPackJson(presetStore, importText, conflictPolicy);
+    if (!res.ok) {
+      setShareNotice({ kind: "error", text: res.error });
+      return;
+    }
+    setPresetStore(res.state);
+    setShareNotice({ kind: "info", text: res.summary });
+  };
+
+  const allRecipes = useMemo(() => listAllPenCutoutRecipes(presetStore), [presetStore]);
+  const filteredRecipes = useMemo(
+    () => filterPenCutoutRecipes(allRecipes, recipeQuery),
+    [allRecipes, recipeQuery],
+  );
+  const abDiffCount = useMemo(() => countPenCutoutDiffs(slotA, slotB), [slotA, slotB]);
+  const customCount = presetStore.customRecipes.length;
 
   return (
     <section
       data-testid="pen-cutout-panel"
       aria-label="ペン切り抜き（自由輪郭パス）"
-      className="space-y-1.5 px-2 py-1.5 text-[var(--text-primary)]"
+      className="min-w-0 max-w-full space-y-1.5 overflow-hidden px-2 py-1.5 text-[var(--text-primary)]"
     >
       {/* Top Status & Master Visibility Row */}
-      <div className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
+      <div className="flex min-w-0 items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <span
             aria-hidden="true"
             className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
               isActive || editActive
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
-                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
             }`}
           >
             <Scissors className="h-2.5 w-2.5" strokeWidth={1.85} />
@@ -254,7 +502,7 @@ export function PenCutoutPanel({
                 ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : isActive || editActive
                   ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
-                  : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                  : "bg-[var(--bg-panel)] text-[var(--text-secondary)]"
             }`}
           >
             {statusText}
@@ -287,14 +535,14 @@ export function PenCutoutPanel({
         data-testid="pen-cutout-edit-toggle"
         aria-pressed={editActive}
         onClick={onToggleEditActive}
-        className={`flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+        className={`flex h-[26px] w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
           editActive
             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/50"
             : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
         }`}
       >
         <PenTool className="h-3 w-3 shrink-0" />
-        <span>
+        <span className="truncate">
           {editActive ? "輪郭パス編集中（画面をクリック・ドラッグ）" : "画面上で輪郭を描く"}
         </span>
       </button>
@@ -306,26 +554,26 @@ export function PenCutoutPanel({
             type="button"
             disabled={controlsDisabled}
             data-testid="pen-cutout-reopen-btn"
-            onClick={() => onChange(reopenPenCutoutPath(config))}
-            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            onClick={() => commitWithHistory(reopenPenCutoutPath(config))}
+            className={COMPACT_BTN_CLASS}
           >
             <PenTool className="h-2.5 w-2.5 shrink-0" />
-            <span>パスを開いて編集</span>
+            <span className="truncate">パスを開いて編集</span>
           </button>
         ) : (
           <button
             type="button"
             disabled={controlsDisabled || !canClose}
             data-testid="pen-cutout-close-btn"
-            onClick={() => onChange(closePenCutoutPath(config))}
-            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            onClick={() => commitWithHistory(closePenCutoutPath(config))}
+            className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               canClose
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
             }`}
           >
             <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
-            <span>パスを閉じて切り抜き</span>
+            <span className="truncate">パスを閉じて切り抜き</span>
           </button>
         )}
 
@@ -333,11 +581,11 @@ export function PenCutoutPanel({
           type="button"
           disabled={controlsDisabled || pointCount === 0}
           data-testid="pen-cutout-undo-point-btn"
-          onClick={() => onChange(removeLastPenCutoutPoint(config))}
-          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          onClick={() => commitWithHistory(removeLastPenCutoutPoint(config))}
+          className={COMPACT_BTN_CLASS}
         >
           <Undo2 className="h-2.5 w-2.5 shrink-0" />
-          <span>最後の点を戻す</span>
+          <span className="truncate">最後の点を戻す</span>
         </button>
       </div>
 
@@ -354,7 +602,7 @@ export function PenCutoutPanel({
 
       {/* Curve Mode & Inside/Outside Direction */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <label className="flex items-center justify-between gap-2 text-[10px]">
+        <label className="flex min-w-0 items-center justify-between gap-2 text-[10px]">
           <span className="shrink-0 text-[var(--text-secondary)]">輪郭モード</span>
           <select
             data-testid="pen-cutout-curve-mode-select"
@@ -364,12 +612,12 @@ export function PenCutoutPanel({
             onChange={(e) => {
               const nextMode = e.target.value as PenCutoutCurveMode;
               if (nextMode === config.curveMode) return;
-              onChange({
+              commitWithHistory({
                 ...config,
                 curveMode: nextMode,
               });
             }}
-            className="h-[22px] min-w-[136px] rounded-[2px] border border-[var(--select-border)] px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <option value="polygon">直線（多角形パス）</option>
             <option value="smooth_bezier">滑らかな曲線（ベジェ）</option>
@@ -386,7 +634,7 @@ export function PenCutoutPanel({
               aria-pressed={!config.invert}
               onClick={() => {
                 if (!config.invert) return;
-                onChange({ ...config, invert: false });
+                commitWithHistory({ ...config, invert: false });
               }}
               className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 !config.invert
@@ -403,7 +651,7 @@ export function PenCutoutPanel({
               aria-pressed={config.invert}
               onClick={() => {
                 if (config.invert) return;
-                onChange({ ...config, invert: true });
+                commitWithHistory({ ...config, invert: true });
               }}
               className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 config.invert
@@ -419,7 +667,7 @@ export function PenCutoutPanel({
 
       {/* Feather & Edge Expand/Contract Sliders */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="text-[10px] font-semibold text-[var(--text-muted)]">境界の仕上げ</div>
+        <div className="text-[10px] font-semibold text-[var(--text-secondary)]">境界の仕上げ</div>
         <PenCutoutSlider
           testId="pen-cutout-feather-slider"
           draftKey="featherPx"
@@ -429,7 +677,7 @@ export function PenCutoutPanel({
           max={PEN_CUTOUT_FEATHER_MAX}
           disabled={controlsDisabled}
           sliderDrafts={sliderDrafts}
-          onChange={(featherPx) => onChange({ ...config, featherPx })}
+          onChange={(featherPx) => commitWithHistory({ ...config, featherPx })}
         />
         <PenCutoutSlider
           testId="pen-cutout-expand-slider"
@@ -441,17 +689,17 @@ export function PenCutoutPanel({
           bipolar
           disabled={controlsDisabled}
           sliderDrafts={sliderDrafts}
-          onChange={(expandPx) => onChange({ ...config, expandPx })}
+          onChange={(expandPx) => commitWithHistory({ ...config, expandPx })}
         />
       </div>
 
-      {/* Built-in Japanese Presets */}
+      {/* Built-in Japanese Presets (5 protected types) */}
       <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <div className="flex items-center justify-between gap-2 text-[10px]">
           <span className="font-medium text-[var(--text-secondary)]">切り抜きプリセット</span>
           <span
             data-testid="pen-cutout-active-preset"
-            className="truncate text-[10px] text-[var(--text-muted)]"
+            className="truncate text-[10px] text-[var(--text-secondary)]"
           >
             {config.presetId ? "プリセット適用中" : isActive ? "カスタムパス" : "標準"}
           </span>
@@ -469,7 +717,7 @@ export function PenCutoutPanel({
                 data-testid={`pen-cutout-preset-${preset.id}`}
                 data-pen-cutout-preset={preset.id}
                 onClick={() => handleApplyPreset(preset.id)}
-                className={`flex w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                className={`flex w-full min-w-0 items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -513,14 +761,14 @@ export function PenCutoutPanel({
       >
         <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden">
           <span>頂点座標を数値で微調整 ({pointCount}点)</span>
-          <span className="text-[10px] text-[var(--text-muted)]">開閉</span>
+          <span className="text-[10px] text-[var(--text-secondary)]">開閉</span>
         </summary>
         <div
           data-testid="pen-cutout-points-list"
           className="max-h-36 space-y-1 overflow-y-auto border-t border-[var(--border-subtle)] p-1.5 font-mono text-[10px] tabular-nums"
         >
           {pointCount === 0 ? (
-            <p className="font-sans text-[10px] text-[var(--text-muted)]">
+            <p className="font-sans text-[10px] text-[var(--text-secondary)]">
               「画面上で輪郭を描く」を押してキャンバス上をクリックすると頂点が追加されます。
             </p>
           ) : (
@@ -533,7 +781,7 @@ export function PenCutoutPanel({
                   #{index + 1}
                 </span>
                 <label className="flex min-w-0 flex-1 items-center gap-0.5">
-                  <span className="text-[var(--text-muted)]">X</span>
+                  <span className="text-[var(--text-secondary)]">X</span>
                   <input
                     type="number"
                     data-testid={`pen-cutout-point-${index}-x`}
@@ -556,7 +804,7 @@ export function PenCutoutPanel({
                   />
                 </label>
                 <label className="flex min-w-0 flex-1 items-center gap-0.5">
-                  <span className="text-[var(--text-muted)]">Y</span>
+                  <span className="text-[var(--text-secondary)]">Y</span>
                   <input
                     type="number"
                     data-testid={`pen-cutout-point-${index}-y`}
@@ -584,8 +832,8 @@ export function PenCutoutPanel({
                   data-testid={`pen-cutout-point-${index}-delete`}
                   aria-label={`頂点${index + 1}を削除`}
                   title="この頂点を削除"
-                  onClick={() => onChange(removePenCutoutPoint(config, pt.id))}
-                  className="shrink-0 rounded-[2px] border border-transparent p-0.5 text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  onClick={() => commitWithHistory(removePenCutoutPoint(config, pt.id))}
+                  className="shrink-0 rounded-[2px] border border-transparent p-0.5 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                 </button>
@@ -603,14 +851,14 @@ export function PenCutoutPanel({
           data-testid="pen-cutout-bypass-btn"
           aria-pressed={config.bypassed}
           onClick={() => onChange(togglePenCutoutBypass(config))}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+          className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.bypassed
               ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <SplitSquareHorizontal className="h-2.5 w-2.5 shrink-0" />
-          <span>元画像と比較</span>
+          <span className="truncate">元画像と比較</span>
         </button>
 
         <button
@@ -618,12 +866,425 @@ export function PenCutoutPanel({
           disabled={disabled || (isDefault && config.enabled && !config.bypassed)}
           data-testid="pen-cutout-reset-btn"
           onClick={handleReset}
-          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          className="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
-          <span>リセット</span>
+          <span className="truncate">リセット</span>
         </button>
       </div>
+
+      {/* Workflow Ops: Bidirectional Undo/Redo, Copy/Paste, A/B Compare, Drawers */}
+      <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            disabled={controlsDisabled || history.past.length === 0}
+            data-testid="pen-cutout-param-undo-btn"
+            title="切り抜き設定を1つ戻す"
+            onClick={handleUndoParams}
+            className={COMPACT_BTN_CLASS}
+          >
+            <Undo2 className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">戻す</span>
+          </button>
+          <button
+            type="button"
+            disabled={controlsDisabled || history.future.length === 0}
+            data-testid="pen-cutout-param-redo-btn"
+            title="切り抜き設定をやり直す"
+            onClick={handleRedoParams}
+            className={COMPACT_BTN_CLASS}
+          >
+            <Redo2 className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">進む</span>
+          </button>
+          <button
+            type="button"
+            disabled={controlsDisabled}
+            data-testid="pen-cutout-copy-btn"
+            title="現在の切り抜き設定をコピー"
+            onClick={handleCopySettings}
+            className={COMPACT_BTN_CLASS}
+          >
+            <Copy className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">コピー</span>
+          </button>
+          <button
+            type="button"
+            disabled={controlsDisabled || !clipboardParams}
+            data-testid="pen-cutout-paste-btn"
+            title="コピー済みの切り抜き設定を貼り付け"
+            onClick={handlePasteSettings}
+            className={COMPACT_BTN_CLASS}
+          >
+            <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">貼付</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            disabled={controlsDisabled}
+            data-testid="pen-cutout-slot-a-save-btn"
+            onClick={() => handleSaveSlot("A")}
+            className={COMPACT_BTN_CLASS}
+          >
+            <span className="truncate">A記録</span>
+          </button>
+          <button
+            type="button"
+            disabled={controlsDisabled || !slotA}
+            aria-pressed={activeSlot === "A"}
+            data-testid="pen-cutout-slot-a-apply-btn"
+            onClick={() => handleApplySlot("A")}
+            className={activeSlot === "A" ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}
+          >
+            <span className="truncate">A案</span>
+          </button>
+          <button
+            type="button"
+            disabled={controlsDisabled}
+            data-testid="pen-cutout-slot-b-save-btn"
+            onClick={() => handleSaveSlot("B")}
+            className={COMPACT_BTN_CLASS}
+          >
+            <span className="truncate">B記録</span>
+          </button>
+          <button
+            type="button"
+            disabled={controlsDisabled || !slotB}
+            aria-pressed={activeSlot === "B"}
+            data-testid="pen-cutout-slot-b-apply-btn"
+            onClick={() => handleApplySlot("B")}
+            className={activeSlot === "B" ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}
+          >
+            <span className="truncate">B案</span>
+          </button>
+        </div>
+
+        <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            aria-expanded={recipesOpen}
+            data-testid="pen-cutout-recipes-toggle-btn"
+            onClick={() => setRecipesOpen((prev) => !prev)}
+            className={`flex-1 ${recipesOpen ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}`}
+          >
+            <Bookmark className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">レシピ ({allRecipes.length})</span>
+            {recipesOpen ? (
+              <ChevronUp className="h-2.5 w-2.5 shrink-0" />
+            ) : (
+              <ChevronDown className="h-2.5 w-2.5 shrink-0" />
+            )}
+          </button>
+          <button
+            type="button"
+            aria-expanded={shareOpen}
+            data-testid="pen-cutout-share-toggle-btn"
+            onClick={() => setShareOpen((prev) => !prev)}
+            className={`flex-1 ${shareOpen ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}`}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">共有</span>
+            {shareOpen ? (
+              <ChevronUp className="h-2.5 w-2.5 shrink-0" />
+            ) : (
+              <ChevronDown className="h-2.5 w-2.5 shrink-0" />
+            )}
+          </button>
+          <span
+            data-testid="pen-cutout-ab-diff-badge"
+            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium tabular-nums ${
+              abDiffCount > 0
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+            }`}
+          >
+            差分 {abDiffCount}
+          </span>
+        </div>
+
+        {(notice || presetStore.warning) && (
+          <div
+            data-testid="pen-cutout-workflow-notice"
+            className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+              notice?.kind === "error" || (!notice && presetStore.warning)
+                ? "border-[var(--tone-red-border)] bg-[var(--tone-red-bg)] text-[var(--tone-red-fg)]"
+                : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+            }`}
+          >
+            {notice?.text ?? presetStore.warning}
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Recipe Library Drawer */}
+      {recipesOpen && (
+        <div
+          data-testid="pen-cutout-recipe-drawer"
+          className="min-w-0 space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={recipeQuery}
+              data-testid="pen-cutout-recipe-search-input"
+              aria-label="レシピ検索"
+              placeholder="レシピ名・メモを検索"
+              onChange={(e) => setRecipeQuery(e.target.value)}
+              className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            {recipeQuery && (
+              <button
+                type="button"
+                aria-label="検索をクリア"
+                data-testid="pen-cutout-recipe-search-clear-btn"
+                onClick={() => setRecipeQuery("")}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <div
+            data-testid="pen-cutout-recipe-count"
+            className="text-[10px] text-[var(--text-secondary)] tabular-nums"
+          >
+            表示 {filteredRecipes.length} / {allRecipes.length} 件（独自 {customCount}件）
+          </div>
+
+          <div
+            data-testid="pen-cutout-recipe-list"
+            className="max-h-48 space-y-1 overflow-y-auto pr-0.5"
+          >
+            {filteredRecipes.length === 0 ? (
+              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[10px] text-[var(--text-secondary)]">
+                該当するレシピがありません。
+              </div>
+            ) : (
+              filteredRecipes.map((recipe) => (
+                <div
+                  key={recipe.id}
+                  data-testid={`pen-cutout-recipe-row-${recipe.label}`}
+                  className="flex min-w-0 items-start gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={recipe.favorite}
+                    aria-label={`${recipe.label}をお気に入りに切替`}
+                    data-testid={`pen-cutout-recipe-fav-${recipe.label}`}
+                    onClick={() => handleToggleFavorite(recipe.id)}
+                    className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
+                      recipe.favorite
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Star
+                      className="h-2.5 w-2.5"
+                      fill={recipe.favorite ? "currentColor" : "none"}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={controlsDisabled}
+                    data-testid={`pen-cutout-recipe-apply-${recipe.label}`}
+                    onClick={() => {
+                      setActiveSlot(null);
+                      applyParamsWithHistory(recipe.params, true);
+                      setNotice({ kind: "info", text: `「${recipe.label}」を適用しました。` });
+                    }}
+                    className="min-w-0 flex-1 rounded-[2px] px-1 py-0.5 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                  >
+                    <div className="flex min-w-0 items-center gap-1">
+                      <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                        {recipe.label}
+                      </span>
+                      {recipe.isBuiltIn && (
+                        <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] text-[var(--text-secondary)]">
+                          既定
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                      {formatPenCutoutParamsSummary(recipe.params)}
+                    </div>
+                    {recipe.memo && (
+                      <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                        {recipe.memo}
+                      </div>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={recipe.isBuiltIn}
+                    aria-label={
+                      recipe.isBuiltIn
+                        ? `${recipe.label}は既定のため削除不可`
+                        : `${recipe.label}を削除`
+                    }
+                    title={recipe.isBuiltIn ? "既定見本は削除できません" : "削除"}
+                    data-testid={`pen-cutout-recipe-delete-${recipe.label}`}
+                    onClick={() => handleDeleteRecipe(recipe.id, recipe.label)}
+                    className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  >
+                    <Trash2 className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+            <input
+              type="text"
+              value={newRecipeName}
+              maxLength={40}
+              data-testid="pen-cutout-recipe-name-input"
+              aria-label="保存するレシピ名"
+              placeholder="新しいレシピ名（例: EC商品ソフト）"
+              onChange={(e) => setNewRecipeName(e.target.value)}
+              className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={newRecipeMemo}
+              maxLength={120}
+              data-testid="pen-cutout-recipe-memo-input"
+              aria-label="保存するレシピのメモ"
+              placeholder="メモ（任意）"
+              onChange={(e) => setNewRecipeMemo(e.target.value)}
+              className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid="pen-cutout-recipe-save-btn"
+              onClick={handleSaveRecipe}
+              className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--tone-blue-bg-hover)]"
+            >
+              <Bookmark className="h-2.5 w-2.5 shrink-0" />
+              <span>現在設定を保存</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible JSON Pack Share Drawer */}
+      {shareOpen && (
+        <div
+          data-testid="pen-cutout-share-drawer"
+          className="min-w-0 space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
+            <span className="font-medium text-[var(--text-primary)]">設定データの共有</span>
+            <span className="tabular-nums">独自 {customCount}件</span>
+          </div>
+
+          <pre
+            data-testid="pen-cutout-export-preview"
+            className="max-h-28 w-full min-w-0 overflow-auto whitespace-pre-wrap break-all rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)]"
+          >
+            {exportResult.ok ? exportResult.json : exportResult.error}
+          </pre>
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              disabled={!exportResult.ok}
+              data-testid="pen-cutout-export-copy-btn"
+              onClick={() => void handleCopyJson()}
+              className={COMPACT_BTN_CLASS}
+            >
+              <Copy className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">コピー</span>
+            </button>
+            <button
+              type="button"
+              disabled={!exportResult.ok}
+              data-testid="pen-cutout-export-download-btn"
+              onClick={handleDownloadJson}
+              className={COMPACT_BTN_CLASS}
+            >
+              <Download className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">書き出し</span>
+            </button>
+          </div>
+
+          <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <label
+                htmlFor="pen-cutout-import-policy"
+                className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)]"
+              >
+                重複時
+              </label>
+              <select
+                id="pen-cutout-import-policy"
+                data-testid="pen-cutout-import-policy-select"
+                value={conflictPolicy}
+                onChange={(e) => setConflictPolicy(e.target.value as PenCutoutImportConflictPolicy)}
+                className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              >
+                <option value="skip">スキップ</option>
+                <option value="overwrite">上書き</option>
+                <option value="rename">別名保存</option>
+              </select>
+              <button
+                type="button"
+                data-testid="pen-cutout-import-file-btn"
+                onClick={() => fileInputRef.current?.click()}
+                className={`${COMPACT_BTN_CLASS} shrink-0 px-1.5`}
+              >
+                <Upload className="h-2.5 w-2.5 shrink-0" />
+                <span>読込</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={handleFileChange}
+              />
+            </div>
+
+            <textarea
+              rows={3}
+              value={importText}
+              data-testid="pen-cutout-import-textarea"
+              aria-label="取り込む設定データ"
+              placeholder="JSON形式のレシピデータを貼り付け"
+              onChange={(e) => setImportText(e.target.value)}
+              className="w-full min-w-0 resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+
+            <button
+              type="button"
+              data-testid="pen-cutout-import-apply-btn"
+              onClick={handleImportJson}
+              className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--tone-blue-bg-hover)]"
+            >
+              <Upload className="h-2.5 w-2.5 shrink-0" />
+              <span>取り込み</span>
+            </button>
+          </div>
+
+          {shareNotice && (
+            <div
+              data-testid="pen-cutout-share-notice"
+              className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+                shareNotice.kind === "error"
+                  ? "border-[var(--tone-red-border)] bg-[var(--tone-red-bg)] text-[var(--tone-red-fg)]"
+                  : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              }`}
+            >
+              {shareNotice.text}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }
