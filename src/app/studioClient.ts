@@ -20,6 +20,10 @@ import {
   previewCacheStoreActions,
 } from "../features/timeline/previewCacheStore";
 import {
+  exportTimelineInterchangeLocal,
+  importTimelineInterchangeLocal,
+} from "../features/timeline/timelineInterchangeEngine";
+import {
   buildDemoProjectHubSnapshot,
   DEFAULT_BROWSER_PROJECTS_DIR,
   extractParentDirectory,
@@ -95,6 +99,8 @@ import {
   type ExportPsdInput,
   type ExportPsdResultDto,
   type ExportSubtitlesSrtInput_Deserialize,
+  type ExportTimelineInterchangeInput_Deserialize,
+  type ExportTimelineInterchangeResultDto,
   type ExportTimelineVideoVariantsInput_Deserialize,
   type ExportVideoInput_Deserialize,
   type ExportVideoResultDto,
@@ -103,6 +109,8 @@ import {
   type GetDialogDirInput,
   type ImportPsdInput,
   type ImportSubtitlesSrtInput,
+  type ImportTimelineInterchangeInput_Deserialize,
+  type ImportTimelineInterchangeResultDto_Serialize,
   type InspectPreviewCacheInput_Deserialize,
   type KaraokeSubtitleSpecDto_Serialize,
   type LayerDto_Serialize,
@@ -331,6 +339,12 @@ export interface ExtendedStudioClient extends StudioClient {
     input: PreparePreviewCacheInput_Deserialize,
   ) => Promise<PreviewCachePlanDto_Serialize>;
   cancelPreviewCache?: (input: CancelPreviewCacheInput) => Promise<boolean>;
+  exportTimelineInterchange?: (
+    input: ExportTimelineInterchangeInput_Deserialize,
+  ) => Promise<ExportTimelineInterchangeResultDto>;
+  importTimelineInterchange?: (
+    input: ImportTimelineInterchangeInput_Deserialize,
+  ) => Promise<ImportTimelineInterchangeResultDto_Serialize>;
   exportTimelineVideoVariants?: (
     input: ExportTimelineVideoVariantsInput_Deserialize,
   ) => Promise<ExportedVideoVariantResultDto[]>;
@@ -728,6 +742,13 @@ export interface ActiveStudioSessionBridge {
     nextTimeline: TimelineSnapshotDto_Serialize,
     summary: string,
   ) => TimelineSnapshotDto_Serialize | null;
+  exportTimelineInterchange?: (
+    input: ExportTimelineInterchangeInput_Deserialize,
+  ) => Promise<ExportTimelineInterchangeResultDto>;
+  importTimelineInterchange?: (
+    input: ImportTimelineInterchangeInput_Deserialize,
+  ) => Promise<ImportTimelineInterchangeResultDto_Serialize>;
+  undoProjectById?: (projectId: string) => Promise<boolean>;
   subscribeSessionChange: (listener: () => void) => () => void;
 }
 
@@ -4267,6 +4288,50 @@ export function createBrowserStudioClient(options?: {
         .join("\n");
     },
 
+    async exportTimelineInterchange(
+      input: ExportTimelineInterchangeInput_Deserialize,
+    ): Promise<ExportTimelineInterchangeResultDto> {
+      const record = requireRecord(input.projectId);
+      const out = exportTimelineInterchangeLocal(record.timeline, {
+        format: input.format,
+        title: input.title?.trim() || record.snapshot.name || record.timeline.projectId,
+        includeAudio: input.includeAudio ?? true,
+        includeMarkers: input.includeMarkers ?? true,
+        startTimecodeFrame: input.startTimecodeFrame ?? 0,
+        filename: `interchange.${input.format === "edl" ? "edl" : "fcpxml"}`,
+      });
+      return { content: out.content, summary: out.summary };
+    },
+
+    async importTimelineInterchange(
+      input: ImportTimelineInterchangeInput_Deserialize,
+    ): Promise<ImportTimelineInterchangeResultDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const result = importTimelineInterchangeLocal(record.timeline, {
+        format: input.format,
+        content: input.content,
+        replaceExisting: input.replaceExisting ?? false,
+        fallbackFpsNum: input.fpsNum ?? null,
+        fallbackFpsDen: input.fpsDen ?? null,
+        dropFrame: input.dropFrame ?? null,
+      });
+      if (!result.isNoOp) {
+        const replaced = bridgeRef?.replaceBrowserTimeline?.(
+          input.projectId,
+          result.timeline,
+          `${input.format.toUpperCase()} 取込（${result.summary.clipCount} クリップ・${result.summary.markerCount} マーカー）`,
+        );
+        return {
+          timeline: replaced ?? deepClone(result.timeline),
+          summary: result.summary,
+        };
+      }
+      return {
+        timeline: deepClone(record.timeline),
+        summary: result.summary,
+      };
+    },
+
     async renderTimelineFrame(
       input: RenderTimelineFrameInput_Deserialize,
     ): Promise<TimelineFrameMetaDto> {
@@ -4605,6 +4670,32 @@ export function createBrowserStudioClient(options?: {
       notifySessionChanged();
       return deepClone(cloned);
     },
+    exportTimelineInterchange: (input) =>
+      client.exportTimelineInterchange
+        ? client.exportTimelineInterchange(input)
+        : Promise.reject(new Error("exportTimelineInterchange is unavailable")),
+    importTimelineInterchange: (input) =>
+      client.importTimelineInterchange
+        ? client.importTimelineInterchange(input)
+        : Promise.reject(new Error("importTimelineInterchange is unavailable")),
+    async undoProjectById(projectId: string) {
+      const record = projects.get(projectId);
+      if (!record || record.undoStack.length === 0) return false;
+      const snap = await client.undoProject(projectId);
+      const event: AgentSyncEventDto = {
+        projectId,
+        revision: snap.revision,
+        source: "gui-interchange",
+        summary: "直前のタイムライン変更を取り消しました",
+        occurredAt: nowIso(),
+      };
+      syncEvents.unshift(event);
+      for (const listener of listeners) {
+        listener(event);
+      }
+      notifySessionChanged();
+      return true;
+    },
     subscribeSessionChange(listener) {
       sessionListeners.add(listener);
       return () => {
@@ -4624,11 +4715,18 @@ export function createTauriStudioClient(
 ): ExtendedStudioClient {
   let activeProjectId: string | null = null;
   const sessionListeners = new Set<() => void>();
+  const projectUpdatedListeners = new Set<(event: AgentSyncEventDto) => void>();
   let bridgeRef: ActiveStudioSessionBridge | null = null;
   const notifySessionChanged = () => {
     for (const listener of sessionListeners) {
       listener();
     }
+  };
+  const notifyProjectUpdated = (event: AgentSyncEventDto) => {
+    for (const listener of projectUpdatedListeners) {
+      listener(event);
+    }
+    notifySessionChanged();
   };
   const trackProject = <T extends { id: string }>(snapshot: T): T => {
     activeProjectId = snapshot.id;
@@ -4834,6 +4932,19 @@ export function createTauriStudioClient(
     removeSubtitleCue: (input) => tauriCommands.removeSubtitleCue(input),
     importSubtitlesSrt: (input) => tauriCommands.importSubtitlesSrt(input),
     exportSubtitlesSrt: (input) => tauriCommands.exportSubtitlesSrt(input),
+    exportTimelineInterchange: (input) => tauriCommands.exportTimelineInterchange(input),
+    importTimelineInterchange: async (input) => {
+      const result = await tauriCommands.importTimelineInterchange(input);
+      activeProjectId = input.projectId;
+      notifyProjectUpdated({
+        projectId: input.projectId,
+        revision: result.timeline.revision,
+        source: "gui-interchange",
+        summary: `${input.format.toUpperCase()} 取込（${result.summary.clipCount} クリップ・${result.summary.markerCount} マーカー）`,
+        occurredAt: new Date().toISOString(),
+      });
+      return result;
+    },
     renderTimelineFrame: (input) => tauriCommands.renderTimelineFrame(input),
     inspectPreviewCache: (input) => tauriCommands.inspectPreviewCache(input),
     preparePreviewCache: (input) => tauriCommands.preparePreviewCache(input),
@@ -4854,10 +4965,12 @@ export function createTauriStudioClient(
     },
 
     async subscribeProjectUpdated(handler) {
+      projectUpdatedListeners.add(handler);
       const unlisten = await listen<AgentSyncEventDto>("shitateya://project-updated", (event) => {
         handler(event.payload);
       });
       return () => {
+        projectUpdatedListeners.delete(handler);
         unlisten();
       };
     },
@@ -4968,6 +5081,22 @@ export function createTauriStudioClient(
       if (!activeProjectId) return [];
       const res = await client.addMediaAssets({ projectId: activeProjectId, paths });
       return res.addedAssets;
+    },
+    exportTimelineInterchange: (input) => tauriCommands.exportTimelineInterchange(input),
+    importTimelineInterchange: (input) =>
+      client.importTimelineInterchange
+        ? client.importTimelineInterchange(input)
+        : tauriCommands.importTimelineInterchange(input),
+    async undoProjectById(projectId: string) {
+      const snap = await tauriCommands.undoProject(projectId);
+      notifyProjectUpdated({
+        projectId,
+        revision: snap.revision,
+        source: "gui-interchange",
+        summary: "直前のタイムライン変更を取り消しました",
+        occurredAt: new Date().toISOString(),
+      });
+      return true;
     },
     subscribeSessionChange(listener) {
       sessionListeners.add(listener);

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -54,6 +55,7 @@ export interface CompoundSequenceBarProps {
   onRenameSequence?: (sequenceId: string, nextName: string) => void;
   onDeleteSequence?: (sequenceId: string) => void;
   onReframeToShort?: (sourceSequenceId: string) => void;
+  onOpenTimelineInterchange?: (triggerEl: HTMLElement | null) => void;
   onCreateCompoundClip?: (selectedClips: readonly SequenceClipRef[]) => void;
   onOpenCompoundClip?: (compoundId: string) => void;
   onDecomposeCompoundClip?: (compoundId: string) => void;
@@ -96,6 +98,7 @@ export function CompoundSequenceBar({
   onRenameSequence,
   onDeleteSequence,
   onReframeToShort,
+  onOpenTimelineInterchange,
   onCreateCompoundClip,
   onOpenCompoundClip,
   onDecomposeCompoundClip,
@@ -535,6 +538,19 @@ export function CompoundSequenceBar({
             <Smartphone className="h-3 w-3 text-[var(--tone-purple-icon)]" />
             <span>9:16 ショート複製</span>
           </button>
+
+          {onOpenTimelineInterchange && (
+            <button
+              type="button"
+              data-testid="open-timeline-interchange-btn"
+              onClick={(event) => onOpenTimelineInterchange(event.currentTarget)}
+              title="CMX 3600 EDL・FCPXML 1.11 の書き出し／検証付き取込／差分確認スタジオを開く"
+              className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)]"
+            >
+              <ArrowLeftRight className="h-3 w-3 shrink-0" />
+              <span>EDL/FCPXML 交換</span>
+            </button>
+          )}
         </div>
 
         {/* Right: Compound Clip Actions (Nest / Open / Decompose) */}
