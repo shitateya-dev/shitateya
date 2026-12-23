@@ -348,7 +348,7 @@ fn blend_over(dst: &mut Rgba<u8>, src: Rgba<u8>) {
 
 fn parse_hex_rgba(raw: &str) -> Option<Rgba<u8>> {
     let clean = raw.trim().trim_start_matches('#');
-    if clean.len() != 6 && clean.len() != 8 {
+    if !clean.is_ascii() || (clean.len() != 6 && clean.len() != 8) {
         return None;
     }
     let r = u8::from_str_radix(&clean[0..2], 16).ok()?;

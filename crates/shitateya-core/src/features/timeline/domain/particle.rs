@@ -475,6 +475,9 @@ pub fn evaluate_particle_layer_at_frame_rational(
 /// `#RGB`, `#RRGGBB`, `#RRGGBBAA` を直アルファ RGBA バイト配列へ変換する。
 pub fn parse_particle_hex_rgba(hex: &str) -> Option<[u8; 4]> {
     let trimmed = hex.trim().trim_start_matches('#');
+    if !trimmed.is_ascii() {
+        return None;
+    }
     match trimmed.len() {
         3 => {
             let r = u8::from_str_radix(&trimmed[0..1], 16).ok()?;

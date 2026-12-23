@@ -603,7 +603,7 @@ fn normalize_hex(raw: &str, fallback: &str) -> String {
 
 fn is_dark_hex_color(hex: &str) -> bool {
     let clean = hex.trim().trim_start_matches('#');
-    if clean.len() != 6 {
+    if !clean.is_ascii() || clean.len() != 6 {
         return false;
     }
     let Ok(r) = u8::from_str_radix(&clean[0..2], 16) else {
