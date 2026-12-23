@@ -57,6 +57,7 @@ import {
   SPLINE_CURVE_PRESETS,
   type SplinePresetId,
 } from "./keyframeCurveMath";
+import { ShapeRepeaterSection } from "./ShapeRepeaterPanel";
 
 export function deriveClipKeyerConfig(
   clip: TimelineClipDto_Serialize,
@@ -118,6 +119,7 @@ export interface EffectsInspectorTabProps {
     result: StabilizationResult,
   ) => void;
   onOpenBlurKeyframeGraph?: () => void;
+  initialShapeRepeaterOpen?: boolean;
 }
 
 export function EffectsInspectorTab({
@@ -131,6 +133,7 @@ export function EffectsInspectorTab({
   onMotionTrackingBake,
   onMotionTrackingStabilizationApply,
   onOpenBlurKeyframeGraph,
+  initialShapeRepeaterOpen = false,
 }: EffectsInspectorTabProps) {
   const [nextKind, setNextKind] = useState<EffectKindDto>("gaussian_blur");
   const [blurKeyframePresetId, setBlurKeyframePresetId] = useState<SplinePresetId>("smooth_s");
@@ -218,8 +221,24 @@ export function EffectsInspectorTab({
 
   if (!selectedClip || !activeClipKey || !activeKeyerConfig || !activeMotionState) {
     return (
-      <div className="p-3 text-center text-[11px] text-[var(--text-muted)]">
-        エフェクトを追加するクリップをタイムラインから選択してください。
+      <div className="space-y-2.5 p-2.5">
+        {localError && (
+          <div
+            role="alert"
+            data-testid="effects-inspector-error"
+            className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
+          >
+            {localError}
+          </div>
+        )}
+        <div className="p-3 text-center text-[11px] text-[var(--text-muted)]">
+          エフェクトを追加するクリップをタイムラインから選択してください。
+        </div>
+        <ShapeRepeaterSection
+          projectId={projectId}
+          initialOpen={initialShapeRepeaterOpen}
+          onError={setLocalError}
+        />
       </div>
     );
   }
@@ -1094,6 +1113,13 @@ export function EffectsInspectorTab({
           })
         )}
       </div>
+
+      {/* Collapsible Shape Repeater & Array Cloner Studio Section */}
+      <ShapeRepeaterSection
+        projectId={projectId}
+        initialOpen={initialShapeRepeaterOpen}
+        onError={setLocalError}
+      />
     </div>
   );
 }
