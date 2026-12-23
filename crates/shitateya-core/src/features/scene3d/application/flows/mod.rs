@@ -7,10 +7,10 @@ use crate::features::scene3d::application::ports::{
 };
 use crate::features::scene3d::domain::{
     extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_gltf_bytes_with_resolvers,
-    parse_mtl_str_with_textures, parse_obj_str_with_materials_and_textures, parse_stl_bytes,
-    render_scene_frame, render_scene_over_background, Material3D, Mesh3D, MeshMaterial3D,
-    MeshTexture3D, RenderSettings, RgbaImageBuffer, Scene3D, Scene3DError, SceneObject3D,
-    Transform3D,
+    parse_mtl_str_with_textures_and_normals, parse_obj_str_with_materials_textures_and_normals,
+    parse_stl_bytes, render_scene_frame, render_scene_over_background, Material3D, Mesh3D,
+    MeshMaterial3D, MeshTexture3D, NormalMapBinding3D, RenderSettings, RgbaImageBuffer, Scene3D,
+    Scene3DError, SceneObject3D, Transform3D,
 };
 
 /// Result metadata for a rendered single 3D PNG frame.
@@ -79,6 +79,7 @@ impl<'a> Scene3DFlows<'a> {
                 Scene3DError::ParseError(format!("OBJ file is not valid UTF-8: {err}"))
             })?;
             let mut mtl_materials: BTreeMap<String, MeshMaterial3D> = BTreeMap::new();
+            let mut mtl_normal_maps: BTreeMap<String, NormalMapBinding3D> = BTreeMap::new();
             let mut mtl_textures: Vec<MeshTexture3D> = Vec::new();
             for mtl_rel in extract_obj_mtllibs(source) {
                 let mtl_path = join_relative_path(parent_dir, &mtl_rel);
@@ -89,8 +90,8 @@ impl<'a> Scene3DFlows<'a> {
                 if let Ok(mtl_bytes) = self.assets.read_bytes(&mtl_path) {
                     if let Ok(mtl_str) = std::str::from_utf8(&mtl_bytes) {
                         let tex_offset = mtl_textures.len() as u32;
-                        let (mut mats, textures) =
-                            parse_mtl_str_with_textures(mtl_str, |tex_rel| {
+                        let (mut mats, mut norms, textures) =
+                            parse_mtl_str_with_textures_and_normals(mtl_str, |tex_rel| {
                                 let tex_path = join_relative_path(mtl_parent, tex_rel);
                                 let tex_bytes = self
                                     .assets
@@ -118,12 +119,22 @@ impl<'a> Scene3DFlows<'a> {
                                 mat.emissive_texture = Some(idx + tex_offset);
                             }
                         }
+                        for nm in norms.values_mut() {
+                            nm.texture_index += tex_offset;
+                        }
                         mtl_textures.extend(textures);
                         mtl_materials.extend(mats);
+                        mtl_normal_maps.extend(norms);
                     }
                 }
             }
-            parse_obj_str_with_materials_and_textures(source, &label, &mtl_materials, &mtl_textures)
+            parse_obj_str_with_materials_textures_and_normals(
+                source,
+                &label,
+                &mtl_materials,
+                &mtl_normal_maps,
+                &mtl_textures,
+            )
         } else if lower.ends_with(".glb") {
             parse_glb_bytes_with_texture_decoder(&bytes, &label, |img_bytes| {
                 let decoded = self

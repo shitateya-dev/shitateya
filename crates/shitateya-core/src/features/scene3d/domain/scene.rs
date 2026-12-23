@@ -7,6 +7,7 @@ use crate::features::scene3d::domain::animation::{
 use crate::features::scene3d::domain::dof::DepthOfFieldConfig;
 use crate::features::scene3d::domain::math::{ColorRgb, ColorRgba, Vec3};
 use crate::features::scene3d::domain::mesh::Mesh3D;
+use crate::features::scene3d::domain::shadow_map::ShadowMapConfig;
 use crate::features::scene3d::domain::studio_lighting::StudioEnvPreset;
 
 /// Maximum supported software render target edge length in pixels.
@@ -268,6 +269,10 @@ fn default_use_mesh_materials() -> bool {
     true
 }
 
+fn default_shadow_flag() -> bool {
+    true
+}
+
 /// Single renderable 3D object inside a scene.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneObject3D {
@@ -281,6 +286,12 @@ pub struct SceneObject3D {
     /// embedded in `mesh` are honored; set to `false` to override the entire mesh with `material`.
     #[serde(default = "default_use_mesh_materials")]
     pub use_mesh_materials: bool,
+    /// When `true` (default), this object casts shadows into the primary directional shadow map.
+    #[serde(default = "default_shadow_flag")]
+    pub cast_shadows: bool,
+    /// When `true` (default), this object receives shadows from the primary directional shadow map.
+    #[serde(default = "default_shadow_flag")]
+    pub receive_shadows: bool,
     pub keyframes: Vec<TransformKeyframe>,
 }
 
@@ -294,6 +305,8 @@ impl SceneObject3D {
             transform: Transform3D::default(),
             material: Material3D::default(),
             use_mesh_materials: true,
+            cast_shadows: true,
+            receive_shadows: true,
             keyframes: Vec::new(),
         }
     }
@@ -419,6 +432,9 @@ pub struct Scene3D {
     /// Optional Z-Buffer Depth-of-Field (bokeh blur) post-processing configuration.
     #[serde(default)]
     pub dof: DepthOfFieldConfig,
+    /// Optional primary directional light soft PCF shadow-mapping configuration.
+    #[serde(default)]
+    pub shadow_map: ShadowMapConfig,
     pub duration_sec: f64,
 }
 
@@ -430,6 +446,7 @@ impl Default for Scene3D {
             camera_keyframes: Vec::new(),
             lighting: LightingRig::default(),
             dof: DepthOfFieldConfig::default(),
+            shadow_map: ShadowMapConfig::default(),
             duration_sec: 5.0,
         }
     }
@@ -469,6 +486,7 @@ impl Scene3D {
         }
         self.lighting.validate()?;
         self.dof.validate()?;
+        self.shadow_map.validate()?;
         for obj in &self.objects {
             obj.validate()?;
         }

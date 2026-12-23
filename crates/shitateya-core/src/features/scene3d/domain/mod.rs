@@ -5,6 +5,7 @@ pub mod mesh;
 pub mod parsers;
 pub mod rasterizer;
 pub mod scene;
+pub mod shadow_map;
 pub mod studio_lighting;
 
 pub use animation::{
@@ -20,15 +21,18 @@ pub use math::{
 };
 pub use mesh::{
     create_cube_mesh, create_cylinder_mesh, create_extruded_text_mesh, create_plane_mesh,
-    create_primitive_mesh, create_sphere_mesh, create_torus_mesh, AlphaMode3D, Mesh3D,
-    MeshMaterial3D, MeshTexture3D, PrimitiveKind, Text3DConfig, Vertex3D,
+    create_primitive_mesh, create_sphere_mesh, create_torus_mesh, height_map_to_normal_map,
+    is_grayscale_texture, AlphaMode3D, Mesh3D, MeshMaterial3D, MeshTexture3D, NormalMapBinding3D,
+    PrimitiveKind, Text3DConfig, Vertex3D, MAX_NORMAL_MAP_SCALE,
 };
 pub use parsers::{
-    extract_mtl_map_kd_paths, extract_obj_mtllibs, parse_ascii_stl_str, parse_binary_stl_bytes,
-    parse_glb_bytes, parse_glb_bytes_with_texture_decoder, parse_gltf_bytes,
-    parse_gltf_bytes_with_resolvers, parse_mtl_str, parse_mtl_str_with_textures, parse_obj_bytes,
-    parse_obj_bytes_with_materials, parse_obj_str, parse_obj_str_with_materials,
-    parse_obj_str_with_materials_and_textures, parse_stl_bytes,
+    extract_mtl_map_kd_paths, extract_mtl_normal_map_paths, extract_obj_mtllibs,
+    parse_ascii_stl_str, parse_binary_stl_bytes, parse_glb_bytes,
+    parse_glb_bytes_with_texture_decoder, parse_gltf_bytes, parse_gltf_bytes_with_resolvers,
+    parse_mtl_str, parse_mtl_str_with_textures, parse_mtl_str_with_textures_and_normals,
+    parse_obj_bytes, parse_obj_bytes_with_materials, parse_obj_str, parse_obj_str_with_materials,
+    parse_obj_str_with_materials_and_textures, parse_obj_str_with_materials_textures_and_normals,
+    parse_stl_bytes,
 };
 pub use rasterizer::{
     composite_rgba_over, render_scene_frame, render_scene_frame_with_scratch,
@@ -39,6 +43,10 @@ pub use scene::{
     validate_camera, AlphaMode, AmbientLight, BackgroundMode, DirectionalLight, LightingRig,
     Material3D, PointLight, RenderSettings, Scene3D, Scene3DError, SceneObject3D,
     MAX_RENDER_DIMENSION,
+};
+pub use shadow_map::{
+    PreparedShadowMap, ShadowMapConfig, DEFAULT_PCF_RADIUS, DEFAULT_SHADOW_MAP_RESOLUTION,
+    MAX_PCF_RADIUS, MAX_SHADOW_MAP_RESOLUTION, MIN_SHADOW_MAP_RESOLUTION,
 };
 pub use studio_lighting::{
     evaluate_studio_rim_and_fill, sample_studio_environment, sample_studio_environment_irradiance,

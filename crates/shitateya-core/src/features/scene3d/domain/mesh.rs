@@ -307,6 +307,104 @@ impl Vertex3D {
     }
 }
 
+/// Maximum allowed tangent-space normal perturbation scale (glTF 2.0 `normalTexture.scale`).
+pub const MAX_NORMAL_MAP_SCALE: f32 = 4.0;
+
+/// Tangent-space normal map binding paired with a `MeshMaterial3D` slot by index.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NormalMapBinding3D {
+    /// Index into `Mesh3D::textures` storing the linear RGB tangent-space normal map.
+    pub texture_index: u32,
+    /// Perturbation strength multiplier within `[0.0, 4.0]` (glTF 2.0 default `1.0`).
+    pub scale: f32,
+}
+
+impl NormalMapBinding3D {
+    pub const fn new(texture_index: u32, scale: f32) -> Self {
+        Self {
+            texture_index,
+            scale,
+        }
+    }
+
+    pub fn validate(&self, texture_count: usize) -> Result<(), Scene3DError> {
+        if !usize::try_from(self.texture_index).is_ok_and(|idx| idx < texture_count) {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh normal map texture_index {} out of bounds (textures={texture_count})",
+                self.texture_index
+            )));
+        }
+        if !self.scale.is_finite() || !(0.0..=MAX_NORMAL_MAP_SCALE).contains(&self.scale) {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh normal map scale ({}) must be finite and within [0.0, {MAX_NORMAL_MAP_SCALE}]",
+                self.scale
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Returns `true` when every pixel of `texture` has identical RGB channels (grayscale height map).
+pub fn is_grayscale_texture(texture: &MeshTexture3D) -> bool {
+    let expected = (texture.width as usize)
+        .checked_mul(texture.height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if texture.width == 0
+        || texture.height == 0
+        || expected.is_none_or(|n| texture.pixels.len() < n)
+    {
+        return false;
+    }
+    texture
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|px| px[0] == px[1] && px[1] == px[2])
+}
+
+/// Converts a grayscale height/bump map into a linear tangent-space RGB normal map using
+/// wrapped central differences so seamless tiling textures remain continuous across borders.
+pub fn height_map_to_normal_map(
+    texture: &MeshTexture3D,
+    strength: f32,
+) -> Result<MeshTexture3D, Scene3DError> {
+    texture.validate()?;
+    if !strength.is_finite() || !(0.0..=MAX_NORMAL_MAP_SCALE).contains(&strength) {
+        return Err(Scene3DError::InvalidConfig(format!(
+            "bump-to-normal strength ({strength}) must be finite and within [0.0, {MAX_NORMAL_MAP_SCALE}]"
+        )));
+    }
+    let w = texture.width as usize;
+    let h = texture.height as usize;
+    let height_at = |x: usize, y: usize| -> f32 {
+        let off = (y * w + x) * 4;
+        f32::from(texture.pixels[off]) / 255.0
+    };
+    let mut pixels = vec![0_u8; w * h * 4];
+    for y in 0..h {
+        let ym = if y == 0 { h - 1 } else { y - 1 };
+        let yp = if y + 1 == h { 0 } else { y + 1 };
+        for x in 0..w {
+            let xm = if x == 0 { w - 1 } else { x - 1 };
+            let xp = if x + 1 == w { 0 } else { x + 1 };
+            let dx = (height_at(xp, y) - height_at(xm, y)) * strength;
+            let dy = (height_at(x, yp) - height_at(x, ym)) * strength;
+            let n = Vec3::new(-dx, -dy, 1.0).normalize_or(Vec3::UNIT_Z);
+            let off = (y * w + x) * 4;
+            pixels[off] = ((n.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[off + 1] = ((n.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[off + 2] = ((n.z * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[off + 3] = 255;
+        }
+    }
+    Ok(MeshTexture3D {
+        width: texture.width,
+        height: texture.height,
+        pixels,
+    })
+}
+
 /// Indexed triangle mesh in local object space, with optional native per-primitive materials and textures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mesh3D {
@@ -321,6 +419,12 @@ pub struct Mesh3D {
     pub textures: Vec<MeshTexture3D>,
     #[serde(default)]
     pub has_vertex_colors: bool,
+    /// Optional tangent-space normal map bindings parallel to `materials` (empty for legacy meshes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material_normal_maps: Vec<Option<NormalMapBinding3D>>,
+    /// Optional per-vertex tangents `[tx, ty, tz, handedness]` parallel to `vertices`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tangents: Vec<[f32; 4]>,
 }
 
 impl Mesh3D {
@@ -333,7 +437,47 @@ impl Mesh3D {
             triangle_materials: Vec::new(),
             textures: Vec::new(),
             has_vertex_colors: false,
+            material_normal_maps: Vec::new(),
+            tangents: Vec::new(),
         }
+    }
+
+    /// Returns the optional tangent-space normal map binding for `material_index`.
+    pub fn material_normal_map(&self, material_index: usize) -> Option<NormalMapBinding3D> {
+        self.material_normal_maps
+            .get(material_index)
+            .copied()
+            .flatten()
+    }
+
+    /// Attaches or replaces the tangent-space normal map binding for `material_index`.
+    pub fn set_material_normal_map(
+        &mut self,
+        material_index: usize,
+        texture_index: u32,
+        scale: f32,
+    ) -> Result<(), Scene3DError> {
+        if material_index >= self.materials.len() {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh '{}' material index {material_index} out of bounds (materials={})",
+                self.name,
+                self.materials.len()
+            )));
+        }
+        let binding = NormalMapBinding3D::new(texture_index, scale);
+        binding.validate(self.textures.len())?;
+        if self.material_normal_maps.len() != self.materials.len() {
+            self.material_normal_maps.resize(self.materials.len(), None);
+        }
+        self.material_normal_maps[material_index] = Some(binding);
+        Ok(())
+    }
+
+    /// Deterministically computes orthogonalized per-vertex tangents `[tx, ty, tz, handedness]`
+    /// from triangle UV derivatives, falling back to an orthonormal basis on degenerate UVs.
+    pub fn compute_tangents_from_uv(&mut self) {
+        self.tangents = vec![[1.0, 0.0, 0.0, 1.0]; self.vertices.len()];
+        compute_tangents_from_uv_range(&self.vertices, &self.indices, 0, &mut self.tangents);
     }
 
     pub fn has_native_materials(&self) -> bool {
@@ -421,6 +565,35 @@ impl Mesh3D {
                 }
             }
         }
+        if !self.material_normal_maps.is_empty()
+            && self.material_normal_maps.len() != self.materials.len()
+        {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh '{}' material_normal_maps length ({}) must match materials length ({})",
+                self.name,
+                self.material_normal_maps.len(),
+                self.materials.len()
+            )));
+        }
+        for nm in self.material_normal_maps.iter().flatten() {
+            nm.validate(self.textures.len())?;
+        }
+        if !self.tangents.is_empty() && self.tangents.len() != self.vertices.len() {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh '{}' tangents length ({}) must match vertices length ({})",
+                self.name,
+                self.tangents.len(),
+                self.vertices.len()
+            )));
+        }
+        for (idx, t) in self.tangents.iter().enumerate() {
+            if t.iter().any(|c| !c.is_finite()) {
+                return Err(Scene3DError::InvalidConfig(format!(
+                    "mesh '{}' tangent #{idx} contains non-finite values",
+                    self.name
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -501,6 +674,8 @@ impl Mesh3D {
             triangle_materials: self.triangle_materials.clone(),
             textures: self.textures.clone(),
             has_vertex_colors: self.has_vertex_colors,
+            material_normal_maps: self.material_normal_maps.clone(),
+            tangents: self.tangents.clone(),
         }
     }
 
@@ -564,6 +739,151 @@ impl Mesh3D {
             }
         }
     }
+}
+
+/// Computes orthogonalized tangent-space vectors `[tx, ty, tz, handedness]` for vertices
+/// starting at `start_vertex` from triangle UV derivatives in `f64`. Degenerate UVs and
+/// zero-area triangles fall back deterministically to an orthonormal basis from the vertex normal.
+pub(crate) fn compute_tangents_from_uv_range(
+    vertices: &[Vertex3D],
+    indices: &[u32],
+    start_vertex: usize,
+    out_tangents: &mut [[f32; 4]],
+) {
+    if start_vertex >= vertices.len() || out_tangents.len() < vertices.len() {
+        return;
+    }
+    let count = vertices.len() - start_vertex;
+    let mut tan_acc = vec![[0.0_f64; 3]; count];
+    let mut bitan_acc = vec![[0.0_f64; 3]; count];
+
+    for tri in indices.as_chunks::<3>().0 {
+        let (Ok(i0), Ok(i1), Ok(i2)) = (
+            usize::try_from(tri[0]),
+            usize::try_from(tri[1]),
+            usize::try_from(tri[2]),
+        ) else {
+            continue;
+        };
+        if i0 < start_vertex
+            || i1 < start_vertex
+            || i2 < start_vertex
+            || i0 >= vertices.len()
+            || i1 >= vertices.len()
+            || i2 >= vertices.len()
+        {
+            continue;
+        }
+        let v0 = vertices[i0];
+        let v1 = vertices[i1];
+        let v2 = vertices[i2];
+        if !v0.position.is_finite()
+            || !v1.position.is_finite()
+            || !v2.position.is_finite()
+            || !v0.uv.is_finite()
+            || !v1.uv.is_finite()
+            || !v2.uv.is_finite()
+        {
+            continue;
+        }
+
+        let e1 = [
+            f64::from(v1.position.x) - f64::from(v0.position.x),
+            f64::from(v1.position.y) - f64::from(v0.position.y),
+            f64::from(v1.position.z) - f64::from(v0.position.z),
+        ];
+        let e2 = [
+            f64::from(v2.position.x) - f64::from(v0.position.x),
+            f64::from(v2.position.y) - f64::from(v0.position.y),
+            f64::from(v2.position.z) - f64::from(v0.position.z),
+        ];
+        let du1 = f64::from(v1.uv.x) - f64::from(v0.uv.x);
+        let dv1 = f64::from(v1.uv.y) - f64::from(v0.uv.y);
+        let du2 = f64::from(v2.uv.x) - f64::from(v0.uv.x);
+        let dv2 = f64::from(v2.uv.y) - f64::from(v0.uv.y);
+
+        let det = du1 * dv2 - du2 * dv1;
+        if !det.is_finite() || det.abs() <= 1e-12 {
+            continue;
+        }
+        let inv_det = 1.0 / det;
+        let t = [
+            (e1[0] * dv2 - e2[0] * dv1) * inv_det,
+            (e1[1] * dv2 - e2[1] * dv1) * inv_det,
+            (e1[2] * dv2 - e2[2] * dv1) * inv_det,
+        ];
+        let b = [
+            (e2[0] * du1 - e1[0] * du2) * inv_det,
+            (e2[1] * du1 - e1[1] * du2) * inv_det,
+            (e2[2] * du1 - e1[2] * du2) * inv_det,
+        ];
+        if t.iter().chain(b.iter()).any(|c| !c.is_finite()) {
+            continue;
+        }
+        for idx in [i0, i1, i2] {
+            let local = idx - start_vertex;
+            for k in 0..3 {
+                tan_acc[local][k] += t[k];
+                bitan_acc[local][k] += b[k];
+            }
+        }
+    }
+
+    for local in 0..count {
+        let vi = start_vertex + local;
+        let n = vertices[vi].normal.normalize_or(Vec3::UNIT_Z);
+        let nx = f64::from(n.x);
+        let ny = f64::from(n.y);
+        let nz = f64::from(n.z);
+        let t = tan_acc[local];
+        let b = bitan_acc[local];
+        let dot_nt = nx * t[0] + ny * t[1] + nz * t[2];
+        let ox = t[0] - nx * dot_nt;
+        let oy = t[1] - ny * dot_nt;
+        let oz = t[2] - nz * dot_nt;
+        let max_abs = ox.abs().max(oy.abs()).max(oz.abs());
+
+        let (tx, ty, tz, w) = if max_abs.is_finite() && max_abs > 1e-8 {
+            let sx = ox / max_abs;
+            let sy = oy / max_abs;
+            let sz = oz / max_abs;
+            let len = (sx * sx + sy * sy + sz * sz).sqrt();
+            if len.is_finite() && len > 0.0 {
+                let ux = sx / len;
+                let uy = sy / len;
+                let uz = sz / len;
+                let cx = ny * uz - nz * uy;
+                let cy = nz * ux - nx * uz;
+                let cz = nx * uy - ny * ux;
+                let handedness = if cx * b[0] + cy * b[1] + cz * b[2] < 0.0 {
+                    -1.0_f32
+                } else {
+                    1.0_f32
+                };
+                (ux as f32, uy as f32, uz as f32, handedness)
+            } else {
+                fallback_tangent_from_normal(n)
+            }
+        } else {
+            fallback_tangent_from_normal(n)
+        };
+        out_tangents[vi] = [
+            normalize_zero_f32(tx),
+            normalize_zero_f32(ty),
+            normalize_zero_f32(tz),
+            w,
+        ];
+    }
+}
+
+fn fallback_tangent_from_normal(n: Vec3) -> (f32, f32, f32, f32) {
+    let ref_axis = if n.y.abs() < 0.9 {
+        Vec3::UNIT_Y
+    } else {
+        Vec3::UNIT_X
+    };
+    let t = ref_axis.cross(n).normalize_or(Vec3::UNIT_X);
+    (t.x, t.y, t.z, 1.0)
 }
 
 /// Built-in procedural 3D primitive mesh types.
