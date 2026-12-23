@@ -18,7 +18,15 @@ import {
   Undo2,
   Upload,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { DEFAULT_AUDIO_SAMPLE_RATE_HZ } from "./audioDspTypes";
 import {
   buildEqResponseSvgPaths,
@@ -131,11 +139,25 @@ export function VoiceCleanupPanel({
   const [exchangeText, setExchangeText] = useState<string>("");
   const [duplicateMode, setDuplicateMode] = useState<VoiceCleanupDuplicateMode>("skip");
   const [feedback, setFeedback] = useState<PanelFeedback | null>(null);
-  const dragStartRef = useRef<VoiceCleanupTrackState | null>(null);
+  const rangeDrafts = useStudioRangeSliderDrafts<string>();
+
+  useEffect(() => {
+    if (disabled) {
+      rangeDrafts.cancelActive(undefined, true);
+    }
+  }, [disabled, rangeDrafts]);
+
+  const prevTrackKeyRef = useRef<string | null>(null);
 
   const trackState = useVoiceCleanupTrackState(projectId, trackId);
   const presetStore = useVoiceCleanupPresetStore();
   const trackStorageKey = makeVoiceCleanupStorageKey(projectId, trackId);
+  useEffect(() => {
+    if (prevTrackKeyRef.current !== null && prevTrackKeyRef.current !== trackStorageKey) {
+      rangeDrafts.cancelActive(undefined, true);
+    }
+    prevTrackKeyRef.current = trackStorageKey;
+  }, [rangeDrafts, trackStorageKey]);
   const abState = presetStore.abByTrack[trackStorageKey] ?? EMPTY_VOICE_CLEANUP_AB_STATE;
   const historyState = presetStore.historyByTrack[trackStorageKey] ?? EMPTY_VOICE_CLEANUP_HISTORY;
   const hasClipboard = presetStore.clipboard !== null;
@@ -234,34 +256,69 @@ export function VoiceCleanupPanel({
   const handleSelectPreset = (presetId: VoiceCleanupPresetId) => {
     if (disabled) return;
     const before = voiceCleanupActions.getTrackState(projectId, trackId);
+    if (before.spec.enabled && !before.bypassCompare && before.spec.presetId === presetId) {
+      return;
+    }
     const next = voiceCleanupActions.applyPreset(projectId, trackId, presetId);
     voiceCleanupPresetActions.recordHistory(projectId, trackId, before, next);
     onVoiceCleanupChange?.(trackId, next);
   };
 
-  const handleUpdate = (patch: Partial<VoiceCleanupSpec>, fromContinuousSlider = false) => {
+  const handleUpdate = (patch: Partial<VoiceCleanupSpec>) => {
     if (disabled) return;
     const before = voiceCleanupActions.getTrackState(projectId, trackId);
+    if (before.spec.enabled && !before.bypassCompare) {
+      const candidate: VoiceCleanupSpec = { ...before.spec, ...patch };
+      if (areVoiceCleanupSpecsEqual(before.spec, candidate)) {
+        return;
+      }
+    }
     const next = voiceCleanupActions.updateSpec(projectId, trackId, patch);
-    if (!fromContinuousSlider || dragStartRef.current === null) {
+    if (
+      before.bypassCompare !== next.bypassCompare ||
+      !areVoiceCleanupSpecsEqual(before.spec, next.spec)
+    ) {
       voiceCleanupPresetActions.recordHistory(projectId, trackId, before, next);
     }
     onVoiceCleanupChange?.(trackId, next);
   };
 
-  const handleSliderPointerDown = () => {
-    if (disabled) return;
-    if (dragStartRef.current === null) {
-      dragStartRef.current = voiceCleanupActions.getTrackState(projectId, trackId);
+  const handleSliderCommit = (
+    key: "voiceIsolationPct" | "deEsserReductionDb" | "deEsserFreqHz" | "clarityBoostDb",
+    nextVal: number,
+  ) => {
+    if (disabled || !Number.isFinite(nextVal)) return;
+    const before = voiceCleanupActions.getTrackState(projectId, trackId);
+    if (
+      before.spec.enabled &&
+      !before.bypassCompare &&
+      Math.abs(before.spec[key] - nextVal) <= 1e-6
+    ) {
+      return;
     }
+    const next = voiceCleanupActions.updateSpec(projectId, trackId, { [key]: nextVal });
+    if (!areVoiceCleanupSpecsEqual(before.spec, next.spec)) {
+      voiceCleanupPresetActions.recordHistory(projectId, trackId, before, next);
+    }
+    onVoiceCleanupChange?.(trackId, next);
   };
 
-  const handleSliderGestureEnd = () => {
-    if (dragStartRef.current === null) return;
-    const before = dragStartRef.current;
-    dragStartRef.current = null;
-    const after = voiceCleanupActions.getTrackState(projectId, trackId);
-    voiceCleanupPresetActions.recordHistory(projectId, trackId, before, after);
+  const handleInputKeyDown = (
+    e: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+    onEnter?: () => void,
+  ) => {
+    if (isImeComposingKeyEvent(e)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
+      return;
+    }
+    if (e.key === "Enter" && onEnter) {
+      e.preventDefault();
+      e.stopPropagation();
+      onEnter();
+    }
   };
 
   const handleToggleEnabled = () => {
@@ -281,6 +338,13 @@ export function VoiceCleanupPanel({
   const handleReset = () => {
     if (disabled) return;
     const before = voiceCleanupActions.getTrackState(projectId, trackId);
+    if (
+      !before.spec.enabled &&
+      !before.bypassCompare &&
+      areVoiceCleanupSpecsEqual(before.spec, DEFAULT_VOICE_CLEANUP_TRACK_STATE.spec)
+    ) {
+      return;
+    }
     voiceCleanupActions.resetTrack(projectId, trackId);
     voiceCleanupPresetActions.recordHistory(
       projectId,
@@ -439,6 +503,11 @@ export function VoiceCleanupPanel({
       text: result.message,
     });
   };
+
+  const isolationDisplay = rangeDrafts.getValue("voiceIsolationPct", spec.voiceIsolationPct);
+  const deEsserDisplay = rangeDrafts.getValue("deEsserReductionDb", spec.deEsserReductionDb);
+  const deEsserFreqDisplay = rangeDrafts.getValue("deEsserFreqHz", spec.deEsserFreqHz);
+  const clarityDisplay = rangeDrafts.getValue("clarityBoostDb", spec.clarityBoostDb);
 
   const statusBadgeText = bypassCompare
     ? "原音比較中"
@@ -786,6 +855,7 @@ export function VoiceCleanupPanel({
               disabled={disabled}
               rows={4}
               onChange={(e) => setExchangeText(e.currentTarget.value)}
+              onKeyDown={(e) => handleInputKeyDown(e)}
               placeholder="ここに共有用データを貼り付けて取り込むか、「パック書き出し」で生成してください"
               aria-label="整音設定パックの共有データ"
               className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -842,16 +912,20 @@ export function VoiceCleanupPanel({
           <svg
             data-testid="voice-cleanup-response-svg"
             viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
-            className="h-[116px] w-full select-none"
+            style={{ aspectRatio: `${SVG_WIDTH} / ${SVG_HEIGHT}` }}
+            className="block h-auto max-h-[150px] w-full rounded-[2px] select-none"
             role="img"
             aria-label="音声クリア化・ノイズ除去の周波数応答グラフ"
           >
             <defs>
               <linearGradient id="voiceCleanupCurveFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#4ad18d" stopOpacity="0.28" />
-                <stop offset="100%" stopColor="#4ad18d" stopOpacity="0.03" />
+                <stop offset="0%" stopColor="#4ad18d" stopOpacity="0.34" />
+                <stop offset="100%" stopColor="#4ad18d" stopOpacity="0.06" />
               </linearGradient>
             </defs>
+
+            {/* Always-dark instrument background applied ONLY to SVG so HTML headers remain theme-aware */}
+            <rect x={0} y={0} width={SVG_WIDTH} height={SVG_HEIGHT} fill="var(--meter-well-bg)" />
 
             {/* Vocal formant band highlight (250Hz – 3.8kHz) */}
             <rect
@@ -859,7 +933,7 @@ export function VoiceCleanupPanel({
               y={PAD_TOP}
               width={Math.max(1, vocalBandRightX - vocalBandLeftX)}
               height={SVG_HEIGHT - PAD_TOP - PAD_BOTTOM}
-              fill="rgba(74, 209, 141, 0.06)"
+              fill="rgba(74, 209, 141, 0.11)"
             />
 
             {/* Vertical frequency grid ticks */}
@@ -872,16 +946,10 @@ export function VoiceCleanupPanel({
                     y1={PAD_TOP}
                     x2={x}
                     y2={SVG_HEIGHT - PAD_BOTTOM}
-                    stroke="rgba(148, 163, 184, 0.14)"
+                    stroke="rgba(148, 163, 184, 0.22)"
                     strokeWidth="1"
                   />
-                  <text
-                    x={x}
-                    y={SVG_HEIGHT - 5}
-                    textAnchor="middle"
-                    fontSize="10"
-                    fill="rgba(148, 163, 184, 0.72)"
-                  >
+                  <text x={x} y={SVG_HEIGHT - 5} textAnchor="middle" fontSize="10" fill="#cbd5e1">
                     {tick.label}
                   </text>
                 </g>
@@ -905,17 +973,11 @@ export function VoiceCleanupPanel({
                     y1={y}
                     x2={SVG_WIDTH - PAD_RIGHT}
                     y2={y}
-                    stroke={db === 0 ? "rgba(148, 163, 184, 0.36)" : "rgba(148, 163, 184, 0.12)"}
+                    stroke={db === 0 ? "rgba(203, 213, 225, 0.5)" : "rgba(148, 163, 184, 0.2)"}
                     strokeDasharray={db === 0 ? undefined : "2 3"}
                     strokeWidth="1"
                   />
-                  <text
-                    x={PAD_LEFT - 4}
-                    y={y + 3}
-                    textAnchor="end"
-                    fontSize="10"
-                    fill="rgba(148, 163, 184, 0.72)"
-                  >
+                  <text x={PAD_LEFT - 4} y={y + 3.5} textAnchor="end" fontSize="10" fill="#cbd5e1">
                     {db > 0 ? `+${db}` : db}
                   </text>
                 </g>
@@ -990,7 +1052,8 @@ export function VoiceCleanupPanel({
               data-testid="voice-cleanup-response-curve"
               d={activePaths.strokePath}
               fill="none"
-              stroke={effectivelyActive ? "#4ad18d" : "rgba(148, 163, 184, 0.6)"}
+              stroke={effectivelyActive ? "#4ad18d" : "#cbd5e1"}
+              strokeOpacity={effectivelyActive ? 1 : 0.75}
               strokeDasharray={effectivelyActive ? undefined : "4 3"}
               strokeWidth="1.8"
             />
@@ -1039,7 +1102,7 @@ export function VoiceCleanupPanel({
                   data-testid="voice-cleanup-isolation-value"
                   className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-emerald-fg)]"
                 >
-                  {spec.voiceIsolationPct}%
+                  {isolationDisplay}%
                 </span>
               </div>
               <input
@@ -1049,15 +1112,14 @@ export function VoiceCleanupPanel({
                 min={0}
                 max={100}
                 step={1}
-                value={spec.voiceIsolationPct}
+                value={isolationDisplay}
                 disabled={disabled}
-                onPointerDown={handleSliderPointerDown}
-                onPointerUp={handleSliderGestureEnd}
-                onPointerCancel={handleSliderGestureEnd}
-                onBlur={handleSliderGestureEnd}
-                onChange={(e) =>
-                  handleUpdate({ voiceIsolationPct: Number(e.currentTarget.value) }, true)
-                }
+                {...rangeDrafts.bindRange(
+                  "voiceIsolationPct",
+                  spec.voiceIsolationPct,
+                  "voiceIsolationPct",
+                  (nextVal) => handleSliderCommit("voiceIsolationPct", nextVal),
+                )}
                 className="h-1.5 w-full cursor-pointer accent-[#4ad18d] disabled:cursor-not-allowed disabled:opacity-100"
               />
               <p className="text-[10px] text-[var(--text-muted)]">
@@ -1157,7 +1219,7 @@ export function VoiceCleanupPanel({
                   data-testid="voice-cleanup-deesser-value"
                   className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                 >
-                  -{spec.deEsserReductionDb.toFixed(1)} dB
+                  -{deEsserDisplay.toFixed(1)} dB
                 </span>
               </div>
               <input
@@ -1167,15 +1229,14 @@ export function VoiceCleanupPanel({
                 min={0}
                 max={MAX_DEESSER_REDUCTION_DB}
                 step={0.5}
-                value={spec.deEsserReductionDb}
+                value={deEsserDisplay}
                 disabled={disabled}
-                onPointerDown={handleSliderPointerDown}
-                onPointerUp={handleSliderGestureEnd}
-                onPointerCancel={handleSliderGestureEnd}
-                onBlur={handleSliderGestureEnd}
-                onChange={(e) =>
-                  handleUpdate({ deEsserReductionDb: Number(e.currentTarget.value) }, true)
-                }
+                {...rangeDrafts.bindRange(
+                  "deEsserReductionDb",
+                  spec.deEsserReductionDb,
+                  "deEsserReductionDb",
+                  (nextVal) => handleSliderCommit("deEsserReductionDb", nextVal),
+                )}
                 className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
@@ -1192,7 +1253,7 @@ export function VoiceCleanupPanel({
                   data-testid="voice-cleanup-deesser-freq-value"
                   className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                 >
-                  {formatFrequencyLabel(spec.deEsserFreqHz)}
+                  {formatFrequencyLabel(deEsserFreqDisplay)}
                 </span>
               </div>
               <input
@@ -1202,15 +1263,14 @@ export function VoiceCleanupPanel({
                 min={MIN_DEESSER_FREQ_HZ}
                 max={MAX_DEESSER_FREQ_HZ}
                 step={100}
-                value={spec.deEsserFreqHz}
+                value={deEsserFreqDisplay}
                 disabled={disabled}
-                onPointerDown={handleSliderPointerDown}
-                onPointerUp={handleSliderGestureEnd}
-                onPointerCancel={handleSliderGestureEnd}
-                onBlur={handleSliderGestureEnd}
-                onChange={(e) =>
-                  handleUpdate({ deEsserFreqHz: Number(e.currentTarget.value) }, true)
-                }
+                {...rangeDrafts.bindRange(
+                  "deEsserFreqHz",
+                  spec.deEsserFreqHz,
+                  "deEsserFreqHz",
+                  (nextVal) => handleSliderCommit("deEsserFreqHz", nextVal),
+                )}
                 className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
@@ -1227,7 +1287,7 @@ export function VoiceCleanupPanel({
                   data-testid="voice-cleanup-clarity-value"
                   className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-purple-fg)]"
                 >
-                  +{spec.clarityBoostDb.toFixed(1)} dB
+                  +{clarityDisplay.toFixed(1)} dB
                 </span>
               </div>
               <input
@@ -1237,15 +1297,14 @@ export function VoiceCleanupPanel({
                 min={0}
                 max={MAX_CLARITY_BOOST_DB}
                 step={0.5}
-                value={spec.clarityBoostDb}
+                value={clarityDisplay}
                 disabled={disabled}
-                onPointerDown={handleSliderPointerDown}
-                onPointerUp={handleSliderGestureEnd}
-                onPointerCancel={handleSliderGestureEnd}
-                onBlur={handleSliderGestureEnd}
-                onChange={(e) =>
-                  handleUpdate({ clarityBoostDb: Number(e.currentTarget.value) }, true)
-                }
+                {...rangeDrafts.bindRange(
+                  "clarityBoostDb",
+                  spec.clarityBoostDb,
+                  "clarityBoostDb",
+                  (nextVal) => handleSliderCommit("clarityBoostDb", nextVal),
+                )}
                 className="h-1.5 w-full cursor-pointer accent-[#a78bfa] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
@@ -1282,6 +1341,7 @@ export function VoiceCleanupPanel({
                   value={presetSearch}
                   disabled={disabled}
                   onChange={(e) => setPresetSearch(e.currentTarget.value)}
+                  onKeyDown={(e) => handleInputKeyDown(e)}
                   placeholder="設定名・メモ検索"
                   aria-label="自作設定を検索"
                   className="h-[22px] w-36 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1313,6 +1373,7 @@ export function VoiceCleanupPanel({
               value={presetNameInput}
               disabled={disabled}
               onChange={(e) => setPresetNameInput(e.currentTarget.value)}
+              onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomPreset)}
               placeholder="設定名（例: ナレーターA・自宅）"
               aria-label="保存する整音設定名"
               className="h-[24px] min-w-[160px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1323,6 +1384,7 @@ export function VoiceCleanupPanel({
               value={presetNoteInput}
               disabled={disabled}
               onChange={(e) => setPresetNoteInput(e.currentTarget.value)}
+              onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomPreset)}
               placeholder="収録メモ（例: 近接マイク・歯擦音強め）"
               aria-label="保存する収録環境メモ"
               className="h-[24px] min-w-[180px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"

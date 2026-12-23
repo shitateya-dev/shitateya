@@ -40,11 +40,11 @@ export interface AudioSpectrumPhasePanelProps {
 }
 
 const SVG_WIDTH = 880;
-const SVG_HEIGHT = 156;
-const PAD_LEFT = 32;
-const PAD_RIGHT = 32;
-const PAD_TOP = 10;
-const PAD_BOTTOM = 20;
+const SVG_HEIGHT = 160;
+const PAD_LEFT = 34;
+const PAD_RIGHT = 38;
+const PAD_TOP = 12;
+const PAD_BOTTOM = 24;
 
 function statusBadgeStyle(status: MonoCompatibilityStatus): string {
   switch (status) {
@@ -116,12 +116,16 @@ export function AudioSpectrumPhasePanel({
   );
 
   useEffect(() => {
-    setPeakHoldDb((prev) =>
-      updatePeakHoldBands(activeBandLevelsDb, prev, {
+    setPeakHoldDb((prev) => {
+      const next = updatePeakHoldBands(activeBandLevelsDb, prev, {
         dtSec: isLiveFeed ? 1 / 30 : 0.25,
         decayDbPerSec: 14,
-      }),
-    );
+      });
+      if (next.length === prev.length && next.every((val, idx) => val === prev[idx])) {
+        return prev;
+      }
+      return next;
+    });
   }, [activeBandLevelsDb, isLiveFeed]);
 
   const eqOverlay = useMemo(
@@ -176,16 +180,37 @@ export function AudioSpectrumPhasePanel({
   const slotWidth = plotWidth / Math.max(1, activeBands.length);
   const barWidth = Math.max(6, Math.min(20, slotWidth - 4));
 
-  const corrNormPct = clampFinite(((activePhase.correlation + 1) / 2) * 100, 0, 100, 50);
-  const corrFillLeftPct = activePhase.correlation >= 0 ? 50 : corrNormPct;
+  const safeCorrelation = clampFinite(activePhase.correlation, -1, 1, 0);
+  const safeBalanceLR = clampFinite(activePhase.balanceLR, -1, 1, 0);
+  const safeMidEnergyDb = clampFinite(
+    activePhase.midEnergyDb,
+    SPECTRUM_MIN_DB,
+    SPECTRUM_MAX_DB,
+    SPECTRUM_MIN_DB,
+  );
+  const safeSideEnergyDb = clampFinite(
+    activePhase.sideEnergyDb,
+    SPECTRUM_MIN_DB,
+    SPECTRUM_MAX_DB,
+    SPECTRUM_MIN_DB,
+  );
+
+  const corrNormPct = clampFinite(((safeCorrelation + 1) / 2) * 100, 0, 100, 50);
+  const corrFillLeftPct = safeCorrelation >= 0 ? 50 : corrNormPct;
   const corrFillWidthPct = Math.abs(corrNormPct - 50);
 
-  const balNormPct = clampFinite(((activePhase.balanceLR + 1) / 2) * 100, 0, 100, 50);
-  const balFillLeftPct = activePhase.balanceLR >= 0 ? 50 : balNormPct;
+  const balNormPct = clampFinite(((safeBalanceLR + 1) / 2) * 100, 0, 100, 50);
+  const balFillLeftPct = safeBalanceLR >= 0 ? 50 : balNormPct;
   const balFillWidthPct = Math.abs(balNormPct - 50);
 
-  const midBarPct = Math.round(spectrumDbToNormalized(activePhase.midEnergyDb) * 100);
-  const sideBarPct = Math.round(spectrumDbToNormalized(activePhase.sideEnergyDb) * 100);
+  const midBarPct = Math.round(clampFinite(spectrumDbToNormalized(safeMidEnergyDb), 0, 1, 0) * 100);
+  const sideBarPct = Math.round(
+    clampFinite(spectrumDbToNormalized(safeSideEnergyDb), 0, 1, 0) * 100,
+  );
+
+  const safeDominantLevelDb = dominantBand
+    ? clampFinite(dominantBand.levelDb, SPECTRUM_MIN_DB, SPECTRUM_MAX_DB, SPECTRUM_MIN_DB)
+    : null;
 
   return (
     <details
@@ -199,38 +224,38 @@ export function AudioSpectrumPhasePanel({
     >
       <summary
         data-testid="audio-spectrum-phase-summary"
-        className="flex cursor-pointer list-none items-center justify-between gap-2 bg-[var(--bg-surface)] px-2.5 py-1.5 select-none hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden"
+        className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-[var(--bg-surface)] px-2.5 py-1.5 select-none hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden"
       >
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {isOpen ? (
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
           ) : (
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
           )}
           <BarChart3 className="h-3 w-3 shrink-0 text-[var(--tone-cyan-fg)]" />
-          <span className="whitespace-nowrap text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+          <span className="truncate text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             スペクトラム解析・位相計
           </span>
-          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-muted)] sm:inline">
+          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-muted)] sm:inline">
             31バンド 1/3オクターブ · 20Hz〜20kHz
           </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {dominantBand && (
+          {dominantBand && safeDominantLevelDb !== null && (
             <span
               data-testid="spectrum-dominant-readout"
-              className="hidden whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)] md:inline"
+              className="hidden whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)] md:inline"
             >
               主要帯域 {formatFrequencyLabel(dominantBand.centerHz)} (
-              {dominantBand.levelDb.toFixed(1)} dB)
+              {safeDominantLevelDb.toFixed(1)} dB)
             </span>
           )}
           <span
             data-testid="phase-summary-status-badge"
-            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[9px] font-semibold ${statusBadgeStyle(activePhase.monoStatus)}`}
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[10px] font-semibold ${statusBadgeStyle(activePhase.monoStatus)}`}
           >
-            {activePhase.monoStatus} ({formatCorrelationNumber(activePhase.correlation)})
+            {activePhase.monoStatus} ({formatCorrelationNumber(safeCorrelation)})
           </span>
         </div>
       </summary>
@@ -251,7 +276,7 @@ export function AudioSpectrumPhasePanel({
                 data-testid="spectrum-mode-bars"
                 aria-pressed={displayMode === "bars"}
                 onClick={() => setDisplayMode("bars")}
-                className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] px-2 text-[9.5px] font-semibold transition-colors ${
+                className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                   displayMode === "bars"
                     ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -264,7 +289,7 @@ export function AudioSpectrumPhasePanel({
                 data-testid="spectrum-mode-curve"
                 aria-pressed={displayMode === "curve"}
                 onClick={() => setDisplayMode("curve")}
-                className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] px-2 text-[9.5px] font-semibold transition-colors ${
+                className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                   displayMode === "curve"
                     ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -274,7 +299,7 @@ export function AudioSpectrumPhasePanel({
               </button>
             </fieldset>
 
-            <div className="hidden items-center gap-2 text-[9px] text-[var(--text-muted)] sm:flex">
+            <div className="hidden items-center gap-2 text-[10px] text-[var(--text-muted)] sm:flex">
               <span className="inline-flex items-center gap-1 whitespace-nowrap">
                 <span className="h-2 w-2 rounded-[1px] bg-[#3fb97a]" aria-hidden="true" />
                 31バンド実測
@@ -294,7 +319,7 @@ export function AudioSpectrumPhasePanel({
             <span
               data-testid="spectrum-feed-badge"
               data-live-feed={isLiveFeed ? "true" : "false"}
-              className={`inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[9px] font-medium ${
+              className={`inline-flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
                 isLiveFeed
                   ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-subbar)] text-[var(--text-muted)]"
@@ -309,7 +334,7 @@ export function AudioSpectrumPhasePanel({
               data-testid="spectrum-peak-reset"
               aria-label="スペクトラムのピーク保持をリセット"
               onClick={handleResetPeaks}
-              className="flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[9.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <RotateCcw className="h-2.5 w-2.5 shrink-0" />
               <span>ピークリセット</span>
@@ -320,7 +345,7 @@ export function AudioSpectrumPhasePanel({
         {/* Main Grid: 31-Band Spectrum (Left) + Stereo Phase & L/R Balance (Right) */}
         <div className="grid grid-cols-1 gap-2 p-2 lg:grid-cols-12">
           {/* 31-Band ISO 1/3-Octave Spectrum Analyzer with Live EQ Curve Overlay */}
-          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1 lg:col-span-9">
+          <div className="overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] p-1 lg:col-span-9">
             <svg
               data-testid="audio-spectrum-31band-svg"
               data-display-mode={displayMode}
@@ -329,7 +354,8 @@ export function AudioSpectrumPhasePanel({
               viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
               role="img"
               aria-label="31バンド周波数スペクトラム解析およびEQ補正カーブ重ね表示"
-              className="block h-[156px] w-full select-none"
+              style={{ aspectRatio: `${SVG_WIDTH} / ${SVG_HEIGHT}` }}
+              className="block h-auto max-h-[180px] w-full select-none"
             >
               <defs>
                 <linearGradient
@@ -357,6 +383,9 @@ export function AudioSpectrumPhasePanel({
                 </linearGradient>
               </defs>
 
+              {/* Always-dark instrument face for crisp tick contrast in Dark & Light themes */}
+              <rect x={0} y={0} width={SVG_WIDTH} height={SVG_HEIGHT} fill="var(--meter-well-bg)" />
+
               {/* Plot Frame */}
               <rect
                 x={PAD_LEFT}
@@ -364,7 +393,7 @@ export function AudioSpectrumPhasePanel({
                 width={plotWidth}
                 height={plotHeight}
                 fill="#13161b"
-                stroke="#262a32"
+                stroke="#2d3340"
                 strokeWidth="1"
               />
 
@@ -386,16 +415,16 @@ export function AudioSpectrumPhasePanel({
                       y1={y}
                       x2={SVG_WIDTH - PAD_RIGHT}
                       y2={y}
-                      stroke={db === -6 ? "#47372a" : "#222730"}
+                      stroke={db === -6 ? "#4f3e2e" : "#252b36"}
                       strokeWidth={isCeiling ? "0.9" : "0.75"}
                       strokeDasharray={db === 0 ? undefined : "2 3"}
                     />
                     <text
                       x={PAD_LEFT - 4}
-                      y={y + 3}
+                      y={y + 3.5}
                       textAnchor="end"
-                      fill={db === 0 ? "#aeb6c5" : "#6f7787"}
-                      fontSize="8"
+                      fill={db === 0 ? "#e2e8f0" : "#b0bacb"}
+                      fontSize="10"
                       fontFamily="JetBrains Mono, ui-monospace, monospace"
                     >
                       {db}
@@ -423,17 +452,17 @@ export function AudioSpectrumPhasePanel({
                         x2={SVG_WIDTH - PAD_RIGHT}
                         y2={y}
                         stroke="#f59e0b"
-                        strokeOpacity="0.28"
+                        strokeOpacity="0.34"
                         strokeWidth="0.9"
                         strokeDasharray="4 4"
                       />
                     )}
                     <text
                       x={SVG_WIDTH - PAD_RIGHT + 4}
-                      y={y + 3}
+                      y={y + 3.5}
                       textAnchor="start"
-                      fill={eqDb === 0 ? "#d69a3c" : "#7a6340"}
-                      fontSize="7.5"
+                      fill={eqDb === 0 ? "#fbbf24" : "#d6b078"}
+                      fontSize="10"
                       fontFamily="JetBrains Mono, ui-monospace, monospace"
                     >
                       {eqDb > 0 ? `+${eqDb}` : eqDb}
@@ -452,15 +481,15 @@ export function AudioSpectrumPhasePanel({
                       y1={PAD_TOP}
                       x2={x}
                       y2={SVG_HEIGHT - PAD_BOTTOM}
-                      stroke="#252a34"
+                      stroke="#2a313e"
                       strokeWidth="0.8"
                     />
                     <text
                       x={x}
-                      y={SVG_HEIGHT - 6}
+                      y={SVG_HEIGHT - 7}
                       textAnchor="middle"
-                      fill="#8a93a5"
-                      fontSize="8.5"
+                      fill="#cbd5e1"
+                      fontSize="10"
                       fontFamily="JetBrains Mono, ui-monospace, monospace"
                     >
                       {tick.label}
@@ -471,11 +500,11 @@ export function AudioSpectrumPhasePanel({
 
               {/* Axis Unit Hint */}
               <text
-                x={SVG_WIDTH - PAD_RIGHT}
-                y={SVG_HEIGHT - 6}
+                x={SVG_WIDTH - 4}
+                y={SVG_HEIGHT - 7}
                 textAnchor="end"
-                fill="#5e6677"
-                fontSize="7.5"
+                fill="#b0bacb"
+                fontSize="10"
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
               >
                 Hz
@@ -492,9 +521,21 @@ export function AudioSpectrumPhasePanel({
                       SVG_WIDTH - PAD_RIGHT - barWidth - 1,
                       PAD_LEFT + 1,
                     );
-                    const barHeight = Math.max(1, band.level * plotHeight);
+                    const safeLevel = clampFinite(band.level, 0, 1, 0);
+                    const safeLevelDb = clampFinite(
+                      band.levelDb,
+                      SPECTRUM_MIN_DB,
+                      SPECTRUM_MAX_DB,
+                      SPECTRUM_MIN_DB,
+                    );
+                    const barHeight = Math.max(1, safeLevel * plotHeight);
                     const y = SVG_HEIGHT - PAD_BOTTOM - barHeight;
-                    const peakVal = peakHoldDb[idx] ?? band.levelDb;
+                    const peakVal = clampFinite(
+                      peakHoldDb[idx] ?? safeLevelDb,
+                      SPECTRUM_MIN_DB,
+                      SPECTRUM_MAX_DB,
+                      safeLevelDb,
+                    );
                     const peakY = gainDbToSvgY(
                       peakVal,
                       SVG_HEIGHT,
@@ -508,7 +549,7 @@ export function AudioSpectrumPhasePanel({
                         <rect
                           data-testid="spectrum-band-bar"
                           data-band-hz={band.centerHz}
-                          data-band-db={band.levelDb}
+                          data-band-db={safeLevelDb}
                           x={x}
                           y={y}
                           width={barWidth}
@@ -551,9 +592,15 @@ export function AudioSpectrumPhasePanel({
                     strokeDasharray="3 2"
                   />
                   {activeBands.map((band) => {
+                    const safeLevelDb = clampFinite(
+                      band.levelDb,
+                      SPECTRUM_MIN_DB,
+                      SPECTRUM_MAX_DB,
+                      SPECTRUM_MIN_DB,
+                    );
                     const cx = frequencyToSvgX(band.centerHz, SVG_WIDTH, PAD_LEFT, PAD_RIGHT);
                     const cy = gainDbToSvgY(
-                      band.levelDb,
+                      safeLevelDb,
                       SVG_HEIGHT,
                       SPECTRUM_MIN_DB,
                       SPECTRUM_MAX_DB,
@@ -599,8 +646,8 @@ export function AudioSpectrumPhasePanel({
           <div
             data-testid="stereo-phase-correlation-meter"
             data-mono-status={activePhase.monoStatus}
-            data-correlation={activePhase.correlation}
-            data-balance-lr={activePhase.balanceLR}
+            data-correlation={safeCorrelation}
+            data-balance-lr={safeBalanceLR}
             className="flex flex-col justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2 lg:col-span-3"
           >
             {/* Header + Color-Coded Status Badge */}
@@ -611,7 +658,7 @@ export function AudioSpectrumPhasePanel({
               </span>
               <span
                 data-testid="phase-mono-status-badge"
-                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[9px] font-semibold ${statusBadgeStyle(activePhase.monoStatus)}`}
+                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[10px] font-semibold ${statusBadgeStyle(activePhase.monoStatus)}`}
               >
                 {activePhase.monoStatus}
               </span>
@@ -619,13 +666,13 @@ export function AudioSpectrumPhasePanel({
 
             {/* Phase Correlation Meter (-1 .. 0 .. +1) */}
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[9.5px]">
+              <div className="flex items-center justify-between text-[10px]">
                 <span className="text-[var(--text-muted)]">相関値</span>
                 <strong
                   data-testid="phase-correlation-value"
                   className="font-timecode text-[10.5px] font-semibold text-[var(--text-primary)]"
                 >
-                  {formatCorrelationNumber(activePhase.correlation)}
+                  {formatCorrelationNumber(safeCorrelation)}
                 </strong>
               </div>
               <div className="relative h-3 w-full overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -635,12 +682,12 @@ export function AudioSpectrumPhasePanel({
                   aria-hidden="true"
                 />
                 <div
-                  className="absolute inset-y-0 right-0 w-1/2 bg-[#3fb97a]/10"
+                  className="absolute inset-y-0 right-0 w-1/2 bg-[#3fb97a]/15"
                   aria-hidden="true"
                 />
                 {/* Center 0 tick */}
                 <div
-                  className="absolute inset-y-0 left-1/2 w-[1px] bg-[#525b6d]"
+                  className="absolute inset-y-0 left-1/2 w-[1px] bg-[var(--text-muted)]"
                   aria-hidden="true"
                 />
                 {/* Active fill from 0 toward correlation */}
@@ -650,17 +697,17 @@ export function AudioSpectrumPhasePanel({
                     left: `${corrFillLeftPct}%`,
                     width: `${Math.max(1.5, corrFillWidthPct)}%`,
                     backgroundColor: correlationBarColor(activePhase.monoStatus),
-                    opacity: 0.78,
+                    opacity: 0.85,
                   }}
                 />
-                {/* Crisp needle */}
+                {/* Crisp theme-aware needle (high contrast in Dark & Light) */}
                 <div
                   data-testid="phase-correlation-needle"
-                  className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[#f8fafc]"
+                  className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[var(--text-primary)]"
                   style={{ left: `${corrNormPct}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between font-timecode text-[8.5px] text-[var(--text-muted)]">
+              <div className="flex items-center justify-between font-timecode text-[10px] text-[var(--text-muted)]">
                 <span>-1 逆相</span>
                 <span>0</span>
                 <span>+1 同相</span>
@@ -669,22 +716,22 @@ export function AudioSpectrumPhasePanel({
 
             {/* L/R Balance Indicator */}
             <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
-              <div className="flex items-center justify-between text-[9.5px]">
+              <div className="flex items-center justify-between text-[10px]">
                 <span className="text-[var(--text-muted)]">左右バランス</span>
                 <span
                   data-testid="stereo-balance-label"
-                  className="font-timecode text-[9.5px] font-semibold text-[var(--text-primary)]"
+                  className="font-timecode text-[10px] font-semibold text-[var(--text-primary)]"
                 >
-                  {formatStereoBalanceLabel(activePhase.balanceLR)}
+                  {formatStereoBalanceLabel(safeBalanceLR)}
                 </span>
               </div>
               <div className="relative h-2.5 w-full overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                 <div
-                  className="absolute inset-y-0 left-1/2 w-[1px] bg-[#525b6d]"
+                  className="absolute inset-y-0 left-1/2 w-[1px] bg-[var(--text-muted)]"
                   aria-hidden="true"
                 />
                 <div
-                  className="absolute inset-y-[2px] rounded-[1px] bg-[#38bdf8]/75"
+                  className="absolute inset-y-[2px] rounded-[1px] bg-[#38bdf8]/80"
                   style={{
                     left: `${balFillLeftPct}%`,
                     width: `${Math.max(1.5, balFillWidthPct)}%`,
@@ -692,11 +739,11 @@ export function AudioSpectrumPhasePanel({
                 />
                 <div
                   data-testid="stereo-balance-indicator"
-                  className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[#e2e8f0]"
+                  className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[var(--text-primary)]"
                   style={{ left: `${balNormPct}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between font-timecode text-[8.5px] text-[var(--text-muted)]">
+              <div className="flex items-center justify-between font-timecode text-[10px] text-[var(--text-muted)]">
                 <span>左</span>
                 <span>中央</span>
                 <span>右</span>
@@ -706,13 +753,13 @@ export function AudioSpectrumPhasePanel({
             {/* Mid / Side Energy Telemetry */}
             <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
               <div className="space-y-0.5">
-                <div className="flex items-center justify-between text-[8.5px]">
+                <div className="flex items-center justify-between text-[10px]">
                   <span className="text-[var(--text-muted)]">中央 (M)</span>
                   <span
                     data-testid="phase-mid-energy"
-                    className="font-timecode text-[9px] text-[var(--text-secondary)]"
+                    className="font-timecode text-[10px] text-[var(--text-secondary)]"
                   >
-                    {activePhase.midEnergyDb.toFixed(1)} dB
+                    {safeMidEnergyDb.toFixed(1)} dB
                   </span>
                 </div>
                 <div className="h-1 w-full overflow-hidden rounded-[1px] bg-[var(--bg-surface)]">
@@ -720,13 +767,13 @@ export function AudioSpectrumPhasePanel({
                 </div>
               </div>
               <div className="space-y-0.5">
-                <div className="flex items-center justify-between text-[8.5px]">
+                <div className="flex items-center justify-between text-[10px]">
                   <span className="text-[var(--text-muted)]">広がり (S)</span>
                   <span
                     data-testid="phase-side-energy"
-                    className="font-timecode text-[9px] text-[var(--text-secondary)]"
+                    className="font-timecode text-[10px] text-[var(--text-secondary)]"
                   >
-                    {activePhase.sideEnergyDb.toFixed(1)} dB
+                    {safeSideEnergyDb.toFixed(1)} dB
                   </span>
                 </div>
                 <div className="h-1 w-full overflow-hidden rounded-[1px] bg-[var(--bg-surface)]">
