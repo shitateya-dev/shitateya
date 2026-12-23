@@ -21,7 +21,8 @@ import {
   Table2,
   Undo2,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { isTauriRuntime } from "../../app/studioClient";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPreset } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -166,12 +167,113 @@ export function TopBar({
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
   const [timesheetOpen, setTimesheetOpen] = useState(false);
+  const [menuAnchor, setMenuAnchor] = useState<{
+    left?: number;
+    right?: number;
+    top: number;
+  } | null>(null);
   const headerRef = useRef<HTMLElement>(null);
+  const fileTriggerRef = useRef<HTMLButtonElement>(null);
+  const fileMenuRef = useRef<HTMLDivElement>(null);
+  const newTriggerRef = useRef<HTMLButtonElement>(null);
+  const newMenuRef = useRef<HTMLDivElement>(null);
+  const syncTriggerRef = useRef<HTMLButtonElement>(null);
+  const syncMenuRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const psdInputRef = useRef<HTMLInputElement>(null);
 
+  const closeAllMenus = useCallback(() => {
+    setNewMenuOpen(false);
+    setFileMenuOpen(false);
+    setSyncMenuOpen(false);
+    setMenuAnchor(null);
+  }, []);
+
+  const computeFixedMenuAnchor = useCallback(
+    (trigger: HTMLElement | null, menuWidth: number, alignRight = false) => {
+      if (!trigger || typeof window === "undefined") {
+        return alignRight ? { right: 8, top: 42 } : { left: 8, top: 42 };
+      }
+      const rect = trigger.getBoundingClientRect();
+      const top = Math.round(rect.bottom + 4);
+      if (alignRight) {
+        const right = Math.max(8, Math.round(window.innerWidth - rect.right));
+        return { right, top };
+      }
+      const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8);
+      return {
+        left: Math.max(8, Math.min(maxLeft, Math.round(rect.left))),
+        top,
+      };
+    },
+    [],
+  );
+
+  const anyMenuOpen = fileMenuOpen || newMenuOpen || syncMenuOpen;
+
   const isCompact = studio.density === "compact";
   const isLaptop = studio.density === "laptop";
+
+  // Close open menus when crossing compact/desktop layout boundary so unmounted triggers never trap Escape
+  const prevIsCompactRef = useRef(isCompact);
+  useEffect(() => {
+    if (prevIsCompactRef.current !== isCompact) {
+      prevIsCompactRef.current = isCompact;
+      closeAllMenus();
+    }
+  }, [isCompact, closeAllMenus]);
+
+  useEffect(() => {
+    if (!anyMenuOpen || typeof window === "undefined") return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || isImeComposingStudioKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      closeAllMenus();
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      const insideAny = [
+        fileTriggerRef.current,
+        fileMenuRef.current,
+        newTriggerRef.current,
+        newMenuRef.current,
+        syncTriggerRef.current,
+        syncMenuRef.current,
+      ].some((el) => el?.contains(target));
+      if (!insideAny) {
+        closeAllMenus();
+      }
+    };
+    const handleViewportChange = (event: Event) => {
+      // Ignore scrolling inside the open dropdown itself (e.g., sync event list)
+      const target = event.target;
+      if (
+        event.type === "scroll" &&
+        target instanceof Node &&
+        [fileMenuRef.current, newMenuRef.current, syncMenuRef.current].some((el) =>
+          el?.contains(target),
+        )
+      ) {
+        return;
+      }
+      closeAllMenus();
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("scroll", handleViewportChange, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("resize", handleViewportChange);
+      window.removeEventListener("scroll", handleViewportChange, true);
+    };
+  }, [anyMenuOpen, closeAllMenus]);
+
   const resolvedDirty = resolveStudioDirtyFlag(studio, isDirty);
 
   const handleCreatePreset = (preset: ProjectAspectPreset) => {
@@ -303,7 +405,9 @@ export function TopBar({
       ref={headerRef}
       data-testid="app-top-header"
       data-tauri-drag-region="deep"
-      className={`relative z-30 flex h-[40px] w-full min-w-0 shrink-0 select-none items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 text-[12px] xl:gap-2 xl:pr-2.5 ${
+      className={`relative flex w-full min-w-0 shrink-0 select-none items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 text-[12px] xl:gap-2 xl:pr-2.5 ${
+        anyMenuOpen ? "z-[45]" : "z-30"
+      } ${isCompact ? "flex-wrap py-1" : "h-[40px]"} ${
         useMacOverlayPadding ? "pl-[76px]" : "pl-2 xl:pl-2.5"
       }`}
     >
@@ -323,15 +427,21 @@ export function TopBar({
       />
 
       {/* Left: Brand, Project Name (.sht & dirty marker), File Actions, Undo/Redo */}
-      <div className="flex min-w-0 flex-1 items-center gap-1 xl:gap-1.5">
+      <div
+        className={`flex min-w-0 items-center gap-1 xl:gap-1.5 ${
+          isCompact ? "order-1 shrink flex-wrap" : "shrink-0"
+        }`}
+      >
         <div
           data-testid="topbar-project-title"
           title={displayTitle.tooltip}
-          className="flex min-w-0 shrink items-center gap-1.5 pr-1"
+          className="flex min-w-0 shrink items-center gap-1.5 pr-0.5 sm:pr-1"
         >
           <ShitateyaMark className="h-5 w-5 shrink-0" />
           <span
-            className={`${projectNameMaxWidthClass} truncate font-medium text-[var(--text-primary)]`}
+            className={`${projectNameMaxWidthClass} ${
+              isCompact ? "hidden sm:inline" : ""
+            } truncate font-medium text-[var(--text-primary)]`}
           >
             {displayTitle.label}
           </span>
@@ -353,7 +463,7 @@ export function TopBar({
             data-tauri-drag-region="false"
             title={seriesSummary.tooltip}
             onClick={handleOpenProject}
-            className="flex h-[24px] max-w-[240px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)]"
+            className="flex h-[24px] max-w-[148px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] sm:max-w-[240px]"
           >
             <Clapperboard className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span className="truncate font-medium">{seriesSummary.seriesTitle}</span>
@@ -375,12 +485,18 @@ export function TopBar({
         {isCompact ? (
           <div className="relative" data-tauri-drag-region="false">
             <button
+              ref={fileTriggerRef}
               type="button"
               data-tauri-drag-region="false"
               onClick={() => {
-                setFileMenuOpen((o) => !o);
-                setNewMenuOpen(false);
-                setSyncMenuOpen(false);
+                if (fileMenuOpen) {
+                  closeAllMenus();
+                } else {
+                  setNewMenuOpen(false);
+                  setSyncMenuOpen(false);
+                  setMenuAnchor(computeFixedMenuAnchor(fileTriggerRef.current, 224, false));
+                  setFileMenuOpen(true);
+                }
               }}
               className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
@@ -388,7 +504,12 @@ export function TopBar({
               <ChevronDown className="h-3 w-3 text-[var(--text-secondary)]" />
             </button>
             {fileMenuOpen && (
-              <div className="absolute left-0 top-[30px] z-50 w-56 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg">
+              <div
+                ref={fileMenuRef}
+                data-testid="topbar-file-menu"
+                style={{ left: menuAnchor?.left ?? 8, top: menuAnchor?.top ?? 42 }}
+                className="fixed z-[80] w-56 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg"
+              >
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   新規プロジェクト
                 </div>
@@ -459,11 +580,18 @@ export function TopBar({
           >
             <div className="relative">
               <button
+                ref={newTriggerRef}
                 type="button"
                 data-tauri-drag-region="false"
                 onClick={() => {
-                  setNewMenuOpen((o) => !o);
-                  setSyncMenuOpen(false);
+                  if (newMenuOpen) {
+                    closeAllMenus();
+                  } else {
+                    setFileMenuOpen(false);
+                    setSyncMenuOpen(false);
+                    setMenuAnchor(computeFixedMenuAnchor(newTriggerRef.current, 208, false));
+                    setNewMenuOpen(true);
+                  }
                 }}
                 aria-label="新規プロジェクト"
                 title="新規プロジェクト (16:9 / 9:16 / 1:1)"
@@ -477,7 +605,12 @@ export function TopBar({
                 <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
               </button>
               {newMenuOpen && (
-                <div className="absolute left-0 top-[30px] z-50 w-52 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg">
+                <div
+                  ref={newMenuRef}
+                  data-testid="topbar-new-menu"
+                  style={{ left: menuAnchor?.left ?? 8, top: menuAnchor?.top ?? 42 }}
+                  className="fixed z-[80] w-52 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg"
+                >
                   {PROJECT_ASPECT_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
@@ -594,215 +727,229 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Center: DaVinci Resolve-style 4-Workspace Tabs + Presets & History Drawers */}
+      {/* Center: DaVinci Resolve-style Workspace Tabs + Presets & History Drawers */}
       <div
-        className="flex min-w-0 shrink items-center gap-1 xl:gap-1.5"
+        data-testid="topbar-center-strip"
+        className={`flex min-w-0 items-center overflow-x-auto ${
+          isCompact ? "order-3 w-full pt-0.5" : "flex-1"
+        }`}
         data-tauri-drag-region="false"
       >
         <div
-          role="tablist"
-          aria-label="ワークスペース切替"
-          data-testid="topbar-workspace-tablist"
-          data-tauri-drag-region="false"
-          className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-[2px]"
+          className={`flex shrink-0 items-center gap-1 xl:gap-1.5 ${isCompact ? "" : "mx-auto"}`}
         >
+          <div
+            role="tablist"
+            aria-label="ワークスペース切替"
+            data-testid="topbar-workspace-tablist"
+            data-tauri-drag-region="false"
+            className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-[2px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-photo"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "photo"}
+              onClick={() => handleSelectStudioMode("photo")}
+              title="Photo / Composite ワークスペース (Alt+1)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "photo"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{isCompact || isLaptop ? "Photo" : "Photo / Composite"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-timeline"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "timeline"}
+              onClick={() => handleSelectStudioMode("timeline")}
+              title="Timeline / Edit ワークスペース (Alt+2)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "timeline"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Film className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{isCompact || isLaptop ? "Timeline" : "Timeline / Edit"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-audio"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "audio"}
+              onClick={() => handleSelectStudioMode("audio")}
+              title="Audio / Fairlight 音響スタジオ (Alt+3)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "audio"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <AudioWaveform className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{isCompact || isLaptop ? "Audio" : "Audio / Fairlight"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-scene3d"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "scene3d"}
+              onClick={() => handleSelectStudioMode("scene3d")}
+              title="3D / Fusion 空間スタジオ (Alt+4)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "scene3d"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Box className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{isCompact || isLaptop ? "3D" : "3D / Fusion"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-storyboard"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "storyboard"}
+              onClick={() => handleSelectStudioMode("storyboard")}
+              title="絵コンテ / アニマティック ワークスペース (Alt+5)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "storyboard"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Clapperboard className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>絵コンテ</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-bible"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "bible"}
+              onClick={() => handleSelectStudioMode("bible")}
+              title="設定資料（人物・衣装・場所・商品・ブランドの決まりと見本） (Alt+6)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "bible"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>設定資料</span>
+            </button>
+          </div>
+
           <button
             type="button"
-            role="tab"
-            data-testid="workspace-tab-photo"
+            data-testid="topbar-asset-library-btn"
             data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "photo"}
-            onClick={() => handleSelectStudioMode("photo")}
-            title="Photo / Composite ワークスペース (Alt+1)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "photo"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-pressed={Boolean(assetLibraryOpen)}
+            aria-label="共有ライブラリー"
+            onClick={() => {
+              setNewMenuOpen(false);
+              setFileMenuOpen(false);
+              setSyncMenuOpen(false);
+              onOpenAssetLibrary?.();
+            }}
+            title="共有素材ライブラリー（作品横断の3Dモデル・素材・AIレシピ）"
+            className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
+              assetLibraryOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            <ImageIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>{isCompact || isLaptop ? "Photo" : "Photo / Composite"}</span>
+            <Library
+              className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
+              strokeWidth={1.6}
+            />
+            <span>共有ライブラリー</span>
           </button>
+
           <button
             type="button"
-            role="tab"
-            data-testid="workspace-tab-timeline"
+            data-testid="topbar-timesheet-btn"
             data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "timeline"}
-            onClick={() => handleSelectStudioMode("timeline")}
-            title="Timeline / Edit ワークスペース (Alt+2)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "timeline"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
+            aria-pressed={timesheetOpen}
+            aria-label="タイムシート"
+            onClick={() => {
+              setNewMenuOpen(false);
+              setFileMenuOpen(false);
+              setSyncMenuOpen(false);
+              setTimesheetOpen(true);
+            }}
+            title="タイムシートスタジオ（外部の作画環境 XDTS との往復）"
+            className="flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] xl:px-2"
           >
-            <Film className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>{isCompact || isLaptop ? "Timeline" : "Timeline / Edit"}</span>
+            <Table2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
+            <span className="hidden xl:inline">タイムシート</span>
           </button>
+
           <button
             type="button"
-            role="tab"
-            data-testid="workspace-tab-audio"
+            data-testid="topbar-presets-toggle"
             data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "audio"}
-            onClick={() => handleSelectStudioMode("audio")}
-            title="Audio / Fairlight 音響スタジオ (Alt+3)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "audio"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-pressed={Boolean(studio.presetsPanelOpen)}
+            aria-label="プリセット / マクロパネルを開閉"
+            onClick={() => studio.togglePresetsPanel?.()}
+            title="プリセット / マクロ (Shift+P)"
+            className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+              studio.presetsPanelOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <AudioWaveform className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>{isCompact || isLaptop ? "Audio" : "Audio / Fairlight"}</span>
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <span className="hidden xl:inline">
+              {isCompact || isLaptop ? "プリセット" : "プリセット / マクロ"}
+            </span>
+            {!isCompact && !isLaptop && (
+              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] text-[var(--text-muted)]">
+                Shift+P
+              </span>
+            )}
           </button>
+
           <button
             type="button"
-            role="tab"
-            data-testid="workspace-tab-scene3d"
+            data-testid="topbar-history-toggle"
             data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "scene3d"}
-            onClick={() => handleSelectStudioMode("scene3d")}
-            title="3D / Fusion 空間スタジオ (Alt+4)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "scene3d"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-pressed={Boolean(historyPanelOpen)}
+            aria-label="ヒストリーパネルを開閉"
+            onClick={() => onToggleHistoryPanel?.()}
+            title="履歴 / スナップショット"
+            className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
+              historyPanelOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <Box className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>{isCompact || isLaptop ? "3D" : "3D / Fusion"}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="workspace-tab-storyboard"
-            data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "storyboard"}
-            onClick={() => handleSelectStudioMode("storyboard")}
-            title="絵コンテ / アニマティック ワークスペース (Alt+5)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "storyboard"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Clapperboard className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>絵コンテ</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="workspace-tab-bible"
-            data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "bible"}
-            onClick={() => handleSelectStudioMode("bible")}
-            title="設定資料（人物・衣装・場所・商品・ブランドの決まりと見本） (Alt+6)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "bible"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <BookOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>設定資料</span>
+            <History className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <span className="hidden xl:inline">履歴</span>
+            {historyStepCount > 0 && (
+              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] tabular-nums text-[var(--text-muted)]">
+                {historyStepCount}
+              </span>
+            )}
           </button>
         </div>
-
-        <button
-          type="button"
-          data-testid="topbar-asset-library-btn"
-          data-tauri-drag-region="false"
-          aria-pressed={Boolean(assetLibraryOpen)}
-          aria-label="共有ライブラリー"
-          onClick={() => {
-            setNewMenuOpen(false);
-            setFileMenuOpen(false);
-            setSyncMenuOpen(false);
-            onOpenAssetLibrary?.();
-          }}
-          title="共有素材ライブラリー（作品横断の3Dモデル・素材・AIレシピ）"
-          className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
-            assetLibraryOpen
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
-          }`}
-        >
-          <Library className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
-          <span>共有ライブラリー</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="topbar-timesheet-btn"
-          data-tauri-drag-region="false"
-          aria-pressed={timesheetOpen}
-          aria-label="タイムシート"
-          onClick={() => {
-            setNewMenuOpen(false);
-            setFileMenuOpen(false);
-            setSyncMenuOpen(false);
-            setTimesheetOpen(true);
-          }}
-          title="タイムシートスタジオ（外部の作画環境 XDTS との往復）"
-          className="flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] xl:px-2"
-        >
-          <Table2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
-          <span className="hidden xl:inline">タイムシート</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="topbar-presets-toggle"
-          data-tauri-drag-region="false"
-          aria-pressed={Boolean(studio.presetsPanelOpen)}
-          aria-label="プリセット / マクロパネルを開閉"
-          onClick={() => studio.togglePresetsPanel?.()}
-          title="プリセット / マクロ (Shift+P)"
-          className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-            studio.presetsPanelOpen
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-          <span className="hidden xl:inline">
-            {isCompact || isLaptop ? "プリセット" : "プリセット / マクロ"}
-          </span>
-          {!isCompact && !isLaptop && (
-            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] text-[var(--text-muted)]">
-              Shift+P
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          data-testid="topbar-history-toggle"
-          data-tauri-drag-region="false"
-          aria-pressed={Boolean(historyPanelOpen)}
-          aria-label="ヒストリーパネルを開閉"
-          onClick={() => onToggleHistoryPanel?.()}
-          title="履歴 / スナップショット"
-          className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
-            historyPanelOpen
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <History className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-          <span className="hidden xl:inline">履歴</span>
-          {historyStepCount > 0 && (
-            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] tabular-nums text-[var(--text-muted)]">
-              {historyStepCount}
-            </span>
-          )}
-        </button>
       </div>
 
       {/* Right: Project Settings Badge, AI Live Sync Indicator, Shortcuts & Custom Window Controls */}
-      <div className="flex shrink-0 items-center gap-1 xl:gap-1.5">
+      <div
+        className={`flex shrink-0 items-center gap-1 xl:gap-1.5 ${
+          isCompact ? "order-2 ml-auto" : ""
+        }`}
+      >
         <button
           type="button"
           data-testid="topbar-project-settings-btn"
@@ -822,12 +969,18 @@ export function TopBar({
         </button>
         <div className="relative flex shrink-0 items-center" data-tauri-drag-region="false">
           <button
+            ref={syncTriggerRef}
             type="button"
             data-tauri-drag-region="false"
             onClick={() => {
-              setSyncMenuOpen((o) => !o);
-              setNewMenuOpen(false);
-              setFileMenuOpen(false);
+              if (syncMenuOpen) {
+                closeAllMenus();
+              } else {
+                setNewMenuOpen(false);
+                setFileMenuOpen(false);
+                setMenuAnchor(computeFixedMenuAnchor(syncTriggerRef.current, 288, true));
+                setSyncMenuOpen(true);
+              }
             }}
             aria-label="外部 AI ライブ同期状態"
             title="外部アシスタント連携のライブ同期状態"
@@ -849,8 +1002,11 @@ export function TopBar({
 
           {syncMenuOpen && (
             <div
+              ref={syncMenuRef}
+              data-testid="topbar-sync-menu"
               data-tauri-drag-region="false"
-              className="absolute right-0 top-[30px] z-50 w-72 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-lg"
+              style={{ right: menuAnchor?.right ?? 8, top: menuAnchor?.top ?? 42 }}
+              className="fixed z-[80] w-72 max-w-[calc(100vw-16px)] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-lg"
             >
               <div className="mb-2 flex items-center justify-between border-b border-[var(--border-subtle)] pb-1.5">
                 <span className="text-[11px] font-semibold text-[var(--text-primary)]">

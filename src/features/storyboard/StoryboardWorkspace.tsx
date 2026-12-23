@@ -170,8 +170,8 @@ export function StoryboardWorkspace({
       className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] ${className}`}
     >
       {/* Top Storyboard Action Bar */}
-      <div className="flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-h-[34px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] xl:h-[34px] xl:flex-nowrap xl:py-0">
+        <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2 xl:w-auto xl:flex-1 xl:flex-nowrap">
           <div className="flex shrink-0 items-center gap-1.5 font-semibold text-[var(--text-primary)]">
             <Clapperboard
               className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
@@ -184,7 +184,7 @@ export function StoryboardWorkspace({
           <div
             role="tablist"
             aria-label="絵コンテ表示モード切替"
-            className="flex shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+            className="flex min-w-0 max-w-full items-center overflow-x-auto rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
           >
             <button
               type="button"
@@ -308,7 +308,7 @@ export function StoryboardWorkspace({
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
           <div className="flex items-center gap-0.5">
             <button
               type="button"

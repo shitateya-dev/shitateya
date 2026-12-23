@@ -7,7 +7,11 @@ import {
   Grid2x2,
   SlidersHorizontal,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, useMemo, useRef, useState } from "react";
+import {
+  isImeComposingStudioKey,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import {
   analyzeVideoScopes,
   buildHistogramSvgPath,
@@ -111,9 +115,9 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
   const svgHeight = expanded ? 220 : 148;
   const plot = useMemo<ScopePlotRect>(
     () => ({
-      x: 28,
+      x: 30,
       y: 12,
-      width: svgWidth - 38,
+      width: svgWidth - 40,
       height: svgHeight - 24,
     }),
     [svgWidth, svgHeight],
@@ -140,7 +144,7 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
         <span className="font-semibold tracking-[0.04em] text-[var(--tone-emerald-fg)]">
           LUMA WAVEFORM
         </span>
-        <span className="font-timecode text-[9px] text-[var(--text-muted)]">
+        <span className="font-timecode text-[10px] text-[var(--text-muted)]">
           Avg {waveform.avgIre.toFixed(1)} / Peak {waveform.maxIre.toFixed(0)} IRE
         </span>
       </div>
@@ -197,10 +201,10 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
               />
               <text
                 x={plot.x - 4}
-                y={y + 3}
+                y={y + 3.5}
                 textAnchor="end"
-                fill={isExtreme ? "#9aa0ad" : "#6b7280"}
-                fontSize={8}
+                fill={isExtreme ? "#b0b8c5" : "#8b95a5"}
+                fontSize={10}
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
               >
                 {ire}
@@ -234,22 +238,22 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
             />
             <text
               x={plot.x + plot.width - 3}
-              y={safeHighY - 2.5}
+              y={safeHighY - 3}
               textAnchor="end"
-              fill="#d9a441"
-              fillOpacity={0.8}
-              fontSize={7.5}
+              fill="#eab308"
+              fillOpacity={1}
+              fontSize={10}
               fontFamily="JetBrains Mono, ui-monospace, monospace"
             >
               SAFE 90
             </text>
             <text
               x={plot.x + plot.width - 3}
-              y={safeLowY - 2.5}
+              y={safeLowY - 3}
               textAnchor="end"
               fill="#6ba2fa"
-              fillOpacity={0.8}
-              fontSize={7.5}
+              fillOpacity={1}
+              fontSize={10}
               fontFamily="JetBrains Mono, ui-monospace, monospace"
             >
               SAFE 10
@@ -300,10 +304,10 @@ interface ParadeSvgProps {
 function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps) {
   const svgWidth = expanded ? 520 : 280;
   const svgHeight = expanded ? 220 : 148;
-  const padLeft = 28;
+  const padLeft = 30;
   const padRight = 10;
   const padTop = 12;
-  const padBottom = 16;
+  const padBottom = 18;
   const gap = 6;
   const totalPlotW = svgWidth - padLeft - padRight;
   const channelW = (totalPlotW - gap * 2) / 3;
@@ -369,7 +373,7 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
         <span className="font-semibold tracking-[0.04em] text-[var(--text-primary)]">
           RGB PARADE
         </span>
-        <span className="font-timecode flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[9px] text-[var(--text-primary)]">
+        <span className="font-timecode flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-[var(--text-primary)]">
           <span className="inline-flex items-center gap-0.5">
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--status-danger)]" />R{" "}
             {parade.r.avgIre.toFixed(1)}
@@ -409,10 +413,10 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
             />
             <text
               x={ch.rect.x + ch.rect.width * 0.5}
-              y={svgHeight - 3}
+              y={svgHeight - 4}
               textAnchor="middle"
               fill={ch.stroke}
-              fontSize={8.5}
+              fontSize={10}
               fontWeight={600}
               fontFamily="JetBrains Mono, ui-monospace, monospace"
             >
@@ -437,10 +441,10 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
               />
               <text
                 x={padLeft - 4}
-                y={y + 3}
+                y={y + 3.5}
                 textAnchor="end"
-                fill={isExtreme ? "#9aa0ad" : "#6b7280"}
-                fontSize={8}
+                fill={isExtreme ? "#b0b8c5" : "#8b95a5"}
+                fontSize={10}
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
               >
                 {ire}
@@ -538,7 +542,7 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
         <span className="font-semibold tracking-[0.04em] text-[var(--tone-amber-fg)]">
           VECTORSCOPE (Rec.709)
         </span>
-        <span className="font-timecode text-[9px] text-[var(--text-muted)]">
+        <span className="font-timecode text-[10px] text-[var(--text-muted)]">
           MaxSat {vectorscope.maxSaturation.toFixed(0)}% / I-Line{" "}
           {vectorscope.skinToneAlignment.toFixed(0)}%
         </span>
@@ -607,7 +611,7 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
               y={skinEndY - 3}
               textAnchor="end"
               fill="#f2a973"
-              fontSize={7.5}
+              fontSize={10}
               fontWeight={600}
               fontFamily="JetBrains Mono, ui-monospace, monospace"
             >
@@ -620,7 +624,7 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
         {vectorscope.targets.map((target) => {
           const tx = cx + target.normX * radius;
           const ty = cy - target.normY * radius;
-          const labelOffset = expanded ? 12 : 9.5;
+          const labelOffset = expanded ? 12 : 11;
           const lx = tx + Math.cos((target.angleDeg * Math.PI) / 180) * labelOffset;
           const ly = ty - Math.sin((target.angleDeg * Math.PI) / 180) * labelOffset;
           return (
@@ -638,10 +642,10 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
               <circle cx={tx} cy={ty} r={1.2} fill={target.colorHex} />
               <text
                 x={lx}
-                y={ly + 3}
+                y={ly + 3.5}
                 textAnchor="middle"
                 fill={target.colorHex}
-                fontSize={expanded ? 8.5 : 7.5}
+                fontSize={10}
                 fontWeight={600}
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
               >
@@ -701,7 +705,7 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
   const svgWidth = 280;
   const svgHeight = 148;
   const plot = useMemo<ScopePlotRect>(
-    () => ({ x: 24, y: 12, width: svgWidth - 34, height: svgHeight - 28 }),
+    () => ({ x: 24, y: 12, width: svgWidth - 40, height: svgHeight - 28 }),
     [],
   );
 
@@ -724,7 +728,7 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
         <span className="font-semibold tracking-[0.04em] text-[var(--text-secondary)]">
           HISTOGRAM &amp; BALANCE
         </span>
-        <span className="font-timecode text-[9px] text-[var(--text-muted)]">
+        <span className="font-timecode text-[10px] text-[var(--text-muted)]">
           R-B {parade.redBlueBalance >= 0 ? "+" : ""}
           {parade.redBlueBalance.toFixed(1)} IRE
         </span>
@@ -764,8 +768,8 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
                 x={x}
                 y={svgHeight - 4}
                 textAnchor="middle"
-                fill="#6b7280"
-                fontSize={7.5}
+                fill="#8b95a5"
+                fontSize={10}
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
               >
                 {ire}
@@ -858,13 +862,41 @@ export function VideoScopesPanel({
   const [showSkinToneLine, setShowSkinToneLine] = useState<boolean>(initialShowSkinToneLine);
   const [showSafeGuides, setShowSafeGuides] = useState<boolean>(initialShowSafeGuides);
 
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const modeTabRefs = useRef<Partial<Record<VideoScopeMode, HTMLButtonElement | null>>>({});
+
   const activeMode = controlledMode ?? internalMode;
   const selectMode = (nextMode: VideoScopeMode) => {
+    if (nextMode === activeMode) return;
     if (!controlledMode) {
       setInternalMode(nextMode);
     }
     onModeChange?.(nextMode);
   };
+
+  const handleModeTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (isImeComposingStudioKey(event) || event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % VIDEO_SCOPE_MODE_OPTIONS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + VIDEO_SCOPE_MODE_OPTIONS.length) % VIDEO_SCOPE_MODE_OPTIONS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = VIDEO_SCOPE_MODE_OPTIONS.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const nextMode = VIDEO_SCOPE_MODE_OPTIONS[nextIndex].id;
+    selectMode(nextMode);
+    modeTabRefs.current[nextMode]?.focus();
+  };
+
+  const displayGain = sliderDrafts.getValue("scope-gain", gain);
 
   const analysis = useMemo<VideoScopeAnalysis>(() => {
     if (providedAnalysis) return providedAnalysis;
@@ -913,7 +945,7 @@ export function VideoScopesPanel({
           <h2 className="m-0 text-[11px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             VIDEO SCOPES
           </h2>
-          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
             {targetLabel}
           </span>
         </div>
@@ -924,16 +956,21 @@ export function VideoScopesPanel({
           aria-label="映像計器表示モード"
           className="flex flex-wrap items-center rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
         >
-          {VIDEO_SCOPE_MODE_OPTIONS.map((opt) => {
+          {VIDEO_SCOPE_MODE_OPTIONS.map((opt, idx) => {
             const active = activeMode === opt.id;
             return (
               <button
                 key={opt.id}
+                ref={(el) => {
+                  modeTabRefs.current[opt.id] = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={active ? 0 : -1}
                 aria-selected={active}
                 data-scope-mode={opt.id}
                 onClick={() => selectMode(opt.id)}
+                onKeyDown={(event) => handleModeTabKeyDown(event, idx)}
                 className={`flex items-center gap-1 rounded-[2px] px-2 py-0.5 text-[10px] font-medium transition-colors ${
                   active
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-xs"
@@ -948,13 +985,13 @@ export function VideoScopesPanel({
         </div>
 
         {/* ゲイン（輝度強調）スライダー & 補助ガイド切替 */}
-        <div className="flex items-center gap-2 text-[10px]">
+        <div className="flex flex-wrap items-center gap-2 text-[10px]">
           <button
             type="button"
             aria-pressed={showSafeGuides}
             data-testid="scope-toggle-safe-guides"
             onClick={() => setShowSafeGuides((v) => !v)}
-            className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
               showSafeGuides
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -967,7 +1004,7 @@ export function VideoScopesPanel({
             aria-pressed={showSkinToneLine}
             data-testid="scope-toggle-skin-line"
             onClick={() => setShowSkinToneLine((v) => !v)}
-            className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
               showSkinToneLine
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -978,23 +1015,31 @@ export function VideoScopesPanel({
 
           <label className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5">
             <SlidersHorizontal className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.75} />
-            <span className="text-[9px] text-[var(--text-secondary)]">ゲイン</span>
+            <span className="text-[10px] text-[var(--text-secondary)]">ゲイン</span>
             <input
               type="range"
               min={0.5}
               max={3.0}
               step={0.1}
-              value={gain}
+              value={displayGain}
               aria-label="スコープ輝度ゲイン"
               data-testid="scope-gain-slider"
-              onChange={(e) => setGain(clampNumber(Number.parseFloat(e.target.value), 0.5, 3.0))}
+              title="ドラッグで輝度強調調整 / Escで取消 / ダブルクリックで1.5xへ戻す"
+              onDoubleClick={() => {
+                if (Math.abs(gain - 1.5) > 1e-9) {
+                  setGain(1.5);
+                }
+              }}
+              {...sliderDrafts.bindRange("scope-gain", gain, undefined, (next) =>
+                setGain(clampNumber(next, 0.5, 3.0)),
+              )}
               className="st-range w-16"
             />
             <span
               data-testid="scope-gain-value"
-              className="font-timecode w-7 text-right text-[9px] text-[var(--text-primary)]"
+              className="font-timecode w-8 text-right text-[10px] text-[var(--text-primary)]"
             >
-              {gain.toFixed(1)}x
+              {displayGain.toFixed(1)}x
             </span>
           </label>
         </div>
@@ -1008,19 +1053,19 @@ export function VideoScopesPanel({
         >
           <LumaWaveformSvg
             waveform={waveform}
-            gain={gain}
+            gain={displayGain}
             showSafeGuides={showSafeGuides}
             expanded={false}
           />
           <RgbParadeSvg
             parade={parade}
-            gain={gain}
+            gain={displayGain}
             showSafeGuides={showSafeGuides}
             expanded={false}
           />
           <VectorscopeSvg
             vectorscope={vectorscope}
-            gain={gain}
+            gain={displayGain}
             showSkinToneLine={showSkinToneLine}
             expanded={false}
           />
@@ -1031,20 +1076,25 @@ export function VideoScopesPanel({
       {activeMode === "waveform" && (
         <LumaWaveformSvg
           waveform={waveform}
-          gain={gain}
+          gain={displayGain}
           showSafeGuides={showSafeGuides}
           expanded={true}
         />
       )}
 
       {activeMode === "parade" && (
-        <RgbParadeSvg parade={parade} gain={gain} showSafeGuides={showSafeGuides} expanded={true} />
+        <RgbParadeSvg
+          parade={parade}
+          gain={displayGain}
+          showSafeGuides={showSafeGuides}
+          expanded={true}
+        />
       )}
 
       {activeMode === "vectorscope" && (
         <VectorscopeSvg
           vectorscope={vectorscope}
-          gain={gain}
+          gain={displayGain}
           showSkinToneLine={showSkinToneLine}
           expanded={true}
         />
@@ -1058,7 +1108,7 @@ export function VideoScopesPanel({
         }`}
       >
         <div data-testid="telemetry-avg-ire" className="flex flex-col">
-          <span className="text-[9px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
             Avg IRE
           </span>
           <span className="font-timecode text-[11px] font-semibold text-[var(--text-primary)]">
@@ -1067,7 +1117,7 @@ export function VideoScopesPanel({
         </div>
 
         <div data-testid="telemetry-peak-ire" className="flex flex-col">
-          <span className="text-[9px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
             Peak
           </span>
           <span
@@ -1082,7 +1132,7 @@ export function VideoScopesPanel({
         </div>
 
         <div data-testid="telemetry-shadow-ire" className="flex flex-col">
-          <span className="text-[9px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
             Shadow
           </span>
           <span
@@ -1095,7 +1145,7 @@ export function VideoScopesPanel({
         </div>
 
         <div data-testid="telemetry-clipping-status" className="flex flex-col">
-          <span className="text-[9px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
             Clipping
           </span>
           <span
@@ -1113,12 +1163,12 @@ export function VideoScopesPanel({
         </div>
 
         <div data-testid="telemetry-skin-alignment" className="flex flex-col">
-          <span className="text-[9px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
             Skin-Tone Alignment
           </span>
           <span className={`font-timecode text-[11px] font-semibold ${skinAlignmentTone}`}>
             {vectorscope.skinToneAlignment.toFixed(0)}%{" "}
-            <span className="text-[9px] font-normal text-[var(--text-muted)]">
+            <span className="text-[10px] font-normal text-[var(--text-muted)]">
               (±{vectorscope.skinToneAngularErrorDeg.toFixed(1)}°)
             </span>
           </span>

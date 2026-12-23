@@ -7,8 +7,9 @@ import {
   Sparkles,
   VolumeX,
 } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
@@ -124,7 +125,7 @@ function SilenceEnvelopeChart({
       role="img"
       aria-label="無音・発話区間の波形プレビュー"
       data-testid="silence-envelope-svg"
-      className="h-[64px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+      className="h-[64px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)]"
     >
       <title>無音・発話区間の波形プレビュー</title>
       <defs>
@@ -202,9 +203,9 @@ function SilenceEnvelopeChart({
       />
       <text
         x={width - padX - 2}
-        y={Math.max(11, thresholdY - 2)}
+        y={Math.max(12, thresholdY - 2)}
         textAnchor="end"
-        fontSize="8"
+        fontSize="10"
         fill="#fbbf24"
       >
         {thresholdDb} dB
@@ -258,7 +259,7 @@ function SceneCutSparkline({
       role="img"
       aria-label="シーン切替スコアの推移グラフ"
       data-testid="scene-cut-sparkline-svg"
-      className="h-[64px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+      className="h-[64px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)]"
     >
       <title>シーン切替スコアの推移グラフ</title>
 
@@ -361,6 +362,37 @@ export function AutoCutScenePanel({
   } | null>(null);
 
   const selectedClipId = selectedClip?.id ?? "";
+  const activeClipIdRef = useRef(selectedClipId);
+  activeClipIdRef.current = selectedClipId;
+  const silenceBusyRef = useRef(false);
+  const sceneBusyRef = useRef(false);
+  const silenceRequestGenRef = useRef(0);
+  const sceneRequestGenRef = useRef(0);
+  const isBusy = analyzingSilence || applyingSilence || analyzingScene || applyingScene;
+
+  // Reset in-flight generations when switching clips so stale async responses never leak into the new clip
+  const prevClipIdRef = useRef(selectedClipId);
+  useEffect(() => {
+    if (prevClipIdRef.current === selectedClipId) return;
+    prevClipIdRef.current = selectedClipId;
+    silenceRequestGenRef.current += 1;
+    sceneRequestGenRef.current += 1;
+    silenceBusyRef.current = false;
+    sceneBusyRef.current = false;
+    setAnalyzingSilence(false);
+    setApplyingSilence(false);
+    setAnalyzingScene(false);
+    setApplyingScene(false);
+  }, [selectedClipId]);
+
+  useEffect(() => {
+    return () => {
+      silenceRequestGenRef.current += 1;
+      sceneRequestGenRef.current += 1;
+      silenceBusyRef.current = false;
+      sceneBusyRef.current = false;
+    };
+  }, []);
   const cutEnabledOverrides = useMemo(
     () => (cutOverridesState.clipId === selectedClipId ? cutOverridesState.map : {}),
     [cutOverridesState, selectedClipId],
@@ -449,14 +481,18 @@ export function AutoCutScenePanel({
   );
 
   const handleAnalyzeSilence = async () => {
-    if (!selectedClip) return;
+    if (!selectedClip || silenceBusyRef.current || sceneBusyRef.current) return;
+    const targetClip = selectedClip;
+    const reqGen = silenceRequestGenRef.current + 1;
+    silenceRequestGenRef.current = reqGen;
+    silenceBusyRef.current = true;
     setAnalyzingSilence(true);
     setFeedbackNote(null);
     try {
       const mediaUrl =
-        resolveBrowserMediaBlobUrl(selectedClip.sourcePath) ??
+        resolveBrowserMediaBlobUrl(targetClip.sourcePath) ??
         (matchedAsset ? studio.mediaThumbUrls.get(matchedAsset.id) : null) ??
-        selectedClip.sourcePath;
+        targetClip.sourcePath;
       const waveformPeaks =
         studio.clientMode === "tauri"
           ? matchedAsset?.waveformPeaks.filter(
@@ -466,39 +502,56 @@ export function AutoCutScenePanel({
       const extracted = await extractEnvelopeFromMediaUrl({
         mediaUrl,
         waveformPeaks,
-        seedText: `${selectedClip.id}:${selectedClip.name}:${selectedClip.sourcePath}`,
-        durationMs: selectedClip.durationMs,
-        sourceInMs: selectedClip.sourceInMs,
+        seedText: `${targetClip.id}:${targetClip.name}:${targetClip.sourcePath}`,
+        durationMs: targetClip.durationMs,
+        sourceInMs: targetClip.sourceInMs,
       });
+      if (reqGen !== silenceRequestGenRef.current || activeClipIdRef.current !== targetClip.id) {
+        return;
+      }
       setSilenceCache({
-        clipId: selectedClip.id,
-        durationMs: selectedClip.durationMs,
+        clipId: targetClip.id,
+        durationMs: targetClip.durationMs,
         envelope: extracted.envelope,
         sourceMode: extracted.sourceMode,
       });
     } finally {
-      setAnalyzingSilence(false);
+      if (reqGen === silenceRequestGenRef.current) {
+        silenceBusyRef.current = false;
+        setAnalyzingSilence(false);
+      }
     }
   };
 
   const handleApplySilenceCut = async () => {
     if (!selectedClip || !selectedTrackId || !silenceResult) return;
+    if (silenceBusyRef.current || sceneBusyRef.current) return;
     if (silenceResult.silenceSegments.length === 0 || silenceResult.speechSegments.length === 0) {
       setFeedbackNote("カット対象となる無音区間がありません。");
       return;
     }
+    const targetClip = selectedClip;
+    const reqGen = silenceRequestGenRef.current + 1;
+    silenceRequestGenRef.current = reqGen;
+    silenceBusyRef.current = true;
     setApplyingSilence(true);
     try {
       if (studio.applySilenceRippleCut) {
         const applied = await studio.applySilenceRippleCut(
           selectedTrackId,
-          selectedClip.id,
+          targetClip.id,
           silenceResult.speechSegments,
         );
+        const stillMatchesClip =
+          activeClipIdRef.current === targetClip.id ||
+          Boolean(applied?.replacementClipIds.includes(activeClipIdRef.current));
+        if (reqGen !== silenceRequestGenRef.current || !stillMatchesClip) {
+          return;
+        }
         if (applied) {
           setSilenceCache(null);
           setFeedbackState({
-            clipId: applied.replacementClipIds[0] ?? selectedClipId,
+            clipId: applied.replacementClipIds[0] ?? targetClip.id,
             note: `無音を一括カットしました（-${(applied.totalSavedMs / 1000).toFixed(1)}秒・${applied.replacementClipIds.length}クリップ）`,
           });
         }
@@ -506,18 +559,26 @@ export function AutoCutScenePanel({
         // フォールバック経路（テスト用モック等）
         await studio.splitTimelineClip(
           selectedTrackId,
-          selectedClip.id,
-          selectedClip.startMs + silenceResult.speechSegments[0].endMs,
+          targetClip.id,
+          targetClip.startMs + silenceResult.speechSegments[0].endMs,
         );
+        if (reqGen !== silenceRequestGenRef.current || activeClipIdRef.current !== targetClip.id) {
+          return;
+        }
         setFeedbackNote("無音カットを適用しました。");
       }
     } finally {
-      setApplyingSilence(false);
+      if (reqGen === silenceRequestGenRef.current) {
+        silenceBusyRef.current = false;
+        setApplyingSilence(false);
+      }
     }
   };
 
   const handleAddSilenceMarkers = () => {
-    if (!selectedClip || !silenceResult || silenceResult.silenceSegments.length === 0) return;
+    if (isBusy || !selectedClip || !silenceResult || silenceResult.silenceSegments.length === 0) {
+      return;
+    }
     const totalDurationMs = studio.timeline?.totalDurationMs;
     for (let idx = 0; idx < silenceResult.silenceSegments.length; idx += 1) {
       const seg = silenceResult.silenceSegments[idx];
@@ -540,42 +601,60 @@ export function AutoCutScenePanel({
   };
 
   const handleAnalyzeSceneCuts = async () => {
-    if (!selectedClip) return;
+    if (!selectedClip || sceneBusyRef.current || silenceBusyRef.current) return;
+    const targetClip = selectedClip;
+    const reqGen = sceneRequestGenRef.current + 1;
+    sceneRequestGenRef.current = reqGen;
+    sceneBusyRef.current = true;
     setAnalyzingScene(true);
     setFeedbackNote(null);
-    setCutOverridesState({ clipId: selectedClip.id, map: {} });
+    setCutOverridesState({ clipId: targetClip.id, map: {} });
     try {
       const videoUrl =
-        resolveBrowserMediaBlobUrl(selectedClip.sourcePath) ??
+        resolveBrowserMediaBlobUrl(targetClip.sourcePath) ??
         (matchedAsset ? studio.mediaThumbUrls.get(matchedAsset.id) : null) ??
-        selectedClip.sourcePath;
+        targetClip.sourcePath;
       const sampled = await sampleVideoFrameHistograms({
         videoUrl,
-        seedText: `${selectedClip.id}:${selectedClip.name}:${selectedClip.sourcePath}`,
-        durationMs: selectedClip.durationMs,
-        sourceInMs: selectedClip.sourceInMs,
+        seedText: `${targetClip.id}:${targetClip.name}:${targetClip.sourcePath}`,
+        durationMs: targetClip.durationMs,
+        sourceInMs: targetClip.sourceInMs,
       });
+      if (reqGen !== sceneRequestGenRef.current || activeClipIdRef.current !== targetClip.id) {
+        return;
+      }
       setSceneCache({
-        clipId: selectedClip.id,
-        durationMs: selectedClip.durationMs,
+        clipId: targetClip.id,
+        durationMs: targetClip.durationMs,
         frames: sampled.frames,
         sourceMode: sampled.sourceMode,
       });
     } finally {
-      setAnalyzingScene(false);
+      if (reqGen === sceneRequestGenRef.current) {
+        sceneBusyRef.current = false;
+        setAnalyzingScene(false);
+      }
     }
   };
 
   const handleApplyBatchSceneSplits = async () => {
     if (!selectedClip || !selectedTrackId || enabledSceneCuts.length === 0) return;
+    if (sceneBusyRef.current || silenceBusyRef.current) return;
+    const targetClip = selectedClip;
+    const reqGen = sceneRequestGenRef.current + 1;
+    sceneRequestGenRef.current = reqGen;
+    sceneBusyRef.current = true;
     setApplyingScene(true);
     try {
       if (studio.applyBatchSceneSplits) {
         const applied = await studio.applyBatchSceneSplits(
           selectedTrackId,
-          selectedClip.id,
+          targetClip.id,
           enabledSceneCuts,
         );
+        if (reqGen !== sceneRequestGenRef.current || activeClipIdRef.current !== targetClip.id) {
+          return;
+        }
         if (applied) {
           setSceneCache(null);
           setFeedbackNote(
@@ -583,20 +662,26 @@ export function AutoCutScenePanel({
           );
         }
       } else {
-        const plan = planBatchSceneSplits(selectedClip, enabledSceneCuts);
+        const plan = planBatchSceneSplits(targetClip, enabledSceneCuts);
         for (const splitAtMs of plan.splitTimestampsDescMs) {
-          await studio.splitTimelineClip(selectedTrackId, selectedClip.id, splitAtMs);
+          await studio.splitTimelineClip(selectedTrackId, targetClip.id, splitAtMs);
+        }
+        if (reqGen !== sceneRequestGenRef.current || activeClipIdRef.current !== targetClip.id) {
+          return;
         }
         setSceneCache(null);
         setFeedbackNote(`${plan.splitTimestampsDescMs.length} か所で一括分割しました。`);
       }
     } finally {
-      setApplyingScene(false);
+      if (reqGen === sceneRequestGenRef.current) {
+        sceneBusyRef.current = false;
+        setApplyingScene(false);
+      }
     }
   };
 
   const handleAddSceneMarkers = () => {
-    if (!selectedClip || enabledSceneCuts.length === 0) return;
+    if (isBusy || !selectedClip || enabledSceneCuts.length === 0) return;
     const totalDurationMs = studio.timeline?.totalDurationMs;
     for (let idx = 0; idx < enabledSceneCuts.length; idx += 1) {
       const cut = enabledSceneCuts[idx];
@@ -651,7 +736,24 @@ export function AutoCutScenePanel({
         </span>
       </summary>
 
-      <div data-testid="auto-cut-scene-body" className="space-y-2 px-2.5 py-2">
+      <section
+        data-testid="auto-cut-scene-body"
+        aria-label="無音カット・シーン自動分割の設定"
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || isImeComposingStudioKey(event) || event.defaultPrevented) {
+            return;
+          }
+          const target = event.target as HTMLElement | null;
+          const tag = target?.tagName?.toUpperCase() ?? "";
+          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+          if (feedbackNote) {
+            event.preventDefault();
+            event.stopPropagation();
+            setFeedbackNote(null);
+          }
+        }}
+        className="space-y-2 px-2.5 py-2"
+      >
         {/* モード切替タブ */}
         <div
           role="tablist"
@@ -663,8 +765,11 @@ export function AutoCutScenePanel({
             role="tab"
             aria-selected={activeMode === "silence"}
             data-testid="auto-cut-tab-silence"
-            onClick={() => setActiveMode("silence")}
-            className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium transition-colors ${
+            disabled={isBusy}
+            onClick={() => {
+              if (!isBusy && activeMode !== "silence") setActiveMode("silence");
+            }}
+            className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               activeMode === "silence"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -678,8 +783,11 @@ export function AutoCutScenePanel({
             role="tab"
             aria-selected={activeMode === "scene"}
             data-testid="auto-cut-tab-scene"
-            onClick={() => setActiveMode("scene")}
-            className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium transition-colors ${
+            disabled={isBusy}
+            onClick={() => {
+              if (!isBusy && activeMode !== "scene") setActiveMode("scene");
+            }}
+            className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               activeMode === "scene"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -706,6 +814,7 @@ export function AutoCutScenePanel({
                 defaultValue={DEFAULT_SILENCE_DETECTION_PARAMS.thresholdDb}
                 precision={0}
                 unit=" dB"
+                disabled={isBusy}
                 onChange={setThresholdDb}
               />
               <PrecisionSlider
@@ -717,6 +826,7 @@ export function AutoCutScenePanel({
                 defaultValue={DEFAULT_SILENCE_DETECTION_PARAMS.minSilenceMs}
                 precision={0}
                 unit=" ms"
+                disabled={isBusy}
                 onChange={setMinSilenceMs}
               />
               <PrecisionSlider
@@ -728,6 +838,7 @@ export function AutoCutScenePanel({
                 defaultValue={DEFAULT_SILENCE_DETECTION_PARAMS.paddingMs}
                 precision={0}
                 unit=" ms"
+                disabled={isBusy}
                 onChange={setPaddingMs}
               />
             </div>
@@ -761,14 +872,15 @@ export function AutoCutScenePanel({
                     key={seg.id}
                     type="button"
                     data-testid={`silence-segment-item-${idx}`}
+                    disabled={isBusy}
                     onClick={() => studio.setPlayheadMs(selectedClip.startMs + seg.startMs)}
-                    className="flex w-full items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[#f43f5e]/60 hover:text-[var(--text-primary)]"
+                    className="flex w-full items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[#f43f5e]/60 hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <span className="flex items-center gap-1.5 whitespace-nowrap">
                       <span className="h-2 w-2 shrink-0 rounded-[1px] bg-[#f43f5e]" />
                       <span className="font-medium text-[var(--text-primary)]">無音 {idx + 1}</span>
                     </span>
-                    <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)] tabular-nums">
+                    <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)] tabular-nums">
                       {formatRulerLabel(selectedClip.startMs + seg.startMs)} –{" "}
                       {formatRulerLabel(selectedClip.startMs + seg.endMs)} (
                       {(seg.durationMs / 1000).toFixed(2)}秒)
@@ -783,9 +895,9 @@ export function AutoCutScenePanel({
                 <button
                   type="button"
                   data-testid="silence-analyze-btn"
-                  disabled={analyzingSilence}
+                  disabled={isBusy}
                   onClick={() => void handleAnalyzeSilence()}
-                  className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[#10b981]/60 bg-[#10b981]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#10b981]/25 disabled:opacity-50"
+                  className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[#10b981]/60 bg-[#10b981]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#10b981]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Sparkles className="h-3 w-3 shrink-0 text-[#10b981]" />
                   <span>{analyzingSilence ? "解析中..." : "無音を解析"}</span>
@@ -793,9 +905,9 @@ export function AutoCutScenePanel({
                 <button
                   type="button"
                   data-testid="silence-add-markers-btn"
-                  disabled={!silenceResult || silenceResult.silenceSegments.length === 0}
+                  disabled={isBusy || !silenceResult || silenceResult.silenceSegments.length === 0}
                   onClick={handleAddSilenceMarkers}
-                  className="flex h-[24px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                  className="flex h-[24px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <BookmarkPlus className="h-3 w-3 shrink-0 text-[#f43f5e]" />
                   <span>マーカー追加</span>
@@ -805,13 +917,13 @@ export function AutoCutScenePanel({
                 type="button"
                 data-testid="silence-apply-cut-btn"
                 disabled={
-                  applyingSilence ||
+                  isBusy ||
                   !silenceResult ||
                   silenceResult.silenceSegments.length === 0 ||
                   silenceResult.speechSegments.length === 0
                 }
                 onClick={() => void handleApplySilenceCut()}
-                className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] bg-[#10b981] px-2 text-[10px] font-semibold text-[#0b1310] hover:brightness-110 disabled:opacity-45"
+                className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-transparent bg-[#10b981] px-2 text-[10px] font-semibold text-[#0b1310] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Scissors className="h-3 w-3 shrink-0" />
                 <span>{applyingSilence ? "カット適用中..." : "無音区間を一括カット"}</span>
@@ -830,6 +942,7 @@ export function AutoCutScenePanel({
                 defaultValue={Math.round(DEFAULT_SCENE_CUT_PARAMS.sensitivity * 100)}
                 precision={0}
                 unit="%"
+                disabled={isBusy}
                 onChange={setSensitivityPct}
               />
               <PrecisionSlider
@@ -841,6 +954,7 @@ export function AutoCutScenePanel({
                 defaultValue={DEFAULT_SCENE_CUT_PARAMS.minShotMs}
                 precision={0}
                 unit=" ms"
+                disabled={isBusy}
                 onChange={setMinShotMs}
               />
             </div>
@@ -879,6 +993,7 @@ export function AutoCutScenePanel({
                         data-testid={`scene-cut-toggle-${idx}`}
                         aria-label={`シーン切替 ${idx + 1} を分割対象に含める`}
                         checked={cut.enabled}
+                        disabled={isBusy}
                         onChange={(event) =>
                           setCutOverridesState((prev) => ({
                             clipId: selectedClipId,
@@ -888,7 +1003,7 @@ export function AutoCutScenePanel({
                             },
                           }))
                         }
-                        className="h-3 w-3 accent-[#f59e0b]"
+                        className="h-3 w-3 accent-[#f59e0b] disabled:cursor-not-allowed"
                       />
                       <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
                         切替 {idx + 1}
@@ -897,12 +1012,13 @@ export function AutoCutScenePanel({
                     <button
                       type="button"
                       data-testid={`scene-cut-jump-${idx}`}
+                      disabled={isBusy}
                       onClick={() => studio.setPlayheadMs(selectedClip.startMs + cut.offsetMs)}
-                      className="min-w-0 truncate text-[9px] text-[var(--accent-focus)] hover:underline tabular-nums"
+                      className="min-w-0 truncate text-[10px] text-[var(--accent-focus)] hover:underline disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] tabular-nums"
                     >
                       {formatTimecode(selectedClip.startMs + cut.offsetMs, fps)}
                     </button>
-                    <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)] tabular-nums">
+                    <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)] tabular-nums">
                       信頼度 {Math.round(cut.confidence * 100)}%
                     </span>
                   </div>
@@ -914,9 +1030,9 @@ export function AutoCutScenePanel({
               <button
                 type="button"
                 data-testid="scene-analyze-btn"
-                disabled={analyzingScene}
+                disabled={isBusy}
                 onClick={() => void handleAnalyzeSceneCuts()}
-                className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#f59e0b]/25 disabled:opacity-50"
+                className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#f59e0b]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
                 <span>{analyzingScene ? "解析中..." : "シーン切替を解析"}</span>
@@ -924,9 +1040,9 @@ export function AutoCutScenePanel({
               <button
                 type="button"
                 data-testid="scene-apply-split-btn"
-                disabled={applyingScene || enabledSceneCuts.length === 0}
+                disabled={isBusy || enabledSceneCuts.length === 0}
                 onClick={() => void handleApplyBatchSceneSplits()}
-                className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] bg-[#f59e0b] px-2 text-[10px] font-semibold text-[#171104] hover:brightness-110 disabled:opacity-45"
+                className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-transparent bg-[#f59e0b] px-2 text-[10px] font-semibold text-[#171104] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Scissors className="h-3 w-3 shrink-0" />
                 <span>{applyingScene ? "一括分割中..." : "選択箇所で一括分割"}</span>
@@ -934,9 +1050,9 @@ export function AutoCutScenePanel({
               <button
                 type="button"
                 data-testid="scene-add-markers-btn"
-                disabled={enabledSceneCuts.length === 0}
+                disabled={isBusy || enabledSceneCuts.length === 0}
                 onClick={handleAddSceneMarkers}
-                className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <BookmarkPlus className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
                 <span>タイムラインマーカー追加</span>
@@ -953,7 +1069,7 @@ export function AutoCutScenePanel({
             {feedbackNote}
           </p>
         )}
-      </div>
+      </section>
     </details>
   );
 }

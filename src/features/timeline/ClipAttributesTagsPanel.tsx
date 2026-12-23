@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -93,6 +94,32 @@ export function ClipAttributesTagsPanel({
   const pendingQueueRef = useRef<PendingSelectedClipPaste[]>([]);
   const pendingRestoreRef = useRef<PendingSelectionRestore | null>(null);
   const processingQueuedRef = useRef(false);
+  const busyRef = useRef(false);
+  const scopeGenRef = useRef(0);
+
+  // Clear queued selection-scoped mutations and invalidate in-flight async work on unmount or project switch
+  const prevProjectScopeRef = useRef(projectScopeId);
+  useEffect(() => {
+    if (prevProjectScopeRef.current !== projectScopeId) {
+      prevProjectScopeRef.current = projectScopeId;
+      scopeGenRef.current += 1;
+      pendingQueueRef.current = [];
+      pendingRestoreRef.current = null;
+      processingQueuedRef.current = false;
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }, [projectScopeId]);
+
+  useEffect(() => {
+    return () => {
+      scopeGenRef.current += 1;
+      pendingQueueRef.current = [];
+      pendingRestoreRef.current = null;
+      processingQueuedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
 
   const timeline = studio.timeline;
 
@@ -175,33 +202,41 @@ export function ClipAttributesTagsPanel({
 
     processingQueuedRef.current = true;
     pendingQueueRef.current.shift();
+    const runGen = scopeGenRef.current;
 
     void (async () => {
       try {
+        if (runGen !== scopeGenRef.current) return;
         if (nextItem.applied.changedTransform) {
           await studio.updateSelectedClipTransform(nextItem.applied.clip.transform);
+          if (runGen !== scopeGenRef.current) return;
         }
         if (nextItem.applied.changedTransition) {
           await studio.setSelectedClipTransition(nextItem.applied.clip.transitionIn);
+          if (runGen !== scopeGenRef.current) return;
         }
         if (nextItem.applied.changedEffects) {
           for (const oldEffectId of nextItem.existingEffectIds) {
+            if (runGen !== scopeGenRef.current) return;
             await studio.removeClipEffect(oldEffectId);
           }
           for (const fx of nextItem.applied.clip.effects) {
+            if (runGen !== scopeGenRef.current) return;
             await studio.addClipEffect(fx);
           }
         }
       } finally {
-        processingQueuedRef.current = false;
-        const following = pendingQueueRef.current[0];
-        if (following) {
-          studio.selectClip(following.trackId, following.clipId);
-        } else if (pendingRestoreRef.current) {
-          const restore = pendingRestoreRef.current;
-          pendingRestoreRef.current = null;
-          if (restore.trackId && restore.clipId) {
-            studio.selectClip(restore.trackId, restore.clipId);
+        if (runGen === scopeGenRef.current) {
+          processingQueuedRef.current = false;
+          const following = pendingQueueRef.current[0];
+          if (following) {
+            studio.selectClip(following.trackId, following.clipId);
+          } else if (pendingRestoreRef.current) {
+            const restore = pendingRestoreRef.current;
+            pendingRestoreRef.current = null;
+            if (restore.trackId && restore.clipId) {
+              studio.selectClip(restore.trackId, restore.clipId);
+            }
           }
         }
       }
@@ -216,13 +251,24 @@ export function ClipAttributesTagsPanel({
   };
 
   const handleSelectAllCategories = (checked: boolean) => {
-    setSelection({
-      colorGrade: checked,
-      transformCrop: checked,
-      opacityBlend: checked,
-      effects: checked,
-      transitions: checked,
-      audioGainFade: checked,
+    if (busyRef.current) return;
+    setSelection((prev) => {
+      const unchanged =
+        prev.colorGrade === checked &&
+        prev.transformCrop === checked &&
+        prev.opacityBlend === checked &&
+        prev.effects === checked &&
+        prev.transitions === checked &&
+        prev.audioGainFade === checked;
+      if (unchanged) return prev;
+      return {
+        colorGrade: checked,
+        transformCrop: checked,
+        opacityBlend: checked,
+        effects: checked,
+        transitions: checked,
+        audioGainFade: checked,
+      };
     });
   };
 
@@ -254,8 +300,12 @@ export function ClipAttributesTagsPanel({
     scopeLabel: string,
   ) => {
     const copied = projectState.copiedAttributes;
-    if (!copied || !hasAnyAttributeSelected(selection) || targets.length === 0) return;
+    if (busyRef.current || !copied || !hasAnyAttributeSelected(selection) || targets.length === 0) {
+      return;
+    }
 
+    const runGen = scopeGenRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       const computed = targets.map((target) => {
@@ -277,16 +327,20 @@ export function ClipAttributesTagsPanel({
           await studio.batchUpdateClipAdjustments(adjPatches);
         } else if (studio.updateClipAdjustment) {
           for (const patch of adjPatches) {
+            if (runGen !== scopeGenRef.current) return;
             await studio.updateClipAdjustment(patch.trackId, patch.clipId, patch.adjustment);
           }
         } else {
           for (const patch of adjPatches) {
+            if (runGen !== scopeGenRef.current) return;
             if (patch.clipId === studio.selectedClipId) {
               await studio.updateSelectedClipAdjustment(patch.adjustment);
             }
           }
         }
+        if (runGen !== scopeGenRef.current) return;
         for (const { target, applied } of computed) {
+          if (runGen !== scopeGenRef.current) return;
           if (applied.filmLook) {
             filmLookActions.setClipFilmLook(projectScopeId, target.clip.id, applied.filmLook);
           } else {
@@ -296,10 +350,14 @@ export function ClipAttributesTagsPanel({
         }
       }
 
+      if (runGen !== scopeGenRef.current) return;
+
       // 2. Direct clipId/trackId-addressed mutations (blend mode, styled transition, audio mix/mute)
       for (const { target, applied } of computed) {
+        if (runGen !== scopeGenRef.current) return;
         if (applied.changedBlendMode && studio.setClipBlendMode) {
           await studio.setClipBlendMode(target.clip.id, applied.clip.blendMode ?? "normal");
+          if (runGen !== scopeGenRef.current) return;
         }
         if (applied.changedTransition) {
           proEditsStoreActions.setStyledTransition(target.clip.id, applied.styledTransition);
@@ -311,13 +369,16 @@ export function ClipAttributesTagsPanel({
           setClipAudioFade(target.clip.id, { fadeInMs, fadeOutMs }, target.clip.durationMs);
           if (studio.setClipAudioMix) {
             await studio.setClipAudioMix(target.clip.id, gainDb, fadeInMs, fadeOutMs);
+            if (runGen !== scopeGenRef.current) return;
           }
           if (studio.setClipMuted) {
             await studio.setClipMuted(target.trackId, target.clip.id, Boolean(applied.clip.muted));
+            if (runGen !== scopeGenRef.current) return;
           }
         }
         if (onApplyTargetClip) {
           await onApplyTargetClip(target.trackId, target.clip, applied);
+          if (runGen !== scopeGenRef.current) return;
         }
       }
 
@@ -329,18 +390,23 @@ export function ClipAttributesTagsPanel({
 
       const deferredQueue: PendingSelectedClipPaste[] = [];
       for (const { target, applied } of needsSelectionScope) {
+        if (runGen !== scopeGenRef.current) return;
         if (target.trackId === studio.selectedTrackId && target.clip.id === studio.selectedClipId) {
           if (applied.changedTransform) {
             await studio.updateSelectedClipTransform(applied.clip.transform);
+            if (runGen !== scopeGenRef.current) return;
           }
           if (applied.changedTransition) {
             await studio.setSelectedClipTransition(applied.clip.transitionIn);
+            if (runGen !== scopeGenRef.current) return;
           }
           if (applied.changedEffects) {
             for (const existingFx of target.clip.effects) {
+              if (runGen !== scopeGenRef.current) return;
               await studio.removeClipEffect(existingFx.id);
             }
             for (const nextFx of applied.clip.effects) {
+              if (runGen !== scopeGenRef.current) return;
               await studio.addClipEffect(nextFx);
             }
           }
@@ -353,6 +419,8 @@ export function ClipAttributesTagsPanel({
           });
         }
       }
+
+      if (runGen !== scopeGenRef.current) return;
 
       if (deferredQueue.length > 0) {
         pendingRestoreRef.current = {
@@ -368,12 +436,15 @@ export function ClipAttributesTagsPanel({
         .join("・");
       setStatusNote(`${scopeLabel}（${targets.length}件）へ「${categoryNames}」を貼り付けました。`);
     } finally {
-      setBusy(false);
+      if (runGen === scopeGenRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
   const handlePasteSelected = () => {
-    if (!selectedClip || !selectedTrack) return;
+    if (busyRef.current || !selectedClip || !selectedTrack) return;
     void applyPayloadToTargets(
       [{ trackId: selectedTrack.id, clip: selectedClip }],
       `「${selectedClip.name}」`,
@@ -381,7 +452,7 @@ export function ClipAttributesTagsPanel({
   };
 
   const handlePasteSameColor = () => {
-    if (!timeline || sameColorPasteTargets.length === 0) return;
+    if (busyRef.current || !timeline || sameColorPasteTargets.length === 0) return;
     const targets: { trackId: string; clip: TimelineClipDto_Serialize }[] = [];
     for (const match of sameColorPasteTargets) {
       const track = timeline.tracks.find((t) => t.id === match.trackId);
@@ -395,12 +466,12 @@ export function ClipAttributesTagsPanel({
   };
 
   const handlePasteSameTrack = () => {
-    if (!activeGapTrack || sameTrackPasteTargets.length === 0) return;
+    if (busyRef.current || !activeGapTrack || sameTrackPasteTargets.length === 0) return;
     void applyPayloadToTargets(sameTrackPasteTargets, `トラック「${activeGapTrack.name}」`);
   };
 
   const handleAssignTag = (tagId: ClipColorTagId) => {
-    if (!selectedClip) return;
+    if (!selectedClip || tagId === selectedClipTagId) return;
     clipAttributesTagsActions.setClipTag(projectScopeId, selectedClip.id, tagId);
     const meta = getClipColorTagMeta(tagId);
     setStatusNote(
@@ -427,12 +498,16 @@ export function ClipAttributesTagsPanel({
   };
 
   const handleCloseGaps = async () => {
-    if (!activeGapTrack || closeGapsPlan.shifts.length === 0) return;
+    if (busyRef.current || !activeGapTrack || closeGapsPlan.shifts.length === 0) return;
+    const runGen = scopeGenRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       for (const shift of closeGapsPlan.shifts) {
+        if (runGen !== scopeGenRef.current) return;
         await studio.moveTimelineClip(shift.trackId, shift.clipId, shift.trackId, shift.toStartMs);
       }
+      if (runGen !== scopeGenRef.current) return;
       if (closeGapsPlan.undoSnapshot) {
         clipAttributesTagsActions.recordGapCloseUndo(projectScopeId, closeGapsPlan.undoSnapshot);
       }
@@ -440,23 +515,33 @@ export function ClipAttributesTagsPanel({
         `空きギャップ ${closeGapsPlan.gaps.length} 箇所（合計 ${formatGapDurationSeconds(closeGapsPlan.totalReclaimedMs)}）を詰めました。`,
       );
     } finally {
-      setBusy(false);
+      if (runGen === scopeGenRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
   const handleUndoCloseGaps = async () => {
     const undoSnap = projectState.lastGapCloseUndo;
-    if (!undoSnap) return;
+    if (busyRef.current || !undoSnap) return;
+    const runGen = scopeGenRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       const restores = buildUndoGapCloseMoves(undoSnap);
       for (const move of restores) {
+        if (runGen !== scopeGenRef.current) return;
         await studio.moveTimelineClip(move.trackId, move.clipId, move.trackId, move.startMs);
       }
+      if (runGen !== scopeGenRef.current) return;
       clipAttributesTagsActions.clearGapCloseUndo(projectScopeId);
       setStatusNote(`ギャップ詰めを取り消し、元の開始位置へ戻しました。`);
     } finally {
-      setBusy(false);
+      if (runGen === scopeGenRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -480,16 +565,18 @@ export function ClipAttributesTagsPanel({
             <button
               type="button"
               data-testid="clip-attrs-select-all-btn"
+              disabled={busy}
               onClick={() => handleSelectAllCategories(true)}
-              className="whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
             >
               全選択
             </button>
             <button
               type="button"
               data-testid="clip-attrs-clear-selection-btn"
+              disabled={busy}
               onClick={() => handleSelectAllCategories(false)}
-              className="whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
             >
               解除
             </button>
@@ -522,8 +609,9 @@ export function ClipAttributesTagsPanel({
               type="button"
               data-testid="clip-attrs-clear-copied-btn"
               aria-label="コピー済み属性をクリア"
+              disabled={busy}
               onClick={() => clipAttributesTagsActions.clearCopiedAttributes(projectScopeId)}
-              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
             >
               <X className="h-2.5 w-2.5" />
             </button>
@@ -545,8 +633,9 @@ export function ClipAttributesTagsPanel({
                 type="checkbox"
                 data-testid={`clip-attr-checkbox-${category.id}`}
                 checked={selection[category.id]}
+                disabled={busy}
                 onChange={() => handleToggleCategory(category.id)}
-                className="h-3 w-3 shrink-0 rounded-[2px] accent-[var(--accent-focus)]"
+                className="h-3 w-3 shrink-0 rounded-[2px] accent-[var(--accent-focus)] disabled:cursor-not-allowed"
               />
               <span className="truncate whitespace-nowrap">{category.label}</span>
             </label>
@@ -559,10 +648,10 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-attrs-paste-selected-btn"
             disabled={!canPaste || !selectedClip || busy}
             onClick={handlePasteSelected}
-            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-[24px] w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <ClipboardPaste className="h-3 w-3 shrink-0" />
-            <span>選択クリップへ貼り付け ({selectedCategoryCount}項目)</span>
+            <span className="truncate">選択クリップへ貼り付け ({selectedCategoryCount}項目)</span>
           </button>
 
           <button
@@ -570,10 +659,12 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-attrs-paste-same-color-btn"
             disabled={!canPaste || sameColorPasteTargets.length === 0 || busy}
             onClick={handlePasteSameColor}
-            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-[24px] w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Tag className="h-3 w-3 shrink-0" />
-            <span>同色タグすべてへ一括貼り付け ({sameColorPasteTargets.length})</span>
+            <span className="truncate">
+              同色タグすべてへ一括貼り付け ({sameColorPasteTargets.length})
+            </span>
           </button>
 
           <button
@@ -581,10 +672,12 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-attrs-paste-same-track-btn"
             disabled={!canPaste || sameTrackPasteTargets.length === 0 || busy}
             onClick={handlePasteSameTrack}
-            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-[24px] w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <ClipboardPaste className="h-3 w-3 shrink-0" />
-            <span>同トラックすべてへ一括貼り付け ({sameTrackPasteTargets.length})</span>
+            <span className="truncate">
+              同トラックすべてへ一括貼り付け ({sameTrackPasteTargets.length})
+            </span>
           </button>
         </div>
       </section>
@@ -593,6 +686,19 @@ export function ClipAttributesTagsPanel({
       <section
         data-testid="clip-tags-section"
         aria-label="色タグと同色選択"
+        onKeyDown={(event) => {
+          if (
+            !showSameColorList ||
+            event.key !== "Escape" ||
+            event.defaultPrevented ||
+            isImeComposingStudioKey(event)
+          ) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          setShowSameColorList(false);
+        }}
         className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2"
       >
         <div className="flex items-center justify-between gap-1.5">
@@ -660,18 +766,20 @@ export function ClipAttributesTagsPanel({
           data-testid="clip-tag-select-same-color-btn"
           disabled={sameColorMatches.length === 0}
           onClick={handleSelectSameColorClips}
-          className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          className="flex h-[24px] w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
-          <span>
+          <span className="truncate">
             同色クリップを一覧表示・選択 ({effectiveSameColorMeta.shortLabel}:{" "}
             {sameColorMatches.length}件)
           </span>
         </button>
 
         {showSameColorList && sameColorMatches.length > 0 && (
-          <div
+          <section
             data-testid="clip-tag-same-color-list"
-            className="max-h-[84px] space-y-1 overflow-y-auto rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+            aria-label="同色タグクリップ一覧"
+            tabIndex={-1}
+            className="max-h-[84px] space-y-1 overflow-y-auto rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 outline-none focus:border-[var(--accent-focus)]"
           >
             <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
               <span>
@@ -712,7 +820,7 @@ export function ClipAttributesTagsPanel({
                 );
               })}
             </div>
-          </div>
+          </section>
         )}
 
         {/* Track Highlight Filter */}
@@ -729,7 +837,10 @@ export function ClipAttributesTagsPanel({
               type="button"
               data-testid="clip-tag-filter-all"
               aria-pressed={projectState.activeColorFilter === "all"}
-              onClick={() => clipAttributesTagsActions.setActiveColorFilter(projectScopeId, "all")}
+              onClick={() => {
+                if (projectState.activeColorFilter === "all") return;
+                clipAttributesTagsActions.setActiveColorFilter(projectScopeId, "all");
+              }}
               className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
                 projectState.activeColorFilter === "all"
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -817,10 +928,10 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-gap-close-btn"
             disabled={closeGapsPlan.shifts.length === 0 || busy}
             onClick={() => void handleCloseGaps()}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-[24px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <ArrowLeftToLine className="h-3 w-3 shrink-0" />
-            <span>ギャップを一括で詰める</span>
+            <span className="truncate">ギャップを一括で詰める</span>
           </button>
 
           <button
@@ -828,10 +939,10 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-gap-undo-btn"
             disabled={!projectState.lastGapCloseUndo || busy}
             onClick={() => void handleUndoCloseGaps()}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-[24px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-3 w-3 shrink-0" />
-            <span>詰める前へ戻す</span>
+            <span className="truncate">詰める前へ戻す</span>
           </button>
         </div>
       </section>
