@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyColorGradeToImageData, renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
+import { resolveMediaUrl } from "../../app/mediaUrl";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatTimecode, frameIndexForTimeMs } from "../../app/timecode";
 import { isImeComposingKeyEvent, isStudioBlockingModalOpen } from "../../app/useStudioShortcuts";
@@ -34,6 +35,7 @@ import type {
   SubtitleCueDto,
   TimelineClipDto_Serialize,
 } from "../../generated/bindings";
+import { commands as tauriCommands } from "../../generated/bindings";
 import { resolveClipActiveLut, useClipLutStore } from "../color/clipLutStore";
 import { applyLutToRgbaBuffer, type ParsedLut } from "../color/lutCubeEngine";
 import { resolveClipKeyerConfig, useClipKeyerStore } from "../keying/clipKeyerStore";
@@ -140,6 +142,7 @@ import {
   resolveVisibleVisualClipsAt,
   SHUTTLE_SPEED_PRESETS,
   type ShuttleSpeedPreset,
+  setLiveEngineAudioMeter,
   setShuttleSpeedPreset,
   subscribeShuttleStop,
   type TimelineWebAudioEngine,
@@ -191,6 +194,92 @@ interface PreloadedFrameEntry {
 type FrameLoadState = "idle" | "loading" | "ready" | "error";
 
 const MAX_CONCURRENT_FRAME_PRELOADS = 3;
+const LIVE_PREVIEW_JPEG_QUALITY = 82;
+
+/**
+ * Steady-state `<video>` drift threshold (0.20s) + seek cooldown (400ms).
+ * Intentionally looser than the `±100ms` master audio clock sync accuracy goal
+ * so WebKitGTK/GStreamer decoders are never hammered by 60Hz `currentTime` writes.
+ */
+export const VIDEO_PLAYBACK_DRIFT_THRESHOLD_SEC = 0.2;
+export const VIDEO_SEEK_COOLDOWN_MS = 400;
+
+export function shouldSuppressLiveFrameFetch(params: {
+  readonly isTauriDesktop: boolean;
+  readonly segmentVideoActive: boolean;
+  readonly activeSegmentHash: string | null;
+  readonly failedSegmentHashes: ReadonlySet<string>;
+  readonly activeSlotReadyState: number;
+  readonly isPlaying: boolean;
+}): boolean {
+  if (!params.isTauriDesktop || !params.segmentVideoActive || !params.activeSegmentHash) {
+    return false;
+  }
+  if (params.failedSegmentHashes.has(params.activeSegmentHash)) {
+    return false;
+  }
+  // Suppress background frame spam both when HAVE_CURRENT_DATA (>= 2) and during
+  // brief transient segment handoffs while playback is actively running.
+  return params.activeSlotReadyState >= 2 || params.isPlaying;
+}
+
+export function evaluateVideoSlotSeek(params: {
+  readonly readyState: number;
+  readonly seeking: boolean;
+  readonly currentTimeSec: number;
+  readonly targetLocalSec: number;
+  readonly lastSeekAtMs: number;
+  readonly nowMs: number;
+  readonly isInitialBind: boolean;
+  readonly driftThresholdSec?: number;
+  readonly cooldownMs?: number;
+}): {
+  readonly shouldSeek: boolean;
+  readonly deferUntilMetadata: boolean;
+  readonly targetSec: number;
+} {
+  const targetSec = Math.max(0, params.targetLocalSec);
+  if (params.readyState < 1) {
+    return { shouldSeek: false, deferUntilMetadata: true, targetSec };
+  }
+  if (params.seeking) {
+    return { shouldSeek: false, deferUntilMetadata: false, targetSec };
+  }
+  const threshold = params.driftThresholdSec ?? VIDEO_PLAYBACK_DRIFT_THRESHOLD_SEC;
+  const cooldown = params.cooldownMs ?? VIDEO_SEEK_COOLDOWN_MS;
+  if (params.isInitialBind) {
+    return { shouldSeek: true, deferUntilMetadata: false, targetSec };
+  }
+  if (params.nowMs - params.lastSeekAtMs < cooldown) {
+    return { shouldSeek: false, deferUntilMetadata: false, targetSec };
+  }
+  const correction = computeVideoSyncCorrection({
+    videoCurrentTimeSec: params.currentTimeSec,
+    targetLocalSec: targetSec,
+    driftThresholdSec: threshold,
+  });
+  return { shouldSeek: correction.needsSeek, deferUntilMetadata: false, targetSec };
+}
+
+export function shouldAcceptNativeAudioPosition(params: {
+  readonly statusMode: string;
+  readonly statusIsPlaying: boolean;
+  readonly statusGeneration: number;
+  readonly expectedGeneration: number | null;
+  readonly nowMs: number;
+  readonly seekGuardUntilMs: number;
+}): boolean {
+  if (params.statusMode !== "timeline" || !params.statusIsPlaying) {
+    return false;
+  }
+  if (params.nowMs < params.seekGuardUntilMs) {
+    return false;
+  }
+  if (params.expectedGeneration !== null && params.statusGeneration !== params.expectedGeneration) {
+    return false;
+  }
+  return true;
+}
 
 export interface ProgramMonitorProps {
   studio: StudioStateController;
@@ -726,8 +815,26 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const videoSlotBRef = useRef<HTMLVideoElement | null>(null);
   const activeVideoSlotRef = useRef<DualBufferSlot>("a");
   const videoSlotHashesRef = useRef<{ a: string | null; b: string | null }>({ a: null, b: null });
+  const videoSlotLastSeekMsRef = useRef<{ a: number; b: number }>({ a: 0, b: 0 });
+  const videoSlotPendingSeekSecRef = useRef<{ a: number | null; b: number | null }>({
+    a: null,
+    b: null,
+  });
+  const [failedSegmentHashes, setFailedSegmentHashes] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [videoSlotError, setVideoSlotError] = useState<string | null>(null);
+  const [activeSlotReadyState, setActiveSlotReadyState] = useState(0);
   const [activeVideoSlot, setActiveVideoSlot] = useState<DualBufferSlot>("a");
   const [segmentVideoActive, setSegmentVideoActive] = useState(false);
+  const [audioPlaybackError, setAudioPlaybackError] = useState<string | null>(null);
+  const nativeAudioGenRef = useRef<number | null>(null);
+  const nativeAudioSeekGuardUntilRef = useRef<number>(0);
+  const nativeAudioLastPlayheadRef = useRef<number>(0);
+  const nativeAudioWasPlayingRef = useRef<boolean>(false);
+  const nativeAudioClockMsRef = useRef<number | null>(null);
+  const nativeAudioProjectKeyRef = useRef<string | null>(null);
+  const nativeAudioLastParamsKeyRef = useRef<string | null>(null);
 
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 569,
@@ -918,7 +1025,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
   const ensureAudioEngine = useCallback((): TimelineWebAudioEngine => {
     if (!audioEngineRef.current) {
-      audioEngineRef.current = createTimelineWebAudioEngine();
+      audioEngineRef.current = createTimelineWebAudioEngine({
+        onError: (msg) => setAudioPlaybackError(msg),
+      });
     }
     return audioEngineRef.current;
   }, []);
@@ -969,6 +1078,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   );
 
   const handleReinspectPreviewCache = useCallback(() => {
+    setFailedSegmentHashes(new Set());
+    setVideoSlotError(null);
     frameCacheRef.current.clear();
     setFrameCacheBadge({
       size: 0,
@@ -980,6 +1091,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
   const handleClearPreviewCache = useCallback(() => {
     const targetFps = Math.max(1, Math.round(timeline?.fps ?? 30));
+    setFailedSegmentHashes(new Set());
+    setVideoSlotError(null);
     droppedFramesRef.current = 0;
     const { telemetrySnapshot } = executeMonitorClearPreviewCache({
       frameCache: frameCacheRef.current,
@@ -1459,18 +1572,23 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   );
 
   useEffect(() => {
-    const useVideo = studio.clientMode === "tauri" && dualBufferPlan.shouldUseVideoPlayback;
+    const activeSeg = dualBufferPlan.activeSegment;
+    const activeFailed = Boolean(activeSeg && failedSegmentHashes.has(activeSeg.hash));
+    const useVideo =
+      studio.clientMode === "tauri" && dualBufferPlan.shouldUseVideoPlayback && !activeFailed;
     setSegmentVideoActive(useVideo);
 
     const slotA = videoSlotARef.current;
     const slotB = videoSlotBRef.current;
     if (!slotA || !slotB) return;
 
-    const activeSeg = dualBufferPlan.activeSegment;
-    const activeMediaUrl = activeSeg?.mediaUrl ?? null;
+    const activeMediaUrl = activeSeg?.mediaUrl
+      ? resolveMediaUrl(activeSeg.mediaUrl, studio.appInfo?.mediaBaseUrl)
+      : null;
     if (!useVideo || !activeSeg || !activeMediaUrl) {
       if (!slotA.paused) slotA.pause();
       if (!slotB.paused) slotB.pause();
+      setActiveSlotReadyState(0);
       return;
     }
 
@@ -1479,25 +1597,51 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       setActiveVideoSlot(dualBufferPlan.activeSlot);
     }
 
-    const activeEl = dualBufferPlan.activeSlot === "a" ? slotA : slotB;
-    const preloadEl = dualBufferPlan.preloadSlot === "a" ? slotA : slotB;
+    const activeSlot = dualBufferPlan.activeSlot;
+    const preloadSlot = dualBufferPlan.preloadSlot;
+    const activeEl = activeSlot === "a" ? slotA : slotB;
+    const preloadEl = preloadSlot === "a" ? slotA : slotB;
     const nextSeg = dualBufferPlan.nextSegment;
+    setActiveSlotReadyState(activeEl.readyState);
 
-    // 1. Bind & sync active slot to exact master audio/wall clock (nudge only when drift > 0.06s)
-    const masterPlayheadMs = audioEngineRef.current?.getMasterClockMs?.() ?? studio.playheadMs;
+    // 1. Bind & sync active slot to native audio clock (or playhead fallback).
+    // Never write `currentTime` before `HAVE_METADATA` (`readyState >= 1`) or while `seeking`.
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const masterPlayheadMs =
+      nativeAudioClockMsRef.current ??
+      audioEngineRef.current?.getMasterClockMs?.() ??
+      studio.playheadMs;
     const targetLocalSec = Math.max(0, (masterPlayheadMs - activeSeg.startMs) / 1_000);
+    const isNewHash = videoSlotHashesRef.current[activeSlot] !== activeSeg.hash;
+    const needsHttpUpgrade =
+      activeMediaUrl.startsWith("http://127.0.0.1:") && activeEl.src.startsWith("shitateya-media:");
 
-    if (videoSlotHashesRef.current[dualBufferPlan.activeSlot] !== activeSeg.hash) {
-      videoSlotHashesRef.current[dualBufferPlan.activeSlot] = activeSeg.hash;
+    if (isNewHash || needsHttpUpgrade) {
+      videoSlotHashesRef.current[activeSlot] = activeSeg.hash;
+      videoSlotLastSeekMsRef.current[activeSlot] = 0;
+      videoSlotPendingSeekSecRef.current[activeSlot] =
+        targetLocalSec > 0.04 ? targetLocalSec : null;
       activeEl.src = activeMediaUrl;
-      activeEl.currentTime = targetLocalSec;
     } else {
-      const correction = computeVideoSyncCorrection({
-        videoCurrentTimeSec: activeEl.currentTime,
+      const decision = evaluateVideoSlotSeek({
+        readyState: activeEl.readyState,
+        seeking: activeEl.seeking,
+        currentTimeSec: activeEl.currentTime,
         targetLocalSec,
+        lastSeekAtMs: videoSlotLastSeekMsRef.current[activeSlot],
+        nowMs,
+        isInitialBind: false,
       });
-      if (correction.needsSeek) {
-        activeEl.currentTime = correction.targetSec;
+      if (decision.deferUntilMetadata) {
+        videoSlotPendingSeekSecRef.current[activeSlot] = decision.targetSec;
+      } else if (decision.shouldSeek) {
+        videoSlotLastSeekMsRef.current[activeSlot] = nowMs;
+        videoSlotPendingSeekSecRef.current[activeSlot] = null;
+        try {
+          activeEl.currentTime = decision.targetSec;
+        } catch {
+          // Defer cleanly if decoder rejects transient seek.
+        }
       }
     }
 
@@ -1507,23 +1651,72 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     }
     if (activeEl.paused) {
       void activeEl.play().catch(() => {
-        // Fallback image stays underneath if autoplay is transiently blocked
+        // Live JPEG frame fallback activates automatically if playback errors.
       });
     }
 
-    // 2. Preload k+1 segment on the hidden B/A buffer at currentTime=0 for zero-flash handoff
+    // 2. Preload k+1 segment on the hidden B/A buffer without forcing seek before metadata.
     if (!preloadEl.paused) {
       preloadEl.pause();
     }
-    if (nextSeg && nextSeg.state === "ready" && nextSeg.mediaUrl) {
-      if (videoSlotHashesRef.current[dualBufferPlan.preloadSlot] !== nextSeg.hash) {
-        videoSlotHashesRef.current[dualBufferPlan.preloadSlot] = nextSeg.hash;
-        preloadEl.src = nextSeg.mediaUrl;
-        preloadEl.currentTime = 0;
+    if (
+      nextSeg &&
+      nextSeg.state === "ready" &&
+      nextSeg.mediaUrl &&
+      !failedSegmentHashes.has(nextSeg.hash)
+    ) {
+      if (videoSlotHashesRef.current[preloadSlot] !== nextSeg.hash) {
+        videoSlotHashesRef.current[preloadSlot] = nextSeg.hash;
+        videoSlotPendingSeekSecRef.current[preloadSlot] = 0;
+        preloadEl.src = resolveMediaUrl(nextSeg.mediaUrl, studio.appInfo?.mediaBaseUrl);
         preloadEl.load();
       }
     }
-  }, [dualBufferPlan, effectiveRate, studio.clientMode, studio.playheadMs]);
+  }, [
+    dualBufferPlan,
+    effectiveRate,
+    failedSegmentHashes,
+    studio.appInfo?.mediaBaseUrl,
+    studio.clientMode,
+    studio.playheadMs,
+  ]);
+
+  const handleVideoSlotMetadataReady = useCallback((slot: DualBufferSlot, el: HTMLVideoElement) => {
+    const pending = videoSlotPendingSeekSecRef.current[slot];
+    if (pending !== null && el.readyState >= 1 && !el.seeking) {
+      videoSlotPendingSeekSecRef.current[slot] = null;
+      const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      videoSlotLastSeekMsRef.current[slot] = nowMs;
+      try {
+        if (Math.abs(el.currentTime - pending) > 0.05) {
+          el.currentTime = pending;
+        }
+      } catch {
+        // Ignore invalid initial seek.
+      }
+    }
+    if (activeVideoSlotRef.current === slot) {
+      setActiveSlotReadyState(el.readyState);
+    }
+  }, []);
+
+  const handleVideoSlotError = useCallback((slot: DualBufferSlot) => {
+    const failedHash = videoSlotHashesRef.current[slot];
+    if (failedHash) {
+      setFailedSegmentHashes((prev) => {
+        if (prev.has(failedHash)) return prev;
+        const next = new Set(prev);
+        next.add(failedHash);
+        return next;
+      });
+    }
+    videoSlotHashesRef.current[slot] = null;
+    videoSlotPendingSeekSecRef.current[slot] = null;
+    setVideoSlotError("キャッシュ動画の再生に失敗したため高速 JPEG フレームへ切り替えました。");
+    if (activeVideoSlotRef.current === slot) {
+      setActiveSlotReadyState(0);
+    }
+  }, []);
 
   // Quantize Tauri still-frame requests at full timeline FPS (no artificial 15fps cap)
   useEffect(() => {
@@ -1790,42 +1983,228 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   }, [mixerState, studio.playheadMs, timeline]);
 
   // Real-time unified audio playback sync:
-  // In Tauri desktop runtime, streams exact 48 kHz stereo PCM chunks rendered by the
-  // unified Rust audio engine (identical to exported video, zero hidden limiter).
-  // In browser/Vitest mode, falls back to multi-clip Web Audio mixing.
+  // In Tauri desktop runtime, output real 48 kHz stereo PCM via the native Rust `cpal`
+  // audio engine directly to OS speakers (ALSA/PipeWire / CoreAudio) and NEVER silently
+  // fall back to Web Audio when no output device exists.
+  // In browser/Vitest mode, use the Web Audio API engine with explicit error reporting.
   useEffect(() => {
     if (!audioMixEvaluation || !timeline) return;
+
+    if (studio.clientMode === "tauri" && project) {
+      const projectKey = `${project.id}`;
+      const projectChanged = nativeAudioProjectKeyRef.current !== projectKey;
+      nativeAudioProjectKeyRef.current = projectKey;
+      const shouldPlay = effectiveIsPlaying && effectiveRate > 0;
+      const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+      if (!shouldPlay) {
+        if (nativeAudioWasPlayingRef.current || projectChanged) {
+          nativeAudioWasPlayingRef.current = false;
+          nativeAudioGenRef.current = null;
+          nativeAudioClockMsRef.current = null;
+          nativeAudioLastParamsKeyRef.current = null;
+          void tauriCommands
+            .nativeAudioPause()
+            .then(() => {
+              setLiveEngineAudioMeter({
+                peakLeft: 0,
+                peakRight: 0,
+                clipping: false,
+                revision: timeline.revision,
+                active: false,
+              });
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+
+      if (!nativeAudioWasPlayingRef.current || projectChanged) {
+        nativeAudioWasPlayingRef.current = true;
+        nativeAudioLastPlayheadRef.current = studio.playheadMs;
+        nativeAudioSeekGuardUntilRef.current = nowMs + 180;
+        const volume = mixerState.masterMuted ? 0 : audioMixEvaluation.masterLinearGain;
+        nativeAudioLastParamsKeyRef.current = `${timeline.revision}|${timeline.activeMixPreset}|${effectiveRate}|${volume.toFixed(4)}|${mixerState.masterMuted}|${studio.loopPlayback}`;
+        void tauriCommands
+          .nativeAudioStartTimeline({
+            projectId: project.id,
+            revision: timeline.revision,
+            mixPreset: timeline.activeMixPreset,
+            startMs: Math.max(0, Math.round(studio.playheadMs)),
+            durationMs: Math.max(1, Math.round(timeline.totalDurationMs)),
+            rate: effectiveRate,
+            volume,
+            muted: mixerState.masterMuted,
+            loopPlayback: studio.loopPlayback,
+          })
+          .then((status) => {
+            nativeAudioGenRef.current = status.generation;
+            if (!status.deviceAvailable || status.error) {
+              setAudioPlaybackError(
+                status.error ??
+                  status.deviceError ??
+                  "音声出力デバイスが利用できないため音声を再生できません。",
+              );
+              setLiveEngineAudioMeter({
+                peakLeft: 0,
+                peakRight: 0,
+                clipping: false,
+                revision: timeline.revision,
+                active: false,
+              });
+            } else {
+              setAudioPlaybackError(null);
+            }
+          })
+          .catch((err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err);
+            setAudioPlaybackError(`ネイティブ音声出力の開始に失敗しました: ${message}`);
+            setLiveEngineAudioMeter({
+              peakLeft: 0,
+              peakRight: 0,
+              clipping: false,
+              revision: timeline.revision,
+              active: false,
+            });
+          });
+        return;
+      }
+
+      // Detect explicit user seek or loop wrap (> 250ms jump relative to last clock sample).
+      const expectedClock = nativeAudioClockMsRef.current ?? nativeAudioLastPlayheadRef.current;
+      if (Math.abs(studio.playheadMs - expectedClock) > 250) {
+        nativeAudioSeekGuardUntilRef.current = nowMs + 220;
+        nativeAudioClockMsRef.current = studio.playheadMs;
+        void tauriCommands
+          .nativeAudioSeek({ positionMs: Math.max(0, Math.round(studio.playheadMs)) })
+          .then((status) => {
+            nativeAudioGenRef.current = status.generation;
+          })
+          .catch(() => undefined);
+      }
+      nativeAudioLastPlayheadRef.current = studio.playheadMs;
+
+      const volume = mixerState.masterMuted ? 0 : audioMixEvaluation.masterLinearGain;
+      const paramsKey = `${timeline.revision}|${timeline.activeMixPreset}|${effectiveRate}|${volume.toFixed(4)}|${mixerState.masterMuted}|${studio.loopPlayback}`;
+      if (nativeAudioLastParamsKeyRef.current !== paramsKey) {
+        nativeAudioLastParamsKeyRef.current = paramsKey;
+        void tauriCommands
+          .nativeAudioUpdateParams({
+            revision: timeline.revision,
+            mixPreset: timeline.activeMixPreset,
+            rate: effectiveRate,
+            volume,
+            muted: mixerState.masterMuted,
+            loopPlayback: studio.loopPlayback,
+          })
+          .then((status) => {
+            nativeAudioGenRef.current = status.generation;
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
     if (!effectiveIsPlaying && !audioEngineRef.current) return;
     const engine = ensureAudioEngine();
     if (effectiveIsPlaying && effectiveRate > 0) {
       void engine.resume();
     }
-    const unifiedSource =
-      studio.clientMode === "tauri" && project
-        ? {
-            projectId: project.id,
-            revision: timeline.revision,
-            mixPreset: timeline.activeMixPreset,
-            totalDurationMs: timeline.totalDurationMs,
-            playheadMs: studio.playheadMs,
-          }
-        : null;
     engine.sync({
       evaluation: audioMixEvaluation,
       isPlaying: effectiveIsPlaying,
       rate: effectiveRate,
-      unifiedSource,
+      unifiedSource: null,
     });
   }, [
     audioMixEvaluation,
     effectiveIsPlaying,
     effectiveRate,
     ensureAudioEngine,
+    mixerState.masterMuted,
     project,
     studio.clientMode,
+    studio.loopPlayback,
     studio.playheadMs,
     timeline,
   ]);
+
+  // Poll real PCM meter & authoritative audio clock while native timeline audio is playing.
+  useEffect(() => {
+    if (studio.clientMode !== "tauri" || !effectiveIsPlaying || effectiveRate <= 0 || !timeline) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      if (cancelled) return;
+      void tauriCommands
+        .getNativeAudioStatus()
+        .then((status) => {
+          if (cancelled) return;
+          if (!status.deviceAvailable || status.error) {
+            setAudioPlaybackError(
+              status.error ??
+                status.deviceError ??
+                "音声出力デバイスが利用できないため音声を再生できません。",
+            );
+            setLiveEngineAudioMeter({
+              peakLeft: 0,
+              peakRight: 0,
+              clipping: false,
+              revision: timeline.revision,
+              active: false,
+            });
+            nativeAudioClockMsRef.current = null;
+            return;
+          }
+          setAudioPlaybackError(null);
+          setLiveEngineAudioMeter({
+            peakLeft: status.meter.peakLeft ?? 0,
+            peakRight: status.meter.peakRight ?? 0,
+            clipping: status.meter.clipping,
+            revision: timeline.revision,
+            active: status.meter.active && status.isPlaying,
+          });
+          const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+          if (
+            shouldAcceptNativeAudioPosition({
+              statusMode: status.mode,
+              statusIsPlaying: status.isPlaying,
+              statusGeneration: status.generation,
+              expectedGeneration: nativeAudioGenRef.current,
+              nowMs,
+              seekGuardUntilMs: nativeAudioSeekGuardUntilRef.current,
+            })
+          ) {
+            nativeAudioClockMsRef.current = status.positionMs;
+          }
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          const message = err instanceof Error ? err.message : String(err);
+          setAudioPlaybackError(`ネイティブ音声状態の取得に失敗しました: ${message}`);
+          setLiveEngineAudioMeter({
+            peakLeft: 0,
+            peakRight: 0,
+            clipping: false,
+            revision: timeline.revision,
+            active: false,
+          });
+        });
+    }, 60);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [effectiveIsPlaying, effectiveRate, studio.clientMode, timeline]);
+
+  // Stop native audio cleanly on unmount.
+  useEffect(() => {
+    if (studio.clientMode !== "tauri") return;
+    return () => {
+      void tauriCommands.nativeAudioStop().catch(() => undefined);
+    };
+  }, [studio.clientMode]);
 
   // The core frame already carries subtitles (same rendering as the export),
   // so a frame is needed whenever video or a subtitle is on screen.
@@ -1842,6 +2221,15 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         })
       : null;
 
+  const suppressLiveFrameFetch = shouldSuppressLiveFrameFetch({
+    isTauriDesktop: studio.clientMode === "tauri",
+    segmentVideoActive,
+    activeSegmentHash: dualBufferPlan.activeSegment?.hash ?? null,
+    failedSegmentHashes,
+    activeSlotReadyState,
+    isPlaying: effectiveIsPlaying,
+  });
+
   const tauriFrameUri =
     studio.clientMode === "tauri" && project && timeline && hasFrameContent
       ? `${buildTimelineFrameUri({
@@ -1850,6 +2238,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           timeMs: debouncedTimeMs,
           frameIndex: frameIndexForTimeMs(debouncedTimeMs, timeline.fps),
           maxWidth: maxFrameWidth,
+          format: "jpeg",
+          quality: LIVE_PREVIEW_JPEG_QUALITY,
         })}${frameRetryNonce > 0 ? `&retry=${frameRetryNonce}` : ""}`
       : null;
 
@@ -1876,7 +2266,11 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   }, [maxFrameWidth, project, timeline]);
 
   // Lookahead ring/LRU frame preloader with double-buffered zero-flicker swap & crossOrigin="anonymous"
+  // Completely stopped while Smart Render Cache `<video>` playback is active to prevent CPU/WebKitGTK saturation.
   useEffect(() => {
+    if (suppressLiveFrameFetch) {
+      return;
+    }
     if (!tauriFrameUri || !currentFrameKey || !project || !timeline) {
       activeFrameKeyRef.current = null;
       setDisplayedFrameUri(null);
@@ -2025,6 +2419,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         timeMs: lookTimeMs,
         frameIndex: frameIndexForTimeMs(lookTimeMs, timeline.fps),
         maxWidth: maxFrameWidth,
+        format: "jpeg",
+        quality: LIVE_PREVIEW_JPEG_QUALITY,
       });
       requestPreload(lookKey, lookUri, lookTimeMs, timeline.revision, false);
     }
@@ -2036,6 +2432,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     maxFrameWidth,
     project,
     studio.loopPlayback,
+    suppressLiveFrameFetch,
     tauriFrameUri,
     timeline,
   ]);
@@ -2050,7 +2447,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     setFrameRetryNonce((prev) => prev + 1);
   }, [currentFrameKey]);
 
-  const visibleFrameUri = displayedFrameUri ?? tauriFrameUri;
+  // Never fall back to live `tauriFrameUri` inside JSX while cached `<video>` playback suppresses live frame fetching.
+  const visibleFrameUri = suppressLiveFrameFetch
+    ? displayedFrameUri
+    : (displayedFrameUri ?? tauriFrameUri);
   const useTauriFrameImage = Boolean(tauriFrameUri && visibleFrameUri) && !frameImgError;
 
   const effectiveAdjustmentClips = useMemo(
@@ -2538,7 +2938,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     );
   }
 
-  // Real-time stereo L/R VU level (uses live mixed PCM peak from Rust engine when playing in Tauri)
+  // Real-time stereo L/R VU level (uses live mixed PCM peak from Rust engine in Tauri;
+  // strictly zeroed when native audio fails or no output device exists so meters never lie).
   const liveMeters = computeLiveAudioMeters({
     timeline,
     mediaAssets: studio.mediaAssets,
@@ -2546,6 +2947,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     isPlaying: effectiveIsPlaying,
     mixerState,
     liveEngineMeter,
+    suppressFallbackMeter: studio.clientMode === "tauri" || Boolean(audioPlaybackError),
   });
 
   const meterLeftPct = mixerState.masterMuted ? 0 : Math.round(liveMeters.master.left * 100);
@@ -2656,6 +3058,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           playsInline
           preload="auto"
           crossOrigin="anonymous"
+          onLoadedMetadata={(e) => handleVideoSlotMetadataReady("a", e.currentTarget)}
+          onCanPlay={(e) => handleVideoSlotMetadataReady("a", e.currentTarget)}
+          onError={() => handleVideoSlotError("a")}
           className={`pointer-events-none absolute inset-0 block h-full w-full object-contain ${
             segmentVideoActive && activeVideoSlot === "a" ? "z-[2] opacity-100" : "z-[0] opacity-0"
           }`}
@@ -2667,6 +3072,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           playsInline
           preload="auto"
           crossOrigin="anonymous"
+          onLoadedMetadata={(e) => handleVideoSlotMetadataReady("b", e.currentTarget)}
+          onCanPlay={(e) => handleVideoSlotMetadataReady("b", e.currentTarget)}
+          onError={() => handleVideoSlotError("b")}
           className={`pointer-events-none absolute inset-0 block h-full w-full object-contain ${
             segmentVideoActive && activeVideoSlot === "b" ? "z-[2] opacity-100" : "z-[0] opacity-0"
           }`}
@@ -2711,7 +3119,18 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </div>
         )}
 
-        {/* Non-Blocking Tauri Frame Error Banner (Canvas Fallback Underneath) */}
+        {/* Non-Blocking Tauri Frame / Video / Audio Diagnostic Banners */}
+        {(audioPlaybackError || videoSlotError) && (
+          <div
+            data-testid="monitor-playback-alert"
+            role="alert"
+            className="absolute bottom-2 left-2 z-20 flex max-w-[90%] items-center gap-1.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)] shadow"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{audioPlaybackError ?? videoSlotError}</span>
+          </div>
+        )}
+
         {studio.clientMode === "tauri" && frameImgError && hasFrameContent && (
           <div
             data-testid="monitor-frame-error"

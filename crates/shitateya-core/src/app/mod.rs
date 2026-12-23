@@ -83,6 +83,7 @@ use crate::features::render::domain::{
     VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
+    decode_audio_file_pcm as decode_audio_file_pcm_adapter,
     export_timeline_png_sequence as export_timeline_png_sequence_adapter,
     resolve_subtitle_font as resolve_subtitle_font_adapter,
     resolve_subtitle_font_with_weight as resolve_subtitle_font_with_weight_adapter,
@@ -98,14 +99,14 @@ use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAudioDspSpec,
     ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipSceneSettingRefs, ClipTransform,
     CompoundClipDefinition, CompoundClipImpactSummary, CompoundClipSelectionRef,
-    CompoundInstanceMeta, CreateCompoundClipSpec, DetectedBeats, DuckingRule,
+    CompoundInstanceMeta, CreateCompoundClipSpec, DecodedClipAudio, DetectedBeats, DuckingRule,
     DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult, GapPolicy,
     ImageSequenceClipSpec, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, NestedClipPatch,
     PlaceCompoundReferenceSpec, PngSequenceExportOutcome, PngSequenceExportSpec, RationalFps,
     RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
-    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
-    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
-    VideoVariantTargetSpec,
+    TimelineClip, TimelineError, TimelineFrameImageFormat, TimelineMarker, TimelineSequence,
+    TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
+    VideoExportSpec, VideoVariantTargetSpec,
 };
 use crate::shared::font_catalog::FontResolution;
 
@@ -624,6 +625,23 @@ impl ShitateyaApp {
         entry: &AssetLibraryEntry,
     ) -> Result<String, CoreError> {
         Ok(self.asset_library_flows().resolve_asset_path(entry)?)
+    }
+
+    /// Looks up a registered Shared Asset Library entry by ID and returns its
+    /// validated local file path (canonical containment enforced by the store).
+    pub fn resolve_asset_library_file_by_id(
+        &self,
+        entry_id: &str,
+    ) -> Result<(AssetLibraryEntry, PathBuf), CoreError> {
+        let entry = self.get_asset_library_entry(entry_id)?;
+        let path_str = self.resolve_asset_library_asset_path(&entry)?;
+        let path = PathBuf::from(path_str);
+        if !path.is_file() {
+            return Err(CoreError::AssetLibrary(AssetLibraryError::NotFound(
+                entry_id.to_string(),
+            )));
+        }
+        Ok((entry, path))
     }
 
     pub fn resolve_asset_library_thumbnail_path(
@@ -2695,6 +2713,22 @@ impl ShitateyaApp {
             .render_timeline_frame(project_id, time_ms, max_width, bg_hex)?)
     }
 
+    pub fn render_timeline_frame_with_format(
+        &self,
+        project_id: &str,
+        time_ms: u32,
+        max_width: Option<u32>,
+        format: TimelineFrameImageFormat,
+    ) -> Result<RenderedTimelineFrame, CoreError> {
+        let bg_hex = self.project_background_hex(project_id);
+        let spec = self
+            .timeline_flows()
+            .build_timeline_frame_spec(project_id, time_ms, max_width, bg_hex)?;
+        Ok(self
+            .frame_renderer
+            .render_frame_with_format(&spec, format)?)
+    }
+
     pub fn render_timeline_frame_at_index(
         &self,
         project_id: &str,
@@ -2708,6 +2742,31 @@ impl ShitateyaApp {
             max_width,
             bg_hex,
         )?)
+    }
+
+    pub fn render_timeline_frame_at_index_with_format(
+        &self,
+        project_id: &str,
+        frame_index: u64,
+        max_width: Option<u32>,
+        format: TimelineFrameImageFormat,
+    ) -> Result<RenderedTimelineFrame, CoreError> {
+        let bg_hex = self.project_background_hex(project_id);
+        let spec = self.timeline_flows().build_timeline_frame_spec_at_index(
+            project_id,
+            frame_index,
+            max_width,
+            bg_hex,
+        )?;
+        Ok(self
+            .frame_renderer
+            .render_frame_with_format(&spec, format)?)
+    }
+
+    /// Decodes a standalone media/audio file into 48 kHz stereo `f32` PCM for
+    /// native desktop audition playback (Shared Asset Library preview).
+    pub fn decode_audio_file_pcm(&self, source_path: &str) -> Result<DecodedClipAudio, CoreError> {
+        Ok(decode_audio_file_pcm_adapter(source_path)?)
     }
 
     pub fn render_timeline_frame_variant(
