@@ -26,7 +26,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
 import type { BibleVersionDocument } from "./bibleVersionEngine";
 import { extractTimelineCuts, type ShotCastingDocument } from "./shotCastingEngine";
@@ -85,7 +86,240 @@ export interface StoryConsistencyPanelProps {
 }
 
 const DISABLED_BTN_CLASS =
-  "disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-canvas)] disabled:text-[var(--text-muted)]";
+  "disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+const OBJECT_URL_REVOKE_DELAY_MS = 1000;
+function hasControlChar(raw: string, allowMultiline = false): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (allowMultiline && (code === 0x09 || code === 0x0a || code === 0x0d)) continue;
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+const MAX_EVAL_COUNT = 99999;
+const MAX_EVAL_MINUTES = 99999;
+
+type EvalNumericFieldKey =
+  | "manualMissed"
+  | "manualFp"
+  | "manualReviewMin"
+  | "manualFixMin"
+  | "assistedMissed"
+  | "assistedFp"
+  | "assistedReviewMin"
+  | "assistedFixMin";
+
+interface EvalNumericFieldMeta {
+  readonly key: EvalNumericFieldKey;
+  readonly labelJa: string;
+  readonly kind: "integer" | "decimal";
+  readonly max: number;
+  readonly defaultText: string;
+}
+
+const EVAL_NUMERIC_FIELD_META: Record<EvalNumericFieldKey, EvalNumericFieldMeta> = {
+  manualMissed: {
+    key: "manualMissed",
+    labelJa: "人単独：見落とし（件）",
+    kind: "integer",
+    max: MAX_EVAL_COUNT,
+    defaultText: "2",
+  },
+  manualFp: {
+    key: "manualFp",
+    labelJa: "人単独：誤指摘（件）",
+    kind: "integer",
+    max: MAX_EVAL_COUNT,
+    defaultText: "1",
+  },
+  manualReviewMin: {
+    key: "manualReviewMin",
+    labelJa: "人単独：確認（分）",
+    kind: "decimal",
+    max: MAX_EVAL_MINUTES,
+    defaultText: "22",
+  },
+  manualFixMin: {
+    key: "manualFixMin",
+    labelJa: "人単独：修正（分）",
+    kind: "decimal",
+    max: MAX_EVAL_MINUTES,
+    defaultText: "14",
+  },
+  assistedMissed: {
+    key: "assistedMissed",
+    labelJa: "検査支援：見落とし（件）",
+    kind: "integer",
+    max: MAX_EVAL_COUNT,
+    defaultText: "0",
+  },
+  assistedFp: {
+    key: "assistedFp",
+    labelJa: "検査支援：誤指摘（件）",
+    kind: "integer",
+    max: MAX_EVAL_COUNT,
+    defaultText: "1",
+  },
+  assistedReviewMin: {
+    key: "assistedReviewMin",
+    labelJa: "検査支援：確認（分）",
+    kind: "decimal",
+    max: MAX_EVAL_MINUTES,
+    defaultText: "8",
+  },
+  assistedFixMin: {
+    key: "assistedFixMin",
+    labelJa: "検査支援：修正（分）",
+    kind: "decimal",
+    max: MAX_EVAL_MINUTES,
+    defaultText: "11",
+  },
+};
+
+function createDefaultEvalDrafts(): Record<EvalNumericFieldKey, string> {
+  return {
+    manualMissed: EVAL_NUMERIC_FIELD_META.manualMissed.defaultText,
+    manualFp: EVAL_NUMERIC_FIELD_META.manualFp.defaultText,
+    manualReviewMin: EVAL_NUMERIC_FIELD_META.manualReviewMin.defaultText,
+    manualFixMin: EVAL_NUMERIC_FIELD_META.manualFixMin.defaultText,
+    assistedMissed: EVAL_NUMERIC_FIELD_META.assistedMissed.defaultText,
+    assistedFp: EVAL_NUMERIC_FIELD_META.assistedFp.defaultText,
+    assistedReviewMin: EVAL_NUMERIC_FIELD_META.assistedReviewMin.defaultText,
+    assistedFixMin: EVAL_NUMERIC_FIELD_META.assistedFixMin.defaultText,
+  };
+}
+
+function normalizeEvalNumericDraft(raw: string): string {
+  return raw
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/．/g, ".")
+    .replace(/－/g, "-")
+    .replace(/\u3000/g, " ")
+    .trim();
+}
+
+function validateEvalNumericDraft(
+  raw: string,
+  meta: EvalNumericFieldMeta,
+):
+  | { readonly ok: true; readonly value: number; readonly normalized: string }
+  | {
+      readonly ok: false;
+      readonly errorJa: string;
+    } {
+  if (hasControlChar(raw)) {
+    return { ok: false, errorJa: `${meta.labelJa}に制御文字は入力できません` };
+  }
+  const normalized = normalizeEvalNumericDraft(raw);
+  if (!normalized) {
+    return { ok: false, errorJa: `${meta.labelJa}を入力してください` };
+  }
+  if (normalized.includes("ー")) {
+    return {
+      ok: false,
+      errorJa: `${meta.labelJa}に長音符「ー」は使えません。半角数字で入力してください`,
+    };
+  }
+  if (normalized.startsWith("-")) {
+    return { ok: false, errorJa: `${meta.labelJa}に負の値は入力できません（0 以上）` };
+  }
+  if (meta.kind === "integer") {
+    if (!/^\d+$/.test(normalized)) {
+      return {
+        ok: false,
+        errorJa: `${meta.labelJa}は 0〜${meta.max} の整数で入力してください`,
+      };
+    }
+  } else {
+    if (/^\d+\.\d{2,}$/.test(normalized)) {
+      return {
+        ok: false,
+        errorJa: `${meta.labelJa}は小数第 1 位までで入力してください`,
+      };
+    }
+    if (!/^\d+(?:\.\d)?$/.test(normalized)) {
+      return {
+        ok: false,
+        errorJa: `${meta.labelJa}は 0〜${meta.max} の数値で入力してください`,
+      };
+    }
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > meta.max) {
+    return {
+      ok: false,
+      errorJa: `${meta.labelJa}は 0〜${meta.max} の範囲で入力してください`,
+    };
+  }
+  const canonical = meta.kind === "integer" ? String(parsed) : String(Math.round(parsed * 10) / 10);
+  return { ok: true, value: Number(canonical), normalized: canonical };
+}
+
+function validateTextDraft(
+  raw: string,
+  options: {
+    readonly labelJa: string;
+    readonly required?: boolean;
+    readonly maxLength: number;
+    readonly allowMultiline?: boolean;
+  },
+):
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly errorJa: string } {
+  if (hasControlChar(raw, options.allowMultiline)) {
+    return { ok: false, errorJa: `${options.labelJa}に制御文字は入力できません` };
+  }
+  const trimmed = raw.trim();
+  if (options.required && !trimmed) {
+    return { ok: false, errorJa: `${options.labelJa}を入力してください` };
+  }
+  if (trimmed.length > options.maxLength) {
+    return {
+      ok: false,
+      errorJa: `${options.labelJa}は ${options.maxLength} 文字以内で入力してください`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function readImportFileText(file: File): Promise<string> {
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    return Promise.reject(new Error("ファイルサイズが上限（5 MB）を超えています。"));
+  }
+  if (typeof file.text === "function") {
+    return file.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      reject(new Error("この環境ではファイル読み込みに対応していません。"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("ファイル内容をテキストとして読み込めませんでした。"));
+      }
+    };
+    reader.onerror = () => reject(new Error("ファイルの読み込みに失敗しました。"));
+    reader.onabort = () => reject(new Error("ファイルの読み込みが中断されました。"));
+    reader.readAsText(file, "utf-8");
+  });
+}
+
+function resolveContextKey(context: WorldBibleContext): string {
+  return [
+    context.projectId ?? "",
+    context.seriesId ?? "",
+    context.sharedScopeId ?? "",
+    context.episodeId ?? "",
+  ].join("::");
+}
+
+const DEFAULT_EVAL_LICENSE_NOTE = "使用許可済みオリジナル見本（外部送信なし・ローカル完結）";
 
 const EXPORT_FORMAT_META: Record<
   ConsistencyExportFormat,
@@ -159,21 +393,140 @@ export function StoryConsistencyPanel({
   // Evaluation comparison form state
   const [evalSampleTitle, setEvalSampleTitle] = useState(LICENSED_CONSISTENCY_SAMPLE_TITLE);
   const [evalLicenseStatus, setEvalLicenseStatus] = useState<BenchmarkLicenseStatus>("licensed");
-  const [evalLicenseNote, setEvalLicenseNote] = useState(
-    "使用許可済みオリジナル見本（外部送信なし・ローカル完結）",
+  const [evalLicenseNote, setEvalLicenseNote] = useState(DEFAULT_EVAL_LICENSE_NOTE);
+  const [evalNumericDrafts, setEvalNumericDrafts] =
+    useState<Record<EvalNumericFieldKey, string>>(createDefaultEvalDrafts);
+  const evalNumericDraftRef = useRef<Record<EvalNumericFieldKey, string>>(
+    createDefaultEvalDrafts(),
   );
-  const [evalManualMissed, setEvalManualMissed] = useState("2");
-  const [evalManualFp, setEvalManualFp] = useState("1");
-  const [evalManualReviewMin, setEvalManualReviewMin] = useState("22");
-  const [evalManualFixMin, setEvalManualFixMin] = useState("14");
-  const [evalAssistedMissed, setEvalAssistedMissed] = useState("0");
-  const [evalAssistedFp, setEvalAssistedFp] = useState("1");
-  const [evalAssistedReviewMin, setEvalAssistedReviewMin] = useState("8");
-  const [evalAssistedFixMin, setEvalAssistedFixMin] = useState("11");
+  const evalCommittedRef = useRef<Record<EvalNumericFieldKey, string>>(createDefaultEvalDrafts());
+  const evalSkipBlurRef = useRef<Partial<Record<EvalNumericFieldKey, boolean>>>({});
+  const [evalInvalidField, setEvalInvalidField] = useState<EvalNumericFieldKey | null>(null);
   const [evalMemo, setEvalMemo] = useState("");
   const [evalFormError, setEvalFormError] = useState<string | null>(null);
 
+  const [isCopyingExport, setIsCopyingExport] = useState(false);
+  const [isReadingImportFile, setIsReadingImportFile] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchQueryRef = useRef("");
   const lastSnapshotRef = useRef<SourceIntegritySnapshot | null>(null);
+  const isMountedRef = useRef(true);
+  const asyncEpochRef = useRef(0);
+  const copyInFlightRef = useRef(false);
+  const downloadInFlightRef = useRef(false);
+  const importReadingRef = useRef(false);
+  const pendingRevokeRef = useRef<Map<ReturnType<typeof setTimeout>, string>>(new Map());
+  const escapeRepeatSuppressedRef = useRef(false);
+  const escapeKeyHeldRef = useRef(false);
+
+  const updateSearchQuery = useCallback((value: string) => {
+    searchQueryRef.current = value;
+    setSearchQuery(value);
+  }, []);
+
+  const contextKey = useMemo(() => resolveContextKey(context), [context]);
+  const prevScopeIdentityRef = useRef(`${scopeKey}::${contextKey}`);
+  const prevSelectedFindingKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const revokeMap = pendingRevokeRef.current;
+    return () => {
+      isMountedRef.current = false;
+      asyncEpochRef.current += 1;
+      for (const [timer, url] of revokeMap.entries()) {
+        clearTimeout(timer);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke failures on teardown.
+        }
+      }
+      revokeMap.clear();
+    };
+  }, []);
+
+  const showActionFeedback = useCallback((tone: "ok" | "error", text: string) => {
+    setExchangeFeedback(null);
+    setEvalFormError(null);
+    setEvalInvalidField(null);
+    setActionFeedback({ tone, text });
+  }, []);
+
+  const showExchangeFeedback = useCallback((tone: "ok" | "error", text: string) => {
+    setActionFeedback(null);
+    setEvalFormError(null);
+    setEvalInvalidField(null);
+    setExchangeFeedback({ tone, text });
+  }, []);
+
+  const showEvalError = useCallback((text: string, field: EvalNumericFieldKey | null = null) => {
+    setActionFeedback(null);
+    setExchangeFeedback(null);
+    setEvalInvalidField(field);
+    setEvalFormError(text);
+  }, []);
+
+  const clearAddDraftFormFields = useCallback(() => {
+    setDraftCutId("");
+    setDraftCutTitle("");
+    setDraftSpeakerId("");
+    setDraftDialogue("");
+    setDraftActionNote("");
+    setDraftCostume("");
+    setDraftSeason("");
+    setDraftVisualNote("");
+  }, []);
+
+  const resetEvalFormState = useCallback(() => {
+    const defaults = createDefaultEvalDrafts();
+    evalNumericDraftRef.current = { ...defaults };
+    evalCommittedRef.current = { ...defaults };
+    evalSkipBlurRef.current = {};
+    setEvalNumericDrafts(defaults);
+    setEvalSampleTitle(LICENSED_CONSISTENCY_SAMPLE_TITLE);
+    setEvalLicenseStatus("licensed");
+    setEvalLicenseNote(DEFAULT_EVAL_LICENSE_NOTE);
+    setEvalMemo("");
+    setEvalFormError(null);
+    setEvalInvalidField(null);
+  }, []);
+
+  const setEvalNumericDraftValue = useCallback((key: EvalNumericFieldKey, value: string) => {
+    evalNumericDraftRef.current = { ...evalNumericDraftRef.current, [key]: value };
+    setEvalNumericDrafts((prev) => (prev[key] === value ? prev : { ...prev, [key]: value }));
+  }, []);
+
+  // Scope / context switch cleanup
+  useEffect(() => {
+    const identity = `${scopeKey}::${contextKey}`;
+    if (prevScopeIdentityRef.current === identity) return;
+    prevScopeIdentityRef.current = identity;
+    asyncEpochRef.current += 1;
+    copyInFlightRef.current = false;
+    downloadInFlightRef.current = false;
+    importReadingRef.current = false;
+    setIsCopyingExport(false);
+    setIsReadingImportFile(false);
+    lastSnapshotRef.current = null;
+    setExceptionReasonDraft("");
+    setDecisionNoteDraft("");
+    setActionFeedback(null);
+    updateSearchQuery("");
+    setDispositionFilter("all");
+    setShowExchangeDrawer(false);
+    setExportFormat("markdown");
+    setImportPolicy("skip");
+    setImportJsonText("");
+    setExchangeFeedback(null);
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = "";
+    }
+    setShowAddDraftForm(false);
+    clearAddDraftFormFields();
+    resetEvalFormState();
+  }, [scopeKey, contextKey, clearAddDraftFormFields, resetEvalFormState, updateSearchQuery]);
 
   const timelineCuts = useMemo(
     () => extractTimelineCuts(timeline, castingDocument.manualCuts, context.projectId),
@@ -250,82 +603,227 @@ export function StoryConsistencyPanel({
     return filteredFindings[0] ?? checkResult.allFindings[0] ?? null;
   }, [filteredFindings, checkResult.allFindings, selectedFindingKey]);
 
+  const activeFindingKey = selectedFinding?.findingKey ?? null;
+  useEffect(() => {
+    if (prevSelectedFindingKeyRef.current === activeFindingKey) return;
+    prevSelectedFindingKeyRef.current = activeFindingKey;
+    setExceptionReasonDraft("");
+    setDecisionNoteDraft("");
+  }, [activeFindingKey]);
+
+  const isExchangeDrawerVisible =
+    isConfigured && activeSubView === "findings" && showExchangeDrawer;
+  const isAddDraftFormVisible = isConfigured && activeSubView === "cuts" && showAddDraftForm;
+  const hasAnyModalOverlay = isExchangeDrawerVisible || isAddDraftFormVisible;
+
+  useEffect(() => {
+    if (!hasAnyModalOverlay) {
+      escapeRepeatSuppressedRef.current = false;
+      escapeKeyHeldRef.current = false;
+      return;
+    }
+    const handleCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (isImeComposingKeyEvent(event)) return;
+      escapeRepeatSuppressedRef.current = Boolean(event.repeat);
+    };
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      escapeKeyHeldRef.current = false;
+      escapeRepeatSuppressedRef.current = false;
+    };
+    const handleWindowBlur = () => {
+      escapeKeyHeldRef.current = false;
+      escapeRepeatSuppressedRef.current = false;
+    };
+    window.addEventListener("keydown", handleCaptureKeyDown, true);
+    window.addEventListener("keyup", handleKeyUp, true);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+      window.removeEventListener("keyup", handleKeyUp, true);
+      window.removeEventListener("blur", handleWindowBlur);
+      escapeRepeatSuppressedRef.current = false;
+      escapeKeyHeldRef.current = false;
+    };
+  }, [hasAnyModalOverlay]);
+
+  const handleModalEscape = useCallback(
+    (closeOverlay: () => void) => {
+      if (escapeKeyHeldRef.current || escapeRepeatSuppressedRef.current) {
+        escapeRepeatSuppressedRef.current = false;
+        return;
+      }
+      escapeKeyHeldRef.current = true;
+      if (
+        typeof document !== "undefined" &&
+        searchInputRef.current &&
+        document.activeElement === searchInputRef.current &&
+        searchQueryRef.current.length > 0
+      ) {
+        updateSearchQuery("");
+        return;
+      }
+      closeOverlay();
+    },
+    [updateSearchQuery],
+  );
+
+  useEffect(() => {
+    if (!isExchangeDrawerVisible) return;
+    return registerModalEscapeHandler(() => {
+      handleModalEscape(() => setShowExchangeDrawer(false));
+    });
+  }, [isExchangeDrawerVisible, handleModalEscape]);
+
+  useEffect(() => {
+    if (!isAddDraftFormVisible) return;
+    return registerModalEscapeHandler(() => {
+      handleModalEscape(() => setShowAddDraftForm(false));
+    });
+  }, [isAddDraftFormVisible, handleModalEscape]);
+
   const handleClearFilters = () => {
-    setSearchQuery("");
+    updateSearchQuery("");
     setDispositionFilter("all");
     storyConsistencyActions.setKindFilter("all");
     storyConsistencyActions.setCategoryFilter("all");
   };
 
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingKeyEvent(event) || event.repeat) return;
+    if (event.key === "Escape" && searchQueryRef.current.length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopImmediatePropagation?.();
+      updateSearchQuery("");
+    }
+  };
+
   const handleCopyExport = async () => {
+    if (!exportPreview || copyInFlightRef.current) return;
+    const epoch = asyncEpochRef.current;
+    copyInFlightRef.current = true;
+    setIsCopyingExport(true);
     try {
+      if (
+        typeof navigator === "undefined" ||
+        typeof navigator.clipboard?.writeText !== "function"
+      ) {
+        throw new Error("clipboard unavailable");
+      }
       await navigator.clipboard.writeText(exportPreview);
-      setExchangeFeedback({
-        tone: "ok",
-        text: `${EXPORT_FORMAT_META[exportFormat].label} レポートをコピーしました。`,
-      });
+      if (!isMountedRef.current || asyncEpochRef.current !== epoch) return;
+      showExchangeFeedback(
+        "ok",
+        `${EXPORT_FORMAT_META[exportFormat].label} レポートをコピーしました。`,
+      );
     } catch {
-      setExchangeFeedback({
-        tone: "error",
-        text: "コピーに失敗しました。プレビューから選択してください。",
-      });
+      if (!isMountedRef.current || asyncEpochRef.current !== epoch) return;
+      showExchangeFeedback("error", "コピーに失敗しました。プレビューから選択してください。");
+    } finally {
+      if (isMountedRef.current && asyncEpochRef.current === epoch) {
+        copyInFlightRef.current = false;
+        setIsCopyingExport(false);
+      }
     }
   };
 
   const handleDownloadExport = () => {
-    const meta = EXPORT_FORMAT_META[exportFormat];
-    const blob = new Blob([exportPreview], { type: meta.mime });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `consistency-report.${meta.ext}`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setExchangeFeedback({
-      tone: "ok",
-      text: `${meta.label} ファイル（consistency-report.${meta.ext}）を保存しました。`,
-    });
+    if (!exportPreview || downloadInFlightRef.current) return;
+    downloadInFlightRef.current = true;
+    let url: string | null = null;
+    try {
+      const meta = EXPORT_FORMAT_META[exportFormat];
+      const blob = new Blob([exportPreview], { type: meta.mime });
+      url = URL.createObjectURL(blob);
+      const createdUrl = url;
+      const link = document.createElement("a");
+      link.href = createdUrl;
+      link.download = `consistency-report.${meta.ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      const timer = setTimeout(() => {
+        pendingRevokeRef.current.delete(timer);
+        try {
+          URL.revokeObjectURL(createdUrl);
+        } catch {
+          // Ignore revoke failures.
+        }
+      }, OBJECT_URL_REVOKE_DELAY_MS);
+      pendingRevokeRef.current.set(timer, createdUrl);
+      showExchangeFeedback(
+        "ok",
+        `${meta.label} ファイル（consistency-report.${meta.ext}）を保存しました。`,
+      );
+    } catch {
+      if (url) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke failures.
+        }
+      }
+      showExchangeFeedback("error", "ファイルの保存に失敗しました。");
+    } finally {
+      downloadInFlightRef.current = false;
+    }
   };
 
   const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file || importReadingRef.current) return;
+    const epoch = asyncEpochRef.current;
+    importReadingRef.current = true;
+    setIsReadingImportFile(true);
     try {
-      const text = await file.text();
+      const text = await readImportFileText(file);
+      if (!isMountedRef.current || asyncEpochRef.current !== epoch) return;
       setImportJsonText(text);
-      setExchangeFeedback({
-        tone: "ok",
-        text: `ファイル「${file.name}」を読み込みました。「判断を反映」を押してください。`,
-      });
-    } catch {
-      setExchangeFeedback({
-        tone: "error",
-        text: "ファイルの読み込みに失敗しました。",
-      });
+      showExchangeFeedback(
+        "ok",
+        `ファイル「${file.name}」を読み込みました。「判断を反映」を押してください。`,
+      );
+    } catch (err) {
+      if (!isMountedRef.current || asyncEpochRef.current !== epoch) return;
+      setImportJsonText("");
+      const message =
+        err instanceof Error && err.message ? err.message : "ファイルの読み込みに失敗しました。";
+      showExchangeFeedback("error", message);
+    } finally {
+      if (isMountedRef.current && asyncEpochRef.current === epoch) {
+        importReadingRef.current = false;
+        setIsReadingImportFile(false);
+      }
     }
   };
 
   const handleRunImport = () => {
+    if (importReadingRef.current) return;
     const plan = planConsistencyDecisionImport({
       rawJson: importJsonText,
       allFindings: checkResult.allFindings,
       policy: importPolicy,
     });
     if (!plan.ok) {
-      setExchangeFeedback({ tone: "error", text: plan.errorMessage });
+      showExchangeFeedback("error", plan.errorMessage);
       return;
     }
+    let failedCount = 0;
     for (const act of plan.actions) {
       if (act.type === "set_exception") {
-        storyConsistencyActions.registerIntentionalException({
+        const res = storyConsistencyActions.registerIntentionalException({
           findingKey: act.findingKey,
           cutTitle: act.cutTitle,
           category: act.category,
           reason: act.reason,
         });
+        if (!res.ok) {
+          failedCount += 1;
+        }
       } else if (act.type === "set_decision") {
         if (act.replacedExisting) {
           storyConsistencyActions.removeIntentionalException(act.findingKey);
@@ -340,18 +838,22 @@ export function StoryConsistencyPanel({
         storyConsistencyActions.clearFindingDecision(act.findingKey);
       }
     }
-    setExchangeFeedback({
-      tone: "ok",
-      text: formatConsistencyImportSummary(plan.stats),
-    });
+    if (failedCount > 0) {
+      showExchangeFeedback(
+        "error",
+        `判断の反映中に ${failedCount} 件失敗しました。${formatConsistencyImportSummary(plan.stats)}`,
+      );
+      return;
+    }
+    showExchangeFeedback("ok", formatConsistencyImportSummary(plan.stats));
   };
 
   const handleLoadBenchmarkDemo = () => {
     applyStoryConsistencyBenchmarkDemo(context);
-    setActionFeedback({
-      tone: "ok",
-      text: "使用許可済みの回想検証見本（4種不一致・設定不足・カット例外・比較評価）を読み込みました",
-    });
+    showActionFeedback(
+      "ok",
+      "使用許可済みの回想検証見本（4種不一致・設定不足・カット例外・比較評価）を読み込みました",
+    );
   };
 
   const handleRecheck = () => {
@@ -369,118 +871,266 @@ export function StoryConsistencyPanel({
     const diff = compareSourceIntegrity(before, fresh.integritySnapshot);
     lastSnapshotRef.current = fresh.integritySnapshot;
     storyConsistencyActions.markRecheckCompleted(diff.summaryJa);
-    setActionFeedback({
-      tone: diff.unchanged ? "ok" : "error",
-      text: diff.summaryJa,
-    });
+    showActionFeedback(diff.unchanged ? "ok" : "error", diff.summaryJa);
   };
 
   const handleRegisterException = (finding: ConsistencyFinding) => {
+    const validated = validateTextDraft(exceptionReasonDraft, {
+      labelJa: "意図的例外の理由",
+      required: true,
+      maxLength: 400,
+    });
+    if (!validated.ok) {
+      showActionFeedback("error", validated.errorJa);
+      return;
+    }
     const res = storyConsistencyActions.registerIntentionalException({
       findingKey: finding.findingKey,
       cutTitle: finding.evidence.cutTitle,
       category: finding.category,
-      reason: exceptionReasonDraft,
+      reason: validated.value,
     });
     if (!res.ok) {
-      setActionFeedback({ tone: "error", text: res.errorJa ?? "理由を入力してください" });
+      showActionFeedback("error", res.errorJa ?? "理由を入力してください");
       return;
     }
     setExceptionReasonDraft("");
-    setActionFeedback({
-      tone: "ok",
-      text: "意図的な例外として除外しました。再確認しても脚本や絵は変更されず除外が維持されます。",
-    });
+    showActionFeedback(
+      "ok",
+      "意図的な例外として除外しました。再確認しても脚本や絵は変更されず除外が維持されます。",
+    );
   };
 
   const handleRemoveException = (finding: ConsistencyFinding) => {
     storyConsistencyActions.removeIntentionalException(finding.findingKey);
-    setActionFeedback({
-      tone: "ok",
-      text: "意図的例外を解除しました。再び検査対象として評価されます。",
-    });
+    showActionFeedback("ok", "意図的例外を解除しました。再び検査対象として評価されます。");
   };
 
   const handleSetDecision = (
     finding: ConsistencyFinding,
     status: "deferred" | "acknowledged_for_manual_fix",
   ) => {
+    const validatedNote = validateTextDraft(decisionNoteDraft, {
+      labelJa: "保留・確認メモ",
+      maxLength: 400,
+    });
+    if (!validatedNote.ok) {
+      showActionFeedback("error", validatedNote.errorJa);
+      return;
+    }
     storyConsistencyActions.setFindingDecision({
       findingKey: finding.findingKey,
       status,
-      note: decisionNoteDraft,
+      note: validatedNote.value,
     });
     setDecisionNoteDraft("");
-    setActionFeedback({
-      tone: "ok",
-      text:
-        status === "deferred"
-          ? "指摘を保留にしました（脚本や絵は変更していません）"
-          : "指摘を確認済みにしました（修正は該当画面で人が行います）",
-    });
+    showActionFeedback(
+      "ok",
+      status === "deferred"
+        ? "指摘を保留にしました（脚本や絵は変更していません）"
+        : "指摘を確認済みにしました（修正は該当画面で人が行います）",
+    );
   };
 
   const handleSaveManualDraft = () => {
     const chosenCut = timelineCuts.find((c) => c.clipId === draftCutId);
     const clipId = chosenCut?.clipId || `manual_cut_${Date.now().toString(36)}`;
-    const cutTitle = draftCutTitle.trim() || chosenCut?.clipName || "";
-    if (!cutTitle) {
-      setActionFeedback({ tone: "error", text: "カット名を入力または選択してください" });
+    const titleInput = draftCutTitle.trim() ? draftCutTitle : (chosenCut?.clipName ?? "");
+    const titleVal = validateTextDraft(titleInput, {
+      labelJa: "カット名",
+      required: true,
+      maxLength: 160,
+    });
+    if (!titleVal.ok) {
+      showActionFeedback("error", titleVal.errorJa);
+      return;
+    }
+    const costumeVal = validateTextDraft(draftCostume, { labelJa: "描写上の衣装", maxLength: 400 });
+    if (!costumeVal.ok) {
+      showActionFeedback("error", costumeVal.errorJa);
+      return;
+    }
+    const seasonVal = validateTextDraft(draftSeason, {
+      labelJa: "描写上の季節・天候",
+      maxLength: 400,
+    });
+    if (!seasonVal.ok) {
+      showActionFeedback("error", seasonVal.errorJa);
+      return;
+    }
+    const visualVal = validateTextDraft(draftVisualNote, {
+      labelJa: "映像・背景メモ",
+      maxLength: 400,
+    });
+    if (!visualVal.ok) {
+      showActionFeedback("error", visualVal.errorJa);
+      return;
+    }
+    const dialogueVal = validateTextDraft(draftDialogue, {
+      labelJa: "セリフ",
+      maxLength: 2000,
+      allowMultiline: true,
+    });
+    if (!dialogueVal.ok) {
+      showActionFeedback("error", dialogueVal.errorJa);
+      return;
+    }
+    const actionVal = validateTextDraft(draftActionNote, {
+      labelJa: "行動・ト書き",
+      maxLength: 400,
+    });
+    if (!actionVal.ok) {
+      showActionFeedback("error", actionVal.errorJa);
       return;
     }
     const speaker = characterEntries.find((c) => c.entryId === draftSpeakerId);
-    storyConsistencyActions.upsertDraft({
+    const saved = storyConsistencyActions.upsertDraft({
       clipId,
-      cutTitle,
+      cutTitle: titleVal.value,
       speakerEntryId: speaker?.entryId ?? null,
       speakerFallbackName: speaker?.title ?? "",
-      dialogueText: draftDialogue,
-      actionNote: draftActionNote,
-      depictedCostume: draftCostume,
-      depictedSeason: draftSeason,
-      visualNote: draftVisualNote,
+      dialogueText: dialogueVal.value,
+      actionNote: actionVal.value,
+      depictedCostume: costumeVal.value,
+      depictedSeason: seasonVal.value,
+      visualNote: visualVal.value,
     });
+    if (!saved) {
+      showActionFeedback("error", "検査対象カットを保存できませんでした");
+      return;
+    }
     setShowAddDraftForm(false);
-    setDraftCutId("");
-    setDraftCutTitle("");
-    setDraftDialogue("");
-    setDraftActionNote("");
-    setDraftCostume("");
-    setDraftSeason("");
-    setDraftVisualNote("");
-    setActionFeedback({ tone: "ok", text: `検査対象カット「${cutTitle}」を保存しました` });
+    clearAddDraftFormFields();
+    showActionFeedback("ok", `検査対象カット「${titleVal.value}」を保存しました`);
+  };
+
+  const commitEvalNumericField = (key: EvalNumericFieldKey): number | null => {
+    const meta = EVAL_NUMERIC_FIELD_META[key];
+    const currentDraft = evalNumericDraftRef.current[key];
+    const result = validateEvalNumericDraft(currentDraft, meta);
+    if (!result.ok) {
+      const prevValid = evalCommittedRef.current[key];
+      setEvalNumericDraftValue(key, prevValid);
+      showEvalError(`${result.errorJa}（直前の有効値 ${prevValid} に復元しました）`, key);
+      return null;
+    }
+    evalCommittedRef.current = { ...evalCommittedRef.current, [key]: result.normalized };
+    setEvalNumericDraftValue(key, result.normalized);
+    if (evalInvalidField === key) {
+      setEvalInvalidField(null);
+      setEvalFormError(null);
+    }
+    return result.value;
+  };
+
+  const handleEvalNumericKeyDown = (
+    key: EvalNumericFieldKey,
+    event: React.KeyboardEvent<HTMLInputElement>,
+  ) => {
+    if (isImeComposingKeyEvent(event) || event.repeat) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      evalSkipBlurRef.current[key] = true;
+      commitEvalNumericField(key);
+      event.currentTarget.blur();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopImmediatePropagation?.();
+      evalSkipBlurRef.current[key] = true;
+      const prevValid = evalCommittedRef.current[key];
+      setEvalNumericDraftValue(key, prevValid);
+      if (evalInvalidField === key) {
+        setEvalInvalidField(null);
+        setEvalFormError(null);
+      }
+      event.currentTarget.blur();
+    }
+  };
+
+  const handleEvalNumericBlur = (key: EvalNumericFieldKey) => {
+    if (evalSkipBlurRef.current[key]) {
+      evalSkipBlurRef.current[key] = false;
+      return;
+    }
+    commitEvalNumericField(key);
   };
 
   const handleRecordComparison = () => {
-    setEvalFormError(null);
+    const titleVal = validateTextDraft(evalSampleTitle, {
+      labelJa: "対象見本名",
+      required: true,
+      maxLength: 160,
+    });
+    if (!titleVal.ok) {
+      showEvalError(titleVal.errorJa);
+      return;
+    }
+    const licenseNoteVal = validateTextDraft(evalLicenseNote, {
+      labelJa: "権利・許諾メモ",
+      maxLength: 300,
+    });
+    if (!licenseNoteVal.ok) {
+      showEvalError(licenseNoteVal.errorJa);
+      return;
+    }
+    const memoVal = validateTextDraft(evalMemo, {
+      labelJa: "所見・採否メモ",
+      maxLength: 400,
+    });
+    if (!memoVal.ok) {
+      showEvalError(memoVal.errorJa);
+      return;
+    }
+
+    const numericKeys: readonly EvalNumericFieldKey[] = [
+      "manualMissed",
+      "manualFp",
+      "manualReviewMin",
+      "manualFixMin",
+      "assistedMissed",
+      "assistedFp",
+      "assistedReviewMin",
+      "assistedFixMin",
+    ];
+    const parsedValues: Partial<Record<EvalNumericFieldKey, number>> = {};
+    for (const key of numericKeys) {
+      const value = commitEvalNumericField(key);
+      if (value === null) {
+        return;
+      }
+      parsedValues[key] = value;
+    }
+
     const activeSampleId = sampleMeta?.sampleId ?? LICENSED_CONSISTENCY_SAMPLE_ID;
     const res = storyConsistencyActions.recordComparisonResult({
       sampleId: activeSampleId,
-      sampleTitle: evalSampleTitle.trim() || sampleMeta?.title || LICENSED_CONSISTENCY_SAMPLE_TITLE,
+      sampleTitle: titleVal.value,
       licenseStatus: evalLicenseStatus,
-      licenseNote: evalLicenseNote,
-      manualMissedCount: Number(evalManualMissed),
-      manualFalsePositiveCount: Number(evalManualFp),
-      manualReviewMinutes: Number(evalManualReviewMin),
-      manualFixMinutes: Number(evalManualFixMin),
-      assistedMissedCount: Number(evalAssistedMissed),
-      assistedFalsePositiveCount: Number(evalAssistedFp),
-      assistedReviewMinutes: Number(evalAssistedReviewMin),
-      assistedFixMinutes: Number(evalAssistedFixMin),
+      licenseNote: licenseNoteVal.value,
+      manualMissedCount: parsedValues.manualMissed ?? 0,
+      manualFalsePositiveCount: parsedValues.manualFp ?? 0,
+      manualReviewMinutes: parsedValues.manualReviewMin ?? 0,
+      manualFixMinutes: parsedValues.manualFixMin ?? 0,
+      assistedMissedCount: parsedValues.assistedMissed ?? 0,
+      assistedFalsePositiveCount: parsedValues.assistedFp ?? 0,
+      assistedReviewMinutes: parsedValues.assistedReviewMin ?? 0,
+      assistedFixMinutes: parsedValues.assistedFixMin ?? 0,
       assistedEvidenceTraceableCount: checkResult.contradictionSuspects.length,
       assistedTotalEvaluatedFindings:
         checkResult.contradictionSuspects.length + checkResult.blockedUntraceableCount,
-      directorMemo: evalMemo,
+      directorMemo: memoVal.value,
     });
     if (!res.ok) {
-      setEvalFormError(res.errorJa ?? "比較評価を記録できませんでした");
+      showEvalError(res.errorJa ?? "比較評価を記録できませんでした");
       return;
     }
     setEvalMemo("");
-    setActionFeedback({
-      tone: "ok",
-      text: "使用許可済み同一見本の比較評価を記録し、採否判定を更新しました",
-    });
+    setEvalFormError(null);
+    setEvalInvalidField(null);
+    showActionFeedback("ok", "使用許可済み同一見本の比較評価を記録し、採否判定を更新しました");
   };
 
   const verdictStyle =
@@ -688,17 +1338,18 @@ export function StoryConsistencyPanel({
       {actionFeedback && (
         <div
           data-testid="consistency-feedback-banner"
+          role={actionFeedback.tone === "error" ? "alert" : "status"}
           className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] font-medium ${
             actionFeedback.tone === "ok"
               ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
               : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
           }`}
         >
-          <span>{actionFeedback.text}</span>
+          <span className="min-w-0">{actionFeedback.text}</span>
           <button
             type="button"
             onClick={() => setActionFeedback(null)}
-            className="rounded-[2px] px-1.5 py-0.5 text-[10px] underline"
+            className="shrink-0 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] underline"
           >
             閉じる
           </button>
@@ -824,16 +1475,18 @@ export function StoryConsistencyPanel({
               data-testid="consistency-search-bar"
               className="flex w-full flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
             >
-              <div className="relative flex min-w-[200px] max-w-[300px] flex-1 items-center">
+              <div className="relative flex min-w-0 w-full flex-1 items-center sm:min-w-[200px] sm:max-w-[300px]">
                 <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   data-testid="consistency-search-input"
                   aria-label="指摘をキーワード検索"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => updateSearchQuery(e.target.value)}
+                  onKeyDown={handleSearchKeyDown}
                   placeholder="見出し・説明・カット名・設定名で検索…"
-                  className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                 />
               </div>
 
@@ -844,7 +1497,7 @@ export function StoryConsistencyPanel({
                 onChange={(e) =>
                   setDispositionFilter(e.target.value as ConsistencyDispositionFilter)
                 }
-                className="h-[24px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="h-[24px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
               >
                 <option value="all">全対応状況</option>
                 <option value="open">未対応</option>
@@ -914,17 +1567,19 @@ export function StoryConsistencyPanel({
                       <button
                         type="button"
                         data-testid="consistency-export-copy-btn"
+                        disabled={!exportPreview || isCopyingExport}
                         onClick={() => void handleCopyExport()}
-                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                       >
                         <Copy className="h-3 w-3" />
-                        <span>コピー</span>
+                        <span>{isCopyingExport ? "コピー中…" : "コピー"}</span>
                       </button>
                       <button
                         type="button"
                         data-testid="consistency-export-download-btn"
+                        disabled={!exportPreview}
                         onClick={handleDownloadExport}
-                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                       >
                         <Download className="h-3 w-3" />
                         <span>保存</span>
@@ -968,17 +1623,23 @@ export function StoryConsistencyPanel({
                       <button
                         type="button"
                         data-testid="consistency-import-file-btn"
-                        onClick={() => importFileInputRef.current?.click()}
-                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        disabled={isReadingImportFile}
+                        onClick={() => {
+                          if (!importReadingRef.current) {
+                            importFileInputRef.current?.click();
+                          }
+                        }}
+                        className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                       >
                         <Upload className="h-3 w-3" />
-                        <span>ファイル</span>
+                        <span>{isReadingImportFile ? "読込中…" : "ファイル"}</span>
                       </button>
                       <button
                         type="button"
                         data-testid="consistency-import-submit-btn"
+                        disabled={isReadingImportFile}
                         onClick={handleRunImport}
-                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                       >
                         <span>判断を反映</span>
                       </button>
@@ -1346,8 +2007,15 @@ export function StoryConsistencyPanel({
                               type="text"
                               value={exceptionReasonDraft}
                               onChange={(e) => setExceptionReasonDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (isImeComposingKeyEvent(e) || e.repeat) return;
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  handleRegisterException(selectedFinding);
+                                }
+                              }}
                               placeholder="例: 夢の中の回想演出として意図的に現在衣装を混ぜている"
-                              className="min-w-[220px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
+                              className="min-w-0 w-full flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] sm:min-w-[220px]"
                             />
                             <button
                               type="button"
@@ -1375,7 +2043,7 @@ export function StoryConsistencyPanel({
                               value={decisionNoteDraft}
                               onChange={(e) => setDecisionNoteDraft(e.target.value)}
                               placeholder="例: 脚本会議で言い回しを確認してから手動修正"
-                              className="min-w-[220px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
+                              className="min-w-0 w-full flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] sm:min-w-[220px]"
                             />
                             <button
                               type="button"
@@ -1856,7 +2524,9 @@ export function StoryConsistencyPanel({
 
               {evalFormError && (
                 <div
+                  id="consistency-eval-error"
                   data-testid="consistency-eval-error"
+                  role="alert"
                   className="mt-2 rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 py-2 text-[11px] font-semibold text-[var(--btn-danger-fg)]"
                 >
                   {evalFormError}
@@ -1924,10 +2594,16 @@ export function StoryConsistencyPanel({
                   </label>
                   <input
                     id="consistency-eval-manual-missed"
-                    type="number"
-                    min={0}
-                    value={evalManualMissed}
-                    onChange={(e) => setEvalManualMissed(e.target.value)}
+                    type="text"
+                    inputMode="numeric"
+                    aria-invalid={evalInvalidField === "manualMissed" ? true : undefined}
+                    aria-describedby={
+                      evalInvalidField === "manualMissed" ? "consistency-eval-error" : undefined
+                    }
+                    value={evalNumericDrafts.manualMissed}
+                    onChange={(e) => setEvalNumericDraftValue("manualMissed", e.target.value)}
+                    onBlur={() => handleEvalNumericBlur("manualMissed")}
+                    onKeyDown={(e) => handleEvalNumericKeyDown("manualMissed", e)}
                     className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
                   />
                 </div>
@@ -1940,10 +2616,16 @@ export function StoryConsistencyPanel({
                   </label>
                   <input
                     id="consistency-eval-manual-fp"
-                    type="number"
-                    min={0}
-                    value={evalManualFp}
-                    onChange={(e) => setEvalManualFp(e.target.value)}
+                    type="text"
+                    inputMode="numeric"
+                    aria-invalid={evalInvalidField === "manualFp" ? true : undefined}
+                    aria-describedby={
+                      evalInvalidField === "manualFp" ? "consistency-eval-error" : undefined
+                    }
+                    value={evalNumericDrafts.manualFp}
+                    onChange={(e) => setEvalNumericDraftValue("manualFp", e.target.value)}
+                    onBlur={() => handleEvalNumericBlur("manualFp")}
+                    onKeyDown={(e) => handleEvalNumericKeyDown("manualFp", e)}
                     className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
                   />
                 </div>
@@ -1957,10 +2639,18 @@ export function StoryConsistencyPanel({
                     </label>
                     <input
                       id="consistency-eval-manual-review"
-                      type="number"
-                      min={0}
-                      value={evalManualReviewMin}
-                      onChange={(e) => setEvalManualReviewMin(e.target.value)}
+                      type="text"
+                      inputMode="decimal"
+                      aria-invalid={evalInvalidField === "manualReviewMin" ? true : undefined}
+                      aria-describedby={
+                        evalInvalidField === "manualReviewMin"
+                          ? "consistency-eval-error"
+                          : undefined
+                      }
+                      value={evalNumericDrafts.manualReviewMin}
+                      onChange={(e) => setEvalNumericDraftValue("manualReviewMin", e.target.value)}
+                      onBlur={() => handleEvalNumericBlur("manualReviewMin")}
+                      onKeyDown={(e) => handleEvalNumericKeyDown("manualReviewMin", e)}
                       className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
                     />
                   </div>
@@ -1973,10 +2663,16 @@ export function StoryConsistencyPanel({
                     </label>
                     <input
                       id="consistency-eval-manual-fix"
-                      type="number"
-                      min={0}
-                      value={evalManualFixMin}
-                      onChange={(e) => setEvalManualFixMin(e.target.value)}
+                      type="text"
+                      inputMode="decimal"
+                      aria-invalid={evalInvalidField === "manualFixMin" ? true : undefined}
+                      aria-describedby={
+                        evalInvalidField === "manualFixMin" ? "consistency-eval-error" : undefined
+                      }
+                      value={evalNumericDrafts.manualFixMin}
+                      onChange={(e) => setEvalNumericDraftValue("manualFixMin", e.target.value)}
+                      onBlur={() => handleEvalNumericBlur("manualFixMin")}
+                      onKeyDown={(e) => handleEvalNumericKeyDown("manualFixMin", e)}
                       className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
                     />
                   </div>
@@ -1991,10 +2687,16 @@ export function StoryConsistencyPanel({
                   </label>
                   <input
                     id="consistency-eval-assisted-missed"
-                    type="number"
-                    min={0}
-                    value={evalAssistedMissed}
-                    onChange={(e) => setEvalAssistedMissed(e.target.value)}
+                    type="text"
+                    inputMode="numeric"
+                    aria-invalid={evalInvalidField === "assistedMissed" ? true : undefined}
+                    aria-describedby={
+                      evalInvalidField === "assistedMissed" ? "consistency-eval-error" : undefined
+                    }
+                    value={evalNumericDrafts.assistedMissed}
+                    onChange={(e) => setEvalNumericDraftValue("assistedMissed", e.target.value)}
+                    onBlur={() => handleEvalNumericBlur("assistedMissed")}
+                    onKeyDown={(e) => handleEvalNumericKeyDown("assistedMissed", e)}
                     className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
                   />
                 </div>
@@ -2007,10 +2709,16 @@ export function StoryConsistencyPanel({
                   </label>
                   <input
                     id="consistency-eval-assisted-fp"
-                    type="number"
-                    min={0}
-                    value={evalAssistedFp}
-                    onChange={(e) => setEvalAssistedFp(e.target.value)}
+                    type="text"
+                    inputMode="numeric"
+                    aria-invalid={evalInvalidField === "assistedFp" ? true : undefined}
+                    aria-describedby={
+                      evalInvalidField === "assistedFp" ? "consistency-eval-error" : undefined
+                    }
+                    value={evalNumericDrafts.assistedFp}
+                    onChange={(e) => setEvalNumericDraftValue("assistedFp", e.target.value)}
+                    onBlur={() => handleEvalNumericBlur("assistedFp")}
+                    onKeyDown={(e) => handleEvalNumericKeyDown("assistedFp", e)}
                     className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
                   />
                 </div>
@@ -2024,10 +2732,20 @@ export function StoryConsistencyPanel({
                     </label>
                     <input
                       id="consistency-eval-assisted-review"
-                      type="number"
-                      min={0}
-                      value={evalAssistedReviewMin}
-                      onChange={(e) => setEvalAssistedReviewMin(e.target.value)}
+                      type="text"
+                      inputMode="decimal"
+                      aria-invalid={evalInvalidField === "assistedReviewMin" ? true : undefined}
+                      aria-describedby={
+                        evalInvalidField === "assistedReviewMin"
+                          ? "consistency-eval-error"
+                          : undefined
+                      }
+                      value={evalNumericDrafts.assistedReviewMin}
+                      onChange={(e) =>
+                        setEvalNumericDraftValue("assistedReviewMin", e.target.value)
+                      }
+                      onBlur={() => handleEvalNumericBlur("assistedReviewMin")}
+                      onKeyDown={(e) => handleEvalNumericKeyDown("assistedReviewMin", e)}
                       className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
                     />
                   </div>
@@ -2040,10 +2758,16 @@ export function StoryConsistencyPanel({
                     </label>
                     <input
                       id="consistency-eval-assisted-fix"
-                      type="number"
-                      min={0}
-                      value={evalAssistedFixMin}
-                      onChange={(e) => setEvalAssistedFixMin(e.target.value)}
+                      type="text"
+                      inputMode="decimal"
+                      aria-invalid={evalInvalidField === "assistedFixMin" ? true : undefined}
+                      aria-describedby={
+                        evalInvalidField === "assistedFixMin" ? "consistency-eval-error" : undefined
+                      }
+                      value={evalNumericDrafts.assistedFixMin}
+                      onChange={(e) => setEvalNumericDraftValue("assistedFixMin", e.target.value)}
+                      onBlur={() => handleEvalNumericBlur("assistedFixMin")}
+                      onKeyDown={(e) => handleEvalNumericKeyDown("assistedFixMin", e)}
                       className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
                     />
                   </div>
