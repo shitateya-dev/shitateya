@@ -1268,6 +1268,7 @@ export function VideoScopesPanel({
   const [presetMemoDraft, setPresetMemoDraft] = useState<string>("");
   const [presetSearch, setPresetSearch] = useState<string>("");
   const [presetNameInvalid, setPresetNameInvalid] = useState<boolean>(false);
+  const [presetMemoInvalid, setPresetMemoInvalid] = useState<boolean>(false);
   const [presetFeedback, setPresetFeedback] = useState<{ text: string; isError: boolean } | null>(
     null,
   );
@@ -1311,6 +1312,7 @@ export function VideoScopesPanel({
     setGainError(null);
     setGainDraft(gain.toFixed(1));
     setPresetNameInvalid(false);
+    setPresetMemoInvalid(false);
     setPresetFeedback(null);
     setShareInvalid(false);
     setShareFeedback(null);
@@ -1444,16 +1446,18 @@ export function VideoScopesPanel({
     );
   };
 
-  const handleCommitGain = (nextGain: number) => {
+  const handleCommitGain = (nextGain: number, syncDraft = true) => {
     if (!Number.isFinite(nextGain)) {
       setGainError("ゲイン値は有限な数値で入力してください。");
       return;
     }
     const clamped = Number(clampNumber(nextGain, SCOPE_GAIN_MIN, SCOPE_GAIN_MAX).toFixed(1));
     setGain(clamped);
-    gainDirtyRef.current = false;
     setGainError(null);
-    setGainDraft(clamped.toFixed(1));
+    if (syncDraft) {
+      gainDirtyRef.current = false;
+      setGainDraft(clamped.toFixed(1));
+    }
     const pushed = pushScopeHistory(
       historyRef.current,
       { ...currentSettings, gain: clamped },
@@ -1472,7 +1476,7 @@ export function VideoScopesPanel({
       return;
     }
     setGainError(null);
-    handleCommitGain(parsed.value);
+    handleCommitGain(parsed.value, false);
   };
 
   const revertGainDraft = () => {
@@ -1610,21 +1614,26 @@ export function VideoScopesPanel({
       () => {
         if (hasControlChars(presetNameDraft)) {
           setPresetNameInvalid(true);
+          setPresetMemoInvalid(false);
           setPresetFeedback({ text: "監視基準名に制御文字を含められません。", isError: true });
           return;
         }
         if (hasControlChars(presetMemoDraft)) {
+          setPresetNameInvalid(false);
+          setPresetMemoInvalid(true);
           setPresetFeedback({ text: "用途メモに制御文字を含められません。", isError: true });
           return;
         }
         const trimmedName = presetNameDraft.trim();
         if (!trimmedName) {
           setPresetNameInvalid(true);
+          setPresetMemoInvalid(false);
           setPresetFeedback({ text: "監視基準名を入力してください。", isError: true });
           return;
         }
         if (trimmedName.length > MAX_SCOPE_NAME_LEN) {
           setPresetNameInvalid(true);
+          setPresetMemoInvalid(false);
           setPresetFeedback({
             text: `監視基準名は ${MAX_SCOPE_NAME_LEN} 文字以内で入力してください。`,
             isError: true,
@@ -1632,6 +1641,8 @@ export function VideoScopesPanel({
           return;
         }
         if (presetMemoDraft.trim().length > MAX_SCOPE_MEMO_LEN) {
+          setPresetNameInvalid(false);
+          setPresetMemoInvalid(true);
           setPresetFeedback({
             text: `用途メモは ${MAX_SCOPE_MEMO_LEN} 文字以内で入力してください。`,
             isError: true,
@@ -1645,11 +1656,13 @@ export function VideoScopesPanel({
         });
         if (!res.ok) {
           setPresetNameInvalid(true);
+          setPresetMemoInvalid(false);
           setPresetFeedback({ text: res.message, isError: true });
           return;
         }
         if (!persistPresets(res.presets)) {
           setPresetNameInvalid(false);
+          setPresetMemoInvalid(false);
           setPresetFeedback({
             text: "監視基準の保存に失敗しました（ストレージ書込エラー）。直前の状態に戻しました。",
             isError: true,
@@ -1657,6 +1670,7 @@ export function VideoScopesPanel({
           return;
         }
         setPresetNameInvalid(false);
+        setPresetMemoInvalid(false);
         setPresetNameDraft("");
         setPresetMemoDraft("");
         setPresetFeedback({ text: res.message, isError: false });
@@ -2258,11 +2272,20 @@ export function VideoScopesPanel({
                 data-testid="scopes-preset-memo-input"
                 type="text"
                 aria-label="用途メモ"
+                aria-invalid={presetMemoInvalid}
+                aria-describedby={presetFeedback ? presetFeedbackId : undefined}
                 value={presetMemoDraft}
-                onChange={(e) => setPresetMemoDraft(e.target.value)}
+                onChange={(e) => {
+                  setPresetMemoDraft(e.target.value);
+                  if (presetMemoInvalid) setPresetMemoInvalid(false);
+                }}
                 onKeyDown={(e) => handleTextInputKeyDown(e)}
                 placeholder="用途メモ（任意）"
-                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className={`h-[22px] min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none ${
+                  presetMemoInvalid
+                    ? "border-[var(--btn-danger-border)]"
+                    : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+                }`}
               />
               <button
                 type="button"

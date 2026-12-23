@@ -483,6 +483,10 @@ export function SemanticPaintPanel({
     resolvedProjectState.palette.settingRevision ?? "採用版 v1",
   );
   const [settingDocInvalid, setSettingDocInvalid] = useState(false);
+  const [settingRevInvalid, setSettingRevInvalid] = useState(false);
+  const [addGroupInvalid, setAddGroupInvalid] = useState(false);
+  const [addPartInvalid, setAddPartInvalid] = useState(false);
+  const [cutLabelInvalid, setCutLabelInvalid] = useState(false);
   const [cutOverrideLabelDraft, setCutOverrideLabelDraft] = useState(
     activeCutOverride?.label ?? "回想用",
   );
@@ -529,6 +533,7 @@ export function SemanticPaintPanel({
   const [newRecipeName, setNewRecipeName] = useState("");
   const [newRecipeMemo, setNewRecipeMemo] = useState("");
   const [recipeNameInvalid, setRecipeNameInvalid] = useState(false);
+  const [recipeMemoInvalid, setRecipeMemoInvalid] = useState(false);
   const [exportFormat, setExportFormat] = useState<SemanticPaintExportFormat>("json");
   const [conflictPolicy, setConflictPolicy] = useState<SemanticPaintImportConflictPolicy>("skip");
   const [importText, setImportText] = useState("");
@@ -712,25 +717,32 @@ export function SemanticPaintPanel({
       () => {
         if (hasControlChars(newRecipeName)) {
           setRecipeNameInvalid(true);
+          setRecipeMemoInvalid(false);
           showAlert("レシピ名に制御文字を含められません。");
           return;
         }
         if (hasControlChars(newRecipeMemo)) {
+          setRecipeNameInvalid(false);
+          setRecipeMemoInvalid(true);
           showAlert("レシピのメモに制御文字を含められません。");
           return;
         }
         const trimmedName = newRecipeName.trim();
         if (!trimmedName) {
           setRecipeNameInvalid(true);
+          setRecipeMemoInvalid(false);
           showAlert("レシピ名を入力してください。");
           return;
         }
         if (trimmedName.length > MAX_RECIPE_LABEL_LEN) {
           setRecipeNameInvalid(true);
+          setRecipeMemoInvalid(false);
           showAlert(`レシピ名は ${MAX_RECIPE_LABEL_LEN} 文字以内で入力してください。`);
           return;
         }
         if (newRecipeMemo.trim().length > MAX_RECIPE_MEMO_LEN) {
+          setRecipeNameInvalid(false);
+          setRecipeMemoInvalid(true);
           showAlert(`レシピのメモは ${MAX_RECIPE_MEMO_LEN} 文字以内で入力してください。`);
           return;
         }
@@ -742,14 +754,17 @@ export function SemanticPaintPanel({
         });
         if (!res.ok) {
           setRecipeNameInvalid(true);
+          setRecipeMemoInvalid(false);
           showAlert(res.error);
           return;
         }
         if (!commitPresetStoreWithVerify(prev, res.state, showAlert)) {
           setRecipeNameInvalid(false);
+          setRecipeMemoInvalid(false);
           return;
         }
         setRecipeNameInvalid(false);
+        setRecipeMemoInvalid(false);
         setNewRecipeName("");
         setNewRecipeMemo("");
         showStatus(`「${res.recipe.label}」を保存しました`);
@@ -1117,8 +1132,13 @@ export function SemanticPaintPanel({
       setGapDraftText(String(Math.round(resolvedProjectState.gapClosePx)));
       setExpandDraftText(String(Math.round(resolvedProjectState.expandPx)));
       setNewHexError(null);
+      setNewHexTextDraft(newHexDraft);
       setCutOverrideHexError(null);
       setSettingDocInvalid(false);
+      setSettingRevInvalid(false);
+      setAddGroupInvalid(false);
+      setAddPartInvalid(false);
+      setCutLabelInvalid(false);
       settingDocDirtyRef.current = false;
       settingRevDirtyRef.current = false;
       cutLabelDirtyRef.current = false;
@@ -1148,6 +1168,7 @@ export function SemanticPaintPanel({
     sliderDrafts,
     gapError,
     expandError,
+    newHexDraft,
   ]);
 
   const settingSyncKey = `${scopeKey}::${resolvedProjectState.palette.settingDocTitle ?? ""}::${resolvedProjectState.palette.settingRevision ?? ""}`;
@@ -1334,16 +1355,26 @@ export function SemanticPaintPanel({
     runLockedSync(
       "add-swatch",
       () => {
-        if (hasControlChars(newGroupDraft) || hasControlChars(newPartDraft)) {
+        const groupHasCtrl = hasControlChars(newGroupDraft);
+        const partHasCtrl = hasControlChars(newPartDraft);
+        if (groupHasCtrl || partHasCtrl) {
+          setAddGroupInvalid(groupHasCtrl);
+          setAddPartInvalid(partHasCtrl);
           showAlert("対象グループ名・部位名に制御文字を含められません");
           return;
         }
         const group = newGroupDraft.trim() || "主人公";
         const part = newPartDraft.trim() || "小物";
-        if (group.length > MAX_TOKEN_LEN || part.length > MAX_TOKEN_LEN) {
+        const groupTooLong = group.length > MAX_TOKEN_LEN;
+        const partTooLong = part.length > MAX_TOKEN_LEN;
+        if (groupTooLong || partTooLong) {
+          setAddGroupInvalid(groupTooLong);
+          setAddPartInvalid(partTooLong);
           showAlert(`対象グループ名・部位名は ${MAX_TOKEN_LEN} 文字以内で入力してください`);
           return;
         }
+        setAddGroupInvalid(false);
+        setAddPartInvalid(false);
         const hexCheck = parseHexColorDraft(newHexTextDraft);
         if (!hexCheck.ok) {
           setNewHexError(hexCheck.error);
@@ -1532,7 +1563,11 @@ export function SemanticPaintPanel({
               aria-pressed={layerMap.enabled}
               disabled={disabled}
               onClick={() =>
-                semanticPaintActions.setLayerEnabled(layerId, !layerMap.enabled, projectId)
+                runLockedSync(
+                  "layer-toggle",
+                  () => semanticPaintActions.setLayerEnabled(layerId, !layerMap.enabled, projectId),
+                  showAlert,
+                )
               }
               onKeyDown={guardButtonKeyRepeat}
               title={layerMap.enabled ? "この絵の塗りを一時非表示" : "この絵の塗りを表示"}
@@ -1939,23 +1974,41 @@ export function SemanticPaintPanel({
               type="text"
               data-testid="semantic-add-group-input"
               aria-label="追加する対象グループ名"
+              aria-invalid={addGroupInvalid}
+              aria-describedby={statusNotice?.tone === "alert" ? statusNoticeId : undefined}
               placeholder="人物/対象"
               value={newGroupDraft}
               disabled={disabled}
-              onChange={(e) => setNewGroupDraft(e.target.value)}
+              onChange={(e) => {
+                setNewGroupDraft(e.target.value);
+                if (addGroupInvalid) setAddGroupInvalid(false);
+              }}
               onKeyDown={(e) => handleTextInputKeyDown(e)}
-              className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className={`min-w-0 rounded-[2px] border bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                addGroupInvalid
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+              }`}
             />
             <input
               type="text"
               data-testid="semantic-add-part-input"
               aria-label="追加する部位名"
+              aria-invalid={addPartInvalid}
+              aria-describedby={statusNotice?.tone === "alert" ? statusNoticeId : undefined}
               placeholder="部位名"
               value={newPartDraft}
               disabled={disabled}
-              onChange={(e) => setNewPartDraft(e.target.value)}
+              onChange={(e) => {
+                setNewPartDraft(e.target.value);
+                if (addPartInvalid) setAddPartInvalid(false);
+              }}
               onKeyDown={(e) => handleTextInputKeyDown(e)}
-              className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className={`min-w-0 rounded-[2px] border bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                addPartInvalid
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+              }`}
             />
           </div>
           <div className="flex items-center gap-1">
@@ -2267,14 +2320,21 @@ export function SemanticPaintPanel({
                   type="text"
                   data-testid="semantic-cut-override-label"
                   aria-label="カット個別色の用途名"
+                  aria-invalid={cutLabelInvalid}
+                  aria-describedby={statusNotice?.tone === "alert" ? statusNoticeId : undefined}
                   disabled={disabled}
                   value={cutOverrideLabelDraft}
                   onChange={(e) => {
                     cutLabelDirtyRef.current = true;
+                    if (cutLabelInvalid) setCutLabelInvalid(false);
                     setCutOverrideLabelDraft(e.target.value);
                   }}
                   onKeyDown={(e) => handleTextInputKeyDown(e)}
-                  className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className={`min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                    cutLabelInvalid
+                      ? "border-[var(--btn-danger-border)]"
+                      : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+                  }`}
                 />
                 <input
                   type="color"
@@ -2332,9 +2392,11 @@ export function SemanticPaintPanel({
                       "cut-override-apply",
                       () => {
                         if (hasControlChars(cutOverrideLabelDraft)) {
+                          setCutLabelInvalid(true);
                           showAlert("個別色の用途名に制御文字を含められません");
                           return;
                         }
+                        setCutLabelInvalid(false);
                         const hexCheck = parseHexColorDraft(cutOverrideHexTextDraft);
                         if (!hexCheck.ok) {
                           setCutOverrideHexError(hexCheck.error);
@@ -2446,14 +2508,21 @@ export function SemanticPaintPanel({
                 type="text"
                 data-testid="semantic-setting-rev-input"
                 aria-label="採用版ラベル"
+                aria-invalid={settingRevInvalid}
+                aria-describedby={statusNotice?.tone === "alert" ? statusNoticeId : undefined}
                 disabled={disabled}
                 value={settingRevDraft}
                 onChange={(e) => {
                   settingRevDirtyRef.current = true;
+                  if (settingRevInvalid) setSettingRevInvalid(false);
                   setSettingRevDraft(e.target.value);
                 }}
                 onKeyDown={(e) => handleTextInputKeyDown(e)}
-                className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className={`min-w-0 rounded-[2px] border bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                  settingRevInvalid
+                    ? "border-[var(--btn-danger-border)]"
+                    : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+                }`}
               />
             </div>
             <div className="flex items-center gap-1">
@@ -2466,18 +2535,23 @@ export function SemanticPaintPanel({
                   runLockedSync(
                     "setting-link",
                     () => {
-                      if (hasControlChars(settingDocDraft) || hasControlChars(settingRevDraft)) {
-                        setSettingDocInvalid(true);
+                      const docHasCtrl = hasControlChars(settingDocDraft);
+                      const revHasCtrl = hasControlChars(settingRevDraft);
+                      if (docHasCtrl || revHasCtrl) {
+                        setSettingDocInvalid(docHasCtrl);
+                        setSettingRevInvalid(revHasCtrl);
                         showAlert("設定資料名・採用版ラベルに制御文字を含められません");
                         return;
                       }
                       const nextDoc = settingDocDraft.trim();
                       if (nextDoc.length === 0) {
                         setSettingDocInvalid(true);
+                        setSettingRevInvalid(false);
                         showAlert("設定資料名を入力してください");
                         return;
                       }
                       setSettingDocInvalid(false);
+                      setSettingRevInvalid(false);
                       settingDocDirtyRef.current = false;
                       settingRevDirtyRef.current = false;
                       const nextRev = settingRevDraft.trim() || "採用版 v1";
@@ -2884,12 +2958,21 @@ export function SemanticPaintPanel({
               id={recipeMemoId}
               type="text"
               value={newRecipeMemo}
+              aria-invalid={recipeMemoInvalid}
+              aria-describedby={statusNotice?.tone === "alert" ? statusNoticeId : undefined}
               data-testid="semantic-paint-recipe-memo-input"
               aria-label="保存するレシピのメモ"
               placeholder="メモ（任意）"
-              onChange={(e) => setNewRecipeMemo(e.target.value)}
+              onChange={(e) => {
+                setNewRecipeMemo(e.target.value);
+                if (recipeMemoInvalid) setRecipeMemoInvalid(false);
+              }}
               onKeyDown={(e) => handleTextInputKeyDown(e)}
-              className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className={`w-full min-w-0 rounded-[2px] border bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none ${
+                recipeMemoInvalid
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+              }`}
             />
             <button
               type="button"

@@ -667,12 +667,66 @@ describe("Issue #1194: 映像計器パネル・部位別色指定/隙間閉じ�
     expect(gainInput?.value).toBe("1.5");
     if (!gainInput) return;
 
+    // Natural decimal typing without premature toFixed(1) overwrite: "1." -> "1.8", "2" -> "2." -> "2.5"
+    await act(async () => {
+      changeInput(gainInput, "1.");
+    });
+    expect(gainInput.value).toBe("1.");
+    expect(gainInput.getAttribute("aria-invalid")).toBe("false");
+    await act(async () => {
+      changeInput(gainInput, "1.8");
+    });
+    expect(gainInput.value).toBe("1.8");
+    await act(async () => {
+      changeInput(gainInput, "2");
+    });
+    expect(gainInput.value).toBe("2");
+    await act(async () => {
+      changeInput(gainInput, "2.");
+    });
+    expect(gainInput.value).toBe("2.");
+    await act(async () => {
+      changeInput(gainInput, "2.5");
+    });
+    expect(harness.container.findByTestId("scope-gain-value")?.textContent).toBe("2.5x");
+    await act(async () => {
+      gainInput.blur();
+    });
+    expect(gainInput.value).toBe("2.5");
+
     // Fullwidth valid normalization: １．８ -> 1.8
     await act(async () => {
       changeInput(gainInput, "１．８");
     });
     expect(gainInput.getAttribute("aria-invalid")).toBe("false");
     expect(harness.container.findByTestId("scope-gain-value")?.textContent).toBe("1.8x");
+
+    // Preset memo validation sets aria-invalid on memo (not name)
+    await act(async () => {
+      const pt = harness.container.findByTestId("scopes-presets-toggle");
+      if (pt) clickEl(pt);
+    });
+    const pmName = harness.container.findByTestId("scopes-preset-name-input");
+    const pmMemo = harness.container.findByTestId("scopes-preset-memo-input");
+    const pmSave = harness.container.findByTestId("scopes-preset-save-btn");
+    if (pmName && pmMemo && pmSave) {
+      await act(async () => {
+        changeInput(pmName, "正常基準名");
+        changeInput(pmMemo, "メ".repeat(121));
+      });
+      await act(async () => {
+        clickEl(pmSave);
+      });
+      expect(pmMemo.getAttribute("aria-invalid")).toBe("true");
+      expect(pmName.getAttribute("aria-invalid")).toBe("false");
+      expect(harness.container.findByTestId("scopes-preset-feedback")?.getAttribute("role")).toBe(
+        "alert",
+      );
+      await act(async () => {
+        changeInput(pmMemo, "修正メモ");
+      });
+      expect(pmMemo.getAttribute("aria-invalid")).toBe("false");
+    }
 
     // Out-of-range / NaN / Infinity / control chars
     for (const bad of ["9.9", "0.1", "NaN", "Infinity", "abc", "1.5\u0007"]) {
@@ -769,6 +823,74 @@ describe("Issue #1194: 映像計器パネル・部位別色指定/隙間閉じ�
       expect(
         harness.container.findByTestId("semantic-paint-status-notice")?.getAttribute("role"),
       ).toBe("alert");
+
+      // Recipe memo > 120 chars marks memo invalid (not name)
+      const rMemo = harness.container.findByTestId("semantic-paint-recipe-memo-input");
+      if (rMemo) {
+        await act(async () => {
+          changeInput(rName, "正常レシピ");
+          changeInput(rMemo, "い".repeat(121));
+        });
+        await act(async () => {
+          clickEl(rSave);
+        });
+        expect(rMemo.getAttribute("aria-invalid")).toBe("true");
+        expect(rName.getAttribute("aria-invalid")).toBe("false");
+        await act(async () => {
+          changeInput(rMemo, "");
+        });
+        expect(rMemo.getAttribute("aria-invalid")).toBe("false");
+      }
+
+      // Add group/part > 32 chars & cut-override-label & setting-rev control chars mark their own field invalid
+      const gIn = harness.container.findByTestId("semantic-add-group-input");
+      const pIn = harness.container.findByTestId("semantic-add-part-input");
+      const addSwBtn = harness.container.findByTestId("semantic-add-swatch-btn");
+      if (gIn && pIn && addSwBtn) {
+        await act(async () => {
+          changeInput(gIn, "G".repeat(33));
+          changeInput(pIn, "正常");
+        });
+        await act(async () => {
+          clickEl(addSwBtn);
+        });
+        expect(gIn.getAttribute("aria-invalid")).toBe("true");
+        expect(pIn.getAttribute("aria-invalid")).toBe("false");
+        await act(async () => {
+          changeInput(gIn, "正常");
+          changeInput(pIn, "部\u0007位");
+        });
+        await act(async () => {
+          clickEl(addSwBtn);
+        });
+        expect(gIn.getAttribute("aria-invalid")).toBe("false");
+        expect(pIn.getAttribute("aria-invalid")).toBe("true");
+      }
+      const cutLabel = harness.container.findByTestId("semantic-cut-override-label");
+      const cutApply = harness.container.findByTestId("semantic-cut-override-apply-btn");
+      if (cutLabel && cutApply) {
+        await act(async () => {
+          changeInput(cutLabel, "夕景\u0007");
+        });
+        await act(async () => {
+          clickEl(cutApply);
+        });
+        expect(cutLabel.getAttribute("aria-invalid")).toBe("true");
+      }
+      const sDoc = harness.container.findByTestId("semantic-setting-doc-input");
+      const sRev = harness.container.findByTestId("semantic-setting-rev-input");
+      const sLink = harness.container.findByTestId("semantic-setting-link-btn");
+      if (sDoc && sRev && sLink) {
+        await act(async () => {
+          changeInput(sDoc, "資料A");
+          changeInput(sRev, "v1\u0007");
+        });
+        await act(async () => {
+          clickEl(sLink);
+        });
+        expect(sDoc.getAttribute("aria-invalid")).toBe("false");
+        expect(sRev.getAttribute("aria-invalid")).toBe("true");
+      }
 
       // Regex metacharacters in search never throw
       await act(async () => {
@@ -1288,5 +1410,26 @@ describe("Issue #1194: 映像計器パネル・部位別色指定/隙間閉じ�
     }
     await harness.render(createElement(VideoScopesPanel, { targetLabel: "T2", mode: "parade" }));
     expect(harness.container.findByTestId("scope-gain-error")).toBeNull();
+
+    // SemanticPaintPanel: invalid semantic-add-hex-text draft cleared on projectId/layerId switch
+    await harness.render(
+      createElement(SemanticPaintPanel, { projectId: "sw-p1", layerId: "sw-l1" }),
+    );
+    const hexTxt = harness.container.findByTestId("semantic-add-hex-text");
+    expect(hexTxt).not.toBeNull();
+    if (hexTxt) {
+      await act(async () => {
+        changeInput(hexTxt, "#GGGGGG");
+      });
+      expect(hexTxt.getAttribute("aria-invalid")).toBe("true");
+      expect(hexTxt.value).toBe("#GGGGGG");
+    }
+    await harness.render(
+      createElement(SemanticPaintPanel, { projectId: "sw-p2", layerId: "sw-l2" }),
+    );
+    expect(harness.container.findByTestId("semantic-add-hex-text")?.value).toBe("#10B981");
+    expect(
+      harness.container.findByTestId("semantic-add-hex-text")?.getAttribute("aria-invalid"),
+    ).toBe("false");
   });
 });
