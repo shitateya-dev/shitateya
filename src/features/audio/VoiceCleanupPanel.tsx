@@ -1,5 +1,24 @@
-import { ChevronDown, ChevronRight, Mic, Power, RotateCcw, Sparkles } from "lucide-react";
-import { useMemo, useState } from "react";
+import {
+  ArrowLeftRight,
+  BookmarkPlus,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  Download,
+  Mic,
+  Power,
+  Redo2,
+  RotateCcw,
+  Search,
+  Share2,
+  Sparkles,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+} from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 import { DEFAULT_AUDIO_SAMPLE_RATE_HZ } from "./audioDspTypes";
 import {
   buildEqResponseSvgPaths,
@@ -10,6 +29,8 @@ import {
   gainDbToSvgY,
 } from "./audioEqMath";
 import {
+  areVoiceCleanupSpecsEqual,
+  countVoiceCleanupSpecDiffFields,
   evaluateVoiceCleanupMagnitudeDb,
   evaluateVoiceCleanupResponseCurve,
   HUM_REMOVAL_OPTIONS,
@@ -23,6 +44,18 @@ import {
   type VoiceCleanupSpec,
 } from "./voiceCleanupEngine";
 import {
+  EMPTY_VOICE_CLEANUP_AB_STATE,
+  EMPTY_VOICE_CLEANUP_HISTORY,
+  exportVoiceCleanupPresetPackJson,
+  filterCustomVoiceCleanupPresets,
+  useVoiceCleanupPresetStore,
+  type VoiceCleanupCustomPreset,
+  type VoiceCleanupDuplicateMode,
+  voiceCleanupPresetActions,
+} from "./voiceCleanupPresetStore";
+import {
+  DEFAULT_VOICE_CLEANUP_TRACK_STATE,
+  makeVoiceCleanupStorageKey,
   useVoiceCleanupTrackState,
   type VoiceCleanupTrackState,
   voiceCleanupActions,
@@ -61,6 +94,25 @@ function formatDeEsserFreqKhz(freqHz: number): string {
   return `${(freqHz / 1_000).toFixed(1)} kHz`;
 }
 
+interface PanelFeedback {
+  readonly tone: "ok" | "error";
+  readonly text: string;
+}
+
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+const COMPACT_ACTION_BTN_CLASS = `flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`;
+
+const DUPLICATE_MODE_OPTIONS: readonly {
+  readonly id: VoiceCleanupDuplicateMode;
+  readonly label: string;
+}[] = [
+  { id: "skip", label: "スキップ" },
+  { id: "overwrite", label: "上書き" },
+  { id: "rename", label: "別名追加" },
+] as const;
+
 export function VoiceCleanupPanel({
   projectId = "default",
   trackId = "master",
@@ -71,8 +123,36 @@ export function VoiceCleanupPanel({
   onVoiceCleanupChange,
 }: VoiceCleanupPanelProps) {
   const [isOpen, setIsOpen] = useState<boolean>(defaultOpen);
+  const [presetNameInput, setPresetNameInput] = useState<string>("");
+  const [presetNoteInput, setPresetNoteInput] = useState<string>("");
+  const [presetSearch, setPresetSearch] = useState<string>("");
+  const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
+  const [exchangeOpen, setExchangeOpen] = useState<boolean>(false);
+  const [exchangeText, setExchangeText] = useState<string>("");
+  const [duplicateMode, setDuplicateMode] = useState<VoiceCleanupDuplicateMode>("skip");
+  const [feedback, setFeedback] = useState<PanelFeedback | null>(null);
+  const dragStartRef = useRef<VoiceCleanupTrackState | null>(null);
+
   const trackState = useVoiceCleanupTrackState(projectId, trackId);
+  const presetStore = useVoiceCleanupPresetStore();
+  const trackStorageKey = makeVoiceCleanupStorageKey(projectId, trackId);
+  const abState = presetStore.abByTrack[trackStorageKey] ?? EMPTY_VOICE_CLEANUP_AB_STATE;
+  const historyState = presetStore.historyByTrack[trackStorageKey] ?? EMPTY_VOICE_CLEANUP_HISTORY;
+  const hasClipboard = presetStore.clipboard !== null;
   const { spec, bypassCompare } = trackState;
+
+  const filteredCustomPresets = useMemo(
+    () => filterCustomVoiceCleanupPresets(presetStore.presets, presetSearch, favoritesOnly),
+    [favoritesOnly, presetSearch, presetStore.presets],
+  );
+
+  const abDiffCount = useMemo(() => {
+    if (!abState.slotA) return 0;
+    if (abState.activeSlot === "a" && abState.slotB) {
+      return countVoiceCleanupSpecDiffFields(abState.slotA, abState.slotB);
+    }
+    return countVoiceCleanupSpecDiffFields(abState.slotA, spec);
+  }, [abState.activeSlot, abState.slotA, abState.slotB, spec]);
 
   const effectivelyActive = spec.enabled && !bypassCompare && !disabled;
 
@@ -153,19 +233,42 @@ export function VoiceCleanupPanel({
 
   const handleSelectPreset = (presetId: VoiceCleanupPresetId) => {
     if (disabled) return;
+    const before = voiceCleanupActions.getTrackState(projectId, trackId);
     const next = voiceCleanupActions.applyPreset(projectId, trackId, presetId);
+    voiceCleanupPresetActions.recordHistory(projectId, trackId, before, next);
     onVoiceCleanupChange?.(trackId, next);
   };
 
-  const handleUpdate = (patch: Partial<VoiceCleanupSpec>) => {
+  const handleUpdate = (patch: Partial<VoiceCleanupSpec>, fromContinuousSlider = false) => {
     if (disabled) return;
+    const before = voiceCleanupActions.getTrackState(projectId, trackId);
     const next = voiceCleanupActions.updateSpec(projectId, trackId, patch);
+    if (!fromContinuousSlider || dragStartRef.current === null) {
+      voiceCleanupPresetActions.recordHistory(projectId, trackId, before, next);
+    }
     onVoiceCleanupChange?.(trackId, next);
+  };
+
+  const handleSliderPointerDown = () => {
+    if (disabled) return;
+    if (dragStartRef.current === null) {
+      dragStartRef.current = voiceCleanupActions.getTrackState(projectId, trackId);
+    }
+  };
+
+  const handleSliderGestureEnd = () => {
+    if (dragStartRef.current === null) return;
+    const before = dragStartRef.current;
+    dragStartRef.current = null;
+    const after = voiceCleanupActions.getTrackState(projectId, trackId);
+    voiceCleanupPresetActions.recordHistory(projectId, trackId, before, after);
   };
 
   const handleToggleEnabled = () => {
     if (disabled) return;
+    const before = voiceCleanupActions.getTrackState(projectId, trackId);
     const next = voiceCleanupActions.setEnabled(projectId, trackId, !spec.enabled);
+    voiceCleanupPresetActions.recordHistory(projectId, trackId, before, next);
     onVoiceCleanupChange?.(trackId, next);
   };
 
@@ -177,8 +280,164 @@ export function VoiceCleanupPanel({
 
   const handleReset = () => {
     if (disabled) return;
+    const before = voiceCleanupActions.getTrackState(projectId, trackId);
     voiceCleanupActions.resetTrack(projectId, trackId);
+    voiceCleanupPresetActions.recordHistory(
+      projectId,
+      trackId,
+      before,
+      DEFAULT_VOICE_CLEANUP_TRACK_STATE,
+    );
     onVoiceCleanupChange?.(trackId, null);
+    setFeedback({ tone: "ok", text: "このトラックの整音設定を初期値に戻しました。" });
+  };
+
+  const handleUndo = () => {
+    if (disabled) return;
+    const current = voiceCleanupActions.getTrackState(projectId, trackId);
+    const target = voiceCleanupPresetActions.undo(projectId, trackId, current);
+    if (!target) return;
+    const next = voiceCleanupActions.restoreTrackState(projectId, trackId, target);
+    onVoiceCleanupChange?.(trackId, next);
+    setFeedback({ tone: "ok", text: "直前の整音設定に戻しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled) return;
+    const current = voiceCleanupActions.getTrackState(projectId, trackId);
+    const target = voiceCleanupPresetActions.redo(projectId, trackId, current);
+    if (!target) return;
+    const next = voiceCleanupActions.restoreTrackState(projectId, trackId, target);
+    onVoiceCleanupChange?.(trackId, next);
+    setFeedback({ tone: "ok", text: "取り消した整音設定をやり直しました。" });
+  };
+
+  const handleCopySpec = () => {
+    if (disabled) return;
+    voiceCleanupPresetActions.copySpec(spec);
+    setFeedback({ tone: "ok", text: "現在の整音設定をコピーしました。" });
+  };
+
+  const handlePasteSpec = () => {
+    if (disabled || !presetStore.clipboard) return;
+    const before = voiceCleanupActions.getTrackState(projectId, trackId);
+    const pastedSpec: VoiceCleanupSpec = {
+      ...presetStore.clipboard.spec,
+      presetId: "custom",
+    };
+    const next = voiceCleanupActions.updateSpec(projectId, trackId, pastedSpec, {
+      autoEnable: false,
+    });
+    if (!areVoiceCleanupSpecsEqual(before.spec, next.spec)) {
+      voiceCleanupPresetActions.recordHistory(projectId, trackId, before, next);
+    }
+    onVoiceCleanupChange?.(trackId, next);
+    setFeedback({ tone: "ok", text: "コピー済みの整音設定を貼り付けました。" });
+  };
+
+  const handleCaptureSlotA = () => {
+    if (disabled) return;
+    voiceCleanupPresetActions.captureSlotA(projectId, trackId, spec);
+    setFeedback({
+      tone: "ok",
+      text: "現在の整音設定を案Aとして控えました。続けて調整すると案Bとして比較できます。",
+    });
+  };
+
+  const handleToggleAbSlot = () => {
+    if (disabled || !abState.slotA) return;
+    const switched = voiceCleanupPresetActions.toggleAbSlot(projectId, trackId, spec);
+    if (!switched) {
+      setFeedback({ tone: "ok", text: "案Aと現在の設定にまだ差分がありません。" });
+      return;
+    }
+    // Preserve bypassCompare ("原音と比較") untouched across A/B switches.
+    const next = voiceCleanupActions.replaceSpecPreservingBypass(
+      projectId,
+      trackId,
+      switched.targetSpec,
+    );
+    onVoiceCleanupChange?.(trackId, next);
+    setFeedback({
+      tone: "ok",
+      text: switched.targetSlot === "a" ? "案Aを表示中です。" : "案Bを表示中です。",
+    });
+  };
+
+  const handleClearAbSlots = () => {
+    if (disabled) return;
+    voiceCleanupPresetActions.clearAbSlots(projectId, trackId);
+    setFeedback({ tone: "ok", text: "2案比較の控えを解除しました。" });
+  };
+
+  const handleSaveCustomPreset = () => {
+    if (disabled) return;
+    const result = voiceCleanupPresetActions.saveCustomPreset(
+      presetNameInput,
+      presetNoteInput,
+      spec,
+    );
+    if (!result.ok || !result.preset) {
+      setFeedback({ tone: "error", text: result.error ?? "設定を保存できませんでした。" });
+      return;
+    }
+    setPresetNameInput("");
+    setPresetNoteInput("");
+    setFeedback({ tone: "ok", text: `自作設定「${result.preset.name}」を保存しました。` });
+  };
+
+  const handleApplyCustomPreset = (preset: VoiceCleanupCustomPreset) => {
+    if (disabled) return;
+    const before = voiceCleanupActions.getTrackState(projectId, trackId);
+    const next = voiceCleanupActions.updateSpec(projectId, trackId, {
+      ...preset.params,
+      enabled: true,
+      presetId: "custom",
+    });
+    voiceCleanupPresetActions.recordHistory(projectId, trackId, before, next);
+    onVoiceCleanupChange?.(trackId, next);
+    setFeedback({ tone: "ok", text: `自作設定「${preset.name}」を適用しました。` });
+  };
+
+  const handleToggleFavorite = (preset: VoiceCleanupCustomPreset) => {
+    if (disabled) return;
+    const isFav = voiceCleanupPresetActions.toggleFavorite(preset.id);
+    setFeedback({
+      tone: "ok",
+      text: isFav
+        ? `「${preset.name}」をお気に入りに固定しました。`
+        : `「${preset.name}」のお気に入りを解除しました。`,
+    });
+  };
+
+  const handleDeleteCustomPreset = (preset: VoiceCleanupCustomPreset) => {
+    if (disabled) return;
+    if (voiceCleanupPresetActions.deleteCustomPreset(preset.id)) {
+      setFeedback({ tone: "ok", text: `自作設定「${preset.name}」を削除しました。` });
+    }
+  };
+
+  const handleExportPack = () => {
+    if (disabled) return;
+    const exported = exportVoiceCleanupPresetPackJson(presetStore.presets);
+    if (!exported.ok || !exported.json) {
+      setFeedback({ tone: "error", text: exported.error ?? "共有データを書き出せませんでした。" });
+      return;
+    }
+    setExchangeText(exported.json);
+    setFeedback({
+      tone: "ok",
+      text: `自作設定 ${exported.count ?? 0}件を共有用データに書き出しました。`,
+    });
+  };
+
+  const handleImportPack = () => {
+    if (disabled) return;
+    const result = voiceCleanupPresetActions.importPresetPackJson(exchangeText, duplicateMode);
+    setFeedback({
+      tone: result.ok ? "ok" : "error",
+      text: result.message,
+    });
   };
 
   const statusBadgeText = bypassCompare
@@ -314,6 +573,225 @@ export function VoiceCleanupPanel({
             </button>
           </div>
         </div>
+
+        {/* History, Cross-Track Copy/Paste, 2-Slot A/B Comparison & Share Pack Toolbar */}
+        <div
+          data-testid="voice-cleanup-ops-toolbar"
+          className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] pb-2"
+        >
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              data-testid="voice-cleanup-undo-btn"
+              disabled={disabled || historyState.past.length === 0}
+              title="直前の整音設定に戻す"
+              onClick={handleUndo}
+              className={COMPACT_ACTION_BTN_CLASS}
+            >
+              <Undo2 className="h-2.5 w-2.5 shrink-0" />
+              <span>元に戻す</span>
+            </button>
+            <button
+              type="button"
+              data-testid="voice-cleanup-redo-btn"
+              disabled={disabled || historyState.future.length === 0}
+              title="取り消した整音設定をやり直す"
+              onClick={handleRedo}
+              className={COMPACT_ACTION_BTN_CLASS}
+            >
+              <Redo2 className="h-2.5 w-2.5 shrink-0" />
+              <span>やり直す</span>
+            </button>
+
+            <span className="mx-0.5 h-3.5 w-[1px] bg-[var(--border-default)]" aria-hidden="true" />
+
+            <button
+              type="button"
+              data-testid="voice-cleanup-copy-btn"
+              disabled={disabled}
+              title="現在の整音設定を別トラック用にコピー"
+              onClick={handleCopySpec}
+              className={COMPACT_ACTION_BTN_CLASS}
+            >
+              <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
+              <span>コピー</span>
+            </button>
+            <button
+              type="button"
+              data-testid="voice-cleanup-paste-btn"
+              disabled={disabled || !hasClipboard}
+              title={hasClipboard ? "コピーした整音設定を適用" : "先に別の設定をコピーしてください"}
+              onClick={handlePasteSpec}
+              className={COMPACT_ACTION_BTN_CLASS}
+            >
+              <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+              <span>貼り付け</span>
+            </button>
+
+            <span className="mx-0.5 h-3.5 w-[1px] bg-[var(--border-default)]" aria-hidden="true" />
+
+            <button
+              type="button"
+              data-testid="voice-cleanup-ab-capture-a-btn"
+              disabled={disabled}
+              title="現在の調整状態を比較用の案Aとして控える"
+              onClick={handleCaptureSlotA}
+              className={COMPACT_ACTION_BTN_CLASS}
+            >
+              <BookmarkPlus className="h-2.5 w-2.5 shrink-0" />
+              <span>案Aに控える</span>
+            </button>
+            <button
+              type="button"
+              data-testid="voice-cleanup-ab-switch-btn"
+              disabled={disabled || !abState.slotA}
+              aria-pressed={abState.activeSlot === "b"}
+              title={
+                abState.slotA ? "案Aと案Bをワンクリックで切り替え比較" : "先に案Aに控えてください"
+              }
+              onClick={handleToggleAbSlot}
+              className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold transition-colors ${
+                abState.slotA
+                  ? abState.activeSlot === "b"
+                    ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                    : "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+              } ${DISABLED_BTN_CLASS}`}
+            >
+              <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
+              <span>
+                {abState.slotA
+                  ? abState.activeSlot === "a"
+                    ? "案A表示中 / 切替"
+                    : "案B表示中 / 切替"
+                  : "案A / 案B"}
+              </span>
+            </button>
+            {abState.slotA && (
+              <>
+                <span
+                  data-testid="voice-cleanup-ab-diff-badge"
+                  className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-[2px] text-[10px] font-semibold text-[var(--tone-amber-fg)]"
+                >
+                  差分 {abDiffCount}項目
+                </span>
+                <button
+                  type="button"
+                  data-testid="voice-cleanup-ab-clear-btn"
+                  disabled={disabled}
+                  onClick={handleClearAbSlots}
+                  className={COMPACT_ACTION_BTN_CLASS}
+                >
+                  <span>控え解除</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="voice-cleanup-share-toggle-btn"
+            aria-expanded={exchangeOpen}
+            disabled={disabled}
+            onClick={() => setExchangeOpen((prev) => !prev)}
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+              exchangeOpen
+                ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            <span>共有パック</span>
+          </button>
+        </div>
+
+        {feedback && (
+          <output
+            data-testid="voice-cleanup-feedback"
+            className={`block rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+              feedback.tone === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+            }`}
+          >
+            {feedback.text}
+          </output>
+        )}
+
+        {exchangeOpen && (
+          <div
+            data-testid="voice-cleanup-exchange-drawer"
+            className="space-y-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
+                  設定パック共有（書き出し・取り込み）
+                </span>
+                <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+                  重複時の扱い:
+                </span>
+                <fieldset
+                  className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+                  aria-label="取り込み重複時の扱い"
+                >
+                  {DUPLICATE_MODE_OPTIONS.map((mode) => {
+                    const selected = duplicateMode === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        data-testid={`voice-cleanup-dup-mode-${mode.id}`}
+                        aria-pressed={selected}
+                        disabled={disabled}
+                        onClick={() => setDuplicateMode(mode.id)}
+                        className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-[2px] text-[10px] font-medium transition-colors ${
+                          selected
+                            ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        } ${DISABLED_BTN_CLASS}`}
+                      >
+                        {mode.label}
+                      </button>
+                    );
+                  })}
+                </fieldset>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="voice-cleanup-export-pack-btn"
+                  disabled={disabled}
+                  onClick={handleExportPack}
+                  className={COMPACT_ACTION_BTN_CLASS}
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>パック書き出し</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="voice-cleanup-import-pack-btn"
+                  disabled={disabled}
+                  onClick={handleImportPack}
+                  className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+                >
+                  <Upload className="h-2.5 w-2.5 shrink-0" />
+                  <span>パック取り込み</span>
+                </button>
+              </div>
+            </div>
+            <textarea
+              data-testid="voice-cleanup-exchange-textarea"
+              value={exchangeText}
+              disabled={disabled}
+              rows={4}
+              onChange={(e) => setExchangeText(e.currentTarget.value)}
+              placeholder="ここに共有用データを貼り付けて取り込むか、「パック書き出し」で生成してください"
+              aria-label="整音設定パックの共有データ"
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            />
+          </div>
+        )}
 
         {/* Live Interactive SVG Frequency-Response Curve (20Hz–20kHz) */}
         <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
@@ -573,7 +1051,13 @@ export function VoiceCleanupPanel({
                 step={1}
                 value={spec.voiceIsolationPct}
                 disabled={disabled}
-                onChange={(e) => handleUpdate({ voiceIsolationPct: Number(e.currentTarget.value) })}
+                onPointerDown={handleSliderPointerDown}
+                onPointerUp={handleSliderGestureEnd}
+                onPointerCancel={handleSliderGestureEnd}
+                onBlur={handleSliderGestureEnd}
+                onChange={(e) =>
+                  handleUpdate({ voiceIsolationPct: Number(e.currentTarget.value) }, true)
+                }
                 className="h-1.5 w-full cursor-pointer accent-[#4ad18d] disabled:cursor-not-allowed disabled:opacity-100"
               />
               <p className="text-[10px] text-[var(--text-muted)]">
@@ -685,8 +1169,12 @@ export function VoiceCleanupPanel({
                 step={0.5}
                 value={spec.deEsserReductionDb}
                 disabled={disabled}
+                onPointerDown={handleSliderPointerDown}
+                onPointerUp={handleSliderGestureEnd}
+                onPointerCancel={handleSliderGestureEnd}
+                onBlur={handleSliderGestureEnd}
                 onChange={(e) =>
-                  handleUpdate({ deEsserReductionDb: Number(e.currentTarget.value) })
+                  handleUpdate({ deEsserReductionDb: Number(e.currentTarget.value) }, true)
                 }
                 className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-100"
               />
@@ -716,7 +1204,13 @@ export function VoiceCleanupPanel({
                 step={100}
                 value={spec.deEsserFreqHz}
                 disabled={disabled}
-                onChange={(e) => handleUpdate({ deEsserFreqHz: Number(e.currentTarget.value) })}
+                onPointerDown={handleSliderPointerDown}
+                onPointerUp={handleSliderGestureEnd}
+                onPointerCancel={handleSliderGestureEnd}
+                onBlur={handleSliderGestureEnd}
+                onChange={(e) =>
+                  handleUpdate({ deEsserFreqHz: Number(e.currentTarget.value) }, true)
+                }
                 className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
@@ -745,11 +1239,193 @@ export function VoiceCleanupPanel({
                 step={0.5}
                 value={spec.clarityBoostDb}
                 disabled={disabled}
-                onChange={(e) => handleUpdate({ clarityBoostDb: Number(e.currentTarget.value) })}
+                onPointerDown={handleSliderPointerDown}
+                onPointerUp={handleSliderGestureEnd}
+                onPointerCancel={handleSliderGestureEnd}
+                onBlur={handleSliderGestureEnd}
+                onChange={(e) =>
+                  handleUpdate({ clarityBoostDb: Number(e.currentTarget.value) }, true)
+                }
                 className="h-1.5 w-full cursor-pointer accent-[#a78bfa] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
           </div>
+        </div>
+
+        {/* Custom Presets (Speaker / Recording Environment) */}
+        <div
+          data-testid="voice-cleanup-custom-presets-section"
+          className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
+                自作整音設定（話者・収録環境別）
+              </span>
+              <span
+                data-testid="voice-cleanup-custom-count"
+                className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)]"
+              >
+                {presetStore.presets.length} 件
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <label className="relative flex items-center">
+                <Search
+                  className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-muted)]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  data-testid="voice-cleanup-preset-search"
+                  value={presetSearch}
+                  disabled={disabled}
+                  onChange={(e) => setPresetSearch(e.currentTarget.value)}
+                  placeholder="設定名・メモ検索"
+                  aria-label="自作設定を検索"
+                  className="h-[22px] w-36 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                />
+              </label>
+
+              <button
+                type="button"
+                data-testid="voice-cleanup-favorites-filter-btn"
+                aria-pressed={favoritesOnly}
+                disabled={disabled}
+                onClick={() => setFavoritesOnly((prev) => !prev)}
+                className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                  favoritesOnly
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                } ${DISABLED_BTN_CLASS}`}
+              >
+                <Star className="h-2.5 w-2.5 shrink-0" />
+                <span>お気に入りのみ</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="text"
+              data-testid="voice-cleanup-save-name-input"
+              value={presetNameInput}
+              disabled={disabled}
+              onChange={(e) => setPresetNameInput(e.currentTarget.value)}
+              placeholder="設定名（例: ナレーターA・自宅）"
+              aria-label="保存する整音設定名"
+              className="h-[24px] min-w-[160px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            />
+            <input
+              type="text"
+              data-testid="voice-cleanup-save-note-input"
+              value={presetNoteInput}
+              disabled={disabled}
+              onChange={(e) => setPresetNoteInput(e.currentTarget.value)}
+              placeholder="収録メモ（例: 近接マイク・歯擦音強め）"
+              aria-label="保存する収録環境メモ"
+              className="h-[24px] min-w-[180px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            />
+            <button
+              type="button"
+              data-testid="voice-cleanup-save-preset-btn"
+              disabled={disabled}
+              onClick={handleSaveCustomPreset}
+              className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+            >
+              <span>現在の設定を保存</span>
+            </button>
+          </div>
+
+          {filteredCustomPresets.length === 0 ? (
+            <p
+              data-testid="voice-cleanup-custom-empty"
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5 text-[10px] text-[var(--text-muted)]"
+            >
+              {presetStore.presets.length === 0
+                ? "まだ自作設定がありません。現在の調整に名前とメモを付けて保存すると、別トラックや次回作業でワンクリック適用できます。"
+                : "検索条件に一致する自作設定はありません。"}
+            </p>
+          ) : (
+            <div
+              data-testid="voice-cleanup-custom-list"
+              className="grid grid-cols-1 gap-1.5 md:grid-cols-2"
+            >
+              {filteredCustomPresets.map((preset) => (
+                <div
+                  key={preset.id}
+                  data-testid="voice-cleanup-custom-card"
+                  className="flex items-start justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex min-w-0 items-center gap-1">
+                      {preset.favorite && (
+                        <Star
+                          className="h-2.5 w-2.5 shrink-0 fill-current text-[var(--tone-amber-fg)]"
+                          aria-label="お気に入り"
+                        />
+                      )}
+                      <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                        {preset.name}
+                      </span>
+                    </div>
+                    {preset.note && (
+                      <p className="truncate text-[10px] text-[var(--text-secondary)]">
+                        {preset.note}
+                      </p>
+                    )}
+                    <p className="truncate font-timecode text-[10px] text-[var(--text-muted)]">
+                      強調 {preset.params.voiceIsolationPct}% · 低域{" "}
+                      {preset.params.rumbleCutHz === 0 ? "切" : `${preset.params.rumbleCutHz}Hz`}
+                      {preset.params.humRemovalMode !== "off"
+                        ? ` · ハム ${preset.params.humRemovalMode === "50hz_east_jp" ? "50Hz" : "60Hz"}`
+                        : ""}{" "}
+                      · 歯擦音 -{preset.params.deEsserReductionDb.toFixed(1)}dB (
+                      {formatDeEsserFreqKhz(preset.params.deEsserFreqHz)}) · 明瞭 +
+                      {preset.params.clarityBoostDb.toFixed(1)}dB
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="voice-cleanup-custom-apply-btn"
+                      disabled={disabled}
+                      onClick={() => handleApplyCustomPreset(preset)}
+                      className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      適用
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="voice-cleanup-custom-fav-btn"
+                      aria-pressed={preset.favorite}
+                      aria-label={`${preset.name}をお気に入り切り替え`}
+                      disabled={disabled}
+                      onClick={() => handleToggleFavorite(preset)}
+                      className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
+                        preset.favorite
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      } ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Star className={`h-2.5 w-2.5 ${preset.favorite ? "fill-current" : ""}`} />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="voice-cleanup-custom-delete-btn"
+                      aria-label={`${preset.name}を削除`}
+                      disabled={disabled}
+                      onClick={() => handleDeleteCustomPreset(preset)}
+                      className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </details>

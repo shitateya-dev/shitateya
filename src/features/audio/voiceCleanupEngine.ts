@@ -60,6 +60,8 @@ export interface VoiceCleanupSpec {
   clarityBoostDb: number;
 }
 
+export type VoiceCleanupParams = Omit<VoiceCleanupSpec, "enabled" | "presetId">;
+
 export interface VoiceCleanupPreset {
   readonly id: VoiceCleanupPresetId;
   readonly label: string;
@@ -220,6 +222,143 @@ export function normalizeVoiceCleanupSpec(raw: unknown): VoiceCleanupSpec {
     clarityBoostDb: Number(
       clampFinite(obj.clarityBoostDb ?? 0, 0, MAX_CLARITY_BOOST_DB, 0).toFixed(1),
     ),
+  };
+}
+
+export function extractVoiceCleanupParams(spec: VoiceCleanupSpec): VoiceCleanupParams {
+  const normalized = normalizeVoiceCleanupSpec(spec);
+  return {
+    voiceIsolationPct: normalized.voiceIsolationPct,
+    rumbleCutHz: normalized.rumbleCutHz,
+    deEsserReductionDb: normalized.deEsserReductionDb,
+    deEsserFreqHz: normalized.deEsserFreqHz,
+    humRemovalMode: normalized.humRemovalMode,
+    clarityBoostDb: normalized.clarityBoostDb,
+  };
+}
+
+export function cloneVoiceCleanupParams(params: VoiceCleanupParams): VoiceCleanupParams {
+  return {
+    voiceIsolationPct: params.voiceIsolationPct,
+    rumbleCutHz: params.rumbleCutHz,
+    deEsserReductionDb: params.deEsserReductionDb,
+    deEsserFreqHz: params.deEsserFreqHz,
+    humRemovalMode: params.humRemovalMode,
+    clarityBoostDb: params.clarityBoostDb,
+  };
+}
+
+export function areVoiceCleanupSpecsEqual(a: VoiceCleanupSpec, b: VoiceCleanupSpec): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.presetId === b.presetId &&
+    a.voiceIsolationPct === b.voiceIsolationPct &&
+    a.rumbleCutHz === b.rumbleCutHz &&
+    a.deEsserReductionDb === b.deEsserReductionDb &&
+    a.deEsserFreqHz === b.deEsserFreqHz &&
+    a.humRemovalMode === b.humRemovalMode &&
+    a.clarityBoostDb === b.clarityBoostDb
+  );
+}
+
+export function countVoiceCleanupSpecDiffFields(a: VoiceCleanupSpec, b: VoiceCleanupSpec): number {
+  let count = 0;
+  if (a.enabled !== b.enabled) count += 1;
+  if (a.voiceIsolationPct !== b.voiceIsolationPct) count += 1;
+  if (a.rumbleCutHz !== b.rumbleCutHz) count += 1;
+  if (a.humRemovalMode !== b.humRemovalMode) count += 1;
+  if (Math.abs(a.deEsserReductionDb - b.deEsserReductionDb) > 1e-6) count += 1;
+  if (a.deEsserFreqHz !== b.deEsserFreqHz) count += 1;
+  if (Math.abs(a.clarityBoostDb - b.clarityBoostDb) > 1e-6) count += 1;
+  return count;
+}
+
+export function sanitizeVoiceCleanupParamsWithAudit(raw: unknown): {
+  params: VoiceCleanupParams;
+  adjusted: boolean;
+} {
+  if (!raw || typeof raw !== "object") {
+    return {
+      params: extractVoiceCleanupParams(createDefaultVoiceCleanupSpec()),
+      adjusted: true,
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  let adjusted = false;
+
+  const rawIso = obj.voiceIsolationPct;
+  const isoNum = typeof rawIso === "number" && Number.isFinite(rawIso) ? rawIso : null;
+  if (isoNum === null || isoNum < 0 || isoNum > 100 || !Number.isInteger(isoNum)) {
+    adjusted = true;
+  }
+  const voiceIsolationPct = Math.round(clampFinite(isoNum ?? 0, 0, 100, 0));
+
+  const rawRumble = obj.rumbleCutHz;
+  const isValidRumble =
+    typeof rawRumble === "number" &&
+    Number.isFinite(rawRumble) &&
+    RUMBLE_CUT_OPTIONS.includes(rawRumble as RumbleCutHz);
+  if (!isValidRumble) {
+    adjusted = true;
+  }
+  const rumbleCutHz = normalizeRumbleCutHz(rawRumble);
+
+  const rawHum = obj.humRemovalMode;
+  const isValidHum = rawHum === "off" || rawHum === "50hz_east_jp" || rawHum === "60hz_west_jp";
+  if (!isValidHum) {
+    adjusted = true;
+  }
+  const humRemovalMode = normalizeHumRemovalMode(rawHum);
+
+  const rawDeEssDb = obj.deEsserReductionDb;
+  const deEssDbNum =
+    typeof rawDeEssDb === "number" && Number.isFinite(rawDeEssDb) ? rawDeEssDb : null;
+  if (deEssDbNum === null || deEssDbNum < 0 || deEssDbNum > MAX_DEESSER_REDUCTION_DB) {
+    adjusted = true;
+  }
+  const deEsserReductionDb = Number(
+    clampFinite(deEssDbNum ?? 0, 0, MAX_DEESSER_REDUCTION_DB, 0).toFixed(1),
+  );
+
+  const rawDeEssFreq = obj.deEsserFreqHz;
+  const deEssFreqNum =
+    typeof rawDeEssFreq === "number" && Number.isFinite(rawDeEssFreq) ? rawDeEssFreq : null;
+  if (
+    deEssFreqNum === null ||
+    deEssFreqNum < MIN_DEESSER_FREQ_HZ ||
+    deEssFreqNum > MAX_DEESSER_FREQ_HZ
+  ) {
+    adjusted = true;
+  }
+  const deEsserFreqHz = Math.round(
+    clampFinite(
+      deEssFreqNum ?? DEFAULT_DEESSER_FREQ_HZ,
+      MIN_DEESSER_FREQ_HZ,
+      MAX_DEESSER_FREQ_HZ,
+      DEFAULT_DEESSER_FREQ_HZ,
+    ),
+  );
+
+  const rawClarity = obj.clarityBoostDb;
+  const clarityNum =
+    typeof rawClarity === "number" && Number.isFinite(rawClarity) ? rawClarity : null;
+  if (clarityNum === null || clarityNum < 0 || clarityNum > MAX_CLARITY_BOOST_DB) {
+    adjusted = true;
+  }
+  const clarityBoostDb = Number(
+    clampFinite(clarityNum ?? 0, 0, MAX_CLARITY_BOOST_DB, 0).toFixed(1),
+  );
+
+  return {
+    params: {
+      voiceIsolationPct,
+      rumbleCutHz,
+      deEsserReductionDb,
+      deEsserFreqHz,
+      humRemovalMode,
+      clarityBoostDb,
+    },
+    adjusted,
   };
 }
 
