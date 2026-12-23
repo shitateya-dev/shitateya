@@ -4,14 +4,98 @@
 //! [`ImageSequenceClipSpec`] frame resolver as Preview PNG and FFmpeg MP4 export
 //! to guarantee three-way pixel/alpha/position parity.
 
-use std::fs;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::features::timeline::application::ports::TimelineFrameRendererPort;
 use crate::features::timeline::domain::{
     format_sequence_filename, is_png_filename, GapPolicy, ImageSequenceClipSpec,
     PngSequenceExportOutcome, PngSequenceExportSpec, TimelineError, TimelineSequence,
 };
+
+static TEMP_PNG_SEQ_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_EXCLUSIVE_TMP_ATTEMPTS: usize = 1024;
+
+struct TempOutputFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempOutputFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempOutputFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn write_png_frame_atomically(dest_path: &Path, bytes: &[u8]) -> Result<(), TimelineError> {
+    let parent = match dest_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = dest_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("frame.png");
+    let pid = std::process::id();
+
+    let (mut tmp_guard, mut file) = (|| {
+        for _ in 0..MAX_EXCLUSIVE_TMP_ATTEMPTS {
+            let seq = TEMP_PNG_SEQ_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".{file_name}.shitateya-tmp-{pid}-{seq}.png"));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => return Ok((TempOutputFileGuard::new(candidate), file)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(TimelineError::Export(format!(
+                        "透過PNGフレームの一時ファイル '{}' を作成できませんでした: {err}",
+                        candidate.display()
+                    )));
+                }
+            }
+        }
+        Err(TimelineError::Export(format!(
+            "透過PNGフレーム '{}' 用の一時ファイルを確保できませんでした",
+            dest_path.display()
+        )))
+    })()?;
+
+    file.write_all(bytes)
+        .and_then(|()| file.flush())
+        .map_err(|err| {
+            TimelineError::Export(format!(
+                "透過PNGフレーム '{}' の書き込みに失敗しました: {err}",
+                dest_path.display()
+            ))
+        })?;
+    drop(file);
+
+    fs::rename(&tmp_guard.path, dest_path).map_err(|err| {
+        TimelineError::Export(format!(
+            "透過PNGフレーム '{}' の差し替えに失敗しました: {err}",
+            dest_path.display()
+        ))
+    })?;
+    tmp_guard.disarm();
+    Ok(())
+}
 
 /// Scans `dir` for `.png` files (non-recursive) and parses them into a numerically sorted
 /// [`ImageSequenceClipSpec`] with missing-frame detection.
@@ -135,12 +219,7 @@ pub fn export_timeline_png_sequence(
         let file_num = spec.start_number.saturating_add(offset);
         let file_name = format_sequence_filename(&spec.prefix, file_num, spec.pad_width);
         let dest_path = out_dir.join(file_name);
-        fs::write(&dest_path, &rendered.bytes).map_err(|err| {
-            TimelineError::Export(format!(
-                "透過PNGフレーム '{}' の書き込みに失敗しました: {err}",
-                dest_path.display()
-            ))
-        })?;
+        write_png_frame_atomically(&dest_path, &rendered.bytes)?;
         exported_paths.push(dest_path.to_string_lossy().to_string());
     }
 
