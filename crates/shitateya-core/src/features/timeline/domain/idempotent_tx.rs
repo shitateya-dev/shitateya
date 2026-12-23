@@ -221,7 +221,9 @@ fn fnv1a_hex(parts: &[&str]) -> String {
     format!("{hash:016x}")
 }
 
-/// Computes a deterministic content fingerprint for a single clip including its scene settings.
+/// Computes a deterministic content fingerprint for a single clip including its scene settings
+/// and any attached per-clip metadata/effect tables. When no extra per-clip side-table entries
+/// are present, the digest remains bit-identical to the legacy format for stored history compat.
 pub fn compute_clip_state_hash(seq: &TimelineSequence, clip_id: &str) -> Option<String> {
     let clip = seq
         .tracks
@@ -234,7 +236,118 @@ pub fn compute_clip_state_hash(seq: &TimelineSequence, clip_id: &str) -> Option<
         .get(clip_id)
         .map(|s| serde_json::to_string(s).unwrap_or_default())
         .unwrap_or_default();
-    Some(fnv1a_hex(&[clip_id, &clip_json, &settings_json]))
+
+    let mut extras: Vec<(&str, String)> = Vec::new();
+    let mut push_json = |tag: &'static str, value: Option<String>| {
+        if let Some(json) = value {
+            extras.push((tag, json));
+        }
+    };
+
+    push_json(
+        "depth_plane",
+        seq.clip_depth_planes
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "blend_mode",
+        seq.clip_blend_modes
+            .get(clip_id)
+            .filter(|m| **m != super::TimelineBlendMode::Normal)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "audio_dsp",
+        seq.clip_audio_dsp
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "model3d",
+        seq.clip_model3d
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "scene_overlays",
+        seq.clip_scene_overlays
+            .get(clip_id)
+            .filter(|v| !v.is_empty())
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "advanced_color",
+        seq.clip_advanced_color
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "keyer",
+        seq.clip_keyers
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "motion_tracking",
+        seq.clip_motion_tracking
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "transform_hierarchy",
+        seq.clip_transform_hierarchy
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "track_matte",
+        seq.clip_track_mattes
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "image_sequence",
+        seq.clip_image_sequences
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "source_fps",
+        seq.clip_source_fps
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "compound_instance_meta",
+        seq.compound_instance_metadata
+            .get(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "speed_ramp",
+        seq.speed_ramp_for_clip(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
+        "styled_transition",
+        seq.styled_transition_for_clip(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+
+    if extras.is_empty() {
+        return Some(fnv1a_hex(&[clip_id, &clip_json, &settings_json]));
+    }
+
+    let mut parts: Vec<&str> = Vec::with_capacity(3 + extras.len() * 2);
+    parts.push(clip_id);
+    parts.push(&clip_json);
+    parts.push(&settings_json);
+    for (tag, json) in &extras {
+        parts.push(tag);
+        parts.push(json.as_str());
+    }
+    Some(fnv1a_hex(&parts))
 }
 
 /// Computes a deterministic content fingerprint for a compound clip definition.
