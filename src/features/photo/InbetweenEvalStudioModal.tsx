@@ -6,19 +6,24 @@ import {
   ChevronRight,
   Columns2,
   Copy,
+  Download,
   FileText,
   Lock,
   Pause,
   Play,
+  Redo2,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   SplitSquareHorizontal,
+  Trash2,
+  Undo2,
+  Upload,
   X,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   blurFocusedTextEntryInModal,
   createDualBackdropCloseGuard,
@@ -39,6 +44,27 @@ import {
   resolveComparisonFrameStrokes,
   verifySceneInvariants,
 } from "./inbetweenEvalEngine";
+import {
+  captureInbetweenUndoSnapshot,
+  exportInbetweenCsv,
+  exportInbetweenJson,
+  exportInbetweenMarkdown,
+  filterInbetweenFrames,
+  formatInbetweenImportSummary,
+  hasUnresolvedAnomaly,
+  INBETWEEN_FRAME_FILTER_OPTIONS,
+  INBETWEEN_MAX_HISTORY,
+  type InbetweenExportFormat,
+  type InbetweenFrameFilterMode,
+  type InbetweenImportConflictPolicy,
+  type InbetweenSavedReportSnapshot,
+  type InbetweenUndoSnapshot,
+  inbetweenUndoSignature,
+  loadSavedInbetweenReports,
+  planInbetweenReportImport,
+  pushInbetweenUndoHistory,
+  saveInbetweenReports,
+} from "./inbetweenEvalExport";
 import {
   getInbetweenEvalState,
   inbetweenEvalActions,
@@ -106,10 +132,13 @@ export function InbetweenFrameCanvasSvg({
       }
     >
       {labelJa.length > 0 && (
-        <div className="flex items-center justify-between gap-1.5 border-b border-slate-200 bg-slate-100/95 px-2 py-1 text-[10px] font-semibold text-slate-800">
+        <div
+          data-testid={testId ? `${testId}-header` : undefined}
+          className="flex items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-semibold text-[var(--text-primary)]"
+        >
           <span className="truncate">{labelJa}</span>
           {subLabelJa && (
-            <span className="shrink-0 truncate font-mono text-[10px] font-normal text-slate-600">
+            <span className="shrink-0 truncate font-mono text-[10px] font-normal text-[var(--text-secondary)]">
               {subLabelJa}
             </span>
           )}
@@ -253,9 +282,12 @@ export function InbetweenSplitCompareStage({
       data-testid="inbetween-split-compare-stage"
       className="relative overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[#f8fafc]"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/95 px-2 py-1 text-[10px] font-semibold text-slate-800">
+      <div
+        data-testid="inbetween-split-compare-header"
+        className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-semibold text-[var(--text-primary)]"
+      >
         <span>左: 手描き版 ({splitPercent}%)</span>
-        <span className="truncate font-mono text-[10px] font-normal text-slate-600">
+        <span className="truncate font-mono text-[10px] font-normal text-[var(--text-secondary)]">
           {frameSummaryJa}
         </span>
         <span>右: 中割り候補版 ({100 - splitPercent}%)</span>
@@ -287,7 +319,8 @@ export function InbetweenSplitCompareStage({
         </div>
         {/* スプリット境界線 */}
         <div
-          className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-blue-600 shadow-sm"
+          data-testid="inbetween-split-divider"
+          className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[var(--accent-focus)] shadow-sm"
           style={{ left: `${splitPercent}%` }}
         />
       </div>
@@ -335,6 +368,21 @@ export function InbetweenEvalStudioModal({
   const activeScene: InbetweenSceneState = projectState.scenes[projectState.activeMotionKind];
   const [rightTab, setRightTab] = useState<StudioRightTab>(initialRightTab);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [frameFilter, setFrameFilter] = useState<InbetweenFrameFilterMode>("all");
+  const [historyPast, setHistoryPast] = useState<InbetweenUndoSnapshot[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<InbetweenUndoSnapshot[]>([]);
+  const [exportFormat, setExportFormat] = useState<InbetweenExportFormat>("markdown");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [importPolicy, setImportPolicy] = useState<InbetweenImportConflictPolicy>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [shareFeedback, setShareFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const [savedReports, setSavedReports] = useState<InbetweenSavedReportSnapshot[]>(() =>
+    loadSavedInbetweenReports(),
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const comparison = useMemo(
     () => resolveComparisonFrameStrokes(activeScene, projectState.currentFrameIndex),
@@ -343,6 +391,15 @@ export function InbetweenEvalStudioModal({
   const activeMetrics = useMemo(() => computeSceneEvaluationMetrics(activeScene), [activeScene]);
   const invariants = useMemo(() => verifySceneInvariants(activeScene), [activeScene]);
   const fullReport = useMemo(() => buildInbetweenEvaluationReport(projectState), [projectState]);
+  const visibleFrames = useMemo(
+    () => filterInbetweenFrames(activeScene.frames, frameFilter),
+    [activeScene.frames, frameFilter],
+  );
+  const formattedExportText = useMemo(() => {
+    if (exportFormat === "csv") return exportInbetweenCsv(projectState);
+    if (exportFormat === "json") return exportInbetweenJson(projectState);
+    return exportInbetweenMarkdown(projectState);
+  }, [exportFormat, projectState]);
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -392,6 +449,7 @@ export function InbetweenEvalStudioModal({
   }, [clearCopyTimer]);
 
   const activeScopeKey = `${open ? "open" : "closed"}:${projectId ?? ""}`;
+  const historyScopeKey = `${activeScopeKey}:${projectState.activeMotionKind}`;
   useEffect(() => {
     if (!activeScopeKey) return;
     scopeEpochRef.current += 1;
@@ -403,6 +461,113 @@ export function InbetweenEvalStudioModal({
       inbetweenEvalActions.setPlaying(false);
     }
   }, [activeScopeKey, open, clearCopyTimer, sliderDrafts]);
+
+  useEffect(() => {
+    if (!historyScopeKey) return;
+    setHistoryPast([]);
+    setHistoryFuture([]);
+    setFrameFilter("all");
+  }, [historyScopeKey]);
+
+  const applyUndoSnapshot = useCallback(
+    (target: InbetweenUndoSnapshot) => {
+      const currProject = resolveProjectInbetweenEval(getInbetweenEvalState(), projectId);
+      const currScene = currProject.scenes[target.motionKind];
+      if (currScene.costumeBinding.adoptedCostume !== target.adoptedCostume) {
+        inbetweenEvalActions.switchSceneCostume(
+          target.adoptedCostume,
+          projectId,
+          target.motionKind,
+        );
+      }
+      const afterCostumeScene = resolveProjectInbetweenEval(getInbetweenEvalState(), projectId)
+        .scenes[target.motionKind];
+      for (const f of target.frames) {
+        const slot = afterCostumeScene.frames.find((s) => s.frameIndex === f.frameIndex);
+        const c = slot?.candidate;
+        if (slot?.role !== "inbetween" || !c) continue;
+        const adjChanged =
+          c.manualAdjustment.contourCorrection !== f.contourCorrection ||
+          c.manualAdjustment.occlusionFixed !== f.occlusionFixed ||
+          c.manualAdjustment.offsetX !== f.offsetX ||
+          c.manualAdjustment.offsetY !== f.offsetY ||
+          c.manualAdjustment.noteJa !== f.noteJa;
+        if (!f.edited && c.edited) {
+          inbetweenEvalActions.resetCandidateEdit(f.frameIndex, projectId, target.motionKind);
+        } else if (adjChanged || f.edited !== c.edited) {
+          inbetweenEvalActions.editCandidateFrame(
+            f.frameIndex,
+            {
+              contourCorrection: f.contourCorrection,
+              occlusionFixed: f.occlusionFixed,
+              offsetX: f.offsetX,
+              offsetY: f.offsetY,
+              noteJa: f.noteJa,
+            },
+            projectId,
+            { motionKind: target.motionKind },
+          );
+        }
+        const postEditSlot = resolveProjectInbetweenEval(getInbetweenEvalState(), projectId).scenes[
+          target.motionKind
+        ].frames.find((s) => s.frameIndex === f.frameIndex);
+        if (postEditSlot?.candidate && postEditSlot.candidate.decision !== f.decision) {
+          inbetweenEvalActions.setFrameDecision(
+            f.frameIndex,
+            f.decision,
+            projectId,
+            target.motionKind,
+          );
+        }
+      }
+    },
+    [projectId],
+  );
+
+  const runWithHistory = (mutate: () => void) => {
+    const before = captureInbetweenUndoSnapshot(
+      resolveProjectInbetweenEval(getInbetweenEvalState(), projectId).scenes[
+        projectState.activeMotionKind
+      ],
+    );
+    const beforeSig = inbetweenUndoSignature(before);
+    mutate();
+    const after = captureInbetweenUndoSnapshot(
+      resolveProjectInbetweenEval(getInbetweenEvalState(), projectId).scenes[
+        projectState.activeMotionKind
+      ],
+    );
+    if (inbetweenUndoSignature(after) !== beforeSig) {
+      setHistoryPast((prev) => pushInbetweenUndoHistory(prev, before, INBETWEEN_MAX_HISTORY));
+      setHistoryFuture([]);
+    }
+  };
+
+  const handleUndo = () => {
+    if (historyPast.length === 0) return;
+    const prev = historyPast[historyPast.length - 1];
+    if (!prev) return;
+    const current = captureInbetweenUndoSnapshot(
+      resolveProjectInbetweenEval(getInbetweenEvalState(), projectId).scenes[prev.motionKind],
+    );
+    setHistoryPast((p) => p.slice(0, -1));
+    setHistoryFuture((f) => [current, ...f].slice(0, INBETWEEN_MAX_HISTORY));
+    applyUndoSnapshot(prev);
+    setShareFeedback({ tone: "ok", text: "直前の評価・手直し操作を取り消しました。" });
+  };
+
+  const handleRedo = () => {
+    if (historyFuture.length === 0) return;
+    const next = historyFuture[0];
+    if (!next) return;
+    const current = captureInbetweenUndoSnapshot(
+      resolveProjectInbetweenEval(getInbetweenEvalState(), projectId).scenes[next.motionKind],
+    );
+    setHistoryFuture((f) => f.slice(1));
+    setHistoryPast((p) => pushInbetweenUndoHistory(p, current, INBETWEEN_MAX_HISTORY));
+    applyUndoSnapshot(next);
+    setShareFeedback({ tone: "ok", text: "取り消した評価・手直し操作をやり直しました。" });
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -449,11 +614,13 @@ export function InbetweenEvalStudioModal({
     currentFrame.frameIndex,
     (nextPct, _origin, frameIdx) => {
       if (frameIdx === undefined) return;
-      inbetweenEvalActions.editCandidateFrame(
-        frameIdx,
-        { contourCorrection: nextPct / 100 },
-        projectId,
-      );
+      runWithHistory(() => {
+        inbetweenEvalActions.editCandidateFrame(
+          frameIdx,
+          { contourCorrection: nextPct / 100 },
+          projectId,
+        );
+      });
     },
   );
 
@@ -461,9 +628,19 @@ export function InbetweenEvalStudioModal({
     const epoch = scopeEpochRef.current;
     clearCopyTimer();
     try {
-      await navigator.clipboard.writeText(fullReport.formattedMarkdownJa);
+      await navigator.clipboard.writeText(formattedExportText);
       if (!mountedRef.current || !openRef.current || scopeEpochRef.current !== epoch) return;
       setCopiedReport(true);
+      setShareFeedback({
+        tone: "ok",
+        text: `${
+          exportFormat === "csv"
+            ? "CSV（UTF-8 BOM）"
+            : exportFormat === "json"
+              ? "共有用 JSON"
+              : "Markdown 検品文書"
+        }をコピーしました。`,
+      });
       copyTimerRef.current = window.setTimeout(() => {
         copyTimerRef.current = null;
         if (!mountedRef.current || !openRef.current || scopeEpochRef.current !== epoch) return;
@@ -474,6 +651,105 @@ export function InbetweenEvalStudioModal({
         setCopiedReport(false);
       }
     }
+  };
+
+  const handleDownloadExport = () => {
+    const ext = exportFormat === "csv" ? "csv" : exportFormat === "json" ? "json" : "md";
+    const mime =
+      exportFormat === "csv"
+        ? "text/csv;charset=utf-8"
+        : exportFormat === "json"
+          ? "application/json;charset=utf-8"
+          : "text/markdown;charset=utf-8";
+    const blob = new Blob([formattedExportText], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `inbetween-eval-report.${ext}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setShareFeedback({
+      tone: "ok",
+      text: `${ext.toUpperCase()} ファイルを保存しました。`,
+    });
+  };
+
+  const applyImportText = (rawText: string) => {
+    const currProject = resolveProjectInbetweenEval(getInbetweenEvalState(), projectId);
+    const res = planInbetweenReportImport(rawText, currProject, savedReports, importPolicy);
+    if (!res.ok) {
+      setShareFeedback({ tone: "error", text: res.error });
+      return;
+    }
+    const before = captureInbetweenUndoSnapshot(currProject.scenes[projectState.activeMotionKind]);
+    const beforeSig = inbetweenUndoSignature(before);
+
+    for (const cu of res.costumeUpdates) {
+      inbetweenEvalActions.switchSceneCostume(cu.costume, projectId, cu.motionKind);
+    }
+    for (const tu of res.timingUpdates) {
+      inbetweenEvalActions.updateTimingRecord(tu.timing, projectId, tu.motionKind);
+    }
+    for (const action of res.frameActions) {
+      if (action.edited) {
+        inbetweenEvalActions.editCandidateFrame(
+          action.frameIndex,
+          {
+            contourCorrection: action.contourCorrection,
+            occlusionFixed: action.occlusionFixed,
+            offsetX: action.offsetX,
+            offsetY: action.offsetY,
+            noteJa: action.noteJa,
+          },
+          projectId,
+          { motionKind: action.motionKind },
+        );
+      } else {
+        inbetweenEvalActions.resetCandidateEdit(action.frameIndex, projectId, action.motionKind);
+      }
+      inbetweenEvalActions.setFrameDecision(
+        action.frameIndex,
+        action.decision,
+        projectId,
+        action.motionKind,
+      );
+    }
+
+    const after = captureInbetweenUndoSnapshot(
+      resolveProjectInbetweenEval(getInbetweenEvalState(), projectId).scenes[
+        projectState.activeMotionKind
+      ],
+    );
+    if (inbetweenUndoSignature(after) !== beforeSig) {
+      setHistoryPast((prev) => pushInbetweenUndoHistory(prev, before, INBETWEEN_MAX_HISTORY));
+      setHistoryFuture([]);
+    }
+
+    setSavedReports(res.savedReports);
+    saveInbetweenReports(res.savedReports);
+    setShareFeedback({ tone: "ok", text: formatInbetweenImportSummary(res.stats) });
+  };
+
+  const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      applyImportText(text);
+    } catch {
+      setShareFeedback({ tone: "error", text: "ファイルの読み込みに失敗しました。" });
+    }
+  };
+
+  const handleDeleteSavedReport = (titleJa: string) => {
+    const next = savedReports.filter((r) => r.titleJa !== titleJa);
+    setSavedReports(next);
+    saveInbetweenReports(next);
+    setShareFeedback({ tone: "ok", text: `比較案「${titleJa}」を削除しました。` });
   };
 
   return (
@@ -786,7 +1062,7 @@ export function InbetweenEvalStudioModal({
                   type="button"
                   data-testid="inbetween-play-toggle-btn"
                   onClick={() => inbetweenEvalActions.togglePlaying()}
-                  className="flex items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                  className="flex items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                 >
                   {storeState.playing ? (
                     <Pause className="h-3.5 w-3.5" />
@@ -807,20 +1083,44 @@ export function InbetweenEvalStudioModal({
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <button
-                type="button"
-                data-testid="inbetween-jump-anomaly-btn"
-                onClick={() => inbetweenEvalActions.jumpToNextAnomalyFrame(projectId)}
-                className="flex items-center gap-1 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10.5px] font-medium text-[var(--tone-amber-fg)] hover:brightness-95"
-              >
-                <AlertTriangle className="h-3.5 w-3.5" />
-                <span>次の不整合コマへ</span>
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="inbetween-undo-btn"
+                  aria-label="評価・手直し操作を元に戻す"
+                  disabled={historyPast.length === 0}
+                  onClick={handleUndo}
+                  className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  <span>戻す</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="inbetween-redo-btn"
+                  aria-label="評価・手直し操作をやり直す"
+                  disabled={historyFuture.length === 0}
+                  onClick={handleRedo}
+                  className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                >
+                  <Redo2 className="h-3 w-3" />
+                  <span>やり直す</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="inbetween-jump-anomaly-btn"
+                  onClick={() => inbetweenEvalActions.jumpToNextAnomalyFrame(projectId)}
+                  className="flex items-center gap-1 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10.5px] font-medium text-[var(--tone-amber-fg)] enabled:hover:brightness-95"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>次の不整合コマへ</span>
+                </button>
+              </div>
             </div>
 
             {/* 12 コマ フィルムストリップ（原画 / 止め除外 / 中割り候補を明確に色分け） */}
             <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-              <div className="mb-1.5 flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
                 <span>
                   コマ列（全 {activeScene.frames.length} コマ・現在: コマ {currentFrame.frameNumber}{" "}
                   {currentFrame.displayLabelJa}）
@@ -831,59 +1131,110 @@ export function InbetweenEvalStudioModal({
                 </span>
               </div>
               <div
-                data-testid="inbetween-frame-strip"
-                className="grid grid-cols-6 gap-1 sm:grid-cols-12"
+                data-testid="inbetween-filter-bar"
+                className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5"
               >
-                {activeScene.frames.map((slot) => {
-                  const isSelected = slot.frameIndex === projectState.currentFrameIndex;
-                  const hasIssue =
-                    slot.candidate?.currentAnomalies.some((a) => !a.resolved) ?? false;
-                  const roleTone =
-                    slot.role === "key"
-                      ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
-                      : slot.role === "hold"
-                        ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
-                        : slot.candidate?.decision === "adopted"
-                          ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
-                          : slot.candidate?.decision === "rejected"
-                            ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
-                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)]";
-                  return (
+                <div className="flex flex-wrap items-center gap-1">
+                  {INBETWEEN_FRAME_FILTER_OPTIONS.map((opt) => {
+                    const active = frameFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`inbetween-filter-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => setFrameFilter(opt.id)}
+                        className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                          active
+                            ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                  <span data-testid="inbetween-filter-count" className="font-mono tabular-nums">
+                    表示 {visibleFrames.length} / {activeScene.frames.length} コマ
+                  </span>
+                  {frameFilter !== "all" && (
                     <button
-                      key={slot.frameIndex}
                       type="button"
-                      data-testid={`inbetween-frame-cell-${slot.frameIndex}`}
-                      onClick={() =>
-                        inbetweenEvalActions.setCurrentFrameIndex(slot.frameIndex, projectId)
-                      }
-                      className={`relative flex flex-col items-center justify-center rounded-[3px] border px-1 py-1 text-center transition-all ${roleTone} ${
-                        isSelected ? "ring-2 ring-[var(--accent-focus)]" : "hover:brightness-105"
-                      }`}
+                      data-testid="inbetween-filter-clear-btn"
+                      onClick={() => setFrameFilter("all")}
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
-                      <span className="font-mono text-[10px] font-semibold tabular-nums">
-                        F{slot.frameNumber}
-                      </span>
-                      <span className="text-[10px] leading-tight">
-                        {slot.role === "key"
-                          ? "原画"
-                          : slot.role === "hold"
-                            ? "止め"
-                            : slot.candidate?.decision === "adopted"
-                              ? "採用"
-                              : slot.candidate?.decision === "rejected"
-                                ? "取消"
-                                : "候補"}
-                      </span>
-                      {hasIssue && (
-                        <span
-                          title="不整合あり"
-                          className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--status-danger)]"
-                        />
-                      )}
+                      解除
                     </button>
-                  );
-                })}
+                  )}
+                </div>
               </div>
+              {visibleFrames.length === 0 ? (
+                <div
+                  data-testid="inbetween-filter-empty"
+                  className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[10px] text-[var(--text-secondary)]"
+                >
+                  現在の絞り込み条件に該当するコマはありません。
+                </div>
+              ) : (
+                <div
+                  data-testid="inbetween-frame-strip"
+                  className="grid grid-cols-6 gap-1 sm:grid-cols-12"
+                >
+                  {visibleFrames.map((slot) => {
+                    const isSelected = slot.frameIndex === projectState.currentFrameIndex;
+                    const hasIssue = hasUnresolvedAnomaly(slot);
+                    const roleTone =
+                      slot.role === "key"
+                        ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
+                        : slot.role === "hold"
+                          ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                          : slot.candidate?.decision === "adopted"
+                            ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                            : slot.candidate?.decision === "rejected"
+                              ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)]";
+                    return (
+                      <button
+                        key={slot.frameIndex}
+                        type="button"
+                        data-testid={`inbetween-frame-cell-${slot.frameIndex}`}
+                        onClick={() =>
+                          inbetweenEvalActions.setCurrentFrameIndex(slot.frameIndex, projectId)
+                        }
+                        className={`relative flex flex-col items-center justify-center rounded-[3px] border px-1 py-1 text-center transition-all ${roleTone} ${
+                          isSelected
+                            ? "ring-2 ring-[var(--accent-focus)]"
+                            : "enabled:hover:brightness-105"
+                        }`}
+                      >
+                        <span className="font-mono text-[10px] font-semibold tabular-nums">
+                          F{slot.frameNumber}
+                        </span>
+                        <span className="text-[10px] leading-tight">
+                          {slot.role === "key"
+                            ? "原画"
+                            : slot.role === "hold"
+                              ? "止め"
+                              : slot.candidate?.decision === "adopted"
+                                ? "採用"
+                                : slot.candidate?.decision === "rejected"
+                                  ? "取消"
+                                  : "候補"}
+                        </span>
+                        {hasIssue && (
+                          <span
+                            title="不整合あり"
+                            className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--status-danger)]"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1003,10 +1354,12 @@ export function InbetweenEvalStudioModal({
                             data-testid="inbetween-reset-frame-edit-btn"
                             disabled={!candidate.edited}
                             onClick={() =>
-                              inbetweenEvalActions.resetCandidateEdit(
-                                currentFrame.frameIndex,
-                                projectId,
-                              )
+                              runWithHistory(() => {
+                                inbetweenEvalActions.resetCandidateEdit(
+                                  currentFrame.frameIndex,
+                                  projectId,
+                                );
+                              })
                             }
                             className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                           >
@@ -1039,13 +1392,16 @@ export function InbetweenEvalStudioModal({
                             type="checkbox"
                             data-testid="inbetween-occlusion-fix-toggle"
                             checked={candidate.manualAdjustment.occlusionFixed}
-                            onChange={(e) =>
-                              inbetweenEvalActions.editCandidateFrame(
-                                currentFrame.frameIndex,
-                                { occlusionFixed: e.target.checked },
-                                projectId,
-                              )
-                            }
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              runWithHistory(() => {
+                                inbetweenEvalActions.editCandidateFrame(
+                                  currentFrame.frameIndex,
+                                  { occlusionFixed: checked },
+                                  projectId,
+                                );
+                              });
+                            }}
                             className="accent-[var(--accent-focus)]"
                           />
                         </label>
@@ -1056,11 +1412,13 @@ export function InbetweenEvalStudioModal({
                             type="button"
                             data-testid="inbetween-adopt-frame-btn"
                             onClick={() =>
-                              inbetweenEvalActions.setFrameDecision(
-                                currentFrame.frameIndex,
-                                "adopted",
-                                projectId,
-                              )
+                              runWithHistory(() => {
+                                inbetweenEvalActions.setFrameDecision(
+                                  currentFrame.frameIndex,
+                                  "adopted",
+                                  projectId,
+                                );
+                              })
                             }
                             className={`flex items-center justify-center gap-1 rounded-[3px] border px-2 py-1.5 text-[10.5px] font-semibold ${
                               candidate.decision === "adopted"
@@ -1075,11 +1433,13 @@ export function InbetweenEvalStudioModal({
                             type="button"
                             data-testid="inbetween-reject-frame-btn"
                             onClick={() =>
-                              inbetweenEvalActions.setFrameDecision(
-                                currentFrame.frameIndex,
-                                "rejected",
-                                projectId,
-                              )
+                              runWithHistory(() => {
+                                inbetweenEvalActions.setFrameDecision(
+                                  currentFrame.frameIndex,
+                                  "rejected",
+                                  projectId,
+                                );
+                              })
                             }
                             className={`flex items-center justify-center gap-1 rounded-[3px] border px-2 py-1.5 text-[10.5px] font-semibold ${
                               candidate.decision === "rejected"
@@ -1094,11 +1454,13 @@ export function InbetweenEvalStudioModal({
                             type="button"
                             data-testid="inbetween-pending-frame-btn"
                             onClick={() =>
-                              inbetweenEvalActions.setFrameDecision(
-                                currentFrame.frameIndex,
-                                "pending",
-                                projectId,
-                              )
+                              runWithHistory(() => {
+                                inbetweenEvalActions.setFrameDecision(
+                                  currentFrame.frameIndex,
+                                  "pending",
+                                  projectId,
+                                );
+                              })
                             }
                             className="flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                           >
@@ -1129,7 +1491,9 @@ export function InbetweenEvalStudioModal({
                             type="button"
                             data-testid={`inbetween-costume-${variant}-btn`}
                             onClick={() =>
-                              inbetweenEvalActions.switchSceneCostume(variant, projectId)
+                              runWithHistory(() => {
+                                inbetweenEvalActions.switchSceneCostume(variant, projectId);
+                              })
                             }
                             className={`flex flex-col gap-1 rounded-[3px] border p-2 text-left transition-colors ${
                               isActive
@@ -1306,30 +1670,174 @@ export function InbetweenEvalStudioModal({
                   ))}
                 </div>
 
-                {/* 採用できる条件・見送りの理由 + コピー出力 */}
+                {/* 採用できる条件・見送りの理由 + 3 形式エクスポート */}
                 <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="flex items-center gap-1 text-[10.5px] font-semibold text-[var(--text-primary)]">
                       <FileText className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
                       <span>採否根拠・衣装検証レポート</span>
                     </span>
-                    <button
-                      type="button"
-                      data-testid="inbetween-copy-report-btn"
-                      onClick={handleCopyReport}
-                      className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <Copy className="h-3 w-3" />
-                      <span>{copiedReport ? "コピー済み" : "レポートをコピー"}</span>
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="inbetween-copy-report-btn"
+                        onClick={handleCopyReport}
+                        className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>{copiedReport ? "コピー済み" : "レポートをコピー"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="inbetween-download-report-btn"
+                        onClick={handleDownloadExport}
+                        className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>保存</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: "markdown", label: "Markdown" },
+                        { id: "csv", label: "CSV" },
+                        { id: "json", label: "JSON" },
+                      ] as const
+                    ).map((fmt) => (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        data-testid={`inbetween-export-format-${fmt.id}`}
+                        aria-pressed={exportFormat === fmt.id}
+                        onClick={() => setExportFormat(fmt.id)}
+                        className={`flex-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                          exportFormat === fmt.id
+                            ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        {fmt.label}
+                      </button>
+                    ))}
                   </div>
                   <pre
                     data-testid="inbetween-report-markdown"
-                    className="m-0 max-h-[140px] overflow-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
+                    className="m-0 max-h-[120px] overflow-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
                   >
-                    {fullReport.formattedMarkdownJa}
+                    {formattedExportText}
                   </pre>
                 </div>
+
+                {/* 共有データ読込・保存済み比較案ドロワー */}
+                <details
+                  open={shareOpen || undefined}
+                  onToggle={(e) => setShareOpen((e.currentTarget as HTMLDetailsElement).open)}
+                  data-testid="inbetween-share-drawer"
+                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
+                >
+                  <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1.5 text-[10.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                    <span>共有データ読込・比較案（{savedReports.length}件）</span>
+                    <span className="text-[10px] font-normal text-[var(--text-muted)]">開閉</span>
+                  </summary>
+                  <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <label className="inline-flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                        <span>重複時</span>
+                        <select
+                          data-testid="inbetween-import-policy"
+                          value={importPolicy}
+                          onChange={(e) =>
+                            setImportPolicy(e.target.value as InbetweenImportConflictPolicy)
+                          }
+                          className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
+                        >
+                          <option value="skip">スキップ</option>
+                          <option value="overwrite">上書き</option>
+                          <option value="rename">別名追加</option>
+                        </select>
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={(e) => void handleImportFile(e)}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          data-testid="inbetween-import-file-btn"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <Upload className="h-2.5 w-2.5" />
+                          <span>ファイル</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="inbetween-import-apply-btn"
+                          onClick={() => applyImportText(importJsonText)}
+                          className="inline-flex h-[22px] items-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                        >
+                          読込
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      data-testid="inbetween-import-textarea"
+                      aria-label="共有 JSON"
+                      rows={3}
+                      value={importJsonText}
+                      onChange={(e) => setImportJsonText(e.target.value)}
+                      placeholder="shitateya-inbetween-eval-report v1 の JSON…"
+                      className="w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                    {savedReports.length > 0 && (
+                      <div data-testid="inbetween-saved-reports-list" className="space-y-1 pt-0.5">
+                        {savedReports.map((rep) => (
+                          <div
+                            key={rep.titleJa}
+                            className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-[var(--text-primary)]">
+                                {rep.titleJa}
+                              </div>
+                              <div className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
+                                採用 {rep.adoptedCount} / 不採用 {rep.rejectedCount} / 修正{" "}
+                                {rep.editedCount} / 未解消 {rep.unresolvedCount}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={`${rep.titleJa} を削除`}
+                              onClick={() => handleDeleteSavedReport(rep.titleJa)}
+                              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </details>
+
+                {shareFeedback && (
+                  <div
+                    data-testid="inbetween-share-feedback"
+                    role={shareFeedback.tone === "error" ? "alert" : "status"}
+                    className={`rounded-[3px] border px-2 py-1 text-[10px] font-medium ${
+                      shareFeedback.tone === "error"
+                        ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                        : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    }`}
+                  >
+                    {shareFeedback.text}
+                  </div>
+                )}
               </div>
             )}
           </div>
