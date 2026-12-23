@@ -6,7 +6,7 @@
 - **対象 Issue**: #679
 - **入口**: Rust の統一音声ミキシングエンジン（確認再生と実動画書き出しが共有する `mix_audio_window` / `AudioMixPlan`）。既存 MCP / GUI 契約変更なし、新規 MCP ツール追加なし、バージョン番号変更なし。
 - **初期調査と構造整理の判断**:
-  - `origin/main`（`ee0932c`）の `crates/shitateya-core/src/features/timeline/domain/audio_mix.rs` において、`clips_overlapping_window`（94 行目）と `mix_audio_window`（332 行目）は `clip.start_sample_override.unwrap_or_else(|| ms_to_frames(clip.start_ms))` を参照しているのに対し、`resolve_track_crossfade_frames`（247・251 行目）のみ `ms_to_frames(clip.start_ms)` を参照していた。
+  - `origin/main`（`ee0932c`）の `crates/shitateya-core/src/features/timeline/domain/audio_mix.rs` において、`clips_overlapping_window`（94 行目）と `mix_audio_window`（332 行目）は `clip.start_sample_override.unwrap_or_else(|| ms_to_frames(clip.start_ms))` を参照しているのに対し、`resolve_track_crossfade_frames`（250・254 行目）のみ `ms_to_frames(clip.start_ms)` を参照していた。
   - ボーイスカウト整理として、クリップ開始サンプル位置を求める共通ヘルパー `clip_start_frame` を同ファイル内に 1 箇所抽出し、3 箇所すべてから呼ぶ最小変更で再発を構造的に防ぐ。全進行中 PR（`#659` / `#660` / `#673`）とはファイル非重複で競合ゼロ。
 
 ---
