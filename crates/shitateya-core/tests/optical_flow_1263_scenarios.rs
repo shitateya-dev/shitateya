@@ -297,11 +297,27 @@ fn scenario_1_horizontal_diagonal_large_subpixel_and_isoluminant() {
             assert!(mdy > 0.0, "{name}: expected dy > 0, got {mdy}");
         }
 
-        // Exact endpoints
+        // Exact endpoints (including parity with interpolate_frame_with_flow)
         let r0 = interpolate_frame(&frame_a, &frame_b, w as u32, h as u32, 0.0, &config).unwrap();
         let r1 = interpolate_frame(&frame_a, &frame_b, w as u32, h as u32, 1.0, &config).unwrap();
+        let r0_wf =
+            interpolate_frame_with_flow(&frame_a, &frame_b, &flow_ab, &flow_ba, 0.0, &config)
+                .unwrap();
+        let r1_wf =
+            interpolate_frame_with_flow(&frame_a, &frame_b, &flow_ab, &flow_ba, 1.0, &config)
+                .unwrap();
         assert_eq!(r0.rgba, frame_a, "{name}: t=0.0 must be bit-identical");
         assert_eq!(r1.rgba, frame_b, "{name}: t=1.0 must be bit-identical");
+        assert_eq!(r0_wf.rgba, r0.rgba, "{name}: t=0.0 with_flow rgba mismatch");
+        assert_eq!(
+            r0_wf.stats, r0.stats,
+            "{name}: t=0.0 with_flow stats mismatch"
+        );
+        assert_eq!(r1_wf.rgba, r1.rgba, "{name}: t=1.0 with_flow rgba mismatch");
+        assert_eq!(
+            r1_wf.stats, r1.stats,
+            "{name}: t=1.0 with_flow stats mismatch"
+        );
 
         // Intermediate timestamps: 0.25, 0.5, 0.75
         for &t in &[0.25, 0.5, 0.75] {
@@ -319,14 +335,18 @@ fn scenario_1_horizontal_diagonal_large_subpixel_and_isoluminant() {
                 res.stats.pyramid_levels
             );
 
-            // Parity check with interpolate_frame_with_flow
-            if (t - 0.5).abs() < 1e-12 {
-                let res_wf =
-                    interpolate_frame_with_flow(&frame_a, &frame_b, &flow_ab, &flow_ba, t, &config)
-                        .unwrap();
-                assert_eq!(res_wf.rgba, res.rgba, "{name}: with_flow rgba mismatch");
-                assert_eq!(res_wf.stats, res.stats, "{name}: with_flow stats mismatch");
-            }
+            // Parity check with interpolate_frame_with_flow for all intermediate t
+            let res_wf =
+                interpolate_frame_with_flow(&frame_a, &frame_b, &flow_ab, &flow_ba, t, &config)
+                    .unwrap();
+            assert_eq!(
+                res_wf.rgba, res.rgba,
+                "{name} t={t}: with_flow rgba mismatch"
+            );
+            assert_eq!(
+                res_wf.stats, res.stats,
+                "{name} t={t}: with_flow stats mismatch"
+            );
 
             let opt = compute_metrics(&res.rgba, &truth);
             let xfade = compute_metrics(&crossfade_rgba(&frame_a, &frame_b, t), &truth);
@@ -655,6 +675,36 @@ fn scenario_5_hard_cut_protection_and_identical_frames() {
     let r_low = interpolate_frame(&scene_a, &scene_b, w as u32, h as u32, 0.25, &config).unwrap();
     let r_mid = interpolate_frame(&scene_a, &scene_b, w as u32, h as u32, 0.5, &config).unwrap();
     let r_high = interpolate_frame(&scene_a, &scene_b, w as u32, h as u32, 0.75, &config).unwrap();
+    let zero_flow = OpticalFlowField {
+        width: w as u32,
+        height: h as u32,
+        dx: vec![1.0; w * h],
+        dy: vec![0.0; w * h],
+    };
+    let r_mid_wf =
+        interpolate_frame_with_flow(&scene_a, &scene_b, &zero_flow, &zero_flow, 0.5, &config)
+            .unwrap();
+    assert_eq!(r_mid_wf.rgba, r_mid.rgba);
+    assert_eq!(r_mid_wf.stats, r_mid.stats);
+
+    // Isoluminant palette-flip hard cut (red -> green at matching Rec.709 luminance)
+    let mut iso_red = vec![0u8; w * h * 4];
+    let mut iso_green = vec![0u8; w * h * 4];
+    for px in iso_red.as_chunks_mut::<4>().0 {
+        px.copy_from_slice(&[220, 40, 40, 255]);
+    }
+    for px in iso_green.as_chunks_mut::<4>().0 {
+        px.copy_from_slice(&[25, 98, 40, 255]);
+    }
+    let iso_score = detect_scene_cut_score(&iso_red, &iso_green, w as u32, h as u32).unwrap();
+    assert!(
+        iso_score >= DEFAULT_SCENE_CUT_THRESHOLD,
+        "expected isoluminant color-flip hard cut >= {DEFAULT_SCENE_CUT_THRESHOLD}, got {iso_score:.4}"
+    );
+    let iso_mid =
+        interpolate_frame(&iso_red, &iso_green, w as u32, h as u32, 0.5, &config).unwrap();
+    assert!(iso_mid.stats.scene_cut_detected);
+    assert_eq!(iso_mid.rgba, iso_green);
 
     assert!(r_low.stats.scene_cut_detected);
     assert!(r_mid.stats.scene_cut_detected);
@@ -987,7 +1037,26 @@ fn scenario_7_odd_dimensions_determinism_and_error_guards() {
         Err(TimelineError::InvalidSpec(_))
     ));
 
-    // Invalid plan_retime_frames arguments
+    // Invalid compute_occlusion_mask threshold & flow field checks
+    for bad_thresh in [0.0, -1.0, f64::NAN, 65.0] {
+        assert!(
+            matches!(
+                compute_occlusion_mask(&f1, &f1, bad_thresh),
+                Err(TimelineError::InvalidSpec(_))
+            ),
+            "bad occlusion threshold {bad_thresh} must fail"
+        );
+    }
+    assert!(matches!(
+        compute_occlusion_mask(&wrong_flow, &f1, 1.5),
+        Err(TimelineError::InvalidSpec(_))
+    ));
+    assert!(matches!(
+        compute_occlusion_mask(&nan_flow, &f1, 1.5),
+        Err(TimelineError::InvalidSpec(_))
+    ));
+
+    // Invalid plan_retime_frames arguments (including extreme positive float ratio causing step=inf)
     let bad_retimes = [
         (0usize, 24.0, 24.0, 1.0),
         (10, 0.0, 24.0, 1.0),
@@ -1000,6 +1069,8 @@ fn scenario_7_odd_dimensions_determinism_and_error_guards() {
         (10, 24.0, 24.0, f64::NAN),
         (MAX_RETIME_OUTPUT_FRAMES + 1, 24.0, 24.0, 1.0),
         (100, 1.0, 1000.0, 0.05), // 2,000,000 > MAX_RETIME_OUTPUT_FRAMES
+        (1000, 1e160, 1e-150, 1.0),
+        (2, 1e200, 1e-110, 1.0),
     ];
     for (n, infps, outfps, speed) in bad_retimes {
         assert!(

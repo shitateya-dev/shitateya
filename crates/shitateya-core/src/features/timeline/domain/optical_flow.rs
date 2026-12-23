@@ -1120,7 +1120,8 @@ pub fn compute_occlusion_mask(
 }
 
 /// Computes a normalized scene-cut score combining premultiplied Rec.709 mean
-/// luma shift and luma/RGB histogram L1 distance.
+/// luma shift, luma histogram L1 distance, and per-channel RGB histogram L1
+/// distance so isoluminant palette flips are detected alongside luminance cuts.
 ///
 /// Returns `0.0` for identical frames or pairs whose pixels are all fully transparent.
 pub fn detect_scene_cut_score(
@@ -1131,47 +1132,57 @@ pub fn detect_scene_cut_score(
 ) -> Result<f64, TimelineError> {
     let (_w, _h, pixels) = validate_frames(frame_a_rgba, frame_b_rgba, width, height)?;
 
-    let mut hist_a = [0.0f64; HISTOGRAM_BINS];
-    let mut hist_b = [0.0f64; HISTOGRAM_BINS];
+    let mut hist_la = [0.0f64; HISTOGRAM_BINS];
+    let mut hist_lb = [0.0f64; HISTOGRAM_BINS];
+    let mut hist_ra = [0.0f64; HISTOGRAM_BINS];
+    let mut hist_rb = [0.0f64; HISTOGRAM_BINS];
+    let mut hist_ga = [0.0f64; HISTOGRAM_BINS];
+    let mut hist_gb = [0.0f64; HISTOGRAM_BINS];
+    let mut hist_ba = [0.0f64; HISTOGRAM_BINS];
+    let mut hist_bb = [0.0f64; HISTOGRAM_BINS];
     let mut luma_sum_a = 0.0f64;
     let mut luma_sum_b = 0.0f64;
     let mut active_a = false;
     let mut active_b = false;
 
+    let to_bin = |v: f64| -> usize {
+        ((v * HISTOGRAM_BINS as f64).floor() as usize).min(HISTOGRAM_BINS - 1)
+    };
+
     for i in 0..pixels {
         let base = i * 4;
-        let aa = frame_a_rgba[base + 3] as f64 / 255.0;
-        let ab = frame_b_rgba[base + 3] as f64 / 255.0;
-        if aa > 0.0 {
+        let (ra, ga, ba, la) = if frame_a_rgba[base + 3] == 0 {
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
             active_a = true;
-        }
-        if ab > 0.0 {
+            let a = frame_a_rgba[base + 3] as f64 / 255.0;
+            let r = a * frame_a_rgba[base] as f64 / 255.0;
+            let g = a * frame_a_rgba[base + 1] as f64 / 255.0;
+            let b = a * frame_a_rgba[base + 2] as f64 / 255.0;
+            (r, g, b, REC709_KR * r + REC709_KG * g + REC709_KB * b)
+        };
+        let (rb, gb, bb, lb) = if frame_b_rgba[base + 3] == 0 {
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
             active_b = true;
-        }
+            let a = frame_b_rgba[base + 3] as f64 / 255.0;
+            let r = a * frame_b_rgba[base] as f64 / 255.0;
+            let g = a * frame_b_rgba[base + 1] as f64 / 255.0;
+            let b = a * frame_b_rgba[base + 2] as f64 / 255.0;
+            (r, g, b, REC709_KR * r + REC709_KG * g + REC709_KB * b)
+        };
 
-        let la = if frame_a_rgba[base + 3] == 0 {
-            0.0
-        } else {
-            aa * (REC709_KR * frame_a_rgba[base] as f64
-                + REC709_KG * frame_a_rgba[base + 1] as f64
-                + REC709_KB * frame_a_rgba[base + 2] as f64)
-                / 255.0
-        };
-        let lb = if frame_b_rgba[base + 3] == 0 {
-            0.0
-        } else {
-            ab * (REC709_KR * frame_b_rgba[base] as f64
-                + REC709_KG * frame_b_rgba[base + 1] as f64
-                + REC709_KB * frame_b_rgba[base + 2] as f64)
-                / 255.0
-        };
         luma_sum_a += la;
         luma_sum_b += lb;
 
-        let bin_a = ((la * HISTOGRAM_BINS as f64).floor() as usize).min(HISTOGRAM_BINS - 1);
-        let bin_b = ((lb * HISTOGRAM_BINS as f64).floor() as usize).min(HISTOGRAM_BINS - 1);
-        hist_a[bin_a] += 1.0;
-        hist_b[bin_b] += 1.0;
+        hist_la[to_bin(la)] += 1.0;
+        hist_lb[to_bin(lb)] += 1.0;
+        hist_ra[to_bin(ra)] += 1.0;
+        hist_rb[to_bin(rb)] += 1.0;
+        hist_ga[to_bin(ga)] += 1.0;
+        hist_gb[to_bin(gb)] += 1.0;
+        hist_ba[to_bin(ba)] += 1.0;
+        hist_bb[to_bin(bb)] += 1.0;
     }
 
     if !active_a && !active_b {
@@ -1180,12 +1191,20 @@ pub fn detect_scene_cut_score(
 
     let inv_n = 1.0 / pixels as f64;
     let luma_diff = (luma_sum_a - luma_sum_b).abs() * inv_n;
-    let mut hist_l1 = 0.0f64;
+    let mut luma_l1 = 0.0f64;
+    let mut r_l1 = 0.0f64;
+    let mut g_l1 = 0.0f64;
+    let mut b_l1 = 0.0f64;
     for k in 0..HISTOGRAM_BINS {
-        hist_l1 += (hist_a[k] - hist_b[k]).abs() * inv_n;
+        luma_l1 += (hist_la[k] - hist_lb[k]).abs() * inv_n;
+        r_l1 += (hist_ra[k] - hist_rb[k]).abs() * inv_n;
+        g_l1 += (hist_ga[k] - hist_gb[k]).abs() * inv_n;
+        b_l1 += (hist_ba[k] - hist_bb[k]).abs() * inv_n;
     }
-    let hist_diff = 0.5 * hist_l1;
-    Ok((0.55 * luma_diff + 0.45 * hist_diff).clamp(0.0, 1.0))
+    let luma_hist_diff = 0.5 * luma_l1;
+    let rgb_hist_diff = 0.5 * (r_l1 + g_l1 + b_l1) / 3.0;
+    let hist_diff = luma_hist_diff.max(rgb_hist_diff);
+    Ok((0.35 * luma_diff + 0.65 * hist_diff).clamp(0.0, 1.0))
 }
 
 #[inline]
@@ -1364,59 +1383,37 @@ pub fn interpolate_frame_with_flow(
     let scene_cut_score =
         detect_scene_cut_score(frame_a_rgba, frame_b_rgba, flow_ab.width, flow_ab.height)?;
     let scene_cut_detected = scene_cut_score >= config.scene_cut_threshold;
-    let mean_motion_px = flow_ab.mean_magnitude_px();
-    let max_motion_px = flow_ab.max_magnitude_px();
 
-    // Priority rule: endpoints (t == 0.0 / 1.0) and hard cuts return exact raw source bytes.
-    if t == 0.0 {
-        return Ok(InterpolatedFrameResult {
-            rgba: frame_a_rgba.to_vec(),
-            stats: FrameInterpolationStats {
-                width: flow_ab.width,
-                height: flow_ab.height,
-                t,
-                scene_cut_detected,
-                scene_cut_score,
-                mean_motion_px,
-                max_motion_px,
-                occluded_pixels: 0,
-                pyramid_levels,
-            },
-        });
-    }
-    if t == 1.0 {
-        return Ok(InterpolatedFrameResult {
-            rgba: frame_b_rgba.to_vec(),
-            stats: FrameInterpolationStats {
-                width: flow_ab.width,
-                height: flow_ab.height,
-                t,
-                scene_cut_detected,
-                scene_cut_score,
-                mean_motion_px,
-                max_motion_px,
-                occluded_pixels: 0,
-                pyramid_levels,
-            },
-        });
-    }
-    if scene_cut_detected {
-        let chosen = if t < 0.5 { frame_a_rgba } else { frame_b_rgba };
+    // Priority rule: endpoints (t == 0.0 / 1.0) and hard cuts return exact raw source bytes
+    // with zeroed motion/occlusion metrics matching `interpolate_frame`.
+    if t == 0.0 || t == 1.0 || scene_cut_detected {
+        let chosen = if t == 0.0 {
+            frame_a_rgba
+        } else if t == 1.0 {
+            frame_b_rgba
+        } else if t < 0.5 {
+            frame_a_rgba
+        } else {
+            frame_b_rgba
+        };
         return Ok(InterpolatedFrameResult {
             rgba: chosen.to_vec(),
             stats: FrameInterpolationStats {
                 width: flow_ab.width,
                 height: flow_ab.height,
                 t,
-                scene_cut_detected: true,
+                scene_cut_detected,
                 scene_cut_score,
-                mean_motion_px,
-                max_motion_px,
+                mean_motion_px: 0.0,
+                max_motion_px: 0.0,
                 occluded_pixels: 0,
                 pyramid_levels,
             },
         });
     }
+
+    let mean_motion_px = flow_ab.mean_magnitude_px();
+    let max_motion_px = flow_ab.max_magnitude_px();
 
     let occ_ab = compute_occlusion_mask(flow_ab, flow_ba, config.occlusion_threshold_px)?;
     let occ_ba = compute_occlusion_mask(flow_ba, flow_ab, config.occlusion_threshold_px)?;
@@ -1425,8 +1422,8 @@ pub fn interpolate_frame_with_flow(
     let img_a = PremulImage::from_straight_rgba(frame_a_rgba, w, h);
     let img_b = PremulImage::from_straight_rgba(frame_b_rgba, w, h);
 
-    let (hit_a, mid_ax, mid_ay, mid_occ_a) = project_mid_flow(flow_ab, &occ_ab, &img_a, &img_b, t);
-    let (hit_b, mid_bx, mid_by, mid_occ_b) =
+    let (hit_a, mid_ax, mid_ay, _mid_occ_a) = project_mid_flow(flow_ab, &occ_ab, &img_a, &img_b, t);
+    let (hit_b, mid_bx, mid_by, _mid_occ_b) =
         project_mid_flow(flow_ba, &occ_ba, &img_b, &img_a, 1.0 - t);
 
     let mut out = vec![0u8; pixels * 4];
@@ -1436,16 +1433,8 @@ pub fn interpolate_frame_with_flow(
             let xf = x as f64;
             let yf = y as f64;
 
-            let (ua, va, oa) = if hit_a[idx] {
-                (mid_ax[idx], mid_ay[idx], mid_occ_a[idx])
-            } else {
-                (mid_ax[idx], mid_ay[idx], true)
-            };
-            let (ub, vb, ob) = if hit_b[idx] {
-                (mid_bx[idx], mid_by[idx], mid_occ_b[idx])
-            } else {
-                (mid_bx[idx], mid_by[idx], true)
-            };
+            let (ua, va) = (mid_ax[idx], mid_ay[idx]);
+            let (ub, vb) = (mid_bx[idx], mid_by[idx]);
 
             let qa_x = xf - t * ua;
             let qa_y = yf - t * va;
@@ -1461,13 +1450,9 @@ pub fn interpolate_frame_with_flow(
                 (1.0, 0.0)
             } else if !in_a && in_b {
                 (0.0, 1.0)
-            } else if hit_a[idx] && !hit_b[idx] && !oa {
+            } else if hit_a[idx] && !hit_b[idx] {
                 (1.0, 0.0)
-            } else if hit_b[idx] && !hit_a[idx] && !ob {
-                (0.0, 1.0)
-            } else if !oa && ob {
-                (1.0, 0.0)
-            } else if oa && !ob {
+            } else if hit_b[idx] && !hit_a[idx] {
                 (0.0, 1.0)
             } else {
                 (1.0 - t, t)
@@ -1602,10 +1587,21 @@ pub fn plan_retime_frames(
     let max_idx = input_frame_count - 1;
     let max_pos = max_idx as f64;
     let step = denom / output_fps;
+    if !step.is_finite() || step <= 0.0 {
+        return Err(TimelineError::InvalidSpec(format!(
+            "computed retime step is invalid (input_fps={input_fps}, output_fps={output_fps}, speed_factor={speed_factor})"
+        )));
+    }
 
     let mut samples = Vec::with_capacity(out_count);
     for i in 0..out_count {
-        let src_pos = (i as f64 * step).clamp(0.0, max_pos);
+        let raw_pos = i as f64 * step;
+        if !raw_pos.is_finite() {
+            return Err(TimelineError::InvalidSpec(format!(
+                "computed retime source position is non-finite at output frame {i}"
+            )));
+        }
+        let src_pos = raw_pos.clamp(0.0, max_pos);
         let mut frame_a_idx = src_pos.floor() as usize;
         let raw_t = src_pos - frame_a_idx as f64;
 
