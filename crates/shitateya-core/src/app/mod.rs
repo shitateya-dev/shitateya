@@ -3480,7 +3480,7 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                     .collect(),
                 mask_disabled: layer.mask_disabled,
                 mask_inverted: layer.mask_inverted,
-                selection: None,
+                selection: selection.clone(),
                 vector: to_vector_layer_spec(layer.text_spec.as_ref(), layer.shape_spec.as_ref())
                     .map(|content| VectorLayerSpec {
                         layout_width: doc.canvas.width,
