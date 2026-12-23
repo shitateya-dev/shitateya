@@ -5,10 +5,37 @@ use serde::{Deserialize, Serialize};
 use super::{EasingKind, TimelineError};
 
 const MODEL3D_EXTENSIONS: &[&str] = &["glb", "gltf", "obj", "stl"];
+pub const MAX_MODEL3D_COORD_ABS: f64 = 1e15;
+pub const MIN_MODEL3D_SCALE: f64 = 1e-6;
+pub const MAX_MODEL3D_SCALE: f64 = 1_000.0;
+pub const MIN_MODEL3D_LIGHT_DIR_LEN: f64 = 1e-6;
+pub const MIN_MODEL3D_CAMERA_DISTANCE: f64 = 1e-5;
+
+fn is_forbidden_model3d_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
+        || (ch.is_whitespace() && ch != ' ')
+}
+
+fn trim_ascii_space_and_tab(raw: &str) -> &str {
+    raw.trim_matches(|ch| ch == ' ' || ch == '\t')
+}
+
+#[inline]
+fn normalize_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
 
 /// Returns `true` when `path` points to a supported 3D model file (`.glb`, `.gltf`, `.obj`, or `.stl`).
 pub fn is_model3d_path(path: &str) -> bool {
-    let trimmed = path.trim();
+    let trimmed = trim_ascii_space_and_tab(path);
+    if trimmed.is_empty() || trimmed.chars().any(is_forbidden_model3d_char) {
+        return false;
+    }
     let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
     let Some((stem, ext)) = file_name.rsplit_once('.') else {
         return false;
@@ -112,7 +139,11 @@ impl Model3dEnvironmentPreset {
     }
 
     pub fn from_str_key(key: &str) -> Option<Self> {
-        match key.trim().to_ascii_lowercase().as_str() {
+        let trimmed = trim_ascii_space_and_tab(key);
+        if trimmed.is_empty() || trimmed.chars().any(is_forbidden_model3d_char) {
+            return None;
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
             "none" | "off" => Some(Self::None),
             "studio_softbox" | "softbox" => Some(Self::StudioSoftbox),
             "warm_sunset" | "sunset" => Some(Self::WarmSunset),
@@ -141,13 +172,7 @@ impl Model3dTransformKeyframeSpec {
     pub fn validate(&self) -> Result<(), TimelineError> {
         validate_vec3("model3d transform_keyframe.position", self.position)?;
         validate_vec3("model3d transform_keyframe.rotation_deg", self.rotation_deg)?;
-        validate_vec3("model3d transform_keyframe.scale", self.scale)?;
-        if self.scale.iter().any(|&s| s <= 0.0 || s > 1_000.0) {
-            return Err(TimelineError::InvalidSpec(
-                "model3d transform_keyframe.scale components must be within (0.0, 1000.0]"
-                    .to_string(),
-            ));
-        }
+        validate_scale_vec3("model3d transform_keyframe.scale", self.scale)?;
         self.easing.validate()?;
         Ok(())
     }
@@ -183,11 +208,7 @@ impl Model3dCameraKeyframeSpec {
                 self.fov_y_deg
             )));
         }
-        if !self.roll_deg.is_finite() {
-            return Err(TimelineError::InvalidSpec(
-                "model3d camera_keyframe.roll_deg must be finite".to_string(),
-            ));
-        }
+        validate_angle_scalar("model3d camera_keyframe.roll_deg", self.roll_deg)?;
         self.easing.validate()?;
         Ok(())
     }
@@ -310,12 +331,7 @@ impl Model3dClipSpec {
     pub fn validate(&self) -> Result<(), TimelineError> {
         validate_vec3("model3d.position", self.position)?;
         validate_vec3("model3d.rotation_deg", self.rotation_deg)?;
-        validate_vec3("model3d.scale", self.scale)?;
-        if self.scale.iter().any(|&s| s <= 0.0 || s > 1_000.0) {
-            return Err(TimelineError::InvalidSpec(
-                "model3d.scale components must be within (0.0, 1000.0]".to_string(),
-            ));
-        }
+        validate_scale_vec3("model3d.scale", self.scale)?;
         validate_vec3("model3d.camera_position", self.camera_position)?;
         validate_vec3("model3d.camera_target", self.camera_target)?;
         validate_camera_distance(self.camera_position, self.camera_target)?;
@@ -325,18 +341,14 @@ impl Model3dClipSpec {
                 self.camera_fov_y_deg
             )));
         }
-        if !self.camera_roll_deg.is_finite() {
-            return Err(TimelineError::InvalidSpec(
-                "model3d.camera_roll_deg must be finite".to_string(),
-            ));
-        }
+        validate_angle_scalar("model3d.camera_roll_deg", self.camera_roll_deg)?;
         if !self.ambient_intensity.is_finite() || !(0.0..=10.0).contains(&self.ambient_intensity) {
             return Err(TimelineError::InvalidSpec(format!(
                 "model3d.ambient_intensity ({}) must be within [0.0, 10.0]",
                 self.ambient_intensity
             )));
         }
-        validate_vec3("model3d.key_light_direction", self.key_light_direction)?;
+        validate_light_direction("model3d.key_light_direction", self.key_light_direction)?;
         if !self.key_light_intensity.is_finite()
             || !(0.0..=10.0).contains(&self.key_light_intensity)
         {
@@ -943,6 +955,20 @@ impl Model3dClipMotionPatch {
                 || self.scale_end.is_some();
 
             if needs_transform_kfs {
+                // Validate raw source yaw before evaluate_transform_at_ms can silently sanitize
+                // non-finite values to 0.0 when fewer than two keyframes exist.
+                if next.transform_keyframes.len() < 2
+                    && (self.add_yaw_deg.is_some() || self.stop_facing_front.unwrap_or(false))
+                    && self.yaw_end_deg.is_none()
+                    && self.rotation_end_deg.is_none()
+                {
+                    let source_yaw = next
+                        .transform_keyframes
+                        .first()
+                        .map(|kf| kf.rotation_deg[1])
+                        .unwrap_or(next.rotation_deg[1]);
+                    validate_angle_scalar("model3d.rotation_deg[1]", source_yaw)?;
+                }
                 if next.transform_keyframes.len() < 2 {
                     let start_eval = next.evaluate_transform_at_ms(0.0);
                     let end_eval = next.evaluate_transform_at_ms(f64::from(clip_duration_ms));
@@ -981,11 +1007,7 @@ impl Model3dClipMotionPatch {
                     next.transform_keyframes[0].rotation_deg = rot_start;
                 }
                 if let Some(yaw_start) = self.yaw_start_deg {
-                    if !yaw_start.is_finite() {
-                        return Err(TimelineError::InvalidSpec(
-                            "yaw_start_deg must be finite".to_string(),
-                        ));
-                    }
+                    validate_angle_scalar("yaw_start_deg", yaw_start)?;
                     next.transform_keyframes[0].rotation_deg[1] = yaw_start;
                 }
                 if let Some(scale_start) = self.scale_start {
@@ -997,25 +1019,21 @@ impl Model3dClipMotionPatch {
                     next.transform_keyframes[last_idx].rotation_deg = rot_end;
                 }
                 if let Some(yaw_end) = self.yaw_end_deg {
-                    if !yaw_end.is_finite() {
-                        return Err(TimelineError::InvalidSpec(
-                            "yaw_end_deg must be finite".to_string(),
-                        ));
-                    }
+                    validate_angle_scalar("yaw_end_deg", yaw_end)?;
                     next.transform_keyframes[last_idx].rotation_deg[1] = yaw_end;
                 }
                 if let Some(delta_yaw) = self.add_yaw_deg {
-                    if !delta_yaw.is_finite() {
-                        return Err(TimelineError::InvalidSpec(
-                            "add_yaw_deg must be finite".to_string(),
-                        ));
-                    }
-                    next.transform_keyframes[last_idx].rotation_deg[1] += delta_yaw;
+                    validate_angle_scalar("add_yaw_deg", delta_yaw)?;
+                    let sum = next.transform_keyframes[last_idx].rotation_deg[1] + delta_yaw;
+                    validate_angle_scalar("add_yaw_deg result", sum)?;
+                    next.transform_keyframes[last_idx].rotation_deg[1] = normalize_zero(sum);
                 }
                 if self.stop_facing_front.unwrap_or(false) {
                     let yaw = next.transform_keyframes[last_idx].rotation_deg[1];
+                    validate_angle_scalar("stop_facing_front yaw", yaw)?;
                     let turns = (yaw / 360.0).round();
-                    next.transform_keyframes[last_idx].rotation_deg = [0.0, turns * 360.0, 0.0];
+                    next.transform_keyframes[last_idx].rotation_deg =
+                        [0.0, normalize_zero(turns * 360.0), 0.0];
                 }
                 if let Some(scale_end) = self.scale_end {
                     next.transform_keyframes[last_idx].scale = scale_end;
@@ -1148,9 +1166,45 @@ fn lerp_vec3(a: [f64; 3], b: [f64; 3], t: f64, fallback: [f64; 3]) -> [f64; 3] {
 }
 
 fn validate_vec3(label: &str, vec: [f64; 3]) -> Result<(), TimelineError> {
-    if !vec.iter().all(|v| v.is_finite()) {
+    if !vec
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= MAX_MODEL3D_COORD_ABS)
+    {
         return Err(TimelineError::InvalidSpec(format!(
-            "{label} must contain finite numbers"
+            "{label} must contain finite numbers within [-{MAX_MODEL3D_COORD_ABS:e}, {MAX_MODEL3D_COORD_ABS:e}]"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_angle_scalar(label: &str, value: f64) -> Result<(), TimelineError> {
+    if !value.is_finite() || value.abs() > MAX_MODEL3D_COORD_ABS {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} must be finite and within [-{MAX_MODEL3D_COORD_ABS:e}, {MAX_MODEL3D_COORD_ABS:e}]"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_scale_vec3(label: &str, scale: [f64; 3]) -> Result<(), TimelineError> {
+    validate_vec3(label, scale)?;
+    if scale
+        .iter()
+        .any(|&s| !(MIN_MODEL3D_SCALE..=MAX_MODEL3D_SCALE).contains(&s))
+    {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} components must be within [{MIN_MODEL3D_SCALE:e}, {MAX_MODEL3D_SCALE}]"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_light_direction(label: &str, dir: [f64; 3]) -> Result<(), TimelineError> {
+    validate_vec3(label, dir)?;
+    let len = dir[0].hypot(dir[1]).hypot(dir[2]);
+    if !len.is_finite() || !(MIN_MODEL3D_LIGHT_DIR_LEN..=MAX_MODEL3D_COORD_ABS).contains(&len) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} length must be within [{MIN_MODEL3D_LIGHT_DIR_LEN:e}, {MAX_MODEL3D_COORD_ABS:e}]"
         )));
     }
     Ok(())
@@ -1160,23 +1214,29 @@ fn validate_camera_distance(pos: [f64; 3], target: [f64; 3]) -> Result<(), Timel
     let dx = target[0] - pos[0];
     let dy = target[1] - pos[1];
     let dz = target[2] - pos[2];
-    if dx * dx + dy * dy + dz * dz <= 1e-10 {
+    let dist = dx.hypot(dy).hypot(dz);
+    if !dist.is_finite() || dist <= MIN_MODEL3D_CAMERA_DISTANCE {
         return Err(TimelineError::InvalidSpec(
-            "model3d camera position and target must not coincide".to_string(),
+            "model3d camera position and target must not coincide or overflow".to_string(),
         ));
     }
     Ok(())
 }
 
 fn validate_hex_color(field_name: &str, raw: &str) -> Result<(), TimelineError> {
-    let trimmed = raw.trim();
+    if raw.chars().any(is_forbidden_model3d_char) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{field_name} must not contain control, line-separator, BOM, or non-ASCII whitespace characters"
+        )));
+    }
+    let trimmed = raw.trim_matches(' ');
     let hex = trimmed.strip_prefix('#').ok_or_else(|| {
         TimelineError::InvalidSpec(format!(
             "{field_name} must start with '#' (got '{trimmed}')"
         ))
     })?;
     let valid_len = hex.len() == 6 || hex.len() == 8;
-    if !valid_len || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+    if !valid_len || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(TimelineError::InvalidSpec(format!(
             "{field_name} must be #RRGGBB or #RRGGBBAA (got '{trimmed}')"
         )));
