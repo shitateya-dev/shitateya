@@ -416,14 +416,15 @@ pub fn bake_unparent_transform_at_ms(
     canvas_h: u32,
     fps: u32,
 ) -> Result<BakedHierarchyTransform, TimelineError> {
-    let local_ms =
-        (timeline_time_ms - f64::from(clip_start_ms)).clamp(0.0, f64::from(clip_duration_ms));
+    let safe_time_ms = finite_or(timeline_time_ms, 0.0);
+    let local_ms = finite_or(safe_time_ms - f64::from(clip_start_ms), 0.0)
+        .clamp(0.0, f64::from(clip_duration_ms));
     let current_local =
         resolve_smooth_zoom_transform_with_fps(keyframes, base_transform, local_ms, fps);
     let world_eval = evaluate_world_transform_at_ms(
         &current_local,
         hierarchy,
-        timeline_time_ms,
+        safe_time_ms,
         canvas_w,
         canvas_h,
         fps,
@@ -462,21 +463,22 @@ pub fn bake_reparent_transform_at_ms(
     canvas_h: u32,
     fps: u32,
 ) -> Result<BakedHierarchyTransform, TimelineError> {
-    let local_ms =
-        (timeline_time_ms - f64::from(clip_start_ms)).clamp(0.0, f64::from(clip_duration_ms));
+    let safe_time_ms = finite_or(timeline_time_ms, 0.0);
+    let local_ms = finite_or(safe_time_ms - f64::from(clip_start_ms), 0.0)
+        .clamp(0.0, f64::from(clip_duration_ms));
     let current_local =
         resolve_smooth_zoom_transform_with_fps(keyframes, base_transform, local_ms, fps);
     let current_world = evaluate_world_transform_at_ms(
         &current_local,
         current_hierarchy,
-        timeline_time_ms,
+        safe_time_ms,
         canvas_w,
         canvas_h,
         fps,
     );
     let (new_parent_world, new_parent_rot) = evaluate_ancestors_world_matrix_at_ms(
         new_parent_ancestors,
-        timeline_time_ms,
+        safe_time_ms,
         canvas_w,
         canvas_h,
         fps,
@@ -516,8 +518,9 @@ pub fn compensate_anchor_change_preserving_visual(
     canvas_h: u32,
     fps: u32,
 ) -> Result<BakedHierarchyTransform, TimelineError> {
-    let local_ms =
-        (timeline_time_ms - f64::from(clip_start_ms)).clamp(0.0, f64::from(clip_duration_ms));
+    let safe_time_ms = finite_or(timeline_time_ms, 0.0);
+    let local_ms = finite_or(safe_time_ms - f64::from(clip_start_ms), 0.0)
+        .clamp(0.0, f64::from(clip_duration_ms));
     let current_local =
         resolve_smooth_zoom_transform_with_fps(keyframes, base_transform, local_ms, fps);
     let old_mat = Affine2D::from_local_transform(
