@@ -21,8 +21,8 @@ use crate::features::timeline::domain::{
     compute_plane_depths_at_pose, film_grain_frame_seed, is_model3d_path,
     map_clip_output_to_source_sec, ClipAdvancedColorSpec, ClipColorAdjustment, ClipDepthPlaneSpec,
     ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, DepthCameraBasis, DepthCameraSpec,
-    DepthPlaneGeometry, KeyframeProperty, ParticleLayer, ParticleLayerDepth, TimelineError,
-    TimelineFrameSpec, TimelineRenderPlan, TimelineSequence, VideoLayerPlan, DEPTH_CAMERA_NEAR,
+    DepthPlaneGeometry, KeyframeProperty, ParticleLayer, ParticleLayerDepth, RationalFps,
+    TimelineError, TimelineFrameSpec, TimelineRenderPlan, VideoLayerPlan, DEPTH_CAMERA_NEAR,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -817,7 +817,7 @@ pub(crate) struct DepthCameraFifoSession {
     total_frames: u64,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     scale: f64,
     cancel: Arc<AtomicBool>,
     handle: Option<JoinHandle<Result<(), String>>>,
@@ -842,15 +842,15 @@ impl DepthCameraFifoSession {
             return Ok(None);
         }
 
-        let fps = plan.fps.max(1);
+        let rate = plan.rational_fps();
+        let fps = rate.nominal_int_fps().max(1);
         let max_layer_end_frame = plan
             .video_layers
             .iter()
-            .filter_map(|layer| layer.effective_frame_range(fps).map(|(_, ef)| ef))
+            .filter_map(|layer| layer.effective_frame_range_rational(rate).map(|(_, ef)| ef))
             .max()
             .unwrap_or(0);
-        let dur_frames =
-            TimelineSequence::frame_count_for_duration_ms(plan.total_duration_ms.max(1_000), fps);
+        let dur_frames = rate.duration_ms_to_frame_count(plan.total_duration_ms.max(1_000));
         let behind_end_frame = if plan.composites_behind_particles_in_depth_stage() {
             crate::features::timeline::domain::particles_active_frame_span(
                 &plan.particle_layers,
@@ -896,7 +896,7 @@ impl DepthCameraFifoSession {
             total_frames,
             width: plan.width,
             height: plan.height,
-            fps,
+            rate,
             scale: plan.depth_camera_scale,
             cancel: Arc::new(AtomicBool::new(false)),
             handle: None,
@@ -916,7 +916,7 @@ impl DepthCameraFifoSession {
         let total_frames = self.total_frames;
         let width = self.width;
         let height = self.height;
-        let fps = self.fps;
+        let rate = self.rate;
         let scale = self.scale;
         let cancel = Arc::clone(&self.cancel);
         let handle = thread::spawn(move || {
@@ -929,7 +929,7 @@ impl DepthCameraFifoSession {
                 total_frames,
                 width,
                 height,
-                fps,
+                rate,
                 scale,
                 &cancel,
             )
@@ -1008,10 +1008,11 @@ fn feed_depth_camera_to_fifo(
     total_frames: u64,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     scale: f64,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    let fps = rate.nominal_int_fps().max(1);
     let frame_bytes = (width as usize) * (height as usize) * 4;
     let transparent_frame = vec![0u8; frame_bytes];
 
@@ -1027,13 +1028,13 @@ fn feed_depth_camera_to_fifo(
         if cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let time_ms = TimelineSequence::time_ms_for_frame_index(frame_idx, fps);
+        let time_ms = rate.frame_to_time_ms(frame_idx);
         let frame_seed = film_grain_frame_seed(time_ms, fps);
 
         // 各有効レイヤーの時刻・変換を評価して単一描画器へ渡す。
         let mut active_transforms: Vec<(usize, ClipTransform, f64)> = Vec::new();
         for (idx, layer) in depth_layers.iter().enumerate() {
-            let is_active = if let Some((sf, ef)) = layer.effective_frame_range(fps) {
+            let is_active = if let Some((sf, ef)) = layer.effective_frame_range_rational(rate) {
                 frame_idx >= sf && frame_idx < ef
             } else {
                 let end_ms = layer.start_ms.saturating_add(layer.duration_ms);

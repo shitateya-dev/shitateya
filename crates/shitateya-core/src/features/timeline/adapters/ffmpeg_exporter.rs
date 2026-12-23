@@ -392,6 +392,41 @@ impl FfmpegVideoExporter {
         Self::build_ffmpeg_args_with_finish(plan, subtitle_pngs, &finish)
     }
 
+    /// Inspect the `-framerate` argument passed to the `depth_camera` rawvideo FIFO input.
+    ///
+    /// Reuses [`Self::build_unified_export_args_with_overrides`] so verification tracks the
+    /// exact FFmpeg invocation built for real exports.
+    pub fn inspect_depth_camera_fifo_framerate(
+        plan: &TimelineRenderPlan,
+        depth_fifo: &Path,
+    ) -> Option<String> {
+        let encoding = ResolvedVideoEncoding::defaults_for(plan.fps);
+        let finish = OutputFinish {
+            encoding: &encoding,
+            audio_chain: None,
+            gop_frames: None,
+            output_path: &plan.output_path,
+        };
+        let args = Self::build_unified_export_args_with_overrides(
+            plan,
+            &[],
+            &[],
+            OverlayFifoPaths {
+                depth_camera: Some(depth_fifo),
+                ..Default::default()
+            },
+            None,
+            &finish,
+        );
+        let target = depth_fifo.to_string_lossy();
+        let pos = args.iter().position(|arg| arg == target.as_ref())?;
+        if pos >= 3 && args[pos - 3] == "-framerate" {
+            Some(args[pos - 2].clone())
+        } else {
+            None
+        }
+    }
+
     fn format_media_inputs_with_overrides(
         inputs: &[FfmpegInputSpec],
         width: u32,
@@ -587,7 +622,7 @@ impl FfmpegVideoExporter {
                 "-video_size".to_string(),
                 format!("{}x{}", plan.width, plan.height),
                 "-framerate".to_string(),
-                plan.fps.to_string(),
+                fps_rate.clone(),
                 "-i".to_string(),
                 fifo_path.to_string_lossy().to_string(),
             ]);
