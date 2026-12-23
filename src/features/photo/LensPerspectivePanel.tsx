@@ -1,5 +1,12 @@
 import { Aperture, Eye, EyeOff, Maximize2, RotateCcw, Scan } from "lucide-react";
-import { type PointerEvent, useRef } from "react";
+import { type PointerEvent, useEffect, useRef, useState } from "react";
+import {
+  createStudioDragSessionController,
+  type StudioDragSessionController,
+  type StudioRangeSliderBinding,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
+import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
 import {
   applyLensPerspectivePreset,
   BARREL_DISTORTION_MAX,
@@ -11,6 +18,7 @@ import {
   clampBarrelDistortion,
   clampChromaticAberration,
   clampKeystone,
+  clampNormalizedCoord,
   computeAutoScaleToFillFactor,
   detectActiveLensPerspectivePreset,
   hasActiveLensPerspective,
@@ -20,6 +28,7 @@ import {
   LENS_PERSPECTIVE_PRESETS,
   type LensPerspectiveConfig,
   type LensPerspectivePresetId,
+  type PerspectiveCornerQuad,
   resetLensPerspectiveConfig,
   toggleLensPerspectiveEnabled,
   updateLensPerspectiveCorner,
@@ -63,7 +72,8 @@ interface StudioBipolarSliderProps {
   suffix?: string;
   disabled: boolean;
   trackAccentClass?: string;
-  onChange: (value: number) => void;
+  rangeBinding: StudioRangeSliderBinding;
+  onResetZero: () => void;
 }
 
 function StudioBipolarSlider({
@@ -76,7 +86,8 @@ function StudioBipolarSlider({
   suffix = "",
   disabled,
   trackAccentClass = "bg-[var(--accent-focus)]",
-  onChange,
+  rangeBinding,
+  onResetZero,
 }: StudioBipolarSliderProps) {
   const ratio = (value - min) / Math.max(1e-6, max - min);
   const fillLeftPct = Math.min(50, ratio * 100);
@@ -90,7 +101,7 @@ function StudioBipolarSlider({
           type="button"
           disabled={disabled}
           data-testid={`${testId}-value`}
-          onDoubleClick={() => onChange(0)}
+          onDoubleClick={onResetZero}
           title="ダブルクリックで 0 に戻す"
           className="min-w-[44px] cursor-pointer rounded-[2px] border border-transparent bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
@@ -116,13 +127,30 @@ function StudioBipolarSlider({
           step={step}
           value={value}
           disabled={disabled}
-          onChange={(e) => onChange(Number.parseFloat(e.target.value))}
-          onDoubleClick={() => onChange(0)}
+          {...rangeBinding}
+          onDoubleClick={onResetZero}
           className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>
   );
+}
+
+const SVG_WIDTH = 236;
+const SVG_HEIGHT = 120;
+const SVG_PAD_X = 34;
+const SVG_PAD_Y = 18;
+const SVG_INNER_W = SVG_WIDTH - SVG_PAD_X * 2;
+const SVG_INNER_H = SVG_HEIGHT - SVG_PAD_Y * 2;
+
+function cornersDiffer(a: PerspectiveCornerQuad, b: PerspectiveCornerQuad): boolean {
+  for (const item of CORNER_META) {
+    const k = item.key;
+    if (Math.abs(a[k].x - b[k].x) > 1e-6 || Math.abs(a[k].y - b[k].y) > 1e-6) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -138,33 +166,133 @@ export function LensPerspectivePanel({
   onReset,
 }: LensPerspectivePanelProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const draggingCornerRef = useRef<CornerPinKey | null>(null);
+  const draggingCornerKeyRef = useRef<CornerPinKey | null>(null);
+  const [draftCorners, setDraftCorners] = useState<PerspectiveCornerQuad | null>(null);
+  const [cornerInputDrafts, setCornerInputDrafts] = useState<Record<string, string>>({});
+  const skipCornerBlurRef = useRef<Record<string, boolean>>({});
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSliderDrag } = sliderDrafts;
 
   const isActive = hasActiveLensPerspective(config);
   const isIdentity = isIdentityLensPerspectiveConfig(config);
   const activePresetId = detectActiveLensPerspectivePreset(config);
   const controlsDisabled = disabled || !config.enabled;
 
+  const latestConfigRef = useRef(config);
+  latestConfigRef.current = config;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const controlsDisabledRef = useRef(controlsDisabled);
+  controlsDisabledRef.current = controlsDisabled;
+  const cornerPinEnabledRef = useRef(config.cornerPinEnabled);
+  cornerPinEnabledRef.current = config.cornerPinEnabled;
+
+  const displayBarrel = sliderDrafts.getValue("lens.barrelDistortion", config.barrelDistortion);
+  const displayVerticalKeystone = sliderDrafts.getValue(
+    "lens.verticalKeystone",
+    config.verticalKeystone,
+  );
+  const displayHorizontalKeystone = sliderDrafts.getValue(
+    "lens.horizontalKeystone",
+    config.horizontalKeystone,
+  );
+  const displayCaRedCyan = sliderDrafts.getValue("lens.caRedCyan", config.chromaticRedCyan);
+  const displayCaBlueYellow = sliderDrafts.getValue(
+    "lens.caBlueYellow",
+    config.chromaticBlueYellow,
+  );
+
+  const cornerDragRef = useRef<StudioDragSessionController<
+    PerspectiveCornerQuad,
+    PerspectiveCornerQuad
+  > | null>(null);
+
+  if (!cornerDragRef.current) {
+    cornerDragRef.current = createStudioDragSessionController<
+      PerspectiveCornerQuad,
+      PerspectiveCornerQuad
+    >({
+      hasChanged: cornersDiffer,
+      onCommit: (nextCorners) => {
+        draggingCornerKeyRef.current = null;
+        setDraftCorners(null);
+        if (controlsDisabledRef.current || !cornerPinEnabledRef.current) return;
+        onChangeRef.current({
+          ...latestConfigRef.current,
+          corners: nextCorners,
+        });
+      },
+      onCancel: () => {
+        draggingCornerKeyRef.current = null;
+        setDraftCorners(null);
+      },
+      onRestore: () => {
+        draggingCornerKeyRef.current = null;
+        setDraftCorners(null);
+      },
+      onWindowPointerMove: (winEvent, session) => {
+        const corner = draggingCornerKeyRef.current;
+        if (!corner || controlsDisabledRef.current || !cornerPinEnabledRef.current) return;
+        const svg = svgRef.current;
+        if (!svg) return;
+        const rect = svg.getBoundingClientRect();
+        if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return;
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const localX = ((winEvent.clientX - rect.left) / rect.width) * SVG_WIDTH;
+        const localY = ((winEvent.clientY - rect.top) / rect.height) * SVG_HEIGHT;
+        if (!Number.isFinite(localX) || !Number.isFinite(localY)) return;
+        const normX = clampNormalizedCoord((localX - SVG_PAD_X) / SVG_INNER_W);
+        const normY = clampNormalizedCoord((localY - SVG_PAD_Y) / SVG_INNER_H);
+        const updated = updateLensPerspectiveCorner(
+          { ...latestConfigRef.current, corners: session.draft },
+          corner,
+          { x: normX, y: normY },
+        );
+        cornerDragRef.current?.update(winEvent.pointerId, updated.corners);
+        setDraftCorners(updated.corners);
+      },
+    });
+  }
+
+  // 無効化・バイパス・四隅自由変形 OFF 時は未確定操作を破棄して元値へ戻す
+  useEffect(() => {
+    if (controlsDisabled) {
+      cancelSliderDrag();
+      cornerDragRef.current?.cancel();
+      setCornerInputDrafts({});
+    } else if (!config.cornerPinEnabled) {
+      cornerDragRef.current?.cancel();
+      setCornerInputDrafts({});
+    }
+  }, [cancelSliderDrag, config.cornerPinEnabled, controlsDisabled]);
+
+  useEffect(() => {
+    return () => {
+      cancelSliderDrag();
+      cornerDragRef.current?.dispose();
+    };
+  }, [cancelSliderDrag]);
+
+  const effectiveCorners = draftCorners ?? config.corners;
+
   const autoScaleFactor = config.enabled
-    ? computeAutoScaleToFillFactor(Math.max(64, canvasWidth), Math.max(64, canvasHeight), config)
+    ? computeAutoScaleToFillFactor(Math.max(64, canvasWidth), Math.max(64, canvasHeight), {
+        ...config,
+        barrelDistortion: displayBarrel,
+        verticalKeystone: displayVerticalKeystone,
+        horizontalKeystone: displayHorizontalKeystone,
+      })
     : 1;
   const autoScalePct = Math.round(autoScaleFactor * 100);
 
   // Preview quad shows corner pin when enabled, otherwise visualizes keystone trapezoid
   const previewQuad = config.cornerPinEnabled
-    ? config.corners
-    : buildKeystoneNormalizedQuad(config.verticalKeystone, config.horizontalKeystone);
-
-  const svgWidth = 200;
-  const svgHeight = 96;
-  const padX = 20;
-  const padY = 12;
-  const innerW = svgWidth - padX * 2;
-  const innerH = svgHeight - padY * 2;
+    ? effectiveCorners
+    : buildKeystoneNormalizedQuad(displayVerticalKeystone, displayHorizontalKeystone);
 
   const toSvgPt = (pt: { x: number; y: number }) => ({
-    x: padX + pt.x * innerW,
-    y: padY + pt.y * innerH,
+    x: SVG_PAD_X + pt.x * SVG_INNER_W,
+    y: SVG_PAD_Y + pt.y * SVG_INNER_H,
   });
 
   const pTL = toSvgPt(previewQuad.tl);
@@ -190,15 +318,37 @@ export function LensPerspectivePanel({
 
   const handlePreset = (presetId: LensPerspectivePresetId) => {
     if (disabled) return;
-    if (presetId === "reset" && onReset) {
-      onReset();
+    const presetMeta = LENS_PERSPECTIVE_PRESETS.find((p) => p.id === presetId);
+    if (presetId === "reset") {
+      const defaultPreset = applyLensPerspectivePreset("reset");
+      if (
+        config.enabled &&
+        isIdentity &&
+        config.autoScaleToFill === defaultPreset.autoScaleToFill
+      ) {
+        return;
+      }
+      if (onReset) {
+        onReset();
+        return;
+      }
+      onChange(defaultPreset);
       return;
     }
-    onChange(applyLensPerspectivePreset(presetId));
+    const nextConfig = applyLensPerspectivePreset(presetId);
+    if (
+      config.enabled &&
+      activePresetId === presetId &&
+      presetMeta &&
+      config.autoScaleToFill === nextConfig.autoScaleToFill
+    ) {
+      return;
+    }
+    onChange(nextConfig);
   };
 
   const handleReset = () => {
-    if (disabled) return;
+    if (disabled || (isIdentity && config.enabled)) return;
     if (onReset) {
       onReset();
       return;
@@ -209,35 +359,64 @@ export function LensPerspectivePanel({
   const handleCornerPointerDown = (corner: CornerPinKey, e: PointerEvent<SVGCircleElement>) => {
     if (controlsDisabled || !config.cornerPinEnabled) return;
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    draggingCornerRef.current = corner;
-  };
-
-  const handleSvgPointerMove = (e: PointerEvent<SVGSVGElement>) => {
-    const corner = draggingCornerRef.current;
-    if (!corner || controlsDisabled || !config.cornerPinEnabled || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const localX = ((e.clientX - rect.left) / rect.width) * svgWidth;
-    const localY = ((e.clientY - rect.top) / rect.height) * svgHeight;
-    const normX = (localX - padX) / innerW;
-    const normY = (localY - padY) / innerH;
-    onChange(updateLensPerspectiveCorner(config, corner, { x: normX, y: normY }));
-  };
-
-  const handleSvgPointerUp = (e: PointerEvent<SVGSVGElement>) => {
-    if (!draggingCornerRef.current) return;
-    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    const started = cornerDragRef.current?.begin({
+      pointerId: e.pointerId,
+      button: e.button,
+      origin: config.corners,
+      initialDraft: config.corners,
+      target: e.currentTarget,
+    });
+    if (started) {
+      draggingCornerKeyRef.current = corner;
+      setDraftCorners(config.corners);
     }
-    draggingCornerRef.current = null;
   };
 
-  const handleCornerInputChange = (corner: CornerPinKey, axis: "x" | "y", rawValue: string) => {
+  const handleCornerPointerUp = (e: PointerEvent<Element>) => {
+    cornerDragRef.current?.commit(e.pointerId);
+  };
+
+  const handleCornerPointerCancel = (e: PointerEvent<Element>) => {
+    cornerDragRef.current?.cancel(e.pointerId);
+  };
+
+  const cornerFieldKey = (corner: CornerPinKey, axis: "x" | "y") => `${corner}.${axis}`;
+
+  const commitCornerInputDraft = (corner: CornerPinKey, axis: "x" | "y") => {
+    const fKey = cornerFieldKey(corner, axis);
+    const raw = cornerInputDrafts[fKey];
+    if (raw === undefined) return;
+    setCornerInputDrafts((prev) => {
+      const next = { ...prev };
+      delete next[fKey];
+      return next;
+    });
     if (controlsDisabled || !config.cornerPinEnabled) return;
-    const parsed = Number.parseFloat(rawValue);
-    if (!Number.isFinite(parsed)) return;
-    onChange(updateLensPerspectiveCorner(config, corner, { [axis]: parsed }));
+    const trimmed = raw.trim();
+    const parsed = Number.parseFloat(trimmed);
+    if (trimmed.length === 0 || !Number.isFinite(parsed)) return;
+    const clamped = clampNormalizedCoord(parsed);
+    if (Math.abs(clamped - config.corners[corner][axis]) <= 1e-6) return;
+    onChange(updateLensPerspectiveCorner(config, corner, { [axis]: clamped }));
+  };
+
+  const resetSliderToZero = (
+    key: keyof Pick<
+      LensPerspectiveConfig,
+      | "barrelDistortion"
+      | "verticalKeystone"
+      | "horizontalKeystone"
+      | "chromaticRedCyan"
+      | "chromaticBlueYellow"
+    >,
+  ) => {
+    if (controlsDisabled) return;
+    cancelSliderDrag();
+    if (Math.abs(config[key]) < 1e-9) return;
+    onChange({
+      ...config,
+      [key]: 0,
+    });
   };
 
   const hasChromaticAdjustment =
@@ -250,7 +429,7 @@ export function LensPerspectivePanel({
       className="space-y-1.5 px-2 py-1.5 text-[var(--text-primary)]"
     >
       {/* Compact Top Action Bar: Status + Enable/Bypass + Single Clear Reset */}
-      <div className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <span
             aria-hidden="true"
@@ -358,46 +537,67 @@ export function LensPerspectivePanel({
         <StudioBipolarSlider
           testId="lens-barrel-distortion-slider"
           label="歪曲収差（樽型 / 糸巻き）"
-          value={config.barrelDistortion}
+          value={displayBarrel}
           min={BARREL_DISTORTION_MIN}
           max={BARREL_DISTORTION_MAX}
           disabled={controlsDisabled}
-          onChange={(v) =>
-            onChange({
-              ...config,
-              barrelDistortion: clampBarrelDistortion(v),
-            })
-          }
+          rangeBinding={sliderDrafts.bindRange(
+            "lens.barrelDistortion",
+            config.barrelDistortion,
+            undefined,
+            (v) => {
+              if (controlsDisabledRef.current) return;
+              onChangeRef.current({
+                ...latestConfigRef.current,
+                barrelDistortion: clampBarrelDistortion(v),
+              });
+            },
+          )}
+          onResetZero={() => resetSliderToZero("barrelDistortion")}
         />
 
         <StudioBipolarSlider
           testId="lens-vertical-keystone-slider"
           label="垂直パース（あおり補正）"
-          value={config.verticalKeystone}
+          value={displayVerticalKeystone}
           min={KEYSTONE_MIN}
           max={KEYSTONE_MAX}
           disabled={controlsDisabled}
-          onChange={(v) =>
-            onChange({
-              ...config,
-              verticalKeystone: clampKeystone(v),
-            })
-          }
+          rangeBinding={sliderDrafts.bindRange(
+            "lens.verticalKeystone",
+            config.verticalKeystone,
+            undefined,
+            (v) => {
+              if (controlsDisabledRef.current) return;
+              onChangeRef.current({
+                ...latestConfigRef.current,
+                verticalKeystone: clampKeystone(v),
+              });
+            },
+          )}
+          onResetZero={() => resetSliderToZero("verticalKeystone")}
         />
 
         <StudioBipolarSlider
           testId="lens-horizontal-keystone-slider"
           label="水平パース（横あおり補正）"
-          value={config.horizontalKeystone}
+          value={displayHorizontalKeystone}
           min={KEYSTONE_MIN}
           max={KEYSTONE_MAX}
           disabled={controlsDisabled}
-          onChange={(v) =>
-            onChange({
-              ...config,
-              horizontalKeystone: clampKeystone(v),
-            })
-          }
+          rangeBinding={sliderDrafts.bindRange(
+            "lens.horizontalKeystone",
+            config.horizontalKeystone,
+            undefined,
+            (v) => {
+              if (controlsDisabledRef.current) return;
+              onChangeRef.current({
+                ...latestConfigRef.current,
+                horizontalKeystone: clampKeystone(v),
+              });
+            },
+          )}
+          onResetZero={() => resetSliderToZero("horizontalKeystone")}
         />
 
         <button
@@ -445,33 +645,47 @@ export function LensPerspectivePanel({
           <StudioBipolarSlider
             testId="lens-ca-red-cyan-slider"
             label="色収差（赤 / シアン）"
-            value={config.chromaticRedCyan}
+            value={displayCaRedCyan}
             min={CHROMATIC_ABERRATION_MIN}
             max={CHROMATIC_ABERRATION_MAX}
             disabled={controlsDisabled}
             trackAccentClass="bg-[#e06c75]"
-            onChange={(v) =>
-              onChange({
-                ...config,
-                chromaticRedCyan: clampChromaticAberration(v),
-              })
-            }
+            rangeBinding={sliderDrafts.bindRange(
+              "lens.caRedCyan",
+              config.chromaticRedCyan,
+              undefined,
+              (v) => {
+                if (controlsDisabledRef.current) return;
+                onChangeRef.current({
+                  ...latestConfigRef.current,
+                  chromaticRedCyan: clampChromaticAberration(v),
+                });
+              },
+            )}
+            onResetZero={() => resetSliderToZero("chromaticRedCyan")}
           />
 
           <StudioBipolarSlider
             testId="lens-ca-blue-yellow-slider"
             label="色収差（青 / 黄）"
-            value={config.chromaticBlueYellow}
+            value={displayCaBlueYellow}
             min={CHROMATIC_ABERRATION_MIN}
             max={CHROMATIC_ABERRATION_MAX}
             disabled={controlsDisabled}
             trackAccentClass="bg-[#61afef]"
-            onChange={(v) =>
-              onChange({
-                ...config,
-                chromaticBlueYellow: clampChromaticAberration(v),
-              })
-            }
+            rangeBinding={sliderDrafts.bindRange(
+              "lens.caBlueYellow",
+              config.chromaticBlueYellow,
+              undefined,
+              (v) => {
+                if (controlsDisabledRef.current) return;
+                onChangeRef.current({
+                  ...latestConfigRef.current,
+                  chromaticBlueYellow: clampChromaticAberration(v),
+                });
+              },
+            )}
+            onResetZero={() => resetSliderToZero("chromaticBlueYellow")}
           />
         </div>
       </details>
@@ -517,28 +731,26 @@ export function LensPerspectivePanel({
           </button>
 
           {/* Interactive Miniature SVG Quad Preview */}
-          <div className="flex items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] py-1">
+          <div className="flex items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] px-1 py-1">
             <svg
               ref={svgRef}
               data-testid="lens-corner-pin-svg-preview"
-              viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-              width={svgWidth}
-              height={svgHeight}
+              viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
               role="img"
               aria-label="四隅の位置合わせプレビュー"
-              onPointerMove={handleSvgPointerMove}
-              onPointerUp={handleSvgPointerUp}
-              onPointerLeave={handleSvgPointerUp}
-              className="select-none"
+              onPointerUp={handleCornerPointerUp}
+              onPointerCancel={handleCornerPointerCancel}
+              onLostPointerCapture={handleCornerPointerCancel}
+              className="h-auto w-full max-w-[240px] select-none"
             >
               {/* Reference original frame */}
               <rect
-                x={padX}
-                y={padY}
-                width={innerW}
-                height={innerH}
+                x={SVG_PAD_X}
+                y={SVG_PAD_Y}
+                width={SVG_INNER_W}
+                height={SVG_INNER_H}
                 fill="#1b1e24"
-                stroke="rgba(255,255,255,0.2)"
+                stroke="rgba(255,255,255,0.28)"
                 strokeDasharray="3 2"
                 strokeWidth="1"
               />
@@ -547,18 +759,14 @@ export function LensPerspectivePanel({
                 data-testid="lens-corner-pin-polygon"
                 points={polygonPoints}
                 fill={
-                  config.cornerPinEnabled ? "rgba(86, 156, 214, 0.22)" : "rgba(180, 196, 220, 0.14)"
+                  config.cornerPinEnabled ? "rgba(96, 165, 250, 0.22)" : "rgba(203, 213, 225, 0.14)"
                 }
-                stroke={
-                  config.cornerPinEnabled
-                    ? "var(--accent-focus, #569cd6)"
-                    : "rgba(230, 232, 236, 0.72)"
-                }
+                stroke={config.cornerPinEnabled ? "#60a5fa" : "#cbd5e1"}
                 strokeWidth="1.4"
               />
               {/* Perspective interior subdivision lines */}
               {quadGridLines.map((line) => (
-                <g key={line.t} stroke="rgba(255,255,255,0.22)" strokeWidth="0.7">
+                <g key={line.t} stroke="rgba(226,232,240,0.3)" strokeWidth="0.7">
                   <line x1={line.vTop.x} y1={line.vTop.y} x2={line.vBot.x} y2={line.vBot.y} />
                   <line x1={line.hLeft.x} y1={line.hLeft.y} x2={line.hRight.x} y2={line.hRight.y} />
                 </g>
@@ -566,17 +774,22 @@ export function LensPerspectivePanel({
               {/* Interactive corner handles */}
               {CORNER_META.map((item) => {
                 const svgPt = toSvgPt(previewQuad[item.key]);
+                const isRight = item.key === "tr" || item.key === "br";
+                const isBottom = item.key === "bl" || item.key === "br";
                 return (
                   <g key={item.key}>
                     <circle
                       data-testid={`lens-corner-handle-${item.key}`}
                       cx={svgPt.x}
                       cy={svgPt.y}
-                      r={config.cornerPinEnabled ? 4.5 : 3}
-                      fill={config.cornerPinEnabled ? "#569cd6" : "#8b949e"}
+                      r={config.cornerPinEnabled ? 5 : 3.5}
+                      fill={config.cornerPinEnabled ? "#60a5fa" : "#94a3b8"}
                       stroke="#ffffff"
-                      strokeWidth="1"
+                      strokeWidth="1.1"
                       onPointerDown={(e) => handleCornerPointerDown(item.key, e)}
+                      onPointerUp={handleCornerPointerUp}
+                      onPointerCancel={handleCornerPointerCancel}
+                      onLostPointerCapture={handleCornerPointerCancel}
                       className={
                         config.cornerPinEnabled && !controlsDisabled
                           ? "cursor-grab active:cursor-grabbing"
@@ -584,10 +797,11 @@ export function LensPerspectivePanel({
                       }
                     />
                     <text
-                      x={svgPt.x + (item.key === "tr" || item.key === "br" ? 6 : -18)}
-                      y={svgPt.y + (item.key === "bl" || item.key === "br" ? 8 : -4)}
-                      fill="rgba(230,232,236,0.75)"
-                      fontSize="7"
+                      x={svgPt.x + (isRight ? 7 : -7)}
+                      y={svgPt.y + (isBottom ? 12 : -6)}
+                      textAnchor={isRight ? "start" : "end"}
+                      fill="#e2e8f0"
+                      fontSize="10"
                     >
                       {item.label}
                     </text>
@@ -600,21 +814,25 @@ export function LensPerspectivePanel({
           {/* Numeric Corner Coordinates (左上 / 右上 / 左下 / 右下) */}
           <div
             data-testid="lens-corner-coordinates-grid"
-            className="grid grid-cols-2 gap-1 text-[10px] font-mono tabular-nums"
+            className="grid grid-cols-1 gap-1 font-mono text-[10px] tabular-nums"
           >
             {CORNER_META.map((item) => {
-              const pt = config.corners[item.key];
+              const pt = effectiveCorners[item.key];
+              const xKey = cornerFieldKey(item.key, "x");
+              const yKey = cornerFieldKey(item.key, "y");
+              const xValue = cornerInputDrafts[xKey] ?? String(pt.x);
+              const yValue = cornerInputDrafts[yKey] ?? String(pt.y);
               return (
                 <div
                   key={item.key}
                   title={item.title}
-                  className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5"
+                  className="flex min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5"
                 >
-                  <span className="shrink-0 font-sans text-[10px] font-semibold text-[var(--text-secondary)]">
+                  <span className="w-6 shrink-0 font-sans text-[10px] font-semibold text-[var(--text-secondary)]">
                     {item.label}
                   </span>
                   <label className="flex min-w-0 flex-1 items-center gap-0.5">
-                    <span className="text-[var(--text-muted)]">横</span>
+                    <span className="shrink-0 text-[var(--text-muted)]">横</span>
                     <input
                       type="number"
                       data-testid={`lens-corner-${item.key}-x`}
@@ -622,14 +840,41 @@ export function LensPerspectivePanel({
                       min={0}
                       max={1}
                       step={0.01}
-                      value={pt.x}
+                      value={xValue}
                       disabled={controlsDisabled || !config.cornerPinEnabled}
-                      onChange={(e) => handleCornerInputChange(item.key, "x", e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCornerInputDrafts((prev) => ({ ...prev, [xKey]: val }));
+                      }}
+                      onBlur={() => {
+                        if (skipCornerBlurRef.current[xKey]) {
+                          skipCornerBlurRef.current[xKey] = false;
+                          return;
+                        }
+                        commitCornerInputDraft(item.key, "x");
+                      }}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          skipCornerBlurRef.current[xKey] = true;
+                          setCornerInputDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[xKey];
+                            return next;
+                          });
+                          e.currentTarget.blur();
+                        } else if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
                       className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
                   <label className="flex min-w-0 flex-1 items-center gap-0.5">
-                    <span className="text-[var(--text-muted)]">縦</span>
+                    <span className="shrink-0 text-[var(--text-muted)]">縦</span>
                     <input
                       type="number"
                       data-testid={`lens-corner-${item.key}-y`}
@@ -637,9 +882,36 @@ export function LensPerspectivePanel({
                       min={0}
                       max={1}
                       step={0.01}
-                      value={pt.y}
+                      value={yValue}
                       disabled={controlsDisabled || !config.cornerPinEnabled}
-                      onChange={(e) => handleCornerInputChange(item.key, "y", e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCornerInputDrafts((prev) => ({ ...prev, [yKey]: val }));
+                      }}
+                      onBlur={() => {
+                        if (skipCornerBlurRef.current[yKey]) {
+                          skipCornerBlurRef.current[yKey] = false;
+                          return;
+                        }
+                        commitCornerInputDraft(item.key, "y");
+                      }}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          skipCornerBlurRef.current[yKey] = true;
+                          setCornerInputDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[yKey];
+                            return next;
+                          });
+                          e.currentTarget.blur();
+                        } else if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
                       className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
