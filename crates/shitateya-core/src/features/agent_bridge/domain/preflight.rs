@@ -613,10 +613,9 @@ fn check_audible_audio(
         return;
     }
 
-    let any_audio_solo = project
-        .tracks
-        .iter()
-        .any(|track| track.kind.is_audio() && track.solo);
+    let any_solo = project.tracks.iter().any(|track| {
+        (track.kind.is_audio() || track.kind == PreflightTrackKind::Video) && track.solo
+    });
 
     let mut total_audio_clips = 0usize;
     let mut has_audible_clip = false;
@@ -624,7 +623,7 @@ fn check_audible_audio(
     for track in &project.tracks {
         if track.kind.is_audio() {
             total_audio_clips += track.clips.len();
-            if track.muted || (any_audio_solo && !track.solo) {
+            if track.muted || (any_solo && !track.solo) {
                 continue;
             }
             for clip in &track.clips {
@@ -638,12 +637,15 @@ fn check_audible_audio(
                     break;
                 }
             }
-        } else if track.kind == PreflightTrackKind::Video && !track.muted {
+        } else if track.kind == PreflightTrackKind::Video {
             for clip in &track.clips {
                 if !clip.has_embedded_audio {
                     continue;
                 }
                 total_audio_clips += 1;
+                if !track.visible || track.muted || (any_solo && !track.solo) {
+                    continue;
+                }
                 let gain_db = track.volume_db + clip.volume_db;
                 if !clip.muted
                     && clip.duration_ms > 0
@@ -666,14 +668,14 @@ fn check_audible_audio(
             "タイムラインに再生可能な音声クリップが 1 件も配置されていないため、無音の動画になります。"
                 .to_string()
         } else {
-            "すべての音声トラックまたは音声クリップがミュート／極小音量の状態のため、無音の動画になります。"
+            "すべての音声トラックまたは音声クリップがミュート／ソロ除外／非表示／極小音量の状態のため、無音の動画になります。"
                 .to_string()
         };
         let suggestion_ja = if total_audio_clips == 0 {
             "BGM・ナレーション・効果音などの音声クリップを音声トラックへ追加するか、意図的な無音動画であればこのまま書き出してください。"
                 .to_string()
         } else {
-            "音声トラックおよびクリップのミュートを解除し、音量（volume_db）が -60 dB を上回るよう調整してください。"
+            "音声トラック・映像トラックおよびクリップのミュート・ソロ・表示設定を見直し、音量（volume_db）が -60 dB を上回るよう調整してください。"
                 .to_string()
         };
 
