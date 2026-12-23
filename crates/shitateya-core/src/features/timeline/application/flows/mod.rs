@@ -21,10 +21,10 @@ use crate::features::timeline::domain::{
     MotionTrackAnalysisOptions, NestedClipPatch, ParticleLayer, PlaceCompoundReferenceSpec,
     RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions,
     StyledTransitionSpec, SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip,
-    TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan, TimelineSequence,
-    TimelineTrack, TrackKind, TransitionSpec, TrimPathOverlay, VideoEncodingSettings,
-    VideoExportOutcome, VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec,
-    MAX_PREVIEW_CHUNK_FRAMES,
+    TimelineError, TimelineFrameSpec, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
+    TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, TrimPathOverlay,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
+    VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -985,6 +985,28 @@ impl<'a> TimelineFlows<'a> {
         let sequence = self.repository.load(project_id)?;
         let spec = sequence.build_frame_spec(time_ms, max_width, background_hex);
         self.frame_renderer.render_frame(&spec)
+    }
+
+    pub fn build_timeline_frame_spec(
+        &self,
+        project_id: &str,
+        time_ms: u32,
+        max_width: Option<u32>,
+        background_hex: String,
+    ) -> Result<TimelineFrameSpec, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        Ok(sequence.build_frame_spec(time_ms, max_width, background_hex))
+    }
+
+    pub fn build_timeline_frame_spec_at_index(
+        &self,
+        project_id: &str,
+        frame_index: u64,
+        max_width: Option<u32>,
+        background_hex: String,
+    ) -> Result<TimelineFrameSpec, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        Ok(sequence.build_frame_spec_at_frame(frame_index, max_width, background_hex))
     }
 
     pub fn render_timeline_frame_at_index(

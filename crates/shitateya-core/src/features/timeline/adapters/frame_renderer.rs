@@ -6,9 +6,10 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::{self, FilterType};
-use image::{ColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
+use image::{ColorType, ImageEncoder, ImageFormat, RgbImage, Rgba, RgbaImage};
 
 use super::adjustment_clip_renderer::apply_adjustment_clip;
 use super::depth_camera_renderer::{
@@ -30,7 +31,8 @@ use crate::features::timeline::domain::{
     vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip, AdjustmentPlacement,
     ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, EffectKind, EffectSpec,
     Model3dClipSpec, ParticleLayerDepth, PreviewTransitionMode, RenderedTimelineFrame,
-    SmoothZoomMapping, SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
+    SmoothZoomMapping, SubtitleMotionPlan, TimelineBlendMode, TimelineError,
+    TimelineFrameImageFormat, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -101,6 +103,18 @@ impl Model3dAwareTimelineFrameRenderer {
             model3d_renderer: Some(model3d_renderer),
         }
     }
+
+    pub fn render_frame_with_format(
+        &self,
+        spec: &TimelineFrameSpec,
+        format: TimelineFrameImageFormat,
+    ) -> Result<RenderedTimelineFrame, TimelineError> {
+        RealTimelineFrameRenderer.render_frame_with_model3d_and_format(
+            spec,
+            self.model3d_renderer.as_deref(),
+            format,
+        )
+    }
 }
 
 impl TimelineFrameRendererPort for Model3dAwareTimelineFrameRenderer {
@@ -126,6 +140,19 @@ impl RealTimelineFrameRenderer {
         &self,
         spec: &TimelineFrameSpec,
         model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+    ) -> Result<RenderedTimelineFrame, TimelineError> {
+        self.render_frame_with_model3d_and_format(
+            spec,
+            model3d_renderer,
+            TimelineFrameImageFormat::Png,
+        )
+    }
+
+    pub fn render_frame_with_model3d_and_format(
+        &self,
+        spec: &TimelineFrameSpec,
+        model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+        format: TimelineFrameImageFormat,
     ) -> Result<RenderedTimelineFrame, TimelineError> {
         let bg = parse_hex_rgba(&spec.background_hex).unwrap_or(Rgba([20, 21, 24, 255]));
         let mut canvas = RgbaImage::from_pixel(spec.width, spec.height, bg);
@@ -320,20 +347,7 @@ impl RealTimelineFrameRenderer {
             composite_subtitle(&mut canvas, &subtitle, motion);
         }
 
-        let mut cursor = Cursor::new(Vec::new());
-        let encoder = PngEncoder::new_with_quality(
-            &mut cursor,
-            CompressionType::Fast,
-            PngFilterType::NoFilter,
-        );
-        encoder
-            .write_image(
-                canvas.as_raw(),
-                spec.width,
-                spec.height,
-                ColorType::Rgba8.into(),
-            )
-            .map_err(|err| TimelineError::Preview(format!("Failed to encode frame PNG: {err}")))?;
+        let bytes = encode_rgba_frame(&canvas, spec.width, spec.height, format)?;
 
         Ok(RenderedTimelineFrame {
             project_id: spec.project_id.clone(),
@@ -342,11 +356,56 @@ impl RealTimelineFrameRenderer {
             frame_index: spec.frame_index,
             width: spec.width,
             height: spec.height,
-            mime_type: "image/png".to_string(),
-            bytes: cursor.into_inner(),
+            mime_type: format.mime_type().to_string(),
+            bytes,
             active_clip_ids,
         })
     }
+}
+
+fn encode_rgba_frame(
+    canvas: &RgbaImage,
+    width: u32,
+    height: u32,
+    format: TimelineFrameImageFormat,
+) -> Result<Vec<u8>, TimelineError> {
+    let mut cursor = Cursor::new(Vec::new());
+    match format {
+        TimelineFrameImageFormat::Png => {
+            let encoder = PngEncoder::new_with_quality(
+                &mut cursor,
+                CompressionType::Fast,
+                PngFilterType::NoFilter,
+            );
+            encoder
+                .write_image(canvas.as_raw(), width, height, ColorType::Rgba8.into())
+                .map_err(|err| {
+                    TimelineError::Preview(format!("Failed to encode frame PNG: {err}"))
+                })?;
+        }
+        TimelineFrameImageFormat::Jpeg { .. } => {
+            let quality = format.clamped_jpeg_quality();
+            let mut rgb = RgbImage::new(width, height);
+            for (dst, src) in rgb
+                .as_mut()
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(canvas.as_raw().as_chunks::<4>().0.iter())
+            {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+            }
+            let encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
+            encoder
+                .write_image(rgb.as_raw(), width, height, ColorType::Rgb8.into())
+                .map_err(|err| {
+                    TimelineError::Preview(format!("Failed to encode frame JPEG: {err}"))
+                })?;
+        }
+    }
+    Ok(cursor.into_inner())
 }
 
 #[allow(clippy::too_many_arguments)]

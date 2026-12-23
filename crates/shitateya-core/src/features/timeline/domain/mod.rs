@@ -4740,6 +4740,31 @@ impl TimelineFrameSpec {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimelineFrameImageFormat {
+    #[default]
+    Png,
+    Jpeg {
+        quality: u8,
+    },
+}
+
+impl TimelineFrameImageFormat {
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg { .. } => "image/jpeg",
+        }
+    }
+
+    pub fn clamped_jpeg_quality(self) -> u8 {
+        match self {
+            Self::Png => 82,
+            Self::Jpeg { quality } => quality.clamp(10, 95),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedTimelineFrame {
     pub project_id: String,

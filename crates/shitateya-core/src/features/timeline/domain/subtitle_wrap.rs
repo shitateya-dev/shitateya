@@ -122,6 +122,9 @@ pub fn char_width_factor(ch: char) -> f64 {
 /// Estimates the rendered pixel width of a single subtitle line, including `letter_spacing`
 /// applied between adjacent characters (matching SVG/CSS `letter-spacing` semantics).
 pub fn estimate_line_width_px(line: &str, font_size: f64, letter_spacing: f64) -> f64 {
+    if !font_size.is_finite() || font_size <= 0.0 {
+        return 0.0;
+    }
     let mut char_count = 0usize;
     let mut width = 0.0_f64;
     for ch in line.chars() {
@@ -137,7 +140,11 @@ pub fn estimate_line_width_px(line: &str, font_size: f64, letter_spacing: f64) -
         0.0
     };
     let total = width + ((char_count.saturating_sub(1)) as f64) * spacing;
-    total.max(font_size * 0.25)
+    if total.is_finite() {
+        total.max(font_size * 0.25)
+    } else {
+        0.0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -324,6 +331,19 @@ pub fn wrap_subtitle_lines(
     max_width: f64,
 ) -> Vec<String> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    if !font_size.is_finite() || font_size <= 0.0 || !max_width.is_finite() || max_width < 0.0 {
+        let mut lines: Vec<String> = normalized
+            .trim()
+            .split('\n')
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if lines.is_empty() {
+            lines.push(normalized.trim().to_string());
+        }
+        return lines;
+    }
     let effective_max = max_width.max(font_size * 1.5);
     let mut result = Vec::new();
 

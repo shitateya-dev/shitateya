@@ -50,6 +50,11 @@ impl ShitateyaApp {
         Ok(self.preview_cache.cancel(project_id))
     }
 
+    /// Returns the preview cache root directory for strict canonical containment checks.
+    pub fn preview_cache_root_dir(&self) -> PathBuf {
+        self.preview_cache.root_dir().to_path_buf()
+    }
+
     /// Resolves a validated, existing cached preview segment MP4 path for `shitateya-media://`.
     pub fn resolve_preview_cache_segment_path(
         &self,

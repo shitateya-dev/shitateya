@@ -6,8 +6,9 @@ import {
   Pipette,
   RotateCcw,
   Undo2,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ZERO_COLOR_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -504,6 +505,11 @@ export function PhotoInspector({
   const [allSectionsMode, setAllSectionsMode] = useState<boolean>(isAllOpenInitial);
 
   const inspectorScrollRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const masterAdjTokenRef = useRef(0);
+  const cropTokenRef = useRef(0);
+  const [inspectorError, setInspectorError] = useState<string | null>(null);
   const sectionRefs = useRef<
     Partial<Record<PhotoInspectorExtendedSectionId, HTMLDivElement | null>>
   >({});
@@ -637,10 +643,16 @@ export function PhotoInspector({
     sectionId: PhotoInspectorExtendedSectionId,
     resetScrollTop: boolean,
   ) => {
+    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
     if (resetScrollTop && inspectorScrollRef.current) {
       inspectorScrollRef.current.scrollTop = 0;
     }
     const performScroll = () => {
+      scrollRafRef.current = null;
+      if (!mountedRef.current) return;
       if (resetScrollTop && inspectorScrollRef.current) {
         inspectorScrollRef.current.scrollTop = 0;
         return;
@@ -651,7 +663,7 @@ export function PhotoInspector({
       }
     };
     if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(performScroll);
+      scrollRafRef.current = requestAnimationFrame(performScroll);
     } else {
       performScroll();
     }
@@ -818,6 +830,98 @@ export function PhotoInspector({
   };
 
   const project = useEffectivePhotoProject(studio.project, proState);
+  const projectId = project?.id ?? null;
+  const projectIdRef = useRef<string | null>(projectId);
+  projectIdRef.current = projectId;
+  const prevProjectIdRef = useRef<string | null>(projectId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      masterAdjTokenRef.current += 1;
+      cropTokenRef.current += 1;
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return;
+    prevProjectIdRef.current = projectId;
+    masterAdjTokenRef.current += 1;
+    cropTokenRef.current += 1;
+    setInspectorError(null);
+    setSnsBatchModalOpen(false);
+  }, [projectId]);
+
+  const runMasterAdjustment = useCallback(
+    async (next: ColorAdjustmentDto, errorMessage: string): Promise<boolean> => {
+      const targetProjectId = projectIdRef.current;
+      if (!targetProjectId) return false;
+      const token = ++masterAdjTokenRef.current;
+      try {
+        await studio.applyMasterAdjustment(next);
+        const isLatest =
+          mountedRef.current &&
+          projectIdRef.current === targetProjectId &&
+          token === masterAdjTokenRef.current;
+        if (isLatest) {
+          setInspectorError(null);
+        }
+        return isLatest;
+      } catch (err) {
+        const isLatest =
+          mountedRef.current &&
+          projectIdRef.current === targetProjectId &&
+          token === masterAdjTokenRef.current;
+        if (isLatest) {
+          const detail =
+            err instanceof Error && err.message.trim() ? `（${err.message.trim()}）` : "";
+          setInspectorError(`${errorMessage}${detail}`);
+        }
+        return false;
+      }
+    },
+    [studio],
+  );
+
+  const runCropAction = useCallback(
+    async (
+      crop: Parameters<StudioStateController["applyCrop"]>[0],
+      errorMessage: string,
+    ): Promise<boolean> => {
+      const targetProjectId = projectIdRef.current;
+      if (!targetProjectId) return false;
+      const token = ++cropTokenRef.current;
+      try {
+        await studio.applyCrop(crop);
+        const isLatest =
+          mountedRef.current &&
+          projectIdRef.current === targetProjectId &&
+          token === cropTokenRef.current;
+        if (isLatest) {
+          setInspectorError(null);
+        }
+        return isLatest;
+      } catch (err) {
+        const isLatest =
+          mountedRef.current &&
+          projectIdRef.current === targetProjectId &&
+          token === cropTokenRef.current;
+        if (isLatest) {
+          const detail =
+            err instanceof Error && err.message.trim() ? `（${err.message.trim()}）` : "";
+          setInspectorError(`${errorMessage}${detail}`);
+        }
+        return false;
+      }
+    },
+    [studio],
+  );
+
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
   const scopeColorGrade = useMemo(() => buildPhotoScopeColorGrade(adj), [adj]);
   const scopeGradeModified = isPhotoScopeGradeModified(scopeColorGrade);
@@ -852,13 +956,15 @@ export function PhotoInspector({
   const lutModified = Boolean(activeLut && !activeLutGrading.bypassed && lutIntensityPercent > 0);
 
   const handleLutChange = (next: LutGradingState) => {
+    if (!project) return;
     if (!controlledLutGrading) {
-      photoProActions.setLutGrading(next, project?.id ?? null);
+      photoProActions.setLutGrading(next, project.id);
     }
     onLutChange?.(next);
   };
 
   const handleImportLut = (lut: ParsedLut) => {
+    if (!project) return;
     if (!controlledCustomLuts) {
       photoProActions.addCustomLut(lut);
     }
@@ -883,14 +989,15 @@ export function PhotoInspector({
   const colorMatchBadgeLabel = formatColorMatchBadgeLabel(activeColorMatchWipe);
 
   const handleColorMatchConfigChange = (nextConfig: ColorMatchWipeConfig) => {
+    if (!project) return;
     const merged = controlledColorMatchWipe
       ? mergeColorMatchPanelConfig(activeColorMatchWipe, nextConfig)
-      : photoProActions.setColorMatchWipe(nextConfig, project?.id ?? null);
+      : photoProActions.setColorMatchWipe(nextConfig, project.id);
     onColorMatchWipeChange?.(merged);
   };
 
   const handleToggleColorMatchBypass = () => {
-    if (!project) return;
+    if (!project || !colorMatchHasNonDefault) return;
     const next = controlledColorMatchWipe
       ? { ...activeColorMatchWipe, bypassed: !activeColorMatchWipe.bypassed }
       : photoProActions.toggleColorMatchWipeBypass(project.id);
@@ -906,8 +1013,9 @@ export function PhotoInspector({
   };
 
   const handleSmartFiltersChange = (next: SmartFilterStack) => {
+    if (!project) return;
     if (!controlledSmartFilters) {
-      photoProActions.setSmartFilterStack(next, project?.id ?? null);
+      photoProActions.setSmartFilterStack(next, project.id);
     }
     onSmartFiltersChange?.(next);
   };
@@ -921,21 +1029,23 @@ export function PhotoInspector({
   };
 
   const handleLevelsChange = (next: LevelsState) => {
+    if (!project) return;
     if (!controlledLevels) {
-      photoProActions.setLevels(next, project?.id ?? null);
+      photoProActions.setLevels(next, project.id);
     }
     onLevelsChange?.(next);
   };
 
   const handleHslChange = (next: HslMixerState) => {
+    if (!project) return;
     if (!controlledHsl) {
-      photoProActions.setHslMixer(next, project?.id ?? null);
+      photoProActions.setHslMixer(next, project.id);
     }
     onHslChange?.(next);
   };
 
   const handleResetLevelsAndHsl = () => {
-    if (!project) return;
+    if (!project || !levelsHslModified) return;
     const nextLevels = createDefaultLevelsState();
     const nextHsl = createDefaultHslMixerState();
     if (!controlledLevels && !controlledHsl) {
@@ -998,7 +1108,7 @@ export function PhotoInspector({
   const layerStylesModified = hasActiveLayerStyles(activeLayerStyle);
 
   const handleLayerStyleChange = (next: LayerStyleConfig) => {
-    if (!selectedLayer) return;
+    if (!project || !selectedLayer) return;
     if (!controlledLayerStyle) {
       photoProActions.setLayerStyle(selectedLayer.id, next);
     }
@@ -1010,7 +1120,7 @@ export function PhotoInspector({
   };
 
   const handlePasteLayerStyle = () => {
-    if (!selectedLayer) return;
+    if (!project || !selectedLayer) return;
     const pasted = photoProActions.pasteLayerStyle(selectedLayer.id);
     if (pasted) {
       onLayerStyleChange?.(selectedLayer.id, pasted);
@@ -1018,7 +1128,7 @@ export function PhotoInspector({
   };
 
   const handleResetLayerStyle = () => {
-    if (!selectedLayer) return;
+    if (!project || !selectedLayer) return;
     const resetConfig = controlledLayerStyle
       ? createDefaultLayerStyleConfig()
       : photoProActions.resetLayerStyle(selectedLayer.id);
@@ -1034,20 +1144,22 @@ export function PhotoInspector({
   const blendIfModified = hasActiveBlendIf(activeBlendIf);
 
   const handleBlendIfChange = (next: BlendIfConfig) => {
+    if (!project) return;
     const targetLayerId = selectedLayer?.id;
     if (!targetLayerId) return;
     if (!controlledBlendIf) {
-      photoProActions.setLayerBlendIf(targetLayerId, next, project?.id ?? null);
+      photoProActions.setLayerBlendIf(targetLayerId, next, project.id);
     }
     onBlendIfChange?.(targetLayerId, next);
   };
 
   const handleResetBlendIf = () => {
+    if (!project) return;
     const targetLayerId = selectedLayer?.id;
     if (!targetLayerId) return;
     const resetConfig = controlledBlendIf
       ? resetBlendIfConfig()
-      : photoProActions.resetLayerBlendIf(targetLayerId, project?.id ?? null);
+      : photoProActions.resetLayerBlendIf(targetLayerId, project.id);
     onBlendIfChange?.(targetLayerId, resetConfig ?? createDefaultBlendIfConfig());
   };
 
@@ -1064,20 +1176,22 @@ export function PhotoInspector({
   const gradientPatternModified = hasActiveGradientPattern(activeGradientPattern);
 
   const handleGradientPatternChange = (next: LayerGradientPatternConfig) => {
+    if (!project) return;
     const targetLayerId = selectedLayer?.id;
     if (!targetLayerId) return;
     if (!controlledGradientPattern) {
-      gradientPatternActions.setLayerConfig(targetLayerId, next, project?.id ?? null);
+      gradientPatternActions.setLayerConfig(targetLayerId, next, project.id);
     }
     onGradientPatternChange?.(targetLayerId, next);
   };
 
   const handleResetGradientPattern = () => {
+    if (!project) return;
     const targetLayerId = selectedLayer?.id;
     if (!targetLayerId) return;
     const resetConfig = controlledGradientPattern
       ? createDefaultLayerGradientPatternConfig()
-      : gradientPatternActions.resetLayerConfig(targetLayerId, project?.id ?? null);
+      : gradientPatternActions.resetLayerConfig(targetLayerId, project.id);
     onGradientPatternChange?.(targetLayerId, resetConfig);
   };
 
@@ -1090,20 +1204,22 @@ export function PhotoInspector({
   const textWarpTelopModified = hasActiveTextWarpTelop(activeTextWarpTelop);
 
   const handleTextWarpTelopChange = (next: TextWarpTelopConfig) => {
+    if (!project) return;
     const targetLayerId = selectedLayer?.id;
     if (!targetLayerId) return;
     if (!controlledTextWarpTelop) {
-      textWarpTelopActions.setLayerConfig(targetLayerId, next, project?.id ?? null);
+      textWarpTelopActions.setLayerConfig(targetLayerId, next, project.id);
     }
     onTextWarpTelopChange?.(targetLayerId, next);
   };
 
   const handleResetTextWarpTelop = () => {
+    if (!project) return;
     const targetLayerId = selectedLayer?.id;
     if (!targetLayerId) return;
     const resetConfig = controlledTextWarpTelop
       ? createDefaultTextWarpTelopConfig()
-      : textWarpTelopActions.resetLayerConfig(targetLayerId, project?.id ?? null);
+      : textWarpTelopActions.resetLayerConfig(targetLayerId, project.id);
     onTextWarpTelopChange?.(targetLayerId, resetConfig);
   };
 
@@ -1120,16 +1236,25 @@ export function PhotoInspector({
       | "vignette",
     value: number,
   ) => {
-    void studio.applyMasterAdjustment({
-      ...adj,
-      [key]: value,
-    });
+    if (!project) return;
+    void runMasterAdjustment(
+      {
+        ...adj,
+        [key]: value,
+      },
+      "色調補正の反映に失敗しました",
+    );
   };
 
   const applyPreset = (presetId: ColorGradePresetId) => {
+    if (!project) return;
     const nextAdjustment = resolveColorPresetAdjustment(presetId);
-    void studio.applyMasterAdjustment(nextAdjustment);
-    onPresetApplied?.(presetId, nextAdjustment);
+    const targetProjectId = project.id;
+    void runMasterAdjustment(nextAdjustment, "色調プリセットの適用に失敗しました").then((ok) => {
+      if (ok && mountedRef.current && projectIdRef.current === targetProjectId) {
+        onPresetApplied?.(presetId, nextAdjustment);
+      }
+    });
   };
 
   const canvasW = project?.canvas.width ?? 1920;
@@ -1146,29 +1271,32 @@ export function PhotoInspector({
   const cropStraightenHasNonDefault = !isIdentityCropStraightenConfig(activeCropStraighten);
 
   const handleCropStraightenChange = (next: CropStraightenConfig) => {
+    if (!project) return;
     if (!controlledCropStraighten) {
-      photoProActions.setCropStraighten(next, project?.id ?? null);
+      photoProActions.setCropStraighten(next, project.id);
     }
     onCropStraightenChange?.(next);
   };
 
   const handleApplyCropStraighten = (config: CropStraightenConfig) => {
+    if (!project) return;
     const applied = controlledCropStraighten
       ? config
-      : photoProActions.setCropStraighten(config, project?.id ?? null);
-    if (project) {
-      const dims = computeEffectiveCropOutputDimensions(canvasW, canvasH, applied);
-      if (hasActiveCropStraighten(applied)) {
-        void studio.applyCrop({
+      : photoProActions.setCropStraighten(config, project.id);
+    const dims = computeEffectiveCropOutputDimensions(canvasW, canvasH, applied);
+    if (hasActiveCropStraighten(applied)) {
+      void runCropAction(
+        {
           x: Math.round(dims.cropPixelRect.x),
           y: Math.round(dims.cropPixelRect.y),
           width: dims.width,
           height: dims.height,
           rotationDeg: applied.straightenDeg,
-        });
-      } else {
-        void studio.applyCrop(null);
-      }
+        },
+        "切り抜き・傾き補正の適用に失敗しました",
+      );
+    } else {
+      void runCropAction(null, "切り抜きの解除に失敗しました");
     }
     onApplyCropStraighten?.(applied);
   };
@@ -1179,7 +1307,7 @@ export function PhotoInspector({
       ? resetCropStraightenConfig(activeCropStraighten.guideOverlay)
       : photoProActions.resetCropStraighten(project.id);
     if (project.crop) {
-      void studio.applyCrop(null);
+      void runCropAction(null, "切り抜き設定の初期化に失敗しました");
     }
     onCropStraightenChange?.(resetConfig);
   };
@@ -1191,8 +1319,9 @@ export function PhotoInspector({
   const lensPerspectiveModified = hasActiveLensPerspective(activeLensPerspective);
 
   const handleLensPerspectiveChange = (next: LensPerspectiveConfig) => {
+    if (!project) return;
     if (!controlledLensPerspective) {
-      photoProActions.setLensPerspective(next, project?.id ?? null);
+      photoProActions.setLensPerspective(next, project.id);
     }
     onLensPerspectiveChange?.(next);
   };
@@ -1248,8 +1377,9 @@ export function PhotoInspector({
   }, [proState.extendedTool, allSectionsMode]);
 
   const handleMagicWandChange = (next: MagicWandConfig) => {
+    if (!project) return;
     if (!controlledMagicWand) {
-      photoProActions.setMagicWand(next, project?.id ?? null);
+      photoProActions.setMagicWand(next, project.id);
     }
     onMagicWandChange?.(next);
   };
@@ -1586,13 +1716,14 @@ export function PhotoInspector({
           role="tablist"
           aria-label="インスペクタカテゴリ"
           data-testid="photo-inspector-category-tabs"
-          className="flex items-center gap-0.5 border-b border-[var(--border-subtle)] px-1.5 pt-1"
+          className="flex flex-wrap items-center gap-0.5 border-b border-[var(--border-subtle)] px-1 pt-1"
         >
           {PHOTO_INSPECTOR_CATEGORIES.map((category) => {
             const isSelected = !allSectionsMode && activeCategory === category.id;
             const hasModified =
               category.sections.some((secId) => modifiedIndicators[secId]) ||
-              (category.id === "effects" && perspectiveWarpModified);
+              (category.id === "effects" &&
+                (perspectiveWarpModified || penCutoutModified || groundReflectionModified));
             return (
               <button
                 key={category.id}
@@ -1601,7 +1732,7 @@ export function PhotoInspector({
                 data-inspector-category={category.id}
                 aria-selected={isSelected}
                 onClick={() => handleSelectCategory(category.id)}
-                className={`flex items-center gap-1 rounded-t-[2px] border-b-2 px-1.5 py-1 text-[10px] font-semibold transition-colors ${
+                className={`flex items-center gap-0.5 whitespace-nowrap rounded-t-[2px] border-b-2 px-1 py-1 text-[10px] font-semibold transition-colors ${
                   isSelected
                     ? "border-[var(--accent-focus)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
                     : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1621,7 +1752,7 @@ export function PhotoInspector({
             type="button"
             data-testid="photo-inspector-expand-all-toggle"
             onClick={toggleExpandAll}
-            className="ml-auto mb-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="ml-auto mb-1 shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {allSectionsOpen || allSectionsMode ? "標準表示" : "全展開"}
           </button>
@@ -1668,6 +1799,26 @@ export function PhotoInspector({
           })}
         </div>
       </div>
+
+      {inspectorError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          data-testid="photo-inspector-error-banner"
+          className="flex shrink-0 items-start justify-between gap-1.5 border-b border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1.5 text-[10px] leading-snug text-[var(--btn-danger-fg)]"
+        >
+          <span className="min-w-0 flex-1 break-words">{inspectorError}</span>
+          <button
+            type="button"
+            aria-label="エラー通知を閉じる"
+            data-testid="photo-inspector-error-dismiss"
+            onClick={() => setInspectorError(null)}
+            className="shrink-0 rounded-[2px] p-0.5 text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       <div
         ref={inspectorScrollRef}
@@ -1934,46 +2085,46 @@ export function PhotoInspector({
             disabled={!project || !activeRetouchLayerId}
             onCaptureLayerBaseRgba={(): SemanticPaintLayerRgbaSample | null => {
               if (!project || typeof document === "undefined") return null;
-              const stageCanvas = document.querySelector<HTMLCanvasElement>(
-                '[data-testid="photo-canvas-stage"] canvas',
-              );
-              const aspect = project.canvas.width / Math.max(1, project.canvas.height);
-              const width =
-                stageCanvas && stageCanvas.width > 0
-                  ? stageCanvas.width
-                  : aspect >= 1
-                    ? 640
-                    : Math.round(640 * aspect);
-              const height =
-                stageCanvas && stageCanvas.height > 0
-                  ? stageCanvas.height
-                  : aspect >= 1
-                    ? Math.round(640 / aspect)
-                    : 640;
-              const offscreen = document.createElement("canvas");
-              offscreen.width = width;
-              offscreen.height = height;
-              const existingTauriPreview =
-                studio.clientMode === "tauri"
-                  ? (document.querySelector<HTMLImageElement>(
-                      '[data-testid="photo-tauri-preview-img"]',
-                    ) ?? null)
-                  : null;
-              renderPhotoProToCanvas(offscreen, project, studio.loadedImages, {
-                bypassAdjustment: false,
-                toneCurve: proState.toneCurve,
-                semanticPaint: null,
-                onionSkin: null,
-                activeLayerId: activeRetouchLayerId,
-                strokes: proState.strokes,
-                healingPatches: proState.healingPatches,
-                cloneStrokes: proState.cloneStrokes,
-                isTauriMode: studio.clientMode === "tauri",
-                tauriPreviewImage: existingTauriPreview,
-              });
-              const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
-              if (!offCtx) return null;
               try {
+                const stageCanvas = document.querySelector<HTMLCanvasElement>(
+                  '[data-testid="photo-canvas-stage"] canvas',
+                );
+                const aspect = project.canvas.width / Math.max(1, project.canvas.height);
+                const width =
+                  stageCanvas && stageCanvas.width > 0
+                    ? stageCanvas.width
+                    : aspect >= 1
+                      ? 640
+                      : Math.round(640 * aspect);
+                const height =
+                  stageCanvas && stageCanvas.height > 0
+                    ? stageCanvas.height
+                    : aspect >= 1
+                      ? Math.round(640 / aspect)
+                      : 640;
+                const offscreen = document.createElement("canvas");
+                offscreen.width = width;
+                offscreen.height = height;
+                const existingTauriPreview =
+                  studio.clientMode === "tauri"
+                    ? (document.querySelector<HTMLImageElement>(
+                        '[data-testid="photo-tauri-preview-img"]',
+                      ) ?? null)
+                    : null;
+                renderPhotoProToCanvas(offscreen, project, studio.loadedImages, {
+                  bypassAdjustment: false,
+                  toneCurve: proState.toneCurve,
+                  semanticPaint: null,
+                  onionSkin: null,
+                  activeLayerId: activeRetouchLayerId,
+                  strokes: proState.strokes,
+                  healingPatches: proState.healingPatches,
+                  cloneStrokes: proState.cloneStrokes,
+                  isTauriMode: studio.clientMode === "tauri",
+                  tauriPreviewImage: existingTauriPreview,
+                });
+                const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
+                if (!offCtx) return null;
                 const imgData = offCtx.getImageData(0, 0, width, height);
                 return { data: imgData.data, width, height };
               } catch {
@@ -2096,8 +2247,11 @@ export function PhotoInspector({
               type="button"
               disabled={!project}
               data-testid="photo-inspector-open-sns-batch-btn"
-              onClick={() => setSnsBatchModalOpen(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              onClick={() => {
+                if (!project) return;
+                setSnsBatchModalOpen(true);
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
               <span>SNS 一括展開・書き出しを開く</span>
@@ -2133,9 +2287,10 @@ export function PhotoInspector({
 
             <button
               type="button"
+              disabled={!project}
               onClick={() => applyPreset("reset")}
               title="色調補正をすべてリセット"
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>初期化</span>
@@ -2159,10 +2314,11 @@ export function PhotoInspector({
                     <button
                       key={preset.id}
                       type="button"
+                      disabled={!project}
                       aria-pressed={isActive}
                       title={preset.description}
                       onClick={() => applyPreset(preset.id)}
-                      className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                         isActive
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2197,15 +2353,26 @@ export function PhotoInspector({
                 ) : compareEyedropperState.lastSample ? (
                   <button
                     type="button"
+                    disabled={!project}
                     data-testid="tone-eyedropper-undo-btn"
-                    onClick={() =>
-                      undoLastToneEyedropperSample({
-                        setLevels: (next, targetProjectId) =>
-                          photoProActions.setLevels(next, targetProjectId),
-                        applyMasterAdjustment: (next) => studio.applyMasterAdjustment(next),
-                      })
-                    }
-                    className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    onClick={() => {
+                      if (!project) return;
+                      try {
+                        undoLastToneEyedropperSample({
+                          setLevels: (next, targetProjectId) =>
+                            photoProActions.setLevels(next, targetProjectId),
+                          applyMasterAdjustment: (next) =>
+                            runMasterAdjustment(next, "スポイト補正の取り消しに失敗しました"),
+                        });
+                      } catch (err) {
+                        const detail =
+                          err instanceof Error && err.message.trim()
+                            ? `（${err.message.trim()}）`
+                            : "";
+                        setInspectorError(`スポイト補正の取り消しに失敗しました${detail}`);
+                      }
+                    }}
+                    className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-transparent px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     title="直前のスポイト補正を元に戻す"
                   >
                     <Undo2 className="h-2.5 w-2.5 shrink-0" />
@@ -2229,7 +2396,10 @@ export function PhotoInspector({
                       data-armed={isArmed ? "true" : "false"}
                       aria-pressed={isArmed}
                       title={opt.title}
-                      onClick={() => photoCompareEyedropperActions.armEyedropper(opt.id)}
+                      onClick={() => {
+                        if (!project) return;
+                        photoCompareEyedropperActions.armEyedropper(opt.id);
+                      }}
                       className={`flex h-[22px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                         isArmed
                           ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] ring-1 ring-inset ring-[var(--tone-cyan-border)]"
@@ -2272,6 +2442,7 @@ export function PhotoInspector({
               step={0.05}
               bipolar
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("exposure", v)}
             />
             <InspectorSlider
@@ -2282,6 +2453,7 @@ export function PhotoInspector({
               step={0.02}
               bipolar
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("contrast", v)}
             />
             <InspectorSlider
@@ -2292,6 +2464,7 @@ export function PhotoInspector({
               step={0.02}
               bipolar
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("highlights", v)}
             />
             <InspectorSlider
@@ -2302,6 +2475,7 @@ export function PhotoInspector({
               step={0.02}
               bipolar
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("shadows", v)}
             />
             <InspectorSlider
@@ -2312,6 +2486,7 @@ export function PhotoInspector({
               step={0.02}
               bipolar
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("saturation", v)}
             />
             <InspectorSlider
@@ -2322,6 +2497,7 @@ export function PhotoInspector({
               step={0.02}
               bipolar
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("temperature", v)}
             />
             <InspectorSlider
@@ -2332,6 +2508,7 @@ export function PhotoInspector({
               step={0.02}
               bipolar
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("tint", v)}
             />
             <InspectorSlider
@@ -2341,6 +2518,7 @@ export function PhotoInspector({
               max={1}
               step={0.02}
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("sharpness", v)}
             />
             <InspectorSlider
@@ -2350,6 +2528,7 @@ export function PhotoInspector({
               max={1}
               step={0.02}
               precision={2}
+              disabled={!project}
               onChange={(v) => updateField("vignette", v)}
             />
           </div>
@@ -3090,10 +3269,14 @@ export function PhotoInspector({
             <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
+                disabled={!project}
                 data-testid="photo-crop-frame-edit-btn"
-                onClick={() => studio.setActiveTool("crop")}
+                onClick={() => {
+                  if (!project) return;
+                  studio.setActiveTool("crop");
+                }}
                 title="キャンバス上の切り抜き枠ハンドルで直接編集 (C)"
-                className={`flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] ${
+                className={`flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   studio.activeTool === "crop"
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -3443,6 +3626,7 @@ export function PhotoInspector({
           {(levelsHslMounted || levelsHslOpen) && (
             <div hidden={!levelsHslOpen} className={levelsHslOpen ? undefined : "hidden"}>
               <PhotoLevelsHslPanel
+                key={project?.id ?? "__no_project__"}
                 levels={activeLevels}
                 hsl={activeHsl}
                 histogram={studio.histogram}

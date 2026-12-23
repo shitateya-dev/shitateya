@@ -5,7 +5,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	getAppInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfoDto>("get_app_info", undefined, options),
+	getAppInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfoDto_Serialize>("get_app_info", undefined, options),
 	getLaunchProjectPath: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_launch_project_path", undefined, options),
 	getAgentBridgeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AgentBridgeStatusDto_Serialize>("get_agent_bridge_status", undefined, options),
 	listRecentSyncEvents: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSyncEventDto[]>("list_recent_sync_events", undefined, options),
@@ -155,6 +155,14 @@ export const commands = {
 	evaluateAudioDspCurve: (input: EvaluateAudioDspCurveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AudioDspCurveDto_Serialize>("evaluate_audio_dsp_curve", { input }, options),
 	processAudioDspFile: (input: ProcessAudioDspFileInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProcessAudioDspFileResultDto_Serialize>("process_audio_dsp_file", { input }, options),
 	measureAudioDspSpectrum: (input: MeasureAudioDspSpectrumInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AudioSpectrumAnalysisDto_Serialize>("measure_audio_dsp_spectrum", { input }, options),
+	getNativeAudioStatus: (options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("get_native_audio_status", undefined, options),
+	nativeAudioStartTimeline: (input: NativeAudioStartTimelineInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_start_timeline", { input }, options),
+	nativeAudioUpdateParams: (input: NativeAudioUpdateParamsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_update_params", { input }, options),
+	nativeAudioSeek: (input: NativeAudioSeekInput, options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_seek", { input }, options),
+	nativeAudioPause: (options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_pause", undefined, options),
+	nativeAudioStop: (options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_stop", undefined, options),
+	nativeAudioStartLibraryPreview: (input: NativeLibraryAudioStartInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_start_library_preview", { input }, options),
+	nativeAudioSeekLibraryPreview: (input: NativeAudioSeekInput, options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_seek_library_preview", { input }, options),
 	inspectScene3dMeshFile: (input: InspectScene3DMeshFileInput, options?: InvokeOptions) => __TAURI_INVOKE<Scene3DMeshInfoDto_Serialize>("inspect_scene3d_mesh_file", { input }, options),
 	renderScene3dFramePng: (input: RenderScene3DFramePngInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RenderScene3DFramePngResultDto>("render_scene3d_frame_png", { input }, options),
 	exportScene3dAnimationVideo: (input: ExportScene3DAnimationVideoInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportScene3DAnimationVideoResultDto>("export_scene3d_animation_video", { input }, options),
@@ -455,10 +463,21 @@ export type AnalyzeClipStabilizationInput_Serialize = {
 
 export type AppError = { code: "not_found"; message: string } | { code: "invalid_input"; message: string } | { code: "history_unavailable"; message: string } | { code: "render_error"; message: string } | { code: "export_error"; message: string } | { code: "io_error"; message: string };
 
-export type AppInfoDto = {
+export type AppInfoDto = AppInfoDto_Serialize | AppInfoDto_Deserialize;
+
+export type AppInfoDto_Deserialize = {
 	name: string,
 	version: string,
 	mediaProtocolScheme: string,
+	mediaBaseUrl?: string | null,
+	workspaces: string[],
+};
+
+export type AppInfoDto_Serialize = {
+	name: string,
+	version: string,
+	mediaProtocolScheme: string,
+	mediaBaseUrl?: string,
 	workspaces: string[],
 };
 
@@ -2940,6 +2959,119 @@ export type MultiProjectBundleReportDto_Serialize = {
 	missing: BundleMissingAssetDto_Serialize[],
 	copiedAssets: AssetMoveDto[],
 	reusedAssets: AssetMoveDto[],
+};
+
+export type NativeAudioMeterDto = {
+	rmsLeft: number | null,
+	rmsRight: number | null,
+	peakLeft: number | null,
+	peakRight: number | null,
+	rmsDbLeft: number | null,
+	rmsDbRight: number | null,
+	peakDbLeft: number | null,
+	peakDbRight: number | null,
+	clipping: boolean,
+	active: boolean,
+};
+
+export type NativeAudioModeDto = "idle" | "timeline" | "library";
+
+export type NativeAudioSeekInput = {
+	positionMs: number,
+};
+
+export type NativeAudioStartTimelineInput = NativeAudioStartTimelineInput_Serialize | NativeAudioStartTimelineInput_Deserialize;
+
+export type NativeAudioStartTimelineInput_Deserialize = {
+	projectId: string,
+	revision: number,
+	mixPreset?: AudioMixPresetDto | null,
+	startMs: number,
+	durationMs: number,
+	rate: number | null,
+	volume: number | null,
+	muted: boolean,
+	loopPlayback: boolean,
+};
+
+export type NativeAudioStartTimelineInput_Serialize = {
+	projectId: string,
+	revision: number,
+	mixPreset: AudioMixPresetDto | null,
+	startMs: number,
+	durationMs: number,
+	rate: number | null,
+	volume: number | null,
+	muted: boolean,
+	loopPlayback: boolean,
+};
+
+export type NativeAudioStatusDto = NativeAudioStatusDto_Serialize | NativeAudioStatusDto_Deserialize;
+
+export type NativeAudioStatusDto_Deserialize = {
+	deviceAvailable: boolean,
+	deviceError?: string | null,
+	mode: NativeAudioModeDto,
+	isPlaying: boolean,
+	positionMs: number,
+	durationMs: number,
+	rate: number | null,
+	muted: boolean,
+	volume: number | null,
+	generation: number,
+	underrunCount: number,
+	activeEntryId?: string | null,
+	error?: string | null,
+	meter: NativeAudioMeterDto,
+};
+
+export type NativeAudioStatusDto_Serialize = {
+	deviceAvailable: boolean,
+	deviceError: string | null,
+	mode: NativeAudioModeDto,
+	isPlaying: boolean,
+	positionMs: number,
+	durationMs: number,
+	rate: number | null,
+	muted: boolean,
+	volume: number | null,
+	generation: number,
+	underrunCount: number,
+	activeEntryId: string | null,
+	error: string | null,
+	meter: NativeAudioMeterDto,
+};
+
+export type NativeAudioUpdateParamsInput = NativeAudioUpdateParamsInput_Serialize | NativeAudioUpdateParamsInput_Deserialize;
+
+export type NativeAudioUpdateParamsInput_Deserialize = {
+	revision: number,
+	mixPreset?: AudioMixPresetDto | null,
+	rate: number | null,
+	volume: number | null,
+	muted: boolean,
+	loopPlayback: boolean,
+};
+
+export type NativeAudioUpdateParamsInput_Serialize = {
+	revision: number,
+	mixPreset: AudioMixPresetDto | null,
+	rate: number | null,
+	volume: number | null,
+	muted: boolean,
+	loopPlayback: boolean,
+};
+
+export type NativeLibraryAudioStartInput = NativeLibraryAudioStartInput_Serialize | NativeLibraryAudioStartInput_Deserialize;
+
+export type NativeLibraryAudioStartInput_Deserialize = {
+	entryId: string,
+	startMs?: number | null,
+};
+
+export type NativeLibraryAudioStartInput_Serialize = {
+	entryId: string,
+	startMs: number | null,
 };
 
 export type OpenProjectInput = {

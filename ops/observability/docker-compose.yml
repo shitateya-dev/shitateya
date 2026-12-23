@@ -1,0 +1,156 @@
+name: shitateya-observability
+
+# Shitateya 開発環境専用 Grafana LGTMP + Alloy 分割監視基盤
+# 警告: 開発マシン専用構成です。すべての公開ポートは 127.0.0.1（ループバック）に限定し、
+#       Grafana の匿名 Admin はローカル閉じ環境でのみ使用します。本番配布物へは含めません。
+
+services:
+  mimir:
+    image: grafana/mimir:2.15.2
+    command:
+      - -config.file=/etc/mimir/mimir.yaml
+    volumes:
+      - ./mimir/mimir.yaml:/etc/mimir/mimir.yaml:ro
+      - mimir-data:/data/mimir
+    # 最小 distroless イメージのためコンテナ内シェル/curl を持たない。
+    # ダミー healthcheck は置かず、just obs-up / just obs-status が内部ネットワーク越しに /ready を実検証する。
+    restart: unless-stopped
+    mem_limit: 1024m
+    networks:
+      - observability
+
+  loki:
+    image: grafana/loki:3.4.2
+    command:
+      - -config.file=/etc/loki/loki.yaml
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    healthcheck:
+      test: ["CMD", "/busybox/wget", "-q", "-O", "-", "http://127.0.0.1:3100/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+    mem_limit: 768m
+    networks:
+      - observability
+
+  tempo:
+    image: grafana/tempo:2.7.2
+    command:
+      - -config.file=/etc/tempo/tempo.yaml
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    healthcheck:
+      test: ["CMD", "/usr/bin/wget", "-q", "-O", "-", "http://127.0.0.1:3200/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+    mem_limit: 768m
+    networks:
+      - observability
+
+  pyroscope:
+    image: grafana/pyroscope:1.19.3
+    command:
+      - -config.file=/etc/pyroscope/pyroscope.yaml
+    ports:
+      - "127.0.0.1:${SHITATEYA_OBS_PYROSCOPE_PORT:-4040}:4040"
+    volumes:
+      - ./pyroscope/pyroscope.yaml:/etc/pyroscope/pyroscope.yaml:ro
+      - pyroscope-data:/data
+    # healthcheck は実イメージ内コマンド確認後に有効化（または just obs-up / obs-status で実 /ready を検証）。
+    restart: unless-stopped
+    mem_limit: 768m
+    networks:
+      - observability
+
+  alloy:
+    image: grafana/alloy:v1.8.2
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    ports:
+      - "127.0.0.1:${SHITATEYA_OBS_OTLP_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${SHITATEYA_OBS_OTLP_HTTP_PORT:-4318}:4318"
+      - "127.0.0.1:${SHITATEYA_OBS_ALLOY_UI_PORT:-12345}:12345"
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/12345 && printf 'GET /-/ready HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    depends_on:
+      mimir:
+        condition: service_started
+      loki:
+        condition: service_healthy
+      tempo:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 512m
+    networks:
+      - observability
+
+  grafana:
+    image: grafana/grafana:13.3.1
+    ports:
+      - "127.0.0.1:${SHITATEYA_OBS_GRAFANA_PORT:-3000}:3000"
+    environment:
+      # 開発環境専用: ローカル 127.0.0.1 限定のためログイン不要で Admin 利用可
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/etc/grafana/provisioning/dashboards/shitateya-studio-performance.json"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+    healthcheck:
+      test: ["CMD", "/usr/bin/curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    depends_on:
+      mimir:
+        condition: service_started
+      loki:
+        condition: service_healthy
+      tempo:
+        condition: service_healthy
+      pyroscope:
+        condition: service_started
+    restart: unless-stopped
+    mem_limit: 512m
+    networks:
+      - observability
+
+networks:
+  observability:
+    driver: bridge
+
+volumes:
+  mimir-data:
+  loki-data:
+  tempo-data:
+  pyroscope-data:
+  alloy-data:
+  grafana-data:

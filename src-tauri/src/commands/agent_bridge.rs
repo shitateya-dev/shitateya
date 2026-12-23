@@ -8,11 +8,12 @@ use crate::contracts::{
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_app_info() -> AppInfoDto {
+pub fn get_app_info(state: State<'_, AppState>) -> AppInfoDto {
     AppInfoDto {
         name: "Shitateya".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         media_protocol_scheme: MEDIA_PROTOCOL_SCHEME.to_string(),
+        media_base_url: state.media_base_url(),
         workspaces: vec!["photo".to_string(), "timeline".to_string()],
     }
 }
