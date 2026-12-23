@@ -730,211 +730,218 @@ export function TopBar({
       {/* Center: DaVinci Resolve-style Workspace Tabs + Presets & History Drawers */}
       <div
         data-testid="topbar-center-strip"
-        className={`flex min-w-0 items-center gap-1 overflow-x-auto xl:gap-1.5 ${
-          isCompact ? "order-3 w-full pt-0.5" : "flex-1 justify-center"
+        className={`flex min-w-0 items-center overflow-x-auto ${
+          isCompact ? "order-3 w-full pt-0.5" : "flex-1"
         }`}
         data-tauri-drag-region="false"
       >
         <div
-          role="tablist"
-          aria-label="ワークスペース切替"
-          data-testid="topbar-workspace-tablist"
-          data-tauri-drag-region="false"
-          className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-[2px]"
+          className={`flex shrink-0 items-center gap-1 xl:gap-1.5 ${isCompact ? "" : "mx-auto"}`}
         >
+          <div
+            role="tablist"
+            aria-label="ワークスペース切替"
+            data-testid="topbar-workspace-tablist"
+            data-tauri-drag-region="false"
+            className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-[2px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-photo"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "photo"}
+              onClick={() => handleSelectStudioMode("photo")}
+              title="Photo / Composite ワークスペース (Alt+1)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "photo"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{isCompact || isLaptop ? "Photo" : "Photo / Composite"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-timeline"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "timeline"}
+              onClick={() => handleSelectStudioMode("timeline")}
+              title="Timeline / Edit ワークスペース (Alt+2)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "timeline"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Film className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{isCompact || isLaptop ? "Timeline" : "Timeline / Edit"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-audio"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "audio"}
+              onClick={() => handleSelectStudioMode("audio")}
+              title="Audio / Fairlight 音響スタジオ (Alt+3)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "audio"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <AudioWaveform className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{isCompact || isLaptop ? "Audio" : "Audio / Fairlight"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-scene3d"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "scene3d"}
+              onClick={() => handleSelectStudioMode("scene3d")}
+              title="3D / Fusion 空間スタジオ (Alt+4)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "scene3d"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Box className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{isCompact || isLaptop ? "3D" : "3D / Fusion"}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-storyboard"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "storyboard"}
+              onClick={() => handleSelectStudioMode("storyboard")}
+              title="絵コンテ / アニマティック ワークスペース (Alt+5)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "storyboard"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Clapperboard className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>絵コンテ</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="workspace-tab-bible"
+              data-tauri-drag-region="false"
+              aria-selected={resolvedStudioMode === "bible"}
+              onClick={() => handleSelectStudioMode("bible")}
+              title="設定資料（人物・衣装・場所・商品・ブランドの決まりと見本） (Alt+6)"
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                resolvedStudioMode === "bible"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>設定資料</span>
+            </button>
+          </div>
+
           <button
             type="button"
-            role="tab"
-            data-testid="workspace-tab-photo"
+            data-testid="topbar-asset-library-btn"
             data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "photo"}
-            onClick={() => handleSelectStudioMode("photo")}
-            title="Photo / Composite ワークスペース (Alt+1)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "photo"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-pressed={Boolean(assetLibraryOpen)}
+            aria-label="共有ライブラリー"
+            onClick={() => {
+              setNewMenuOpen(false);
+              setFileMenuOpen(false);
+              setSyncMenuOpen(false);
+              onOpenAssetLibrary?.();
+            }}
+            title="共有素材ライブラリー（作品横断の3Dモデル・素材・AIレシピ）"
+            className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
+              assetLibraryOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            <ImageIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>{isCompact || isLaptop ? "Photo" : "Photo / Composite"}</span>
+            <Library
+              className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
+              strokeWidth={1.6}
+            />
+            <span>共有ライブラリー</span>
           </button>
+
           <button
             type="button"
-            role="tab"
-            data-testid="workspace-tab-timeline"
+            data-testid="topbar-timesheet-btn"
             data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "timeline"}
-            onClick={() => handleSelectStudioMode("timeline")}
-            title="Timeline / Edit ワークスペース (Alt+2)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "timeline"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
+            aria-pressed={timesheetOpen}
+            aria-label="タイムシート"
+            onClick={() => {
+              setNewMenuOpen(false);
+              setFileMenuOpen(false);
+              setSyncMenuOpen(false);
+              setTimesheetOpen(true);
+            }}
+            title="タイムシートスタジオ（外部の作画環境 XDTS との往復）"
+            className="flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] xl:px-2"
           >
-            <Film className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>{isCompact || isLaptop ? "Timeline" : "Timeline / Edit"}</span>
+            <Table2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
+            <span className="hidden xl:inline">タイムシート</span>
           </button>
+
           <button
             type="button"
-            role="tab"
-            data-testid="workspace-tab-audio"
+            data-testid="topbar-presets-toggle"
             data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "audio"}
-            onClick={() => handleSelectStudioMode("audio")}
-            title="Audio / Fairlight 音響スタジオ (Alt+3)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "audio"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-pressed={Boolean(studio.presetsPanelOpen)}
+            aria-label="プリセット / マクロパネルを開閉"
+            onClick={() => studio.togglePresetsPanel?.()}
+            title="プリセット / マクロ (Shift+P)"
+            className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+              studio.presetsPanelOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <AudioWaveform className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>{isCompact || isLaptop ? "Audio" : "Audio / Fairlight"}</span>
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <span className="hidden xl:inline">
+              {isCompact || isLaptop ? "プリセット" : "プリセット / マクロ"}
+            </span>
+            {!isCompact && !isLaptop && (
+              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] text-[var(--text-muted)]">
+                Shift+P
+              </span>
+            )}
           </button>
+
           <button
             type="button"
-            role="tab"
-            data-testid="workspace-tab-scene3d"
+            data-testid="topbar-history-toggle"
             data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "scene3d"}
-            onClick={() => handleSelectStudioMode("scene3d")}
-            title="3D / Fusion 空間スタジオ (Alt+4)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "scene3d"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-pressed={Boolean(historyPanelOpen)}
+            aria-label="ヒストリーパネルを開閉"
+            onClick={() => onToggleHistoryPanel?.()}
+            title="履歴 / スナップショット"
+            className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
+              historyPanelOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <Box className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>{isCompact || isLaptop ? "3D" : "3D / Fusion"}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="workspace-tab-storyboard"
-            data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "storyboard"}
-            onClick={() => handleSelectStudioMode("storyboard")}
-            title="絵コンテ / アニマティック ワークスペース (Alt+5)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "storyboard"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Clapperboard className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>絵コンテ</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="workspace-tab-bible"
-            data-tauri-drag-region="false"
-            aria-selected={resolvedStudioMode === "bible"}
-            onClick={() => handleSelectStudioMode("bible")}
-            title="設定資料（人物・衣装・場所・商品・ブランドの決まりと見本） (Alt+6)"
-            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-              resolvedStudioMode === "bible"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <BookOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-            <span>設定資料</span>
+            <History className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <span className="hidden xl:inline">履歴</span>
+            {historyStepCount > 0 && (
+              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] tabular-nums text-[var(--text-muted)]">
+                {historyStepCount}
+              </span>
+            )}
           </button>
         </div>
-
-        <button
-          type="button"
-          data-testid="topbar-asset-library-btn"
-          data-tauri-drag-region="false"
-          aria-pressed={Boolean(assetLibraryOpen)}
-          aria-label="共有ライブラリー"
-          onClick={() => {
-            setNewMenuOpen(false);
-            setFileMenuOpen(false);
-            setSyncMenuOpen(false);
-            onOpenAssetLibrary?.();
-          }}
-          title="共有素材ライブラリー（作品横断の3Dモデル・素材・AIレシピ）"
-          className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
-            assetLibraryOpen
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
-          }`}
-        >
-          <Library className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
-          <span>共有ライブラリー</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="topbar-timesheet-btn"
-          data-tauri-drag-region="false"
-          aria-pressed={timesheetOpen}
-          aria-label="タイムシート"
-          onClick={() => {
-            setNewMenuOpen(false);
-            setFileMenuOpen(false);
-            setSyncMenuOpen(false);
-            setTimesheetOpen(true);
-          }}
-          title="タイムシートスタジオ（外部の作画環境 XDTS との往復）"
-          className="flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] xl:px-2"
-        >
-          <Table2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
-          <span className="hidden xl:inline">タイムシート</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="topbar-presets-toggle"
-          data-tauri-drag-region="false"
-          aria-pressed={Boolean(studio.presetsPanelOpen)}
-          aria-label="プリセット / マクロパネルを開閉"
-          onClick={() => studio.togglePresetsPanel?.()}
-          title="プリセット / マクロ (Shift+P)"
-          className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
-            studio.presetsPanelOpen
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-          <span className="hidden xl:inline">
-            {isCompact || isLaptop ? "プリセット" : "プリセット / マクロ"}
-          </span>
-          {!isCompact && !isLaptop && (
-            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] text-[var(--text-muted)]">
-              Shift+P
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          data-testid="topbar-history-toggle"
-          data-tauri-drag-region="false"
-          aria-pressed={Boolean(historyPanelOpen)}
-          aria-label="ヒストリーパネルを開閉"
-          onClick={() => onToggleHistoryPanel?.()}
-          title="履歴 / スナップショット"
-          className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
-            historyPanelOpen
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <History className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-          <span className="hidden xl:inline">履歴</span>
-          {historyStepCount > 0 && (
-            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] tabular-nums text-[var(--text-muted)]">
-              {historyStepCount}
-            </span>
-          )}
-        </button>
       </div>
 
       {/* Right: Project Settings Badge, AI Live Sync Indicator, Shortcuts & Custom Window Controls */}

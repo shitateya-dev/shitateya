@@ -303,6 +303,8 @@ describe("Issue #754: 狭い画面幅の操作バー重なり解消と周辺編�
     expect(topBarSrc).toContain("resize");
     expect(topBarSrc).toContain("scroll");
     expect(topBarSrc).toContain("z-[45]");
+    expect(topBarSrc).not.toContain("flex-1 justify-center");
+    expect(topBarSrc).toContain("mx-auto");
     expect(topBarSrc).toMatch(/position|fixed/);
 
     const storyboardHtml = renderToStaticMarkup(

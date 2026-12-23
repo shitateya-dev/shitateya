@@ -499,12 +499,15 @@ export function ClipAttributesTagsPanel({
 
   const handleCloseGaps = async () => {
     if (busyRef.current || !activeGapTrack || closeGapsPlan.shifts.length === 0) return;
+    const runGen = scopeGenRef.current;
     busyRef.current = true;
     setBusy(true);
     try {
       for (const shift of closeGapsPlan.shifts) {
+        if (runGen !== scopeGenRef.current) return;
         await studio.moveTimelineClip(shift.trackId, shift.clipId, shift.trackId, shift.toStartMs);
       }
+      if (runGen !== scopeGenRef.current) return;
       if (closeGapsPlan.undoSnapshot) {
         clipAttributesTagsActions.recordGapCloseUndo(projectScopeId, closeGapsPlan.undoSnapshot);
       }
@@ -512,26 +515,33 @@ export function ClipAttributesTagsPanel({
         `空きギャップ ${closeGapsPlan.gaps.length} 箇所（合計 ${formatGapDurationSeconds(closeGapsPlan.totalReclaimedMs)}）を詰めました。`,
       );
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (runGen === scopeGenRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
   const handleUndoCloseGaps = async () => {
     const undoSnap = projectState.lastGapCloseUndo;
     if (busyRef.current || !undoSnap) return;
+    const runGen = scopeGenRef.current;
     busyRef.current = true;
     setBusy(true);
     try {
       const restores = buildUndoGapCloseMoves(undoSnap);
       for (const move of restores) {
+        if (runGen !== scopeGenRef.current) return;
         await studio.moveTimelineClip(move.trackId, move.clipId, move.trackId, move.startMs);
       }
+      if (runGen !== scopeGenRef.current) return;
       clipAttributesTagsActions.clearGapCloseUndo(projectScopeId);
       setStatusNote(`ギャップ詰めを取り消し、元の開始位置へ戻しました。`);
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (runGen === scopeGenRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
