@@ -17,6 +17,7 @@ mod presets;
 mod project;
 mod scene3d;
 mod scene_presets;
+mod studio_parity;
 mod subtitles;
 mod timeline;
 mod transactions;
@@ -432,6 +433,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = mograph::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = studio_parity::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 

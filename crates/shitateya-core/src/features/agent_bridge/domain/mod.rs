@@ -2289,6 +2289,150 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "create_compound_clip",
+            "Group selected top-level timeline clips into a 1-level nested compound clip definition and proxy clip (#477).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "selections"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "compound_id": { "type": "string", "description": "Optional explicit unique compound clip ID (cannot start with compound://)" },
+                    "name": { "type": "string", "description": "Optional display name for the compound clip" },
+                    "selections": {
+                        "type": "array",
+                        "description": "Array of { track_id, clip_id } objects to nest",
+                        "items": { "type": "object" }
+                    }
+                }
+            }),
+        ),
+        tool(
+            "place_compound_clip_reference",
+            "Place an additional linked (shared-reference) instance of an existing compound clip on a video track (#477).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "compound_id", "target_track_id", "start_ms"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "compound_id": { "type": "string", "description": "Existing compound clip definition ID" },
+                    "target_track_id": { "type": "string", "description": "Destination video track ID" },
+                    "start_ms": { "type": "integer", "description": "Placement start time in milliseconds" },
+                    "clip_id": { "type": "string", "description": "Optional explicit unique proxy clip ID" },
+                    "name": { "type": "string", "description": "Optional proxy clip display name" },
+                    "usage_label": { "type": "string", "description": "Optional usage note label (e.g., flashback)" },
+                    "episode_label": { "type": "string", "description": "Optional episode label for impact inspection" },
+                    "scene_settings": { "type": "object", "description": "Optional scene setting references for this instance" }
+                }
+            }),
+        ),
+        tool(
+            "update_compound_nested_clip",
+            "Partially update a leaf clip inside a compound clip definition, propagating to all linked instances and syncing untrimmed proxy durations (#477). Idempotent when unchanged.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "compound_id", "track_id", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "compound_id": { "type": "string", "description": "Target compound clip definition ID" },
+                    "track_id": { "type": "string", "description": "Nested track ID inside the compound clip" },
+                    "clip_id": { "type": "string", "description": "Nested leaf clip ID inside the compound track" },
+                    "name": { "type": "string", "description": "Updated display name" },
+                    "source_path": { "type": "string", "description": "Updated media source path (compound:// is rejected)" },
+                    "start_ms": { "type": "integer", "description": "Updated relative start time inside the compound clip (ms)" },
+                    "duration_ms": { "type": "integer", "description": "Updated duration inside the compound clip (ms, >= 1)" },
+                    "source_in_ms": { "type": "integer", "description": "Updated source trim-in offset (ms)" },
+                    "transform": { "type": "object", "description": "Partial ClipTransform patch merged over existing transform" },
+                    "adjustment": { "type": "object", "description": "Partial ClipColorAdjustment patch merged over existing adjustment" },
+                    "muted": { "type": "boolean", "description": "Mute or unmute this nested clip" },
+                    "volume_db": { "type": "number", "description": "Clip volume in dB (-60.0..=24.0)" },
+                    "audio_gain_db": { "type": "number", "description": "Clip audio gain in dB (-60.0..=24.0)" },
+                    "fit_mode": { "type": "string", "enum": ["cover", "contain", "auto"], "description": "Clip fit mode" },
+                    "scene_settings": { "type": "object", "description": "Scene setting references (pass null to clear)" }
+                }
+            }),
+        ),
+        tool(
+            "manage_compound_clip",
+            "Inspect usages (read-only), unlink a single shared instance into an independent definition (or rename in place when usage_count==1), or decompose a proxy clip back into flat clips (#477).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "action"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "action": { "type": "string", "enum": ["inspect_usages", "unlink", "decompose"] },
+                    "compound_id": { "type": "string", "description": "Required for action='inspect_usages'" },
+                    "track_id": { "type": "string", "description": "Host track ID (required for 'unlink' and 'decompose')" },
+                    "clip_id": { "type": "string", "description": "Proxy clip ID (required for 'unlink' and 'decompose')" },
+                    "new_name": { "type": "string", "description": "Optional name for the unlinked/renamed definition ('unlink' only)" }
+                }
+            }),
+        ),
+        tool(
+            "set_layer_mask_options",
+            "Partially update Photo layer mask disabled and/or inverted flags (#627). Rejects locked layers even for identical values; idempotent no-op for unlocked identical values.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "layer_id": { "type": "string", "description": "Target Photo layer ID" },
+                    "mask_disabled": { "type": "boolean", "description": "Temporarily disable layer mask rendering" },
+                    "mask_inverted": { "type": "boolean", "description": "Invert layer mask alpha" }
+                }
+            }),
+        ),
+        tool(
+            "upsert_custom_lut",
+            "Register or update an Adobe/Iridas .cube 3D/1D LUT, and optionally apply it to a top-level video clip. Rejects built-in LUT ID collisions; idempotent when unchanged.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "lut_id", "cube_text"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "lut_id": { "type": "string", "description": "Unique custom LUT ID (must not collide with built-in LUT IDs)" },
+                    "title": { "type": "string", "description": "Optional fallback title (.cube TITLE takes precedence; falls back to lut_id)" },
+                    "cube_text": { "type": "string", "description": "Full .cube 3D or 1D LUT text content" },
+                    "apply_to_clip_id": { "type": "string", "description": "Optional top-level video clip ID to apply this LUT to" },
+                    "intensity": { "type": "number", "description": "LUT blend intensity (0.0..=1.0, requires apply_to_clip_id)" },
+                    "bypassed": { "type": "boolean", "description": "Bypass flag for the clip LUT binding (requires apply_to_clip_id)" }
+                }
+            }),
+        ),
+        tool(
+            "delete_custom_lut",
+            "Delete a registered custom LUT and clear selected_lut_id from all referencing top-level clips. Rejects unknown IDs, built-in IDs, and LUTs still referenced inside compound clips.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "lut_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "lut_id": { "type": "string", "description": "Registered custom LUT ID to delete" }
+                }
+            }),
+        ),
+        tool(
+            "set_track_voice_cleanup",
+            "Configure or clear Fairlight Voice Cleanup on an audio/video track or 'master' bus with optional preset initialization and per-field overrides. Idempotent when unchanged.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "track_id": { "type": "string", "description": "Target audio/video track ID or 'master'" },
+                    "clear": { "type": "boolean", "description": "Set true to remove voice cleanup (mutually exclusive with other settings)" },
+                    "preset_id": { "type": "string", "enum": ["custom", "interview_indoor", "outdoor_wind", "narration_deess", "room_hum_50hz", "podcast_clarity"] },
+                    "enabled": { "type": "boolean" },
+                    "bypassed": { "type": "boolean" },
+                    "voice_isolation_pct": { "type": "number", "description": "Voice isolation amount (0.0..=100.0)" },
+                    "rumble_cut_hz": { "type": "integer", "description": "High-pass cutoff frequency (0 to disable, or 20..=220 Hz)" },
+                    "de_esser_reduction_db": { "type": "number", "description": "De-esser reduction in dB (0.0..=12.0)" },
+                    "de_esser_freq_hz": { "type": "integer", "description": "De-esser center frequency in Hz (4000..=10000)" },
+                    "hum_removal_mode": { "type": "string", "enum": ["off", "50hz_east_jp", "60hz_west_jp"] },
+                    "clarity_boost_db": { "type": "number", "description": "Speech clarity boost in dB (0.0..=6.0)" }
+                }
+            }),
+        ),
     ]
 }
 
