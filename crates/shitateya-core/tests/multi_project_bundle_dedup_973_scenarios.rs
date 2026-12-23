@@ -1303,15 +1303,14 @@ fn scenario_6_atomic_staging_validation_missing_assets_and_rollback() {
     }
 
     // 5c. ケース違い同内容 3D 二重計上防止 & ケース違い異内容フラット素材衝突回避
+    // Linux（ケース区別 FS）でも有効な glTF 参照を保つため、同内容 3D は URI 名を一致させた上で
+    // 本体ファイル名を Cube.gltf / cube.gltf のケース違いにする
     let gltf_upper = ws.path("case_a/Cube.gltf");
-    let bin_lower = ws.path("case_a/mesh.bin");
+    let bin_a = ws.path("case_a/mesh.bin");
     let gltf_lower = ws.path("case_b/cube.gltf");
-    let bin_upper = ws.path("case_b/Mesh.bin");
-    write_minimal_gltf_with_bin(&gltf_upper, &bin_lower, 0.5);
-    write_minimal_gltf_with_bin(&gltf_lower, &bin_upper, 0.5);
-    // 両 gltf が参照する URI が同一になるよう内容を合わせる（実 FS 上は Cube/cube, mesh/Mesh）
-    let gltf_body = fs::read_to_string(&gltf_upper).unwrap();
-    fs::write(&gltf_lower, &gltf_body).unwrap();
+    let bin_b = ws.path("case_b/mesh.bin");
+    write_minimal_gltf_with_bin(&gltf_upper, &bin_a, 0.5);
+    write_minimal_gltf_with_bin(&gltf_lower, &bin_b, 0.5);
     let flat_upper = ws.path("case_a/Hand.png");
     let flat_lower = ws.path("case_b/hand.png");
     write_solid_png(&flat_upper, 16, 16, [255, 20, 20, 255], 5);
