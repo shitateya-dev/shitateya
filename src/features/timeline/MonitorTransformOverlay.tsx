@@ -1,6 +1,13 @@
 import { GripHorizontal, RotateCw } from "lucide-react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  isImeComposingStudioKey,
+  isPrimaryPointerEvent,
+  tryReleasePointerCaptureSafe,
+  trySetPointerCaptureSafe,
+} from "../../app/studioCanvasPointerGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type {
   ClipTransformDto,
   SubtitleCueDto,
@@ -17,6 +24,7 @@ import {
   computeSubtitleScreenBox,
   evaluateClipTransformAtPlayhead,
   formatMonitorTransformHud,
+  getSubtitleBaseAnchorY,
   type MonitorCanvasRect,
   type Point2D,
   stepClipTransformDragSession,
@@ -148,6 +156,7 @@ export function createMonitorOverlayPointerController(params: {
           shiftKey: modifiers?.shiftKey,
           altKey: modifiers?.altKey,
         });
+        if (!isFiniteClipTransform(next.currentTransform)) return session;
         emitSession(next);
         params.onPreviewClipTransform?.(next.currentTransform);
         if (next.hasMoved && now - lastLiveCommitTs >= liveCommitIntervalMs) {
@@ -162,6 +171,7 @@ export function createMonitorOverlayPointerController(params: {
         canvasRect: ctx.canvasRect,
         altKey: modifiers?.altKey,
       });
+      if (!isFiniteSubtitleOffset(next.currentCue)) return session;
       emitSession(next);
       params.onPreviewSubtitleCue?.(next.currentCue);
       if (next.hasMoved && now - lastLiveCommitTs >= liveCommitIntervalMs) {
@@ -177,12 +187,12 @@ export function createMonitorOverlayPointerController(params: {
       emitSession(null);
       if (finished.kind === "clip") {
         params.onPreviewClipTransform?.(null);
-        if (finished.hasMoved) {
+        if (finished.hasMoved && isFiniteClipTransform(finished.currentTransform)) {
           void params.onCommitClipTransform(finished.currentTransform);
         }
       } else {
         params.onPreviewSubtitleCue?.(null);
-        if (finished.hasMoved) {
+        if (finished.hasMoved && isFiniteSubtitleOffset(finished.currentCue)) {
           void params.onCommitSubtitleCue(finished.currentCue);
         }
       }
@@ -216,6 +226,23 @@ export function createMonitorOverlayPointerController(params: {
   };
 }
 
+function isFiniteClipTransform(transform: ClipTransformDto): boolean {
+  return (
+    Number.isFinite(transform.panX ?? 0) &&
+    Number.isFinite(transform.panY ?? 0) &&
+    Number.isFinite(transform.zoom ?? 1) &&
+    Number.isFinite(transform.rotationDeg ?? 0)
+  );
+}
+
+function isFiniteSubtitleOffset(cue: SubtitleCueDto): boolean {
+  return Number.isFinite(cue.style.offsetY ?? 0) && Number.isFinite(cue.style.offsetX ?? 0);
+}
+
+function clampSubtitleOffsetY(value: number): number {
+  return Math.max(-1, Math.min(1, Math.round(value * 10000) / 10000));
+}
+
 export function MonitorTransformOverlay({
   enabled,
   canvasRect,
@@ -235,9 +262,22 @@ export function MonitorTransformOverlay({
   const overlayRef = useRef<HTMLDivElement>(null);
   const resetHudTimerRef = useRef<number | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const capturedTargetRef = useRef<{
+    readonly target: HTMLElement;
+    readonly pointerId: number;
+  } | null>(null);
+  const unregisterModalEscapeRef = useRef<(() => void) | null>(null);
   const cleanupWindowListenersRef = useRef<(() => void) | null>(null);
   const [dragSession, setDragSession] = useState<ActiveMonitorDragSession | null>(null);
   const [resetHudText, setResetHudText] = useState<string | null>(null);
+
+  const clearResetHud = useCallback(() => {
+    if (resetHudTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(resetHudTimerRef.current);
+      resetHudTimerRef.current = null;
+    }
+    setResetHudText(null);
+  }, []);
 
   const latestPropsRef = useRef({
     canvasRect,
@@ -284,8 +324,15 @@ export function MonitorTransformOverlay({
   }
 
   const cleanupWindowListeners = useCallback(() => {
+    unregisterModalEscapeRef.current?.();
+    unregisterModalEscapeRef.current = null;
     cleanupWindowListenersRef.current?.();
     cleanupWindowListenersRef.current = null;
+    const captured = capturedTargetRef.current;
+    capturedTargetRef.current = null;
+    if (captured) {
+      tryReleasePointerCaptureSafe(captured.target, captured.pointerId);
+    }
     activePointerIdRef.current = null;
   }, []);
 
@@ -295,6 +342,7 @@ export function MonitorTransformOverlay({
       controllerRef.current?.cancelDrag();
       if (resetHudTimerRef.current !== null && typeof window !== "undefined") {
         window.clearTimeout(resetHudTimerRef.current);
+        resetHudTimerRef.current = null;
       }
     };
   }, [cleanupWindowListeners]);
@@ -303,6 +351,7 @@ export function MonitorTransformOverlay({
     if (!enabled) {
       cleanupWindowListeners();
       controllerRef.current?.cancelDrag();
+      clearResetHud();
       return;
     }
     const active = controllerRef.current?.getSession();
@@ -316,7 +365,16 @@ export function MonitorTransformOverlay({
       cleanupWindowListeners();
       controllerRef.current?.cancelDrag();
     }
-  }, [activeSubtitleCues, cleanupWindowListeners, enabled, selectedClip]);
+  }, [activeSubtitleCues, cleanupWindowListeners, clearResetHud, enabled, selectedClip]);
+
+  const selectedClipId = selectedClip?.id ?? null;
+  const prevSelectedClipIdRef = useRef<string | null>(selectedClipId);
+  useEffect(() => {
+    if (prevSelectedClipIdRef.current !== selectedClipId) {
+      prevSelectedClipIdRef.current = selectedClipId;
+      clearResetHud();
+    }
+  }, [clearResetHud, selectedClipId]);
 
   const toOverlayPoint = useCallback((clientX: number, clientY: number): Point2D => {
     const el = overlayRef.current;
@@ -360,6 +418,7 @@ export function MonitorTransformOverlay({
       };
       const handleKeyDown = (event: KeyboardEvent) => {
         if (event.key !== "Escape") return;
+        if (isImeComposingStudioKey(event)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         cleanupWindowListeners();
@@ -369,6 +428,11 @@ export function MonitorTransformOverlay({
         cleanupWindowListeners();
         controllerRef.current?.cancelDrag();
       };
+
+      unregisterModalEscapeRef.current = registerModalEscapeHandler(() => {
+        cleanupWindowListeners();
+        controllerRef.current?.cancelDrag();
+      });
 
       cleanupWindowListenersRef.current = () => {
         window.removeEventListener("pointermove", handlePointerMove);
@@ -387,40 +451,95 @@ export function MonitorTransformOverlay({
     [cleanupWindowListeners, toOverlayPoint],
   );
 
+  const handleDragPointerCancelOrLost = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (activePointerIdRef.current === null || event.pointerId !== activePointerIdRef.current) {
+        return;
+      }
+      cleanupWindowListeners();
+      controllerRef.current?.cancelDrag();
+    },
+    [cleanupWindowListeners],
+  );
+
   const handleClipPointerDown = useCallback(
     (mode: "move" | ClipCornerHandleId | "rotate") => (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.button !== 0) return;
+      if (!isPrimaryPointerEvent(event)) return;
+      if (activePointerIdRef.current !== null || controllerRef.current?.getSession() !== null) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      try {
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      } catch {
-        // Synthetic events in tests may not support pointer capture
-      }
+      clearResetHud();
       const point = toOverlayPoint(event.clientX, event.clientY);
       const started = controllerRef.current?.startClipDrag(mode, point);
       if (started) {
         attachWindowDragListeners(event.pointerId);
+        if (trySetPointerCaptureSafe(event.currentTarget, event.pointerId)) {
+          capturedTargetRef.current = { target: event.currentTarget, pointerId: event.pointerId };
+        }
       }
     },
-    [attachWindowDragListeners, toOverlayPoint],
+    [attachWindowDragListeners, clearResetHud, toOverlayPoint],
   );
 
   const handleSubtitlePointerDown = useCallback(
     (cue: SubtitleCueDto) => (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.button !== 0) return;
+      if (!isPrimaryPointerEvent(event)) return;
+      if (activePointerIdRef.current !== null || controllerRef.current?.getSession() !== null) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      try {
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      } catch {
-        // Synthetic events in tests may not support pointer capture
-      }
+      clearResetHud();
       const point = toOverlayPoint(event.clientX, event.clientY);
-      controllerRef.current?.startSubtitleDrag(cue, point);
-      attachWindowDragListeners(event.pointerId);
+      const started = controllerRef.current?.startSubtitleDrag(cue, point);
+      if (started) {
+        attachWindowDragListeners(event.pointerId);
+        if (trySetPointerCaptureSafe(event.currentTarget, event.pointerId)) {
+          capturedTargetRef.current = { target: event.currentTarget, pointerId: event.pointerId };
+        }
+      }
     },
-    [attachWindowDragListeners, toOverlayPoint],
+    [attachWindowDragListeners, clearResetHud, toOverlayPoint],
+  );
+
+  const handleSubtitleKeyDown = useCallback(
+    (cue: SubtitleCueDto) => (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (isImeComposingStudioKey(event) || event.repeat) return;
+      if (activePointerIdRef.current !== null || controllerRef.current?.getSession() !== null) {
+        return;
+      }
+      const anchorY = getSubtitleBaseAnchorY(cue.style.position);
+      const rawCurrentY =
+        anchorY + (Number.isFinite(cue.style.offsetY) ? (cue.style.offsetY ?? 0) : 0);
+      const step = event.shiftKey ? 0.1 : 0.02;
+      let nextEffectiveY: number | null = null;
+      if (event.key === "ArrowUp") {
+        nextEffectiveY = Math.max(0.06, Math.min(0.94, rawCurrentY - step));
+      } else if (event.key === "ArrowDown") {
+        nextEffectiveY = Math.max(0.06, Math.min(0.94, rawCurrentY + step));
+      } else if (event.key === "Home") {
+        nextEffectiveY = 0.06;
+      } else if (event.key === "End") {
+        nextEffectiveY = 0.94;
+      }
+      if (nextEffectiveY === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const nextOffsetY = clampSubtitleOffsetY(nextEffectiveY - anchorY);
+      if (Math.abs(nextOffsetY - (cue.style.offsetY ?? 0)) < 1e-6) return;
+      clearResetHud();
+      latestPropsRef.current.onSelectSubtitleCue?.(cue.id);
+      void latestPropsRef.current.onCommitSubtitleCue({
+        ...cue,
+        style: {
+          ...cue.style,
+          offsetY: nextOffsetY,
+        },
+      });
+    },
+    [clearResetHud],
   );
 
   const handleResetTransform = useCallback(() => {
@@ -574,11 +693,13 @@ export function MonitorTransformOverlay({
             aria-label={`${selectedClip.name} をドラッグして移動`}
             title={`${selectedClip.name} をドラッグして移動（Alt でスナップ解除 · ダブルクリックで中央リセット）`}
             onPointerDown={handleClipPointerDown("move")}
+            onPointerCancel={handleDragPointerCancelOrLost}
+            onLostPointerCapture={handleDragPointerCancelOrLost}
             onDoubleClick={(e) => {
               e.stopPropagation();
               handleResetTransform();
             }}
-            className="pointer-events-auto absolute z-10 cursor-move border-0 bg-transparent p-0 focus:outline-none"
+            className="pointer-events-auto absolute z-10 cursor-move border-0 bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]"
             style={{
               left: `${effectiveClipBox.left}px`,
               top: `${effectiveClipBox.top}px`,
@@ -674,18 +795,20 @@ export function MonitorTransformOverlay({
             aria-label="中心ピボット（ダブルクリックで変形をリセット）"
             title="ダブルクリックで位置・拡大・回転をリセット (0, 0, 100%, 0°)"
             onPointerDown={handleClipPointerDown("move")}
+            onPointerCancel={handleDragPointerCancelOrLost}
+            onLostPointerCapture={handleDragPointerCancelOrLost}
             onDoubleClick={(e) => {
               e.stopPropagation();
               handleResetTransform();
             }}
-            className="pointer-events-auto absolute z-30 h-5 w-5 -translate-x-1/2 -translate-y-1/2 cursor-move rounded-full border-0 bg-transparent p-0"
+            className="pointer-events-auto absolute z-30 h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-move rounded-full border-0 bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]"
             style={{
-              left: `${effectiveClipBox.centerX}px`,
-              top: `${effectiveClipBox.centerY}px`,
+              left: `${anchorCrosshairPoint?.x ?? effectiveClipBox.centerX}px`,
+              top: `${anchorCrosshairPoint?.y ?? effectiveClipBox.centerY}px`,
             }}
           />
 
-          {/* 4 Corner Scale Handles (8x8 white-filled cyan-bordered squares) */}
+          {/* 4 Corner Scale Handles (8x8 white-filled cyan-bordered squares with 24x24 hit target) */}
           {CORNER_HANDLE_META.map((handle) => {
             const pt = effectiveClipBox.corners[handle.id];
             return (
@@ -697,7 +820,9 @@ export function MonitorTransformOverlay({
                 aria-label={handle.label}
                 title={`${handle.label}（ドラッグで中心基準の均等拡大縮小）`}
                 onPointerDown={handleClipPointerDown(handle.id)}
-                className="pointer-events-auto absolute z-30 flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center border-0 bg-transparent p-0 focus:outline-none"
+                onPointerCancel={handleDragPointerCancelOrLost}
+                onLostPointerCapture={handleDragPointerCancelOrLost}
+                className="pointer-events-auto absolute z-30 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center border-0 bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]"
                 style={{
                   left: `${pt.x}px`,
                   top: `${pt.y}px`,
@@ -717,13 +842,15 @@ export function MonitorTransformOverlay({
             aria-label="回転ハンドル（Shift キーで15°刻みスナップ）"
             title="ドラッグで回転（Shift キーを押しながらで 15° スナップ）"
             onPointerDown={handleClipPointerDown("rotate")}
-            className="pointer-events-auto absolute z-30 flex h-[18px] w-[18px] -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border-[1.5px] border-[#38bdf8] bg-[#0f172a] text-[#7dd3fc] shadow-[0_1px_4px_rgba(0,0,0,0.85)] transition-colors hover:bg-[#38bdf8] hover:text-[#0b1120] active:cursor-grabbing"
+            onPointerCancel={handleDragPointerCancelOrLost}
+            onLostPointerCapture={handleDragPointerCancelOrLost}
+            className="pointer-events-auto absolute z-30 flex h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border-[1.5px] border-[#38bdf8] bg-[#0f172a] text-[#7dd3fc] shadow-[0_1px_4px_rgba(0,0,0,0.85)] transition-colors hover:bg-[#38bdf8] hover:text-[#0b1120] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8] active:cursor-grabbing"
             style={{
               left: `${effectiveClipBox.rotateHandle.x}px`,
               top: `${effectiveClipBox.rotateHandle.y}px`,
             }}
           >
-            <RotateCw className="h-2.5 w-2.5" strokeWidth={2.2} />
+            <RotateCw className="h-3 w-3" strokeWidth={2.2} />
           </button>
         </>
       )}
@@ -744,9 +871,12 @@ export function MonitorTransformOverlay({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(box.normalizedY * 100)}
-            title="字幕を上下にドラッグして表示位置を直接調整（Alt で中央スナップ解除）"
+            title="字幕を上下にドラッグして表示位置を直接調整（矢印キーで微調整・Alt で中央スナップ解除）"
             onPointerDown={handleSubtitlePointerDown(cue)}
-            className={`group pointer-events-auto absolute z-25 flex cursor-ns-resize items-center justify-center rounded-[4px] border transition-colors ${
+            onPointerCancel={handleDragPointerCancelOrLost}
+            onLostPointerCapture={handleDragPointerCancelOrLost}
+            onKeyDown={handleSubtitleKeyDown(cue)}
+            className={`group pointer-events-auto absolute z-25 flex cursor-ns-resize items-center justify-center rounded-[4px] border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8] ${
               isDraggingThis
                 ? "border-[#38bdf8] bg-[#38bdf8]/15 shadow-[0_0_0_1px_rgba(56,189,248,0.6)]"
                 : isSelectedSub
@@ -761,8 +891,10 @@ export function MonitorTransformOverlay({
             }}
           >
             <span
-              className={`pointer-events-none absolute -top-4 left-1/2 inline-flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/70 bg-[#0d1117]/90 px-1 py-0 text-[9px] text-[#7dd3fc] shadow transition-opacity ${
-                isDraggingThis ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+              className={`pointer-events-none absolute -top-5 left-1/2 inline-flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/70 bg-[#0d1117]/90 px-1.5 py-0.5 text-[10px] text-[#7dd3fc] shadow transition-opacity ${
+                isDraggingThis
+                  ? "opacity-100"
+                  : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
               }`}
             >
               <GripHorizontal className="h-2.5 w-2.5" />

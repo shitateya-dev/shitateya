@@ -23,8 +23,9 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import {
   DEFAULT_CLIP_TRANSFORM,
   TIMELINE_BLEND_MODE_OPTIONS,
@@ -37,6 +38,7 @@ import {
   frameIndexForTimeMs,
   timeMsForFrameIndex,
 } from "../../app/timecode";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   AudioMixPresetDto,
@@ -117,6 +119,24 @@ export interface TimelineInspectorProps {
 export type InspectorTabId = "clip" | "pro" | "color" | "subtitle" | "keyframe" | "effects";
 
 const MIX_PRESETS: AudioMixPresetDto[] = ["full_mix", "music_only", "voice_only"];
+const STRICT_INTEGER_RE = /^[+-]?\d+$/;
+
+function normalizeIntegerInputText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/．/g, ".")
+    .replace(/＋/g, "+")
+    .replace(/[－ー]/g, "-");
+}
+
+function parseStrictMinInteger(raw: string, min: number): number | null {
+  const normalized = normalizeIntegerInputText(raw);
+  if (!STRICT_INTEGER_RE.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || !Number.isSafeInteger(parsed)) return null;
+  return Math.max(min, parsed);
+}
 
 export function TimelineInspector({
   studio,
@@ -186,11 +206,53 @@ export function TimelineInspector({
   const [celSheetOpen, setCelSheetOpen] = useState(false);
   const [nestedNameDraft, setNestedNameDraft] = useState(() => selectedClip?.name ?? "");
   const [compoundCycleError, setCompoundCycleError] = useState<string | null>(null);
+  const [frameEditError, setFrameEditError] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [compoundActionError, setCompoundActionError] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [compoundBusy, setCompoundBusy] = useState(false);
+  const batchBusyRef = useRef(false);
+  const compoundBusyRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const latestStudioErrorRef = useRef<string | null>(studio.lastError ?? null);
+  latestStudioErrorRef.current = studio.lastError ?? null;
+  const nestedEscapeUnregRef = useRef<(() => void) | null>(null);
+  const selectionKey = `${currentCompound?.id ?? "root"}:${selectedTrack?.id ?? ""}:${selectedClip?.id ?? ""}`;
+  const activeSelectionKeyRef = useRef(selectionKey);
+  activeSelectionKeyRef.current = selectionKey;
+
   useEffect(() => {
-    setNestedSourceDraft(selectedClip?.sourcePath ?? "");
-    setNestedNameDraft(selectedClip?.name ?? "");
-    setCompoundCycleError(null);
-  }, [selectedClip?.sourcePath, selectedClip?.name]);
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      nestedEscapeUnregRef.current?.();
+      nestedEscapeUnregRef.current = null;
+    };
+  }, []);
+
+  const prevNestedSyncRef = useRef({
+    selectionKey,
+    sourcePath: selectedClip?.sourcePath ?? "",
+    name: selectedClip?.name ?? "",
+  });
+  useEffect(() => {
+    const nextSourcePath = selectedClip?.sourcePath ?? "";
+    const nextName = selectedClip?.name ?? "";
+    const prev = prevNestedSyncRef.current;
+    if (
+      prev.selectionKey !== selectionKey ||
+      prev.sourcePath !== nextSourcePath ||
+      prev.name !== nextName
+    ) {
+      prevNestedSyncRef.current = { selectionKey, sourcePath: nextSourcePath, name: nextName };
+      setNestedSourceDraft(nextSourcePath);
+      setNestedNameDraft(nextName);
+      setCompoundCycleError(null);
+      setFrameEditError(null);
+      setBatchError(null);
+      setCompoundActionError(null);
+    }
+  }, [selectionKey, selectedClip?.sourcePath, selectedClip?.name]);
   const isSelectedVideoClip = Boolean(selectedClip && selectedTrack?.kind === "video");
   const isSelectedFrameBased = Boolean(
     selectedClip && (selectedClip.startFrame != null || selectedClip.durationFrames != null),
@@ -206,26 +268,133 @@ export function TimelineInspector({
       )
     : 1;
 
-  const handleSetVideoClipStartFrame = (nextStartFrame: number) => {
+  const [startFrameDraft, setStartFrameDraft] = useState(() => String(selectedClipStartFrame));
+  const [durationFramesDraft, setDurationFramesDraft] = useState(() =>
+    String(selectedClipDurationFrames),
+  );
+  const startFrameFocusedRef = useRef(false);
+  const durationFramesFocusedRef = useRef(false);
+  const startFrameEscUnregRef = useRef<(() => void) | null>(null);
+  const durationFramesEscUnregRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      startFrameEscUnregRef.current?.();
+      startFrameEscUnregRef.current = null;
+      durationFramesEscUnregRef.current?.();
+      durationFramesEscUnregRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!startFrameFocusedRef.current) {
+      setStartFrameDraft(String(selectedClipStartFrame));
+    }
+  }, [selectedClipStartFrame]);
+
+  useEffect(() => {
+    if (!durationFramesFocusedRef.current) {
+      setDurationFramesDraft(String(selectedClipDurationFrames));
+    }
+  }, [selectedClipDurationFrames]);
+
+  const latestFrameValuesRef = useRef({
+    start: selectedClipStartFrame,
+    duration: selectedClipDurationFrames,
+  });
+  latestFrameValuesRef.current = {
+    start: selectedClipStartFrame,
+    duration: selectedClipDurationFrames,
+  };
+  const prevFrameSelectionKeyRef = useRef(selectionKey);
+  useEffect(() => {
+    if (prevFrameSelectionKeyRef.current !== selectionKey) {
+      prevFrameSelectionKeyRef.current = selectionKey;
+      setStartFrameDraft(String(latestFrameValuesRef.current.start));
+      setDurationFramesDraft(String(latestFrameValuesRef.current.duration));
+      startFrameFocusedRef.current = false;
+      durationFramesFocusedRef.current = false;
+      startFrameEscUnregRef.current?.();
+      startFrameEscUnregRef.current = null;
+      durationFramesEscUnregRef.current?.();
+      durationFramesEscUnregRef.current = null;
+    }
+  }, [selectionKey]);
+
+  const handleSetVideoClipStartFrame = async (nextStartFrame: number) => {
     if (!selectedClip || !selectedTrack || selectedTrack.kind !== "video") return;
+    const reqKey = activeSelectionKeyRef.current;
+    const prevValue = selectedClipStartFrame;
     const clampedStart = Math.max(0, Math.floor(nextStartFrame));
     const targetStartMs = timeMsForFrameIndex(clampedStart, timelineFps);
-    void studio.moveTimelineClip(
-      selectedTrack.id,
-      selectedClip.id,
-      selectedTrack.id,
-      targetStartMs,
-      clampedStart,
-    );
+    setFrameEditError(null);
+    setStartFrameDraft(String(clampedStart));
+    try {
+      await studio.moveTimelineClip(
+        selectedTrack.id,
+        selectedClip.id,
+        selectedTrack.id,
+        targetStartMs,
+        clampedStart,
+      );
+    } catch {
+      if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+      setStartFrameDraft(String(prevValue));
+      setFrameEditError("開始コマの更新に失敗しました。元の値へ戻しました。");
+    }
   };
 
-  const handleSetVideoClipDurationFrames = (nextDurationFrames: number) => {
+  const handleSetVideoClipDurationFrames = async (nextDurationFrames: number) => {
     if (!selectedClip || !selectedTrack || selectedTrack.kind !== "video") return;
+    const reqKey = activeSelectionKeyRef.current;
+    const prevValue = selectedClipDurationFrames;
     const clampedDuration = Math.max(1, Math.floor(nextDurationFrames));
-    void studio.trimTimelineClip(selectedTrack.id, selectedClip.id, {
-      startFrame: selectedClipStartFrame,
-      durationFrames: clampedDuration,
-    });
+    setFrameEditError(null);
+    setDurationFramesDraft(String(clampedDuration));
+    try {
+      await studio.trimTimelineClip(selectedTrack.id, selectedClip.id, {
+        startFrame: selectedClipStartFrame,
+        durationFrames: clampedDuration,
+      });
+    } catch {
+      if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+      setDurationFramesDraft(String(prevValue));
+      setFrameEditError("表示コマ数の更新に失敗しました。元の値へ戻しました。");
+    }
+  };
+
+  const commitStartFrameDraft = (raw: string) => {
+    const parsed = parseStrictMinInteger(raw, 0);
+    if (parsed === null) {
+      setStartFrameDraft(String(selectedClipStartFrame));
+      return;
+    }
+    setStartFrameDraft(String(parsed));
+    if (parsed !== selectedClipStartFrame) {
+      void handleSetVideoClipStartFrame(parsed);
+    }
+  };
+
+  const cancelStartFrameDraft = () => {
+    startFrameFocusedRef.current = false;
+    setStartFrameDraft(String(latestFrameValuesRef.current.start));
+  };
+
+  const commitDurationFramesDraft = (raw: string) => {
+    const parsed = parseStrictMinInteger(raw, 1);
+    if (parsed === null) {
+      setDurationFramesDraft(String(latestFrameValuesRef.current.duration));
+      return;
+    }
+    setDurationFramesDraft(String(parsed));
+    if (parsed !== latestFrameValuesRef.current.duration) {
+      void handleSetVideoClipDurationFrames(parsed);
+    }
+  };
+
+  const cancelDurationFramesDraft = () => {
+    durationFramesFocusedRef.current = false;
+    setDurationFramesDraft(String(latestFrameValuesRef.current.duration));
   };
   const activeSpeedRamp = useClipSpeedRampState(selectedClip);
   const speedRampHistory = useClipSpeedRampHistoryStatus(selectedClip?.id ?? null);
@@ -267,32 +436,59 @@ export function TimelineInspector({
   );
 
   const handleBatchDeleteSelected = async () => {
-    for (const entry of multiSelectedEntries) {
-      await studio.removeTimelineClip(entry.ref.trackId, entry.ref.clipId);
+    if (batchBusyRef.current || multiSelectedEntries.length === 0) return;
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    setBatchError(null);
+    try {
+      for (const entry of multiSelectedEntries) {
+        await studio.removeTimelineClip(entry.ref.trackId, entry.ref.clipId);
+      }
+      if (!isMountedRef.current) return;
+      timelineEditingStoreActions.clearClipSelection();
+      studio.clearClipSelection();
+    } catch {
+      if (!isMountedRef.current) return;
+      setBatchError("一括削除の途中で失敗したため、選択状態を保持しました。再度ご確認ください。");
+    } finally {
+      batchBusyRef.current = false;
+      if (isMountedRef.current) setBatchBusy(false);
     }
-    timelineEditingStoreActions.clearClipSelection();
-    studio.clearClipSelection();
   };
 
   const handleBatchRippleDeleteSelected = async () => {
-    if (!timeline || multiSelectedEntries.length === 0) return;
-    const plan = computeRippleDeletePlan(
-      timeline,
-      multiSelectedEntries.map((entry) => entry.ref),
-    );
-    for (const rem of plan.removals) {
-      await studio.removeTimelineClip(rem.trackId, rem.clipId);
-    }
-    for (const step of plan.shifts) {
-      await studio.moveTimelineClip(
-        step.fromTrackId,
-        step.clipId,
-        step.toTrackId,
-        step.targetStartMs,
+    if (batchBusyRef.current || !timeline || multiSelectedEntries.length === 0) return;
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    setBatchError(null);
+    try {
+      const plan = computeRippleDeletePlan(
+        timeline,
+        multiSelectedEntries.map((entry) => entry.ref),
       );
+      for (const rem of plan.removals) {
+        await studio.removeTimelineClip(rem.trackId, rem.clipId);
+      }
+      for (const step of plan.shifts) {
+        await studio.moveTimelineClip(
+          step.fromTrackId,
+          step.clipId,
+          step.toTrackId,
+          step.targetStartMs,
+        );
+      }
+      if (!isMountedRef.current) return;
+      timelineEditingStoreActions.clearClipSelection();
+      studio.clearClipSelection();
+    } catch {
+      if (!isMountedRef.current) return;
+      setBatchError(
+        "一括リップル削除の途中で失敗したため、選択状態を保持しました。再度ご確認ください。",
+      );
+    } finally {
+      batchBusyRef.current = false;
+      if (isMountedRef.current) setBatchBusy(false);
     }
-    timelineEditingStoreActions.clearClipSelection();
-    studio.clearClipSelection();
   };
   const selectedStyledTransition = selectedClip
     ? (proEdits.styledTransitions[selectedClip.id] ?? null)
@@ -333,8 +529,9 @@ export function TimelineInspector({
         : "w-[260px]";
 
   const updateTransform = (patch: Partial<ClipTransformDto>) => {
+    if (!selectedClip) return;
     const nextTransform = { ...transform, ...patch };
-    if (currentCompound && selectedTrack && selectedClip) {
+    if (currentCompound && selectedTrack) {
       if (studio.updateCompoundNestedClip) {
         void studio.updateCompoundNestedClip(
           currentCompound.id,
@@ -358,8 +555,9 @@ export function TimelineInspector({
   };
 
   const updateClipGrade = (patch: Partial<ClipColorAdjustmentDto>) => {
+    if (!selectedClip) return;
     const nextAdjustment = { ...clipAdj, ...patch };
-    if (currentCompound && selectedTrack && selectedClip) {
+    if (currentCompound && selectedTrack) {
       if (studio.updateCompoundNestedClip) {
         void studio.updateCompoundNestedClip(
           currentCompound.id,
@@ -384,8 +582,12 @@ export function TimelineInspector({
 
   const handleApplyNestedSourceSwap = async (nextSourcePath?: string, nextName?: string) => {
     if (!currentCompound || !selectedTrack || !selectedClip) return;
+    const reqKey = activeSelectionKeyRef.current;
     const resolvedPath = (nextSourcePath ?? nestedSourceDraft).trim();
-    if (!resolvedPath) return;
+    if (!resolvedPath) {
+      setCompoundCycleError("差し替え先の素材パスを入力してください。");
+      return;
+    }
     if (activeCompoundContext) {
       const cycleErr = detectCompoundCycleError(
         activeCompoundContext.sequence,
@@ -400,17 +602,26 @@ export function TimelineInspector({
     setCompoundCycleError(null);
     const resolvedName = (nextName ?? nestedNameDraft).trim() || selectedClip.name;
     if (studio.updateCompoundNestedClip) {
-      const updated = await studio.updateCompoundNestedClip(
-        currentCompound.id,
-        selectedTrack.id,
-        selectedClip.id,
-        {
-          sourcePath: resolvedPath,
-          name: resolvedName,
-        },
-      );
-      if (!updated && studio.lastError) {
-        setCompoundCycleError(studio.lastError);
+      try {
+        const updated = await studio.updateCompoundNestedClip(
+          currentCompound.id,
+          selectedTrack.id,
+          selectedClip.id,
+          {
+            sourcePath: resolvedPath,
+            name: resolvedName,
+          },
+        );
+        if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+        if (!updated) {
+          setCompoundCycleError(
+            latestStudioErrorRef.current ??
+              "素材の差し替えに失敗しました。パスと状態をご確認ください。",
+          );
+        }
+      } catch {
+        if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+        setCompoundCycleError("素材の差し替えに失敗しました。パスと状態をご確認ください。");
       }
       return;
     }
@@ -423,93 +634,163 @@ export function TimelineInspector({
   };
 
   const handleInspectorPlaceLinked = async () => {
-    if (!selectedCompoundSpec || !activeCompoundContext) return;
+    if (compoundBusyRef.current || !selectedCompoundSpec || !activeCompoundContext) return;
+    const reqKey = activeSelectionKeyRef.current;
     const targetTrack =
       activeCompoundContext.sequence.tracks.find(
         (t) => t.id === (selectedTrack?.id ?? selectedCompoundSpec.hostTrackId),
       ) ?? activeCompoundContext.sequence.tracks.find((t) => t.kind === "video");
     if (!targetTrack) return;
-    const nextStartMs = findNextNonOverlappingStartMs(targetTrack, selectedCompoundSpec.durationMs);
-    const nextIdx = (activeCompoundUsageSummary?.usageCount ?? 1) + 1;
-    const usageLabel = nextIdx === 2 ? "本編 末尾" : `共有配置 #${nextIdx}`;
-    if (studio.placeCompoundClipReference) {
-      const res = await studio.placeCompoundClipReference(
-        selectedCompoundSpec.id,
-        targetTrack.id,
-        nextStartMs,
-        { usageLabel, episodeLabel: fallbackEpisodeLabel },
+    compoundBusyRef.current = true;
+    setCompoundBusy(true);
+    setCompoundActionError(null);
+    try {
+      const nextStartMs = findNextNonOverlappingStartMs(
+        targetTrack,
+        selectedCompoundSpec.durationMs,
       );
-      if (res) {
-        timelineEditingStoreActions.setSelectedClips([
-          { trackId: targetTrack.id, clipId: res.clipId },
-        ]);
-        studio.selectClip(targetTrack.id, res.clipId);
+      const nextIdx = (activeCompoundUsageSummary?.usageCount ?? 1) + 1;
+      const usageLabel = nextIdx === 2 ? "本編 末尾" : `共有配置 #${nextIdx}`;
+      if (studio.placeCompoundClipReference) {
+        const res = await studio.placeCompoundClipReference(
+          selectedCompoundSpec.id,
+          targetTrack.id,
+          nextStartMs,
+          { usageLabel, episodeLabel: fallbackEpisodeLabel },
+        );
+        if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+        if (res) {
+          timelineEditingStoreActions.setSelectedClips([
+            { trackId: targetTrack.id, clipId: res.clipId },
+          ]);
+          studio.selectClip(targetTrack.id, res.clipId);
+        } else {
+          setCompoundActionError(
+            latestStudioErrorRef.current ??
+              "共有配置の作成に失敗しました。時間をおいて再度お試しください。",
+          );
+        }
+        return;
       }
-      return;
-    }
-    const placed = compoundSequenceStoreActions.placeCompoundReference(selectedCompoundSpec.id, {
-      targetTrackId: targetTrack.id,
-      startMs: nextStartMs,
-      usageLabel,
-      episodeLabel: fallbackEpisodeLabel,
-    });
-    if (placed) {
-      timelineEditingStoreActions.setSelectedClips([
-        { trackId: targetTrack.id, clipId: placed.id },
-      ]);
-      studio.selectClip(targetTrack.id, placed.id);
+      const placed = compoundSequenceStoreActions.placeCompoundReference(selectedCompoundSpec.id, {
+        targetTrackId: targetTrack.id,
+        startMs: nextStartMs,
+        usageLabel,
+        episodeLabel: fallbackEpisodeLabel,
+      });
+      if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+      if (placed) {
+        timelineEditingStoreActions.setSelectedClips([
+          { trackId: targetTrack.id, clipId: placed.id },
+        ]);
+        studio.selectClip(targetTrack.id, placed.id);
+      } else {
+        setCompoundActionError("共有配置の作成に失敗しました。時間をおいて再度お試しください。");
+      }
+    } catch {
+      if (isMountedRef.current && activeSelectionKeyRef.current === reqKey) {
+        setCompoundActionError("共有配置の作成に失敗しました。時間をおいて再度お試しください。");
+      }
+    } finally {
+      compoundBusyRef.current = false;
+      if (isMountedRef.current) setCompoundBusy(false);
     }
   };
 
   const handleInspectorDuplicateIndependent = async () => {
-    if (!selectedCompoundSpec || !activeCompoundContext) return;
+    if (compoundBusyRef.current || !selectedCompoundSpec || !activeCompoundContext) return;
+    const reqKey = activeSelectionKeyRef.current;
     const targetTrack =
       activeCompoundContext.sequence.tracks.find(
         (t) => t.id === (selectedTrack?.id ?? selectedCompoundSpec.hostTrackId),
       ) ?? activeCompoundContext.sequence.tracks.find((t) => t.kind === "video");
     if (!targetTrack) return;
-    const nextStartMs = findNextNonOverlappingStartMs(targetTrack, selectedCompoundSpec.durationMs);
-    if (studio.duplicateCompoundClipIndependent) {
-      const res = await studio.duplicateCompoundClipIndependent(
+    compoundBusyRef.current = true;
+    setCompoundBusy(true);
+    setCompoundActionError(null);
+    try {
+      const nextStartMs = findNextNonOverlappingStartMs(
+        targetTrack,
+        selectedCompoundSpec.durationMs,
+      );
+      if (studio.duplicateCompoundClipIndependent) {
+        const res = await studio.duplicateCompoundClipIndependent(
+          selectedCompoundSpec.id,
+          targetTrack.id,
+          nextStartMs,
+          {
+            sourceClipId: selectedClip?.id,
+            usageLabel: "独立写し",
+            episodeLabel: fallbackEpisodeLabel,
+          },
+        );
+        if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+        if (res) {
+          timelineEditingStoreActions.setSelectedClips([
+            { trackId: targetTrack.id, clipId: res.clipId },
+          ]);
+          studio.selectClip(targetTrack.id, res.clipId);
+        } else {
+          setCompoundActionError(
+            latestStudioErrorRef.current ??
+              "独立した写しの作成に失敗しました。時間をおいて再度お試しください。",
+          );
+        }
+        return;
+      }
+      const res = compoundSequenceStoreActions.duplicateCompoundIndependent(
         selectedCompoundSpec.id,
-        targetTrack.id,
-        nextStartMs,
         {
           sourceClipId: selectedClip?.id,
+          targetTrackId: targetTrack.id,
+          startMs: nextStartMs,
           usageLabel: "独立写し",
           episodeLabel: fallbackEpisodeLabel,
         },
       );
-      if (res) {
+      if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+      if (res.clip) {
         timelineEditingStoreActions.setSelectedClips([
-          { trackId: targetTrack.id, clipId: res.clipId },
+          { trackId: targetTrack.id, clipId: res.clip.id },
         ]);
-        studio.selectClip(targetTrack.id, res.clipId);
+        studio.selectClip(targetTrack.id, res.clip.id);
+      } else {
+        setCompoundActionError(
+          "独立した写しの作成に失敗しました。時間をおいて再度お試しください。",
+        );
       }
-      return;
-    }
-    const res = compoundSequenceStoreActions.duplicateCompoundIndependent(selectedCompoundSpec.id, {
-      sourceClipId: selectedClip?.id,
-      targetTrackId: targetTrack.id,
-      startMs: nextStartMs,
-      usageLabel: "独立写し",
-      episodeLabel: fallbackEpisodeLabel,
-    });
-    if (res.clip) {
-      timelineEditingStoreActions.setSelectedClips([
-        { trackId: targetTrack.id, clipId: res.clip.id },
-      ]);
-      studio.selectClip(targetTrack.id, res.clip.id);
+    } catch {
+      if (isMountedRef.current && activeSelectionKeyRef.current === reqKey) {
+        setCompoundActionError(
+          "独立した写しの作成に失敗しました。時間をおいて再度お試しください。",
+        );
+      }
+    } finally {
+      compoundBusyRef.current = false;
+      if (isMountedRef.current) setCompoundBusy(false);
     }
   };
 
   const handleInspectorUnlinkInstance = async () => {
-    if (!selectedTrack || !selectedClip) return;
-    if (studio.unlinkCompoundClipInstance) {
-      await studio.unlinkCompoundClipInstance(selectedTrack.id, selectedClip.id);
-      return;
+    if (compoundBusyRef.current || !selectedTrack || !selectedClip) return;
+    const reqKey = activeSelectionKeyRef.current;
+    compoundBusyRef.current = true;
+    setCompoundBusy(true);
+    setCompoundActionError(null);
+    try {
+      if (studio.unlinkCompoundClipInstance) {
+        await studio.unlinkCompoundClipInstance(selectedTrack.id, selectedClip.id);
+        return;
+      }
+      compoundSequenceStoreActions.unlinkCompoundInstance(selectedTrack.id, selectedClip.id);
+    } catch {
+      if (isMountedRef.current && activeSelectionKeyRef.current === reqKey) {
+        setCompoundActionError("連動解除に失敗しました。時間をおいて再度お試しください。");
+      }
+    } finally {
+      compoundBusyRef.current = false;
+      if (isMountedRef.current) setCompoundBusy(false);
     }
-    compoundSequenceStoreActions.unlinkCompoundInstance(selectedTrack.id, selectedClip.id);
   };
 
   const handleApplySpeedRamp = async (nextConfig: SpeedRampConfig) => {
@@ -572,7 +853,7 @@ export function TimelineInspector({
             <button
               type="button"
               onClick={() => studio.setExportModalOpen(true)}
-              className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+              className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:ring-1 hover:ring-[var(--tone-blue-border)]"
             >
               <Download className="h-3 w-3 shrink-0" />
               <span>MP4 書き出し</span>
@@ -712,7 +993,7 @@ export function TimelineInspector({
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Layers className="h-2.5 w-2.5 shrink-0 text-[#a882ff]" />
+          <Layers className="h-2.5 w-2.5 shrink-0 text-[var(--tone-purple-icon)]" />
           <span>演出</span>
         </button>
 
@@ -748,7 +1029,7 @@ export function TimelineInspector({
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <MessageSquareText className="h-2.5 w-2.5 shrink-0 text-[#c78d36]" />
+          <MessageSquareText className="h-2.5 w-2.5 shrink-0 text-[var(--tone-amber-fg)]" />
           <span>字幕{subtitleCount > 0 ? `(${subtitleCount})` : ""}</span>
         </button>
 
@@ -766,7 +1047,7 @@ export function TimelineInspector({
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Diamond className="h-2.5 w-2.5 shrink-0 text-[#f0c05a]" />
+          <Diamond className="h-2.5 w-2.5 shrink-0 text-[var(--tone-amber-fg)]" />
           <span>
             動き{selectedClip?.keyframes.length ? `(${selectedClip.keyframes.length})` : ""}
           </span>
@@ -786,7 +1067,7 @@ export function TimelineInspector({
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Sparkles className="h-2.5 w-2.5 shrink-0 text-[#ab87e3]" />
+          <Sparkles className="h-2.5 w-2.5 shrink-0 text-[var(--tone-purple-icon)]" />
           <span>効果{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}</span>
         </button>
       </div>
@@ -883,23 +1164,36 @@ export function TimelineInspector({
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
+                    disabled={batchBusy}
                     data-testid="inspector-batch-delete-btn"
                     onClick={() => void handleBatchDeleteSelected()}
-                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
+                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Trash2 className="h-3 w-3" />
                     <span>一括削除 ({multiSelectedEntries.length})</span>
                   </button>
                   <button
                     type="button"
+                    disabled={batchBusy}
                     data-testid="inspector-batch-ripple-delete-btn"
                     onClick={() => void handleBatchRippleDeleteSelected()}
-                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
+                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <ArrowLeftToLine className="h-3 w-3" />
                     <span>一括リップル削除</span>
                   </button>
                 </div>
+
+                {batchError && (
+                  <div
+                    role="alert"
+                    data-testid="inspector-batch-error"
+                    className="flex items-start gap-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                    <span className="leading-relaxed">{batchError}</span>
+                  </div>
+                )}
 
                 <div
                   data-testid="inspector-batch-color-guide"
@@ -996,7 +1290,7 @@ export function TimelineInspector({
                     onClick={() => void studio.removeSelectedTimelineClip()}
                     title="クリップを削除 (Delete)"
                     aria-label="選択クリップを削除"
-                    className="flex h-6 w-6 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                    className="flex h-6 w-6 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -1008,7 +1302,7 @@ export function TimelineInspector({
             {selectedCompoundSpec && !currentCompound && (
               <div
                 data-testid="inspector-compound-summary"
-                className="space-y-2 border-b border-[#8b5cf6]/40 bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
+                className="space-y-2 border-b border-[var(--tone-purple-border)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="font-semibold text-[var(--text-primary)]">
@@ -1023,7 +1317,7 @@ export function TimelineInspector({
                       studio.clearClipSelection();
                       studio.setPlayheadMs(0);
                     }}
-                    className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#8b5cf6] bg-[#8b5cf6]/20 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#8b5cf6]/30"
+                    className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-2 text-[10px] font-medium text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
                   >
                     <FolderOpen className="h-3 w-3 text-[var(--tone-purple-fg)]" />
                     <span>中身を開く</span>
@@ -1040,8 +1334,8 @@ export function TimelineInspector({
                         }
                         className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                           activeCompoundUsageSummary.isShared
-                            ? "border-[#0284c7]/55 bg-[#0284c7]/15 text-[var(--text-primary)]"
-                            : "border-[#059669]/55 bg-[#059669]/15 text-[var(--text-primary)]"
+                            ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                            : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                         }`}
                       >
                         <Link2 className="h-2.5 w-2.5" />
@@ -1092,34 +1386,48 @@ export function TimelineInspector({
                 <div className="flex flex-col gap-1 pt-0.5">
                   <button
                     type="button"
+                    disabled={compoundBusy}
                     data-testid="inspector-place-linked-compound-btn"
                     onClick={() => void handleInspectorPlaceLinked()}
-                    className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[#0284c7]/60 bg-[#0284c7]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#0284c7]/25"
+                    className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
-                    <Link2 className="h-3 w-3 text-[#0284c7]" />
+                    <Link2 className="h-3 w-3 text-[var(--tone-cyan-fg)]" />
                     <span>同じ場面を共有配置（連動）</span>
                   </button>
                   <button
                     type="button"
+                    disabled={compoundBusy}
                     data-testid="inspector-duplicate-independent-compound-btn"
                     onClick={() => void handleInspectorDuplicateIndependent()}
-                    className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[#059669]/60 bg-[#059669]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#059669]/25"
+                    className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
-                    <CopyPlus className="h-3 w-3 text-[#059669]" />
+                    <CopyPlus className="h-3 w-3 text-[var(--tone-emerald-fg)]" />
                     <span>独立した写しを作成（個別編集用）</span>
                   </button>
                   {activeCompoundUsageSummary?.isShared && (
                     <button
                       type="button"
+                      disabled={compoundBusy}
                       data-testid="inspector-unlink-compound-btn"
                       onClick={() => void handleInspectorUnlinkInstance()}
-                      className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[#d97706]/60 bg-[#d97706]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#d97706]/25"
+                      className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
-                      <Unlink className="h-3 w-3 text-[#d97706]" />
+                      <Unlink className="h-3 w-3 text-[var(--tone-amber-fg)]" />
                       <span>この箇所だけ連動解除（独立化）</span>
                     </button>
                   )}
                 </div>
+
+                {compoundActionError && (
+                  <div
+                    role="alert"
+                    data-testid="inspector-compound-action-error"
+                    className="flex items-start gap-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                    <span className="leading-relaxed">{compoundActionError}</span>
+                  </div>
+                )}
 
                 <p className="text-[10px] leading-relaxed text-[var(--text-secondary)]">
                   共有配置は元の編集が全箇所へ同時反映されます。予告用など個別に変える場合は「独立した写し」を使います。
@@ -1131,7 +1439,7 @@ export function TimelineInspector({
             {currentCompound && selectedClip && selectedTrack && (
               <div
                 data-testid="inspector-nested-clip-panel"
-                className="space-y-1.5 border-b border-[#8b5cf6]/40 bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
+                className="space-y-1.5 border-b border-[var(--tone-purple-border)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="font-semibold text-[var(--text-primary)]">
@@ -1146,8 +1454,8 @@ export function TimelineInspector({
                     data-testid="inspector-nested-impact-notice"
                     className={`rounded-[2px] border px-2 py-1 text-[10px] ${
                       activeCompoundUsageSummary.isShared
-                        ? "border-[#0284c7]/45 bg-[#0284c7]/10 text-[var(--text-primary)]"
-                        : "border-[#059669]/45 bg-[#059669]/10 text-[var(--text-primary)]"
+                        ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                        : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                     }`}
                   >
                     {activeCompoundUsageSummary.isShared
@@ -1182,14 +1490,48 @@ export function TimelineInspector({
                       data-testid="nested-clip-source-path-input"
                       type="text"
                       value={nestedSourceDraft}
-                      onChange={(e) => setNestedSourceDraft(e.target.value)}
-                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[#8b5cf6]"
+                      onFocus={(e) => {
+                        const inputEl = e.currentTarget;
+                        nestedEscapeUnregRef.current?.();
+                        nestedEscapeUnregRef.current = registerModalEscapeHandler(() => {
+                          nestedEscapeUnregRef.current?.();
+                          nestedEscapeUnregRef.current = null;
+                          setNestedSourceDraft(prevNestedSyncRef.current.sourcePath);
+                          setNestedNameDraft(prevNestedSyncRef.current.name);
+                          setCompoundCycleError(null);
+                          inputEl.blur();
+                        });
+                      }}
+                      onBlur={() => {
+                        nestedEscapeUnregRef.current?.();
+                        nestedEscapeUnregRef.current = null;
+                      }}
+                      onChange={(e) => {
+                        setNestedSourceDraft(e.target.value);
+                        if (compoundCycleError) setCompoundCycleError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (isImeComposingStudioKey(e)) return;
+                        if (e.key === "Enter") {
+                          if (e.repeat) return;
+                          e.preventDefault();
+                          void handleApplyNestedSourceSwap();
+                        } else if (e.key === "Escape") {
+                          if (e.repeat) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setNestedSourceDraft(selectedClip.sourcePath ?? "");
+                          setNestedNameDraft(selectedClip.name ?? "");
+                          setCompoundCycleError(null);
+                        }
+                      }}
+                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--tone-purple-border)]"
                     />
                     <button
                       type="button"
                       data-testid="nested-clip-source-apply-btn"
                       onClick={() => void handleApplyNestedSourceSwap()}
-                      className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#8b5cf6] bg-[#8b5cf6]/20 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#8b5cf6]/30"
+                      className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-2 text-[10px] font-medium text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
                     >
                       <RefreshCw className="h-2.5 w-2.5 text-[var(--tone-purple-fg)]" />
                       <span>差し替え</span>
@@ -1211,10 +1553,10 @@ export function TimelineInspector({
                             data-testid={`nested-clip-swap-asset-${asset.id}`}
                             disabled={active}
                             onClick={() => void handleApplyNestedSourceSwap(asset.path, asset.name)}
-                            className={`max-w-[130px] truncate rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
+                            className={`max-w-[130px] truncate rounded-[2px] border px-1.5 py-0.5 text-[10px] disabled:cursor-not-allowed disabled:opacity-100 ${
                               active
-                                ? "border-[#8b5cf6] bg-[#8b5cf6]/20 font-medium text-[var(--text-primary)]"
-                                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#8b5cf6] hover:text-[var(--text-primary)]"
+                                ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] font-medium text-[var(--tone-purple-fg)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--tone-purple-border)] hover:text-[var(--text-primary)]"
                             }`}
                           >
                             {asset.name}
@@ -1245,25 +1587,25 @@ export function TimelineInspector({
                     {selectedClip.sceneSettingRefs.characterIds.map((cid) => (
                       <span
                         key={cid}
-                        className="rounded-[2px] border border-[#0284c7]/45 bg-[#0284c7]/12 px-1.5 py-0.5 text-[var(--text-primary)]"
+                        className="rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 py-0.5 text-[var(--tone-cyan-fg)]"
                       >
                         人物: {cid}
                       </span>
                     ))}
                     {selectedClip.sceneSettingRefs.locationId && (
-                      <span className="rounded-[2px] border border-[#059669]/45 bg-[#059669]/12 px-1.5 py-0.5 text-[var(--text-primary)]">
+                      <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[var(--tone-emerald-fg)]">
                         場所: {selectedClip.sceneSettingRefs.locationId}
                       </span>
                     )}
                     {selectedClip.sceneSettingRefs.costumeId && (
-                      <span className="rounded-[2px] border border-[#d97706]/45 bg-[#d97706]/12 px-1.5 py-0.5 text-[var(--text-primary)]">
+                      <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[var(--tone-amber-fg)]">
                         衣装: {selectedClip.sceneSettingRefs.costumeId}
                       </span>
                     )}
                     {selectedClip.sceneSettingRefs.settingVersion && (
                       <span
                         data-testid="inspector-setting-version-badge"
-                        className="rounded-[2px] border border-[#7c3aed]/45 bg-[#7c3aed]/12 px-1.5 py-0.5 text-[var(--text-primary)]"
+                        className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[var(--tone-purple-fg)]"
                       >
                         採用版: {selectedClip.sceneSettingRefs.settingVersion}
                       </span>
@@ -1271,7 +1613,7 @@ export function TimelineInspector({
                     {selectedClip.sceneSettingRefs.costumeOverride && (
                       <span
                         data-testid="inspector-costume-override-badge"
-                        className="rounded-[2px] border border-[#db2777]/45 bg-[#db2777]/12 px-1.5 py-0.5 text-[var(--text-primary)]"
+                        className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0.5 text-[var(--btn-danger-fg)]"
                       >
                         衣装例外: {selectedClip.sceneSettingRefs.costumeOverride}
                       </span>
@@ -1306,20 +1648,20 @@ export function TimelineInspector({
                 </div>
 
                 {/* Start Frame Control (-1 / numeric input / +1 / Snap to playhead) */}
-                <div className="flex items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <label
                     htmlFor="inspector-clip-start-frame-input"
                     className="shrink-0 text-[10px] text-[var(--text-secondary)]"
                   >
                     開始コマ
                   </label>
-                  <div className="flex items-center gap-1 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-1 tabular-nums">
                     <button
                       type="button"
                       data-testid="inspector-clip-move-prev-frame"
                       aria-label="開始コマを1コマ前へ移動"
                       disabled={selectedClipStartFrame <= 0}
-                      onClick={() => handleSetVideoClipStartFrame(selectedClipStartFrame - 1)}
+                      onClick={() => void handleSetVideoClipStartFrame(selectedClipStartFrame - 1)}
                       className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       -1
@@ -1328,14 +1670,45 @@ export function TimelineInspector({
                       id="inspector-clip-start-frame-input"
                       data-testid="inspector-clip-start-frame-input"
                       aria-label="開始コマ"
-                      type="number"
-                      min={0}
-                      step={1}
-                      value={selectedClipStartFrame}
+                      type="text"
+                      inputMode="numeric"
+                      value={startFrameDraft}
+                      onFocus={(e) => {
+                        const inputEl = e.currentTarget;
+                        startFrameFocusedRef.current = true;
+                        startFrameEscUnregRef.current?.();
+                        startFrameEscUnregRef.current = registerModalEscapeHandler(() => {
+                          startFrameEscUnregRef.current?.();
+                          startFrameEscUnregRef.current = null;
+                          cancelStartFrameDraft();
+                          inputEl.blur();
+                        });
+                      }}
                       onChange={(e) => {
-                        const parsed = Number.parseInt(e.target.value, 10);
-                        if (!Number.isNaN(parsed) && parsed >= 0) {
-                          handleSetVideoClipStartFrame(parsed);
+                        startFrameFocusedRef.current = true;
+                        setStartFrameDraft(e.target.value);
+                      }}
+                      onBlur={(e) => {
+                        startFrameEscUnregRef.current?.();
+                        startFrameEscUnregRef.current = null;
+                        if (!startFrameFocusedRef.current) return;
+                        startFrameFocusedRef.current = false;
+                        commitStartFrameDraft(e.currentTarget.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (isImeComposingStudioKey(e)) return;
+                        if (e.key === "Enter") {
+                          if (e.repeat) return;
+                          e.preventDefault();
+                          startFrameFocusedRef.current = false;
+                          commitStartFrameDraft(e.currentTarget.value);
+                          e.currentTarget.blur();
+                        } else if (e.key === "Escape") {
+                          if (e.repeat) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelStartFrameDraft();
+                          e.currentTarget.blur();
                         }
                       }}
                       className="h-[22px] w-[58px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
@@ -1344,7 +1717,7 @@ export function TimelineInspector({
                       type="button"
                       data-testid="inspector-clip-move-next-frame"
                       aria-label="開始コマを1コマ後ろへ移動"
-                      onClick={() => handleSetVideoClipStartFrame(selectedClipStartFrame + 1)}
+                      onClick={() => void handleSetVideoClipStartFrame(selectedClipStartFrame + 1)}
                       className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                     >
                       +1
@@ -1353,7 +1726,7 @@ export function TimelineInspector({
                       type="button"
                       data-testid="inspector-clip-snap-playhead-frame"
                       title={`現在位置（${playheadFrame}コマ）へ開始コマを合わせる`}
-                      onClick={() => handleSetVideoClipStartFrame(playheadFrame)}
+                      onClick={() => void handleSetVideoClipStartFrame(playheadFrame)}
                       className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                     >
                       現在({playheadFrame})
@@ -1362,21 +1735,21 @@ export function TimelineInspector({
                 </div>
 
                 {/* Duration Frames Control (-1 / numeric input / +1) */}
-                <div className="flex items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <label
                     htmlFor="inspector-clip-duration-frames-input"
                     className="shrink-0 text-[10px] text-[var(--text-secondary)]"
                   >
                     表示コマ数
                   </label>
-                  <div className="flex items-center gap-1 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-1 tabular-nums">
                     <button
                       type="button"
                       data-testid="inspector-clip-duration-dec"
                       aria-label="表示コマ数を1コマ短くする"
                       disabled={selectedClipDurationFrames <= 1}
                       onClick={() =>
-                        handleSetVideoClipDurationFrames(selectedClipDurationFrames - 1)
+                        void handleSetVideoClipDurationFrames(selectedClipDurationFrames - 1)
                       }
                       className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
@@ -1386,14 +1759,45 @@ export function TimelineInspector({
                       id="inspector-clip-duration-frames-input"
                       data-testid="inspector-clip-duration-frames-input"
                       aria-label="表示コマ数"
-                      type="number"
-                      min={1}
-                      step={1}
-                      value={selectedClipDurationFrames}
+                      type="text"
+                      inputMode="numeric"
+                      value={durationFramesDraft}
+                      onFocus={(e) => {
+                        const inputEl = e.currentTarget;
+                        durationFramesFocusedRef.current = true;
+                        durationFramesEscUnregRef.current?.();
+                        durationFramesEscUnregRef.current = registerModalEscapeHandler(() => {
+                          durationFramesEscUnregRef.current?.();
+                          durationFramesEscUnregRef.current = null;
+                          cancelDurationFramesDraft();
+                          inputEl.blur();
+                        });
+                      }}
                       onChange={(e) => {
-                        const parsed = Number.parseInt(e.target.value, 10);
-                        if (!Number.isNaN(parsed) && parsed >= 1) {
-                          handleSetVideoClipDurationFrames(parsed);
+                        durationFramesFocusedRef.current = true;
+                        setDurationFramesDraft(e.target.value);
+                      }}
+                      onBlur={(e) => {
+                        durationFramesEscUnregRef.current?.();
+                        durationFramesEscUnregRef.current = null;
+                        if (!durationFramesFocusedRef.current) return;
+                        durationFramesFocusedRef.current = false;
+                        commitDurationFramesDraft(e.currentTarget.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (isImeComposingStudioKey(e)) return;
+                        if (e.key === "Enter") {
+                          if (e.repeat) return;
+                          e.preventDefault();
+                          durationFramesFocusedRef.current = false;
+                          commitDurationFramesDraft(e.currentTarget.value);
+                          e.currentTarget.blur();
+                        } else if (e.key === "Escape") {
+                          if (e.repeat) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelDurationFramesDraft();
+                          e.currentTarget.blur();
                         }
                       }}
                       className="h-[22px] w-[58px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
@@ -1403,7 +1807,7 @@ export function TimelineInspector({
                       data-testid="inspector-clip-duration-inc"
                       aria-label="表示コマ数を1コマ長くする"
                       onClick={() =>
-                        handleSetVideoClipDurationFrames(selectedClipDurationFrames + 1)
+                        void handleSetVideoClipDurationFrames(selectedClipDurationFrames + 1)
                       }
                       className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                     >
@@ -1412,10 +1816,21 @@ export function TimelineInspector({
                   </div>
                 </div>
 
+                {frameEditError && (
+                  <div
+                    role="alert"
+                    data-testid="inspector-clip-frame-error"
+                    className="flex items-start gap-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                    <span className="leading-relaxed">{frameEditError}</span>
+                  </div>
+                )}
+
                 {/* Quick 1 / 2 / 3 Frame Presets */}
-                <div className="flex items-center justify-between gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="text-[10px] text-[var(--text-muted)]">クイック尺</span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {([1, 2, 3] as const).map((presetFrames) => {
                       const active =
                         isSelectedFrameBased && selectedClipDurationFrames === presetFrames;
@@ -1425,7 +1840,7 @@ export function TimelineInspector({
                           type="button"
                           data-testid={`inspector-clip-duration-${presetFrames}f`}
                           aria-pressed={active}
-                          onClick={() => handleSetVideoClipDurationFrames(presetFrames)}
+                          onClick={() => void handleSetVideoClipDurationFrames(presetFrames)}
                           className={`h-[20px] rounded-[2px] border px-2 text-[10px] font-medium tabular-nums transition-colors ${
                             active
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1488,6 +1903,7 @@ export function TimelineInspector({
 
                 <button
                   type="button"
+                  disabled={!studio.setClipMuted}
                   data-testid="inspector-clip-mute-toggle"
                   aria-pressed={Boolean(selectedClip.muted)}
                   aria-label={
@@ -1502,7 +1918,7 @@ export function TimelineInspector({
                       !selectedClip.muted,
                     )
                   }
-                  className={`flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[3px] border px-2 text-[10px] font-semibold transition-colors ${
+                  className={`flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[3px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     selectedClip.muted
                       ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
                       : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
@@ -1515,13 +1931,13 @@ export function TimelineInspector({
                     </>
                   ) : (
                     <>
-                      <VolumeX className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                      <VolumeX className="h-3.5 w-3.5 text-[var(--btn-danger-fg)]" />
                       <span>クリップの音を消す（映像は維持）</span>
                     </>
                   )}
                 </button>
 
-                <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+                <p className="text-[10px] leading-snug text-[var(--text-secondary)]">
                   {selectedClip.muted
                     ? "映像はそのまま映り、このクリップの音だけが無音になっています。"
                     : "映像を残したまま、このクリップの音だけを消音できます。"}
@@ -1556,7 +1972,7 @@ export function TimelineInspector({
                     projectClipAttrsTags.clipTags[selectedClip.id] !== "none" && (
                       <span
                         data-testid="inspector-clip-attrs-tags-summary-dot"
-                        className="inline-block h-2 w-2 rounded-full border border-white/40"
+                        className="inline-block h-2 w-2 rounded-full border border-[var(--border-default)]"
                         style={{
                           backgroundColor: getClipColorTagMeta(
                             projectClipAttrsTags.clipTags[selectedClip.id],
@@ -1748,7 +2164,7 @@ export function TimelineInspector({
                           durationMs,
                         });
                       }}
-                      className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
+                      className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <option value="">なし</option>
                       {TRANSITION_STYLE_CATALOG.map((opt) => (
@@ -1780,7 +2196,7 @@ export function TimelineInspector({
                   ) : (
                     <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <Gauge className="h-3 w-3 shrink-0 text-[#f59e0b]" />
+                  <Gauge className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
                   <span className="truncate">スピードランプ / リタイム</span>
                   {hasActiveSpeedRamp && (
                     <span
