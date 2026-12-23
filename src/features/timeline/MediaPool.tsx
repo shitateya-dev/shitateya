@@ -24,6 +24,7 @@ import {
   type ChangeEvent,
   type DragEvent,
   type MouseEvent,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -253,7 +254,53 @@ export function MediaPool({
   const [dragOver, setDragOver] = useState(false);
   const [draggingAssetId, setDraggingAssetId] = useState<string | null>(null);
   const [collectModalOpen, setCollectModalOpen] = useState(false);
+  const [tagsDraft, setTagsDraft] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const projectId = studio.project?.id ?? null;
+  const projectIdRef = useRef<string | null>(projectId);
+  projectIdRef.current = projectId;
+  const prevProjectIdRef = useRef<string | null>(projectId);
+  const removingIdsRef = useRef<Set<string>>(new Set());
+  const batchBusyRef = useRef(false);
+  const skipNextMetaBlurRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      skipNextMetaBlurRef.current = false;
+      setSelectedIds([]);
+      setExpandedMetaAssetId(null);
+      setTagsDraft(null);
+      setNoteDraft(null);
+      setMediaError(null);
+      setDragOver(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!dragOver || typeof window === "undefined") return;
+    const clearDrag = () => setDragOver(false);
+    window.addEventListener("blur", clearDrag);
+    window.addEventListener("dragend", clearDrag);
+    window.addEventListener("drop", clearDrag);
+    return () => {
+      window.removeEventListener("blur", clearDrag);
+      window.removeEventListener("dragend", clearDrag);
+      window.removeEventListener("drop", clearDrag);
+    };
+  }, [dragOver]);
 
   const portableAssetsState = usePortableAssetsState();
   const activePortableMissingCount = portableAssetsState.missingItems.filter(
@@ -364,7 +411,11 @@ export function MediaPool({
     setDragOver(true);
   };
 
-  const handleDragLeave = () => {
+  const handleDragLeave = (event: DragEvent<HTMLElement>) => {
+    const related = event.relatedTarget as Node | null;
+    if (related && event.currentTarget.contains(related)) {
+      return;
+    }
     setDragOver(false);
   };
 
@@ -385,7 +436,10 @@ export function MediaPool({
     displayKind: MediaAssetKind,
   ) => {
     const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+    if (
+      target &&
+      (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")
+    ) {
       event.preventDefault();
       return;
     }
@@ -439,6 +493,90 @@ export function MediaPool({
       setSelectedIds([]);
     } else {
       setSelectedIds(allIds);
+    }
+  };
+
+  const closeMetaEditor = (discard: boolean) => {
+    if (discard) {
+      skipNextMetaBlurRef.current = true;
+    }
+    setTagsDraft(null);
+    setNoteDraft(null);
+    setExpandedMetaAssetId(null);
+  };
+
+  const handleToggleMetaEditor = (itemId: string) => {
+    skipNextMetaBlurRef.current = false;
+    setTagsDraft(null);
+    setNoteDraft(null);
+    setExpandedMetaAssetId((prev) => (prev === itemId ? null : itemId));
+  };
+
+  const handleRemoveAsset = async (assetId: string) => {
+    if (removingIdsRef.current.has(assetId)) return;
+    const originProjectId = projectIdRef.current;
+    removingIdsRef.current.add(assetId);
+    setRemovingIds(new Set(removingIdsRef.current));
+    setMediaError(null);
+    try {
+      await studio.removeMediaAsset(assetId);
+      if (projectIdRef.current !== originProjectId) return;
+      mediaAssetMetaActions.clearAssetMeta(assetId);
+      if (mountedRef.current) {
+        setSelectedIds((prev) => prev.filter((id) => id !== assetId));
+        setExpandedMetaAssetId((prev) => (prev === assetId ? null : prev));
+      }
+    } catch (err) {
+      if (projectIdRef.current === originProjectId && mountedRef.current) {
+        setMediaError(err instanceof Error ? err.message : "素材の削除に失敗しました。");
+      }
+    } finally {
+      removingIdsRef.current.delete(assetId);
+      if (mountedRef.current) {
+        setRemovingIds(new Set(removingIdsRef.current));
+      }
+    }
+  };
+
+  const handleAddSingleToTimeline = async (item: MediaPoolItem) => {
+    if (batchBusyRef.current) return;
+    const originProjectId = projectIdRef.current;
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    setMediaError(null);
+    try {
+      await studio.addMediaItemToTimeline(item, "append");
+    } catch (err) {
+      if (projectIdRef.current === originProjectId && mountedRef.current) {
+        setMediaError(err instanceof Error ? err.message : "タイムラインへの追加に失敗しました。");
+      }
+    } finally {
+      batchBusyRef.current = false;
+      if (mountedRef.current) {
+        setBatchBusy(false);
+      }
+    }
+  };
+
+  const handleBatchAppend = async (mode: "append" | "overlay") => {
+    if (batchBusyRef.current || batchTargetIds.length === 0) return;
+    const originProjectId = projectIdRef.current;
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    setMediaError(null);
+    try {
+      await studio.appendMediaClipsToTimeline(batchTargetIds, mode);
+    } catch (err) {
+      if (projectIdRef.current === originProjectId && mountedRef.current) {
+        setMediaError(
+          err instanceof Error ? err.message : "タイムラインへの一括追加に失敗しました。",
+        );
+      }
+    } finally {
+      batchBusyRef.current = false;
+      if (mountedRef.current) {
+        setBatchBusy(false);
+      }
     }
   };
 
@@ -576,6 +714,23 @@ export function MediaPool({
               data-testid="media-pool-search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return;
+                if (e.key === "Escape") {
+                  if (e.repeat) {
+                    if (query.length > 0) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }
+                    return;
+                  }
+                  if (query.length > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setQuery("");
+                  }
+                }
+              }}
               placeholder={isTransitionTab ? "切替を検索" : "名前・タグ・メモ検索"}
               aria-label="メディアプール検索"
               className="min-w-0 flex-1 bg-transparent text-[10px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
@@ -653,10 +808,10 @@ export function MediaPool({
                     aria-pressed={active}
                     title={`${color.label} で絞り込み`}
                     onClick={() => setColorFilter((prev) => (prev === color.id ? "all" : color.id))}
-                    className={`h-2.5 w-2.5 rounded-full border transition-transform ${
+                    className={`h-3.5 w-3.5 rounded-full border transition-transform ${
                       active
-                        ? "scale-110 border-white ring-1 ring-[var(--accent-focus)]"
-                        : "border-black/40 opacity-80 hover:scale-110 hover:opacity-100"
+                        ? "scale-110 border-[var(--text-primary)] ring-1 ring-[var(--accent-focus)]"
+                        : "border-[var(--border-default)] hover:scale-110"
                     }`}
                     style={{ backgroundColor: color.hex }}
                   />
@@ -666,6 +821,16 @@ export function MediaPool({
           </div>
         )}
       </div>
+
+      {mediaError && (
+        <div
+          role="alert"
+          data-testid="media-pool-error"
+          className="shrink-0 border-b border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+        >
+          {mediaError}
+        </div>
+      )}
 
       {/* Asset List or Clean Empty State */}
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -684,7 +849,7 @@ export function MediaPool({
                 type="button"
                 data-testid="media-pool-empty-add-button"
                 onClick={triggerAddMedia}
-                className="mt-3 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 py-1.5 text-center text-[11px] font-medium leading-none text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+                className="mt-3 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 py-1.5 text-center text-[11px] font-medium leading-none text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
                 <span>メディアを追加</span>
@@ -896,9 +1061,7 @@ export function MediaPool({
                             ? `色ラベル: ${colorDef.label}（クリックで編集）`
                             : "色ラベル・タグ・メモを編集"
                         }
-                        onClick={() =>
-                          setExpandedMetaAssetId((prev) => (prev === item.id ? null : item.id))
-                        }
+                        onClick={() => handleToggleMetaEditor(item.id)}
                         className={`flex h-6 w-5 items-center justify-center rounded-[2px] border transition-colors ${
                           isMetaExpanded
                             ? "border-[var(--accent-focus)] bg-[var(--bg-active)]"
@@ -907,7 +1070,7 @@ export function MediaPool({
                       >
                         {meta.colorLabel !== "none" ? (
                           <span
-                            className="h-2.5 w-2.5 rounded-full border border-white/40"
+                            className="h-2.5 w-2.5 rounded-full border border-[var(--text-primary)]/40"
                             style={{ backgroundColor: colorDef.hex }}
                           />
                         ) : (
@@ -918,28 +1081,26 @@ export function MediaPool({
 
                     <button
                       type="button"
-                      onClick={() => void studio.addMediaItemToTimeline(item, "append")}
+                      disabled={batchBusy}
+                      onClick={() => void handleAddSingleToTimeline(item)}
                       title={
                         item.kind === "transition"
                           ? "選択クリップへトランジションを適用"
                           : "タイムライン末尾へ順番に追加（重なりなし）"
                       }
                       aria-label={`${item.name} をタイムラインへ追加`}
-                      className="flex h-6 w-6 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      className="flex h-6 w-6 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
                     {!isTransitionTab && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setSelectedIds((prev) => prev.filter((id) => id !== item.id));
-                          mediaAssetMetaActions.clearAssetMeta(item.id);
-                          void studio.removeMediaAsset(item.id);
-                        }}
+                        disabled={removingIds.has(item.id)}
+                        onClick={() => void handleRemoveAsset(item.id)}
                         title="メディアプールから削除"
                         aria-label={`${item.name} をメディアプールから削除`}
-                        className="flex h-6 w-5 items-center justify-center rounded-[2px] text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface)] hover:text-[var(--status-danger)] group-hover:opacity-100"
+                        className="flex h-6 w-5 items-center justify-center rounded-[2px] text-[var(--text-muted)] opacity-0 hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] focus-visible:opacity-100 group-hover:opacity-100 max-sm:opacity-100 disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -969,10 +1130,10 @@ export function MediaPool({
                               onClick={() =>
                                 mediaAssetMetaActions.setAssetColorLabel(item.id, choice.id)
                               }
-                              className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border transition-transform ${
+                              className={`flex h-4 w-4 items-center justify-center rounded-full border transition-transform ${
                                 selected
-                                  ? "scale-110 border-white ring-1 ring-[var(--accent-focus)]"
-                                  : "border-[var(--border-default)] opacity-85 hover:scale-110 hover:opacity-100"
+                                  ? "scale-110 border-[var(--text-primary)] ring-1 ring-[var(--accent-focus)]"
+                                  : "border-[var(--border-default)] hover:scale-110"
                               }`}
                               style={{
                                 backgroundColor:
@@ -996,24 +1157,38 @@ export function MediaPool({
                         type="text"
                         data-testid={`media-tags-input-${item.id}`}
                         aria-label={`${item.name} のタグ`}
-                        defaultValue={meta.tags.join(", ")}
+                        value={tagsDraft ?? meta.tags.join(", ")}
                         placeholder="例: OP, インタビュー, B-roll"
-                        onBlur={(e) =>
-                          mediaAssetMetaActions.setAssetTags(
-                            item.id,
-                            parseTagsInput(e.target.value),
-                          )
-                        }
+                        onChange={(e) => setTagsDraft(e.target.value)}
+                        onBlur={(e) => {
+                          if (skipNextMetaBlurRef.current) {
+                            skipNextMetaBlurRef.current = false;
+                            return;
+                          }
+                          if (tagsDraft === null) return;
+                          const nextTags = parseTagsInput(e.currentTarget.value);
+                          setTagsDraft(null);
+                          mediaAssetMetaActions.setAssetTags(item.id, nextTags);
+                        }}
                         onKeyDown={(e) => {
                           if (isImeComposingKeyEvent(e)) return;
-                          if (e.key === "Enter") {
-                            mediaAssetMetaActions.setAssetTags(
-                              item.id,
-                              parseTagsInput(e.currentTarget.value),
-                            );
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (e.repeat) return;
+                            closeMetaEditor(true);
+                          } else if (e.key === "Enter") {
+                            if (e.repeat) {
+                              e.preventDefault();
+                              return;
+                            }
+                            e.preventDefault();
+                            const nextTags = parseTagsInput(e.currentTarget.value);
+                            setTagsDraft(null);
+                            mediaAssetMetaActions.setAssetTags(item.id, nextTags);
                           }
                         }}
-                        className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
                       />
                     </div>
 
@@ -1025,12 +1200,38 @@ export function MediaPool({
                         type="text"
                         data-testid={`media-note-input-${item.id}`}
                         aria-label={`${item.name} の検索メモ`}
-                        value={meta.note}
+                        value={noteDraft ?? meta.note}
                         placeholder="シーン用途・撮影メモ"
-                        onChange={(e) =>
-                          mediaAssetMetaActions.setAssetNote(item.id, e.target.value)
-                        }
-                        className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        onBlur={(e) => {
+                          if (skipNextMetaBlurRef.current) {
+                            skipNextMetaBlurRef.current = false;
+                            return;
+                          }
+                          if (noteDraft === null) return;
+                          const nextNote = e.currentTarget.value;
+                          setNoteDraft(null);
+                          mediaAssetMetaActions.setAssetNote(item.id, nextNote);
+                        }}
+                        onKeyDown={(e) => {
+                          if (isImeComposingKeyEvent(e)) return;
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (e.repeat) return;
+                            closeMetaEditor(true);
+                          } else if (e.key === "Enter") {
+                            if (e.repeat) {
+                              e.preventDefault();
+                              return;
+                            }
+                            e.preventDefault();
+                            const nextNote = e.currentTarget.value;
+                            setNoteDraft(null);
+                            mediaAssetMetaActions.setAssetNote(item.id, nextNote);
+                          }
+                        }}
+                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
                       />
                     </div>
                   </div>
@@ -1063,18 +1264,18 @@ export function MediaPool({
           <div className="grid grid-cols-2 gap-1">
             <button
               type="button"
-              disabled={batchTargetIds.length === 0}
-              onClick={() => void studio.appendMediaClipsToTimeline(batchTargetIds, "append")}
+              disabled={batchBusy || batchTargetIds.length === 0}
+              onClick={() => void handleBatchAppend("append")}
               title="タイムラインへ順番に追加（直列・重なりなし）"
-              className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <ListPlus className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
               <span>順番に追加</span>
             </button>
             <button
               type="button"
-              disabled={batchTargetIds.length === 0}
-              onClick={() => void studio.appendMediaClipsToTimeline(batchTargetIds, "overlay")}
+              disabled={batchBusy || batchTargetIds.length === 0}
+              onClick={() => void handleBatchAppend("overlay")}
               title="上位トラックへ重ねて追加（PiP/コラージュ）"
               className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >

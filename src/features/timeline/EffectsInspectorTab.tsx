@@ -9,7 +9,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { EFFECT_CATALOG } from "../../app/studioTypes";
 import { formatRulerLabel } from "../../app/timecode";
@@ -137,7 +137,47 @@ export function EffectsInspectorTab({
   const [keyerOpen, setKeyerOpen] = useState(initialKeyerOpen);
   const [motionTrackingOpen, setMotionTrackingOpen] = useState(initialMotionTrackingOpen);
   const [analyzingMotion, setAnalyzingMotion] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [keyerByClip, setKeyerByClip] = useState<Record<string, KeyerConfig>>({});
+  const mountedRef = useRef(true);
+  const analyzingRef = useRef(false);
+  const actionBusyRef = useRef(false);
+  const analysisReqGenRef = useRef(0);
+  const projectId = studio.project?.id ?? studio.timeline?.projectId ?? null;
+  const activeClipKey = selectedClip ? `${projectId ?? "default"}::${selectedClip.id}` : null;
+  const activeClipKeyRef = useRef<string | null>(activeClipKey);
+  activeClipKeyRef.current = activeClipKey;
+  const prevProjectIdRef = useRef<string | null>(projectId);
+  const prevClipKeyRef = useRef<string | null>(activeClipKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      analysisReqGenRef.current += 1;
+      analyzingRef.current = false;
+      setAnalyzingMotion(false);
+      setKeyerByClip({});
+      setLocalError(null);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    if (prevClipKeyRef.current !== activeClipKey) {
+      prevClipKeyRef.current = activeClipKey;
+      analysisReqGenRef.current += 1;
+      analyzingRef.current = false;
+      setAnalyzingMotion(false);
+      setLocalError(null);
+    }
+  }, [activeClipKey]);
 
   const canvasSize = useMemo<ClipCanvasDimensions | undefined>(() => {
     const canvas = studio.project?.canvas;
@@ -162,7 +202,6 @@ export function EffectsInspectorTab({
   const motionStoreSnapshot = useClipMotionTrackingStore();
   const activeMotionState = useClipMotionTrackingState(selectedClip, canvasSize);
   const clipKeyerSnapshot = useClipKeyerStore();
-  const projectId = studio.project?.id ?? studio.timeline?.projectId ?? null;
 
   const storedClipKeyer = useMemo<KeyerConfig | null>(() => {
     if (!selectedClip) return null;
@@ -170,14 +209,14 @@ export function EffectsInspectorTab({
   }, [clipKeyerSnapshot, projectId, selectedClip]);
 
   const activeKeyerConfig = useMemo<KeyerConfig | null>(() => {
-    if (!selectedClip) return null;
+    if (!selectedClip || !activeClipKey) return null;
     if (controlledKeyerConfig) {
       return normalizeKeyerConfig(controlledKeyerConfig);
     }
-    return deriveClipKeyerConfig(selectedClip, keyerByClip[selectedClip.id] ?? storedClipKeyer);
-  }, [selectedClip, controlledKeyerConfig, keyerByClip, storedClipKeyer]);
+    return deriveClipKeyerConfig(selectedClip, keyerByClip[activeClipKey] ?? storedClipKeyer);
+  }, [selectedClip, activeClipKey, controlledKeyerConfig, keyerByClip, storedClipKeyer]);
 
-  if (!selectedClip || !activeKeyerConfig || !activeMotionState) {
+  if (!selectedClip || !activeClipKey || !activeKeyerConfig || !activeMotionState) {
     return (
       <div className="p-3 text-center text-[11px] text-[var(--text-muted)]">
         エフェクトを追加するクリップをタイムラインから選択してください。
@@ -242,27 +281,51 @@ export function EffectsInspectorTab({
     }
   };
 
+  const runSafeAction = async (label: string, fn: () => Promise<unknown>) => {
+    if (actionBusyRef.current) return;
+    const originClipKey = activeClipKey;
+    actionBusyRef.current = true;
+    setActionBusy(true);
+    setLocalError(null);
+    try {
+      await fn();
+    } catch (err) {
+      if (mountedRef.current && activeClipKeyRef.current === originClipKey) {
+        setLocalError(err instanceof Error ? err.message : `${label}に失敗しました。`);
+      }
+    } finally {
+      actionBusyRef.current = false;
+      if (mountedRef.current) {
+        setActionBusy(false);
+      }
+    }
+  };
+
   const handleBakeTrackingKeyframes = async (baked: BakedTrackingKeyframes) => {
-    await applyBakedTrackingKeyframesToClip(studio, selectedClip, baked, canvasSize);
-    const updatedState = clipMotionTrackingActions.getClipState(selectedClip.id, canvasSize);
-    await persistClipMotionTracking(updatedState);
-    onMotionTrackingBake?.(selectedClip.id, baked);
+    await runSafeAction("追跡キーフレームの反映", async () => {
+      await applyBakedTrackingKeyframesToClip(studio, selectedClip, baked, canvasSize);
+      const updatedState = clipMotionTrackingActions.getClipState(selectedClip.id, canvasSize);
+      await persistClipMotionTracking(updatedState);
+      onMotionTrackingBake?.(selectedClip.id, baked);
+    });
   };
 
   const handleApplyStabilization = async (
     config: StabilizationConfig,
     result?: StabilizationResult,
   ) => {
-    const applied = await applyClipStabilizationToTimeline(
-      studio,
-      selectedClip,
-      config,
-      result,
-      canvasSize,
-    );
-    const updatedState = clipMotionTrackingActions.getClipState(selectedClip.id, canvasSize);
-    await persistClipMotionTracking(updatedState);
-    onMotionTrackingStabilizationApply?.(selectedClip.id, applied.config, applied.result);
+    await runSafeAction("手ブレ補正の適用", async () => {
+      const applied = await applyClipStabilizationToTimeline(
+        studio,
+        selectedClip,
+        config,
+        result,
+        canvasSize,
+      );
+      const updatedState = clipMotionTrackingActions.getClipState(selectedClip.id, canvasSize);
+      await persistClipMotionTracking(updatedState);
+      onMotionTrackingStabilizationApply?.(selectedClip.id, applied.config, applied.result);
+    });
   };
 
   const handleAnalyzeRealStabilization = async (config: StabilizationConfig) => {
@@ -270,7 +333,13 @@ export function EffectsInspectorTab({
       await handleApplyStabilization(config);
       return;
     }
+    if (analyzingRef.current) return;
+    const originClipKey = activeClipKey;
+    const myGen = analysisReqGenRef.current + 1;
+    analysisReqGenRef.current = myGen;
+    analyzingRef.current = true;
     setAnalyzingMotion(true);
+    setLocalError(null);
     try {
       await studio.analyzeClipStabilization(selectedClip.id, {
         mode: config.mode,
@@ -280,8 +349,21 @@ export function EffectsInspectorTab({
         autoCrop: config.autoCrop,
         maxZoom: config.maxZoom,
       });
+    } catch (err) {
+      if (
+        mountedRef.current &&
+        analysisReqGenRef.current === myGen &&
+        activeClipKeyRef.current === originClipKey
+      ) {
+        setLocalError(err instanceof Error ? err.message : "手ブレ補正の解析に失敗しました。");
+      }
     } finally {
-      setAnalyzingMotion(false);
+      if (analysisReqGenRef.current === myGen) {
+        analyzingRef.current = false;
+        if (mountedRef.current) {
+          setAnalyzingMotion(false);
+        }
+      }
     }
   };
 
@@ -305,12 +387,18 @@ export function EffectsInspectorTab({
       readonly lockY: boolean;
     };
   }) => {
-    if (!studio.analyzeClipMotionTrack) return;
+    if (!studio.analyzeClipMotionTrack || analyzingRef.current) return;
+    const originClipKey = activeClipKey;
+    const originClipId = selectedClip.id;
+    const myGen = analysisReqGenRef.current + 1;
+    analysisReqGenRef.current = myGen;
+    analyzingRef.current = true;
     setAnalyzingMotion(true);
+    setLocalError(null);
     try {
       const refW = canvasSize?.width ?? studio.timeline?.width ?? 1920;
       const refH = canvasSize?.height ?? studio.timeline?.height ?? 1080;
-      await studio.analyzeClipMotionTrack(selectedClip.id, {
+      await studio.analyzeClipMotionTrack(originClipId, {
         region: opts.region,
         refWidth: refW,
         refHeight: refH,
@@ -328,6 +416,13 @@ export function EffectsInspectorTab({
         },
       });
       if (
+        !mountedRef.current ||
+        analysisReqGenRef.current !== myGen ||
+        activeClipKeyRef.current !== originClipKey
+      ) {
+        return;
+      }
+      if (
         opts.attachment.targetKind !== "mosaic_blur" &&
         opts.attachment.targetClipId &&
         studio.setClipMotionTracking
@@ -336,7 +431,7 @@ export function EffectsInspectorTab({
           stabilization: null,
           motionTrack: null,
           pin: {
-            sourceClipId: selectedClip.id,
+            sourceClipId: originClipId,
             offsetX: opts.attachment.offsetX,
             offsetY: opts.attachment.offsetY,
             lockX: opts.attachment.lockX,
@@ -344,8 +439,23 @@ export function EffectsInspectorTab({
           },
         });
       }
+    } catch (err) {
+      if (
+        mountedRef.current &&
+        analysisReqGenRef.current === myGen &&
+        activeClipKeyRef.current === originClipKey
+      ) {
+        setLocalError(
+          err instanceof Error ? err.message : "モーショントラッキングの解析に失敗しました。",
+        );
+      }
     } finally {
-      setAnalyzingMotion(false);
+      if (analysisReqGenRef.current === myGen) {
+        analyzingRef.current = false;
+        if (mountedRef.current) {
+          setAnalyzingMotion(false);
+        }
+      }
     }
   };
 
@@ -359,7 +469,7 @@ export function EffectsInspectorTab({
     if (!controlledKeyerConfig) {
       setKeyerByClip((prev) => ({
         ...prev,
-        [selectedClip.id]: normalized,
+        [activeClipKey]: normalized,
       }));
       clipKeyerActions.setClipKeyer(projectId, selectedClip.id, normalized);
     }
@@ -368,19 +478,23 @@ export function EffectsInspectorTab({
 
   const handleKeyerCommit = (next: KeyerConfig) => {
     const normalized = normalizeKeyerConfig(next);
+    const originClipKey = activeClipKey;
     if (!controlledKeyerConfig) {
       setKeyerByClip((prev) => ({
         ...prev,
-        [selectedClip.id]: normalized,
+        [activeClipKey]: normalized,
       }));
       clipKeyerActions.setClipKeyer(projectId, selectedClip.id, normalized);
     }
     onKeyerChange?.(selectedClip.id, normalized);
-    if (studio.setClipKeyer) {
-      void studio.setClipKeyer(selectedClip.id, normalized);
-    } else {
-      void studio.addClipEffect(buildClipKeyerEffectSpec(selectedClip, normalized));
-    }
+    const task = studio.setClipKeyer
+      ? studio.setClipKeyer(selectedClip.id, normalized)
+      : studio.addClipEffect(buildClipKeyerEffectSpec(selectedClip, normalized));
+    void Promise.resolve(task).catch((err) => {
+      if (mountedRef.current && activeClipKeyRef.current === originClipKey) {
+        setLocalError(err instanceof Error ? err.message : "クロマキー設定の保存に失敗しました。");
+      }
+    });
   };
 
   const safePlayheadMs =
@@ -404,61 +518,76 @@ export function EffectsInspectorTab({
       : bezierHandlesToEasingKind(preset.handles);
     const clampedValue = clampKeyframePropertyValue("blur_radius", value);
     const existingAtPlayhead = blurKeyframes.find((kf) => Math.abs(kf.timeMs - clipLocalMs) <= 2);
-    if (existingAtPlayhead) {
-      if (studio.updateClipKeyframe && studio.selectedTrackId) {
-        void studio.updateClipKeyframe(
-          studio.selectedTrackId,
-          selectedClip.id,
-          existingAtPlayhead.id,
-          {
-            timeMs: clipLocalMs,
-            value: clampedValue,
-            easing: nextEasing,
-          },
-        );
+    void runSafeAction("ぼかしキーフレームの保存", async () => {
+      if (existingAtPlayhead) {
+        if (studio.updateClipKeyframe && studio.selectedTrackId) {
+          await studio.updateClipKeyframe(
+            studio.selectedTrackId,
+            selectedClip.id,
+            existingAtPlayhead.id,
+            {
+              timeMs: clipLocalMs,
+              value: clampedValue,
+              easing: nextEasing,
+            },
+          );
+          return;
+        }
+        await studio.upsertClipKeyframe({
+          ...existingAtPlayhead,
+          timeMs: clipLocalMs,
+          value: clampedValue,
+          easing: nextEasing,
+        });
         return;
       }
-      void studio.upsertClipKeyframe({
-        ...existingAtPlayhead,
+      await studio.upsertClipKeyframe({
+        id: `kf_blur_radius_${clipLocalMs}_${Date.now().toString(36).slice(-3)}`,
+        property: "blur_radius",
         timeMs: clipLocalMs,
         value: clampedValue,
         easing: nextEasing,
       });
-      return;
-    }
-    void studio.upsertClipKeyframe({
-      id: `kf_blur_radius_${clipLocalMs}_${Date.now().toString(36).slice(-3)}`,
-      property: "blur_radius",
-      timeMs: clipLocalMs,
-      value: clampedValue,
-      easing: nextEasing,
     });
   };
 
   const handleAddEffect = () => {
     const spec = EFFECT_CATALOG.find((item) => item.kind === nextKind) ?? EFFECT_CATALOG[0];
-    void studio.addClipEffect({
-      id: `eff_${spec.kind}_${Date.now().toString(36).slice(-4)}`,
-      kind: spec.kind,
-      enabled: true,
-      intensity: spec.defaultIntensity,
-      colorHex: spec.hasColor ? (spec.defaultColorHex ?? "#ffffff") : null,
-      secondary: null,
+    void runSafeAction("エフェクトの追加", async () => {
+      await studio.addClipEffect({
+        id: `eff_${spec.kind}_${Date.now().toString(36).slice(-4)}`,
+        kind: spec.kind,
+        enabled: true,
+        intensity: spec.defaultIntensity,
+        colorHex: spec.hasColor ? (spec.defaultColorHex ?? "#ffffff") : null,
+        secondary: null,
+      });
     });
   };
 
   return (
     <div className="space-y-2.5 p-2.5">
+      {localError && (
+        <div
+          role="alert"
+          data-testid="effects-inspector-error"
+          className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
+        >
+          {localError}
+        </div>
+      )}
+
       {/* Add Effect Bar */}
       <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
         <div className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
-          <Sparkles className="h-3 w-3 text-[#ab87e3]" />
+          <Sparkles className="h-3 w-3 text-[var(--tone-purple-icon)]" />
           <span>エフェクトスタックを追加</span>
         </div>
         <div className="flex gap-1">
           <select
             aria-label="追加するエフェクト種別"
             value={nextKind}
+            disabled={actionBusy}
             onChange={(e) => setNextKind(e.target.value as EffectKindDto)}
             className="h-[26px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
           >
@@ -470,9 +599,10 @@ export function EffectsInspectorTab({
           </select>
           <button
             type="button"
+            disabled={actionBusy}
             onClick={handleAddEffect}
             aria-label="エフェクトを追加"
-            className="flex h-[26px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+            className="flex h-[26px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>追加</span>
@@ -509,7 +639,7 @@ export function EffectsInspectorTab({
           </button>
           <span
             data-testid="effects-keyer-mode-badge"
-            className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]"
+            className="shrink-0 font-timecode text-[10px] text-[var(--text-muted)]"
           >
             {!activeKeyerConfig.enabled
               ? "OFF"
@@ -523,7 +653,7 @@ export function EffectsInspectorTab({
           <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-1.5">
             <div className="flex items-center justify-between gap-2 px-0.5 text-[10px] text-[var(--text-muted)]">
               <span className="truncate">対象クリップ: {selectedClip.name}</span>
-              <span className="shrink-0 text-[9px] text-[var(--text-secondary)]">
+              <span className="shrink-0 text-[10px] text-[var(--text-secondary)]">
                 {hasAppliedChromaEffect ? "クリップ適用中" : "調整で自動反映"}
               </span>
             </div>
@@ -567,7 +697,7 @@ export function EffectsInspectorTab({
           </button>
           <span
             data-testid="effects-motion-tracking-status-badge"
-            className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]"
+            className="shrink-0 font-timecode text-[10px] text-[var(--text-muted)]"
           >
             {motionStatusBadge}
           </span>
@@ -579,7 +709,7 @@ export function EffectsInspectorTab({
               <span className="truncate">対象クリップ: {selectedClip.name}</span>
               <span
                 data-testid="effects-motion-tracking-clip-status"
-                className="shrink-0 text-[9px] text-[var(--text-secondary)]"
+                className="shrink-0 text-[10px] text-[var(--text-secondary)]"
               >
                 {activeMotionState.bakedKeyframeCount > 0
                   ? `追跡KF ${activeMotionState.bakedKeyframeCount}点適用済`
@@ -668,6 +798,7 @@ export function EffectsInspectorTab({
             {activeMotionTab === "stabilization" && (
               <button
                 type="button"
+                disabled={actionBusy || analyzingMotion}
                 data-testid="effects-stabilization-apply-button"
                 onClick={() => {
                   void handleApplyStabilization(
@@ -675,7 +806,7 @@ export function EffectsInspectorTab({
                     activeMotionState.lastStabilizationResult ?? undefined,
                   );
                 }}
-                className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)]"
+                className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <CheckCircle2 className="h-3 w-3 text-[var(--accent-focus)]" />
                 <span>手ブレ補正をクリップへ適用</span>
@@ -715,15 +846,26 @@ export function EffectsInspectorTab({
                         if (effect.kind === "chroma_key" && !controlledKeyerConfig) {
                           setKeyerByClip((prev) => ({
                             ...prev,
-                            [selectedClip.id]: {
+                            [activeClipKey]: {
                               ...activeKeyerConfig,
                               enabled,
                             },
                           }));
                         }
-                        void studio.addClipEffect({
-                          ...effect,
-                          enabled,
+                        const originClipKey = activeClipKey;
+                        void Promise.resolve(
+                          studio.addClipEffect({
+                            ...effect,
+                            enabled,
+                          }),
+                        ).catch((err) => {
+                          if (mountedRef.current && activeClipKeyRef.current === originClipKey) {
+                            setLocalError(
+                              err instanceof Error
+                                ? err.message
+                                : "エフェクト設定の更新に失敗しました。",
+                            );
+                          }
                         });
                       }}
                       className="accent-[var(--accent-focus)]"
@@ -732,18 +874,21 @@ export function EffectsInspectorTab({
                   </label>
                   <button
                     type="button"
+                    disabled={actionBusy}
                     aria-label={`エフェクト ${effect.id} を削除`}
                     onClick={() => {
-                      if (effect.kind === "chroma_key" && !controlledKeyerConfig) {
-                        setKeyerByClip((prev) => {
-                          const next = { ...prev };
-                          delete next[selectedClip.id];
-                          return next;
-                        });
-                      }
-                      void studio.removeClipEffect(effect.id);
+                      void runSafeAction("エフェクトの削除", async () => {
+                        await studio.removeClipEffect(effect.id);
+                        if (effect.kind === "chroma_key" && !controlledKeyerConfig) {
+                          setKeyerByClip((prev) => {
+                            const next = { ...prev };
+                            delete next[activeClipKey];
+                            return next;
+                          });
+                        }
+                      });
                     }}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--status-danger)]"
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -771,7 +916,7 @@ export function EffectsInspectorTab({
                     if (effect.kind === "chroma_key" && !controlledKeyerConfig) {
                       setKeyerByClip((prev) => ({
                         ...prev,
-                        [selectedClip.id]: normalizeKeyerConfig({
+                        [activeClipKey]: normalizeKeyerConfig({
                           ...activeKeyerConfig,
                           ...(activeKeyerConfig.mode === "chroma"
                             ? { similarity: intensity }
@@ -779,9 +924,20 @@ export function EffectsInspectorTab({
                         }),
                       }));
                     }
-                    void studio.addClipEffect({
-                      ...effect,
-                      intensity,
+                    const originClipKey = activeClipKey;
+                    void Promise.resolve(
+                      studio.addClipEffect({
+                        ...effect,
+                        intensity,
+                      }),
+                    ).catch((err) => {
+                      if (mountedRef.current && activeClipKeyRef.current === originClipKey) {
+                        setLocalError(
+                          err instanceof Error
+                            ? err.message
+                            : "エフェクト強度の更新に失敗しました。",
+                        );
+                      }
                     });
                   }}
                 />
@@ -798,7 +954,7 @@ export function EffectsInspectorTab({
                       </span>
                       <span
                         data-testid="effects-blur-keyframes-badge"
-                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[9px] tabular-nums text-[var(--text-primary)]"
+                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] tabular-nums text-[var(--text-primary)]"
                       >
                         {blurKeyframes.length > 0
                           ? `KF ${blurKeyframes.length}点 · ${evaluatedBlurRadius.toFixed(1)}px`
@@ -806,13 +962,13 @@ export function EffectsInspectorTab({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <select
                         aria-label="ぼかしキーフレームの緩急"
                         value={blurKeyframePresetId}
-                        disabled={!effect.enabled}
+                        disabled={!effect.enabled || actionBusy}
                         onChange={(e) => setBlurKeyframePresetId(e.target.value as SplinePresetId)}
-                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-50"
+                        className="h-[22px] min-w-[96px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         {SPLINE_CURVE_PRESETS.map((opt) => (
                           <option key={opt.id} value={opt.id}>
@@ -823,7 +979,7 @@ export function EffectsInspectorTab({
                       <button
                         type="button"
                         data-testid="effects-blur-add-keyframe"
-                        disabled={!effect.enabled}
+                        disabled={!effect.enabled || actionBusy}
                         onClick={() =>
                           upsertBlurKeyframeAtPlayhead(
                             blurKeyframes.length > 0
@@ -831,9 +987,9 @@ export function EffectsInspectorTab({
                               : (effect.intensity ?? spec.defaultIntensity),
                           )
                         }
-                        className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:opacity-50"
+                        className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
-                        <Diamond className="h-2.5 w-2.5 text-[var(--tone-cyan-fg)]" />
+                        <Diamond className="h-2.5 w-2.5 text-current" />
                         <span>打つ</span>
                       </button>
                       {onOpenBlurKeyframeGraph && (
@@ -855,7 +1011,7 @@ export function EffectsInspectorTab({
                           <div
                             key={kf.id}
                             data-blur-keyframe-chip={kf.id}
-                            className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] tabular-nums text-[var(--text-secondary)]"
+                            className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
                           >
                             <button
                               type="button"
@@ -867,16 +1023,21 @@ export function EffectsInspectorTab({
                                 {(kf.value ?? 0).toFixed(1)}px
                               </span>
                               {isHoldEasing(kf.easing) && (
-                                <span className="rounded-[2px] bg-[var(--accent-tint)] px-0.5 text-[8px] text-[var(--text-primary)]">
+                                <span className="rounded-[2px] bg-[var(--accent-tint)] px-0.5 text-[10px] text-[var(--text-primary)]">
                                   停止
                                 </span>
                               )}
                             </button>
                             <button
                               type="button"
+                              disabled={actionBusy}
                               aria-label={`ぼかしキーフレーム ${kf.id} を削除`}
-                              onClick={() => void studio.removeClipKeyframe(kf.id)}
-                              className="text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                              onClick={() =>
+                                void runSafeAction("ぼかしキーフレームの削除", () =>
+                                  Promise.resolve(studio.removeClipKeyframe(kf.id)),
+                                )
+                              }
+                              className="text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
                             >
                               <Trash2 className="h-2.5 w-2.5" />
                             </button>
@@ -899,7 +1060,7 @@ export function EffectsInspectorTab({
                         if (effect.kind === "chroma_key" && !controlledKeyerConfig) {
                           setKeyerByClip((prev) => ({
                             ...prev,
-                            [selectedClip.id]: normalizeKeyerConfig({
+                            [activeClipKey]: normalizeKeyerConfig({
                               ...activeKeyerConfig,
                               keyColorHex: normalizeHexColor(
                                 colorHex,
@@ -908,9 +1069,20 @@ export function EffectsInspectorTab({
                             }),
                           }));
                         }
-                        void studio.addClipEffect({
-                          ...effect,
-                          colorHex,
+                        const originClipKey = activeClipKey;
+                        void Promise.resolve(
+                          studio.addClipEffect({
+                            ...effect,
+                            colorHex,
+                          }),
+                        ).catch((err) => {
+                          if (mountedRef.current && activeClipKeyRef.current === originClipKey) {
+                            setLocalError(
+                              err instanceof Error
+                                ? err.message
+                                : "エフェクトカラーの更新に失敗しました。",
+                            );
+                          }
                         });
                       }}
                       className="h-5 w-14 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"

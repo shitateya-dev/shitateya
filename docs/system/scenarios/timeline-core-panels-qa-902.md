@@ -1,14 +1,14 @@
-# タイムライン中核 6 パネルの実務品質 QA シナリオ（Issue #902）
+# タイムライン中核 5 パネルの実務品質 QA シナリオ（Issue #902）
 
 ## 対象範囲
 
-- `SourceMonitorPanel.tsx`（ソースモニター / 3点編集）
 - `MediaPool.tsx`（メディアプール / スマートビン / 色ラベル・タグ・メモ）
 - `EffectsInspectorTab.tsx`（エフェクトタブ / クロマキー / トラッキング / 手ブレ補正 / ぼかし変化点）
 - `AudioMixerPanel.tsx`（オーディオミキサー / チャンネルストリップ / クリップフェード）
 - `KaraokeSubtitlePanel.tsx`（テロップ装飾 / カラオケ字幕）
 - `DepthCameraPanel.tsx`（多層カメラ・ピント移動）
 
+※ `SourceMonitorPanel.tsx`（旧シナリオ 2）は Draft PR #908（`issue-903-20261223-source-monitor-logging`）との衝突回避のため本 PR（#907）のスコープから除外し、#908 マージ後に別途 QA する。
 ※ 共有ヘルパー（`studioCanvasPointerGuards.ts` / `pointerImeGuards.ts` 等）、`ProgramMonitor.tsx`、`clipMotionTrackingStore.ts`、親レイアウト・Rust 側コードは変更しない。
 
 ## ボーイスカウト整理の結論
@@ -31,14 +31,9 @@
   8. `VerticalFader` は無効化（`disabled`）切替時にドラッグを中断し、`0` キーリセットは修飾キーなし時のみ発動、変化なし時は不要な保存を行わない。`ArrowUp` / `ArrowDown` の押し続け（`event.repeat`）はフェーダー微調整の通常操作として許容し、`0` キーの `event.repeat` は無視する。
   9. 狭幅画面でクリップフェード欄が折り返され、入力欄が押し潰されない。
 
-### シナリオ 2: ソースモニターでの連続配置防止・波形シーク・狭幅／明暗対応
+### シナリオ 2: 対象外（Draft PR #908 衝突回避のため除外）
 
-- **目的**: 映像制作者がソース素材の IN/OUT を指定し、3点編集（割り込み挿入／上書き配置）を誤って二重実行せず、音声波形でも正確に頭出しできるようにする。
-- **操作と期待結果**:
-  1. 割り込み挿入（F9）または上書き配置（F10）の処理中にボタン連打や `executeSourceThreePointEdit` 直接呼び出し（`ProgramMonitor.tsx` の F9/F10 ショートカット経由を含む）が重なっても、**`executeSourceThreePointEdit` 内の共有実行中ロック**およびボタン disabled により 2 回目の実行を完全に遮断する。処理失敗時はロックを解除し、エラー通知を出す。（`ProgramMonitor.tsx` 側の `event.repeat` 自体はスコープ外だが、共有ロックで二重配置は物理的に抑止する）
-  2. 音声ステージをドラッグした際のシーク位置は、外枠余白を含む全体ではなく波形領域を基準に計算され、**ドラッグ中のリサイズ／スクロールでも最新の `getBoundingClientRect()` を再取得する**。ドラッグ中の Escape・`pointercancel`・`blur`・`lostpointercapture` で開始前位置へ復元される。
-  3. ライトテーマでも選択枠・フォーカス枠・上書きボタン hover が十分なコントラストを保つ。`source-monitor-audio-stage` の常時暗ステージ内は `--canvas-hud-*` トークンと既存マークアップ構造（`ux-v23-polish-641`）を維持する。
-  4. 狭幅（390px 等）でもシークバー・操作ボタン・3点編集ボタンが操作可能な幅と折り返しを持つ（親コンテナの左右分割比率は対象外として明記）。
+- `SourceMonitorPanel.tsx` の QA は Draft PR #908（`issue-903-20261223-source-monitor-logging`）マージ後に新機能込みで実施する。本 PR では変更・検証対象に含めない。
 
 ### シナリオ 3: メディアプールでの検索・タグ／メモ下書き・ドラッグ・削除／一括配置
 
