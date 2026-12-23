@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   AudioLines,
+  BarChart3,
   BookOpen,
   CheckCircle2,
   Clapperboard,
@@ -24,6 +25,7 @@ import {
 import { CutReviewComparePanel } from "./CutReviewComparePanel";
 import { countOutOfRangeAnnotations } from "./cutReviewEngine";
 import { LipsyncEvalPanel } from "./LipsyncEvalPanel";
+import { ProductionProgressDashboardPanel } from "./ProductionProgressDashboardPanel";
 import { ScriptStoryboardPanel } from "./ScriptStoryboardPanel";
 import { StoryboardAnimaticMonitor } from "./StoryboardAnimaticMonitor";
 import { StoryboardCutEditor } from "./StoryboardCutEditor";
@@ -37,7 +39,7 @@ import {
 } from "./storyboardEngine";
 import { storyboardActions, useStoryboardState } from "./storyboardStore";
 
-export type StoryboardViewMode = "animatic" | "script" | "review" | "lipsync";
+export type StoryboardViewMode = "animatic" | "script" | "review" | "lipsync" | "progress";
 
 export interface StoryboardWorkspaceProps {
   projectId?: string | null;
@@ -111,6 +113,16 @@ export function StoryboardWorkspace({
   const handleJumpToCutScriptSource = (cutId: string) => {
     storyboardActions.jumpToCutScriptSource(cutId);
     setViewMode("script");
+  };
+
+  const handleJumpToCutEditorFromProgress = (cutId: string) => {
+    storyboardActions.selectCut(cutId, { seekToCutStart: true });
+    setViewMode("animatic");
+  };
+
+  const handleJumpToCutReviewFromProgress = (cutId: string) => {
+    storyboardActions.selectCut(cutId, { seekToCutStart: true });
+    setViewMode("review");
   };
 
   const layout = computeStoryboardTimelineLayout(session.cuts);
@@ -259,6 +271,21 @@ export function StoryboardWorkspace({
               <AudioLines className="h-3 w-3" />
               <span>口パク・まばたき評価</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="storyboard-mode-progress-btn"
+              aria-selected={viewMode === "progress"}
+              onClick={() => setViewMode("progress")}
+              className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                viewMode === "progress"
+                  ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <BarChart3 className="h-3 w-3" />
+              <span>進捗・納品</span>
+            </button>
           </div>
           <span
             data-testid="storyboard-total-duration-badge"
@@ -348,13 +375,22 @@ export function StoryboardWorkspace({
         </div>
       </div>
 
-      {/* Upper Split: Animatic + Cut Editor OR Script Import/Revision OR Version Compare & Review OR Lipsync Eval */}
+      {/* Upper Split: Animatic + Cut Editor OR Script Import/Revision OR Version Compare & Review OR Lipsync Eval OR Production Progress */}
       {viewMode === "lipsync" ? (
         <LipsyncEvalPanel
           activeCutId={selectedEntry?.cut.cutId ?? null}
           bibleEntries={visibleBibleEntries}
           bibleVersionDoc={bibleVersionState.document}
           castingDoc={shotCastingState.document}
+        />
+      ) : viewMode === "progress" ? (
+        <ProductionProgressDashboardPanel
+          projectId={projectId}
+          cuts={session.cuts}
+          annotations={session.annotations}
+          fps={fps}
+          onJumpToCutEditor={handleJumpToCutEditorFromProgress}
+          onJumpToCutReview={handleJumpToCutReviewFromProgress}
         />
       ) : (
         <>
