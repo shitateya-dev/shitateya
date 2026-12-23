@@ -514,7 +514,8 @@ pub fn apply_stroke_border(
         let src_row = y * w;
         let dst_row = (y + 1) * pw + 1;
         for x in 0..w {
-            if src_pixels[src_row + x].a > 0.05 {
+            let a = src_pixels[src_row + x].a;
+            if a.is_finite() && a > 0.05 {
                 grid[dst_row + x] = DIST_INF;
             }
         }

@@ -75,6 +75,32 @@ fn default_text_spec() -> TextRenderSpec {
     }
 }
 
+/// Builds a canvas whose transparent outer border carries `(NaN, +Inf, -Inf, 0.0)`
+/// while the centered patch (`[1..w-1, 1..h-1]`) is opaque, using only public APIs.
+fn mixed_nan_border_canvas(w: u32, h: u32, center_rgba: [u8; 4]) -> LinearCanvas {
+    let mut canvas = LinearCanvas::solid(
+        w,
+        h,
+        LinearRgba::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0),
+    )
+    .expect("nan border canvas");
+    let mut patch_rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = ((y * w + x) * 4) as usize;
+            patch_rgba[i..i + 4].copy_from_slice(&center_rgba);
+        }
+    }
+    let patch = LinearCanvas::from_decoded(&DecodedLayerImage {
+        width: w,
+        height: h,
+        rgba8: patch_rgba,
+    })
+    .expect("center patch");
+    canvas.blend_over(&patch, 1.0, RenderBlendMode::Normal);
+    canvas
+}
+
 /// S1: 全18種ブレンドモードの非有限値（NaN・±Inf・負値）耐性と Normal の有限 HDR 保持
 #[test]
 fn s1_blend_modes_sanitize_nonfinite_and_out_of_range_inputs() {
@@ -258,21 +284,27 @@ fn s2_compositor_zero_dims_nonfinite_opacity_adjustments_and_mismatched_blends()
         );
     }
 
-    // 4. apply_adjustment (sharpness > 0): 通常画像で色調変化と有限性を確認する
-    // （LinearCanvas::pixels_mut は pub(crate) のため透明画素への直接 NaN RGB 注入は不可）
-    let mut mixed_sharp =
-        LinearCanvas::solid(5, 5, LinearRgba::new(0.5, 0.3, 0.2, 1.0)).expect("c");
+    // 4. apply_adjustment (sharpness > 0): 透明 (NaN, +Inf, -Inf) RGB 隣接画素が不透明画素へ伝播しない
+    let mut mixed_sharp = mixed_nan_border_canvas(5, 5, [180, 120, 80, 255]);
     let before_sharp = mixed_sharp.sample_srgb_pixel(2, 2).expect("px");
     mixed_sharp.apply_adjustment(&RenderAdjustment {
         exposure: 1.0,
         sharpness: 0.8,
         ..Default::default()
     });
-    assert!(mixed_sharp.all_pixels_finite());
+    assert!(
+        mixed_sharp.all_pixels_finite(),
+        "sharpness > 0 with adjacent transparent NaN/Inf RGB must keep all pixels finite"
+    );
     let after_sharp = mixed_sharp.sample_srgb_pixel(2, 2).expect("px");
+    let edge_after_sharp = mixed_sharp.sample_srgb_pixel(1, 1).expect("edge px");
     assert!(
         after_sharp[0] > before_sharp[0] && after_sharp[3] == 255,
-        "normal exposure adjustment should brighten pixel: {before_sharp:?} -> {after_sharp:?}"
+        "normal exposure adjustment should brighten center pixel: {before_sharp:?} -> {after_sharp:?}"
+    );
+    assert_eq!(
+        edge_after_sharp[3], 255,
+        "adjacent opaque edge pixel must remain opaque after unsharp mask"
     );
 
     // 5. blend_over / blend_adjustment_over: 寸法不一致は元キャンバス不変・パニックなし、NaN 不透明度でも不変
@@ -313,6 +345,15 @@ fn s2_compositor_zero_dims_nonfinite_opacity_adjustments_and_mismatched_blends()
         expected,
         "NaN opacity blend_adjustment_over must be no-op"
     );
+    let nan_mask =
+        LinearCanvas::solid(4, 4, LinearRgba::new(1.0, 1.0, 1.0, f32::NAN)).expect("nan mask");
+    dst.blend_adjustment_over(&same_size, Some(&nan_mask), 1.0, RenderBlendMode::Normal);
+    assert!(dst.all_pixels_finite());
+    assert_eq!(
+        dst.to_rgba8(),
+        expected,
+        "NaN mask alpha in blend_adjustment_over must be no-op"
+    );
 
     // 6. crop: u32::MAX 境界オーバーフロー拒否
     assert!(matches!(
@@ -338,27 +379,27 @@ fn s2_compositor_zero_dims_nonfinite_opacity_adjustments_and_mismatched_blends()
 /// S3: レイヤー効果の透明画素 NaN/Inf RGB 汚染・NaN アルファ正規化・退化寸法拒否
 #[test]
 fn s3_effects_sanitize_nonfinite_pixels_and_reject_zero_local_dims() {
-    // 1. GaussianBlur: NaN / +Inf / -Inf RGB を含む透明画像でも全画素有限、不透明画像は不透明維持
-    // （LinearCanvas::pixels_mut は pub(crate) のため混在隣接の直接生成は不可）
-    let mut blur_canvas =
-        LinearCanvas::solid(7, 7, LinearRgba::new(0.6, 0.4, 0.2, 1.0)).expect("c");
-    let mut nan_rgb_transparent = LinearCanvas::solid(
-        5,
-        5,
-        LinearRgba::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0),
-    )
-    .expect("nan rgb transparent");
-    apply_gaussian_blur(&mut nan_rgb_transparent, 2.0).expect("blur nan transparent");
-    assert!(nan_rgb_transparent.all_pixels_finite());
-    apply_gaussian_blur(&mut blur_canvas, 1.5).expect("blur opaque");
-    assert!(blur_canvas.all_pixels_finite());
-    assert!(blur_canvas.sample_srgb_pixel(3, 3).expect("px")[3] == 255);
+    // 1. GaussianBlur: 透明 (NaN, +Inf, -Inf) RGB 隣接画素が不透明画素へ伝播せず全画素有限かつ中心不透明維持
+    let mut blur_mixed = mixed_nan_border_canvas(7, 7, [200, 150, 90, 255]);
+    apply_gaussian_blur(&mut blur_mixed, 1.5).expect("blur mixed nan border");
+    assert!(
+        blur_mixed.all_pixels_finite(),
+        "gaussian blur with adjacent transparent NaN/Inf RGB must stay finite"
+    );
+    assert!(
+        blur_mixed.sample_srgb_pixel(3, 3).expect("px")[3] > 0,
+        "opaque center pixel next to transparent NaN/Inf RGB must keep non-zero alpha"
+    );
 
-    // 2. DropShadow: NaN アルファ画素を含んでも全画素有限、通常不透明図形では影が落ちる
+    // 2. DropShadow: NaN アルファ画素を含んでも全画素有限かつ完全透明扱い、通常不透明図形では影が落ちる
     let mut nan_alpha =
         LinearCanvas::solid(8, 8, LinearRgba::new(0.8, 0.2, 0.2, f32::NAN)).expect("nan alpha");
     apply_drop_shadow(&mut nan_alpha, 2.0, 2.0, 1.5, "#000000", 0.8).expect("shadow nan");
     assert!(nan_alpha.all_pixels_finite());
+    assert!(
+        nan_alpha.to_rgba8().iter().all(|&b| b == 0),
+        "NaN-alpha canvas in apply_drop_shadow must normalize to transparent"
+    );
 
     let mut box_rgba = vec![0u8; 16 * 16 * 4];
     for y in 4..10 {
@@ -531,17 +572,12 @@ fn s4_transform_handles_extreme_rotation_offset_and_degenerate_inverse_map() {
         "valid transform with rotation_deg=1e40 must return finite inverse coords: ({rx}, {ry})"
     );
 
-    // 4. 透明画素に NaN/Inf RGB を持つ画像を拡大・回転しても NaN/Inf を生まない（通常不透明画像は中心不透明維持）
-    let nan_src = LinearCanvas::solid(
-        4,
-        4,
-        LinearRgba::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0),
-    )
-    .expect("nan src");
-    let nan_out = transform_layer_to_canvas(
-        &nan_src,
-        8,
-        8,
+    // 4. 透明 (NaN, +Inf, -Inf) RGB 隣接画素を持つ画像を拡大・回転しても不透明隣接画素へ漏れず有限・非ゼロアルファ維持
+    let mixed_nan_src = mixed_nan_border_canvas(6, 6, [230, 120, 40, 255]);
+    let mixed_nan_out = transform_layer_to_canvas(
+        &mixed_nan_src,
+        12,
+        12,
         &LayerTransformSpec {
             scale_x: 2.0,
             scale_y: 2.0,
@@ -549,26 +585,14 @@ fn s4_transform_handles_extreme_rotation_offset_and_degenerate_inverse_map() {
             ..Default::default()
         },
     )
-    .expect("transform nan src");
-    assert!(nan_out.all_pixels_finite());
-    assert!(nan_out.to_rgba8().iter().all(|&b| b == 0));
-
-    let opaque_out = transform_layer_to_canvas(
-        &src,
-        24,
-        24,
-        &LayerTransformSpec {
-            scale_x: 1.5,
-            scale_y: 1.5,
-            rotation_deg: 15.0,
-            ..Default::default()
-        },
-    )
-    .expect("transform opaque src");
-    assert!(opaque_out.all_pixels_finite());
-    assert_eq!(
-        opaque_out.sample_srgb_pixel(12, 12).expect("center")[3],
-        255
+    .expect("transform mixed nan src");
+    assert!(
+        mixed_nan_out.all_pixels_finite(),
+        "transform of mixed transparent NaN/Inf RGB border canvas must stay finite"
+    );
+    assert!(
+        mixed_nan_out.sample_srgb_pixel(6, 6).expect("center")[3] > 0,
+        "opaque center pixel next to transparent NaN/Inf border must keep non-zero alpha after transform"
     );
 }
 
