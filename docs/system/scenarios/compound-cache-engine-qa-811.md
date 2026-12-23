@@ -40,7 +40,7 @@
    - 子の `crop_x = NaN, crop_width = 0.5`（および `crop_width = NaN`）と親の有効な `crop_x = 0.25, crop_width = 0.6` を合成したとき、親の有効なクロップ（`crop_x == 0.25, crop_width == 0.6`）が保持されること（`y`/`height` も同様）。
    - 子の `zoom = NaN` × 親の `zoom = 2.0` は中立値 `1.0` を用いて `2.0`、子の `opacity = NaN` × 親の `opacity = 0.5` は中立値 `1.0` を用いて `0.5`、双方 `NaN` なら `zoom == 1.0`, `opacity == 1.0`, `pan_x == 0.0`, `pan_y == 0.0`, `rotation_deg == 0.0` へ戻り、無言で `0.0` や `0.1` に潰れないこと。
 2. **`compose_clip_adjustment` の厳密なフォールバック値**:
-   - `(child.exposure = NaN, compound.exposure = 0.5)` は `0.5`、`(child.exposure = +Inf, compound.exposure = -Inf)` は `0.0`、極大有限値同士は `±2.0` へクランプされ、全フィールドが有限かつ `[-2.0, 2.0]` に収まること。
+   - `(child.exposure = NaN, compound.exposure = 0.5)` は `0.5`、`(child.exposure = +Inf, compound.exposure = -Inf)` は `0.0`、極大有限値同士は `ClipColorAdjustment::validate()` の許容範囲（`exposure` は `[-5.0, 5.0]`、その他 6 項目は `[-1.0, 1.0]`）へクランプされ、全フィールドが有限かつ `validate()` が成功すること。
 3. **音声ゲイン・音量・トラック値の非有限防御**:
    - 親または子に `NaN`・`+Inf`・`-Inf` の `volume_db` / `audio_gain_db`（特に `host.volume_db = +Inf, host.audio_gain_db = -Inf` の相殺ケースを含む）を持つ状態で平坦化しても、`flat_clip.volume_db`・`flat_clip.audio_gain_db` および合成音声トラックの `volume_db`・`gain_db` がすべて有限かつ `[MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB]` に収まること。
 4. **速度 `NaN` 時の厳密な `source_in_ms` 前進量**:

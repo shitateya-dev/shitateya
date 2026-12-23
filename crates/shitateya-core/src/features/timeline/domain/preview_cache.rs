@@ -101,7 +101,18 @@ pub fn is_valid_mp4_header_bytes(header: &[u8]) -> bool {
     }
     let box_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
     let box_type = &header[4..8];
-    box_type == b"ftyp" && (box_size == 1 || box_size >= 16)
+    if box_type != b"ftyp" {
+        return false;
+    }
+    if box_size == 1 {
+        let ext_size = u64::from_be_bytes([
+            header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+            header[15],
+        ]);
+        ext_size >= 16
+    } else {
+        box_size >= 16
+    }
 }
 
 /// Parses a single top-level ISO BMFF box header (`8` bytes, or `16` bytes when `size == 1`)
@@ -545,25 +556,59 @@ impl PreviewCachePlanner {
         sequence: &TimelineSequence,
         segment_duration_ms: u32,
     ) -> Vec<SegmentSourceDependency> {
+        let raw_rate = sequence.rational_fps();
         let compound_ranges: Vec<(u32, u32)> = collect_renderable_visual_clips(sequence)
             .into_iter()
             .filter(|entry| super::is_compound_source_path(&entry.clip.source_path))
-            .map(|entry| (entry.clip.start_ms, entry.clip.end_ms()))
+            .map(|entry| {
+                (
+                    entry.clip.start_ms,
+                    entry.clip.effective_end_ms_rational(raw_rate),
+                )
+            })
             .collect();
 
         let expanded = sequence.expanded_for_evaluation();
         let expanded_seq = expanded.as_ref();
+        let rate = expanded_seq.rational_fps();
         let total_duration_ms = expanded_seq.total_duration_ms();
         let windows = partition_preview_segments(total_duration_ms, segment_duration_ms);
         let renderable_visuals = collect_renderable_visual_clips(expanded_seq);
+        let transition_inputs: Vec<TrackClipTransitionInput<'_>> = renderable_visuals
+            .iter()
+            .map(|entry| TrackClipTransitionInput {
+                track_id: entry.track.id.as_str(),
+                clip_id: entry.clip.id.as_str(),
+                start_ms: entry.clip.start_ms,
+                duration_ms: entry.clip.duration_ms,
+                transition_in: entry.clip.transition_in.as_ref(),
+                styled_transition_in: expanded_seq.styled_transition_for_clip(&entry.clip.id),
+            })
+            .collect();
+        let same_track_pairs = plan_same_track_transitions(&transition_inputs);
 
         windows
             .into_iter()
             .map(|(segment_index, start_ms, end_ms)| {
+                let mut overlapping_transition_clip_ids: BTreeSet<&str> = BTreeSet::new();
+                for pair in &same_track_pairs {
+                    if ranges_overlap(pair.window_start_ms, pair.window_end_ms, start_ms, end_ms) {
+                        overlapping_transition_clip_ids.insert(pair.outgoing_clip_id.as_str());
+                        overlapping_transition_clip_ids.insert(pair.incoming_clip_id.as_str());
+                    }
+                }
                 let mut paths = BTreeSet::new();
                 for entry in &renderable_visuals {
                     let clip = entry.clip;
-                    if ranges_overlap(clip.start_ms, clip.end_ms(), start_ms, end_ms) {
+                    let outgoing_pair = same_track_pairs.iter().find(|pair| {
+                        pair.track_id == entry.track.id && pair.outgoing_clip_id == clip.id
+                    });
+                    let visible_end_ms =
+                        visual_clip_visible_end_ms(clip.start_ms, clip.duration_ms, outgoing_pair)
+                            .max(clip.effective_end_ms_rational(rate));
+                    let overlaps = ranges_overlap(clip.start_ms, visible_end_ms, start_ms, end_ms)
+                        || overlapping_transition_clip_ids.contains(clip.id.as_str());
+                    if overlaps {
                         if !clip.source_path.trim().is_empty() {
                             paths.insert(clip.source_path.clone());
                         }
@@ -654,6 +699,7 @@ impl PreviewCachePlanner {
         let dependencies =
             Self::collect_segment_dependencies(sequence_after, after.segment_duration_ms);
         let changed_set: BTreeSet<&str> = changed_source_paths.iter().map(String::as_str).collect();
+        let reused_set: BTreeSet<u32> = reused_indices.iter().copied().collect();
         let mut impacted_by_source: BTreeMap<String, Vec<u32>> = BTreeMap::new();
         let mut stale_hash_count = 0_u32;
 
@@ -668,7 +714,7 @@ impl PreviewCachePlanner {
                         .push(dep.segment_index);
                 }
             }
-            if touches_changed && reused_indices.contains(&dep.segment_index) {
+            if touches_changed && reused_set.contains(&dep.segment_index) {
                 stale_hash_count = stale_hash_count.saturating_add(1);
             }
         }
@@ -731,12 +777,37 @@ impl PreviewCachePlanner {
         stale_frame_count: u32,
     ) -> CacheBenchmarkReport {
         let profile = profile.into();
-        let wait_improvement = if before.display_wait_ms > 0.0 {
-            (before.display_wait_ms - after.display_wait_ms) / before.display_wait_ms
-        } else {
-            0.0
+        let safe_metric = |v: f64| if v.is_finite() { v } else { 0.0 };
+        let safe_diff = |after_v: f64, before_v: f64| {
+            let d = after_v - before_v;
+            if d.is_finite() {
+                d
+            } else {
+                0.0
+            }
         };
-        let wait_within_budget = after.display_wait_ms <= budgets.max_display_wait_ms
+        let safe_ratio = |before_v: f64, after_v: f64| {
+            if before_v.is_finite() && after_v.is_finite() && before_v > 0.0 && after_v >= 0.0 {
+                let r = (before_v - after_v) / before_v;
+                if r.is_finite() {
+                    r
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            }
+        };
+
+        let before_wait_valid = before.display_wait_ms.is_finite() && before.display_wait_ms >= 0.0;
+        let after_wait_valid = after.display_wait_ms.is_finite() && after.display_wait_ms >= 0.0;
+        let max_wait_valid =
+            budgets.max_display_wait_ms.is_finite() && budgets.max_display_wait_ms >= 0.0;
+        let wait_improvement = safe_ratio(before.display_wait_ms, after.display_wait_ms);
+        let wait_within_budget = before_wait_valid
+            && after_wait_valid
+            && max_wait_valid
+            && after.display_wait_ms <= budgets.max_display_wait_ms
             && (!budgets.require_wait_improvement
                 || before.display_wait_ms <= 0.0
                 || after.display_wait_ms < before.display_wait_ms);
@@ -745,25 +816,42 @@ impl PreviewCachePlanner {
         let after_drops = f64::from(after.dropped_frames);
         let drops_within_budget = after.dropped_frames <= budgets.max_dropped_frames;
 
-        let mem_within_budget =
-            after.peak_memory_mb > 0.0 && after.peak_memory_mb <= budgets.max_peak_memory_mb;
+        let before_mem_valid = before.peak_memory_mb.is_finite() && before.peak_memory_mb >= 0.0;
+        let after_mem_valid = after.peak_memory_mb.is_finite() && after.peak_memory_mb > 0.0;
+        let max_mem_valid =
+            budgets.max_peak_memory_mb.is_finite() && budgets.max_peak_memory_mb > 0.0;
+        let mem_within_budget = before_mem_valid
+            && after_mem_valid
+            && max_mem_valid
+            && after.peak_memory_mb <= budgets.max_peak_memory_mb;
 
-        let export_within_budget = after.export_duration_ms > 0.0
+        let before_export_valid =
+            before.export_duration_ms.is_finite() && before.export_duration_ms >= 0.0;
+        let after_export_valid =
+            after.export_duration_ms.is_finite() && after.export_duration_ms > 0.0;
+        let max_export_valid =
+            budgets.max_export_duration_ms.is_finite() && budgets.max_export_duration_ms > 0.0;
+        let export_within_budget = before_export_valid
+            && after_export_valid
+            && max_export_valid
             && after.export_duration_ms <= budgets.max_export_duration_ms;
 
-        let before_hit_ratio = before.cache_hit_ratio();
-        let after_hit_ratio = after.cache_hit_ratio();
-        let hit_ratio_within_budget = after_hit_ratio >= budgets.min_cache_hit_ratio_after_edit;
+        let before_hit_ratio = safe_metric(before.cache_hit_ratio());
+        let after_hit_ratio = safe_metric(after.cache_hit_ratio());
+        let min_hit_valid = budgets.min_cache_hit_ratio_after_edit.is_finite()
+            && (0.0..=1.0).contains(&budgets.min_cache_hit_ratio_after_edit);
+        let hit_ratio_within_budget =
+            min_hit_valid && after_hit_ratio >= budgets.min_cache_hit_ratio_after_edit;
 
         let verdicts = vec![
             CacheMetricVerdict {
                 metric_key: "display_wait_ms".to_string(),
                 label_ja: "表示待ち時間".to_string(),
                 unit: "ms".to_string(),
-                before_value: before.display_wait_ms,
-                after_value: after.display_wait_ms,
-                budget_limit: budgets.max_display_wait_ms,
-                delta_value: after.display_wait_ms - before.display_wait_ms,
+                before_value: safe_metric(before.display_wait_ms),
+                after_value: safe_metric(after.display_wait_ms),
+                budget_limit: safe_metric(budgets.max_display_wait_ms),
+                delta_value: safe_diff(after.display_wait_ms, before.display_wait_ms),
                 improvement_ratio: wait_improvement,
                 within_budget: wait_within_budget,
             },
@@ -774,43 +862,30 @@ impl PreviewCachePlanner {
                 before_value: before_drops,
                 after_value: after_drops,
                 budget_limit: f64::from(budgets.max_dropped_frames),
-                delta_value: after_drops - before_drops,
-                improvement_ratio: if before_drops > 0.0 {
-                    (before_drops - after_drops) / before_drops
-                } else {
-                    0.0
-                },
+                delta_value: safe_diff(after_drops, before_drops),
+                improvement_ratio: safe_ratio(before_drops, after_drops),
                 within_budget: drops_within_budget,
             },
             CacheMetricVerdict {
                 metric_key: "peak_memory_mb".to_string(),
                 label_ja: "最大使用メモリ".to_string(),
                 unit: "MB".to_string(),
-                before_value: before.peak_memory_mb,
-                after_value: after.peak_memory_mb,
-                budget_limit: budgets.max_peak_memory_mb,
-                delta_value: after.peak_memory_mb - before.peak_memory_mb,
-                improvement_ratio: if before.peak_memory_mb > 0.0 {
-                    (before.peak_memory_mb - after.peak_memory_mb) / before.peak_memory_mb
-                } else {
-                    0.0
-                },
+                before_value: safe_metric(before.peak_memory_mb),
+                after_value: safe_metric(after.peak_memory_mb),
+                budget_limit: safe_metric(budgets.max_peak_memory_mb),
+                delta_value: safe_diff(after.peak_memory_mb, before.peak_memory_mb),
+                improvement_ratio: safe_ratio(before.peak_memory_mb, after.peak_memory_mb),
                 within_budget: mem_within_budget,
             },
             CacheMetricVerdict {
                 metric_key: "export_duration_ms".to_string(),
                 label_ja: "納品映像書き出し時間".to_string(),
                 unit: "ms".to_string(),
-                before_value: before.export_duration_ms,
-                after_value: after.export_duration_ms,
-                budget_limit: budgets.max_export_duration_ms,
-                delta_value: after.export_duration_ms - before.export_duration_ms,
-                improvement_ratio: if before.export_duration_ms > 0.0 {
-                    (before.export_duration_ms - after.export_duration_ms)
-                        / before.export_duration_ms
-                } else {
-                    0.0
-                },
+                before_value: safe_metric(before.export_duration_ms),
+                after_value: safe_metric(after.export_duration_ms),
+                budget_limit: safe_metric(budgets.max_export_duration_ms),
+                delta_value: safe_diff(after.export_duration_ms, before.export_duration_ms),
+                improvement_ratio: safe_ratio(before.export_duration_ms, after.export_duration_ms),
                 within_budget: export_within_budget,
             },
             CacheMetricVerdict {
@@ -819,9 +894,9 @@ impl PreviewCachePlanner {
                 unit: "%".to_string(),
                 before_value: before_hit_ratio * 100.0,
                 after_value: after_hit_ratio * 100.0,
-                budget_limit: budgets.min_cache_hit_ratio_after_edit * 100.0,
-                delta_value: (after_hit_ratio - before_hit_ratio) * 100.0,
-                improvement_ratio: after_hit_ratio - before_hit_ratio,
+                budget_limit: safe_metric(budgets.min_cache_hit_ratio_after_edit) * 100.0,
+                delta_value: safe_diff(after_hit_ratio, before_hit_ratio) * 100.0,
+                improvement_ratio: safe_diff(after_hit_ratio, before_hit_ratio),
                 within_budget: hit_ratio_within_budget,
             },
         ];
@@ -1053,7 +1128,12 @@ pub fn slice_sequence_for_preview_segment(
                 }
 
                 if !is_still_image_path(&sliced_clip.source_path) && sliced_model3d.is_none() {
-                    let speed = sliced_clip.effective_speed();
+                    let raw_speed = sliced_clip.effective_speed();
+                    let speed = if raw_speed.is_finite() {
+                        raw_speed.clamp(0.1, 8.0)
+                    } else {
+                        1.0
+                    };
                     let source_advance = (f64::from(head_cut_ms) * speed).round().max(0.0) as u32;
                     sliced_clip.source_in_ms =
                         sliced_clip.source_in_ms.saturating_add(source_advance);
@@ -1559,6 +1639,21 @@ fn resample_clip_keyframes(
                         }
                     }
                 }
+            } else if let Some(pair) = prop_kfs.windows(2).find(|p| {
+                p[0].time_ms <= window_start_local_ms && window_start_local_ms < p[1].time_ms
+            }) {
+                let span_easing = resolve_segment_easing(pair[0].easing, pair[1].easing);
+                if span_easing != EasingKind::Hold && window_duration_ms > 0 {
+                    if let Some(end_val) = clip.evaluate_property(prop, window_end_local_ms) {
+                        out.push(KeyframeSpec {
+                            id: format!("seg_kf_{prop_code}_{sample_idx}"),
+                            property: prop,
+                            time_ms: window_duration_ms,
+                            value: end_val,
+                            easing: EasingKind::Linear,
+                        });
+                    }
+                }
             }
             continue;
         }
@@ -1631,10 +1726,12 @@ fn resample_model3d_spec(
                 .rev()
                 .find(|kf| kf.time_ms <= window_start_local_ms)
                 .is_some_and(|kf| kf.hold);
-            let mut shifted = Vec::new();
+
+            // Build ordered boundary keyframes inside [window_start_local_ms, window_end_local_ms].
+            let mut knots: Vec<Model3dCameraKeyframeSpec> = Vec::new();
             let has_exact_start = sorted.iter().any(|kf| kf.time_ms == window_start_local_ms);
             if !has_exact_start {
-                shifted.push(Model3dCameraKeyframeSpec {
+                knots.push(Model3dCameraKeyframeSpec {
                     time_ms: 0,
                     position: start_eval.position,
                     target: start_eval.target,
@@ -1644,14 +1741,59 @@ fn resample_model3d_spec(
                     hold: active_hold,
                 });
             }
-            for kf in sorted {
+            for kf in &sorted {
                 if kf.time_ms >= window_start_local_ms && kf.time_ms <= window_end_local_ms {
-                    let mut cloned = kf.clone();
+                    let mut cloned = (*kf).clone();
                     cloned.time_ms = kf.time_ms.saturating_sub(window_start_local_ms);
-                    shifted.push(cloned);
+                    knots.push(cloned);
                 }
             }
-            out.camera_keyframes = shifted;
+
+            let mut resampled: Vec<Model3dCameraKeyframeSpec> = Vec::new();
+            for (idx, knot) in knots.iter().enumerate() {
+                let next_t = knots
+                    .get(idx + 1)
+                    .map_or(window_duration_ms, |next| next.time_ms);
+                if knot.hold {
+                    resampled.push(knot.clone());
+                    continue;
+                }
+                let mut cur = knot.clone();
+                cur.easing = EasingKind::Linear;
+                resampled.push(cur);
+
+                // Resample smooth non-hold spans up to `next_t` (exclusive when a knot follows,
+                // inclusive of `window_duration_ms` when extending to the window tail).
+                let has_next_knot = idx + 1 < knots.len();
+                let mut t = knot.time_ms.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);
+                while t < next_t {
+                    let src_t = f64::from(window_start_local_ms.saturating_add(t));
+                    let eval = spec.evaluate_camera_at_ms(src_t);
+                    resampled.push(Model3dCameraKeyframeSpec {
+                        time_ms: t,
+                        position: eval.position,
+                        target: eval.target,
+                        fov_y_deg: eval.fov_y_deg,
+                        roll_deg: eval.roll_deg,
+                        easing: EasingKind::Linear,
+                        hold: false,
+                    });
+                    t = t.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);
+                }
+                if !has_next_knot && knot.time_ms < window_duration_ms {
+                    let eval = spec.evaluate_camera_at_ms(f64::from(window_end_local_ms));
+                    resampled.push(Model3dCameraKeyframeSpec {
+                        time_ms: window_duration_ms,
+                        position: eval.position,
+                        target: eval.target,
+                        fov_y_deg: eval.fov_y_deg,
+                        roll_deg: eval.roll_deg,
+                        easing: EasingKind::Linear,
+                        hold: false,
+                    });
+                }
+            }
+            out.camera_keyframes = resampled;
         } else {
             let mut resampled = Vec::new();
             let mut t = 0_u32;
@@ -1736,18 +1878,21 @@ fn compute_segment_content_hash(
     }
 
     hasher.update_str("VISUAL_CLIPS");
+    let mut overlapping_visual_clip_ids: BTreeSet<&str> = BTreeSet::new();
     for entry in renderable_visuals {
         let clip = entry.clip;
         let outgoing_pair = same_track_pairs
             .iter()
             .find(|pair| pair.track_id == entry.track.id && pair.outgoing_clip_id == clip.id);
         let visible_end_ms =
-            visual_clip_visible_end_ms(clip.start_ms, clip.duration_ms, outgoing_pair);
+            visual_clip_visible_end_ms(clip.start_ms, clip.duration_ms, outgoing_pair)
+                .max(clip.effective_end_ms_rational(rate));
         let overlaps = ranges_overlap(clip.start_ms, visible_end_ms, seg_start_ms, seg_end_ms)
             || overlapping_transition_clip_ids.contains(clip.id.as_str());
         if !overlaps {
             continue;
         }
+        overlapping_visual_clip_ids.insert(clip.id.as_str());
         hasher.update_str(&entry.track.id);
         hasher.update_usize(entry.video_track_order);
         hasher.update_json(&entry.track.default_fit_mode);
@@ -1958,7 +2103,7 @@ fn compute_segment_content_hash(
         let relevant_overrides: Vec<&ParticleDensityOverride> = layer
             .density_overrides
             .iter()
-            .filter(|ov| ranges_overlap(ov.start_ms, ov.end_ms, seg_start_ms, seg_end_ms))
+            .filter(|ov| ov.end_ms > layer.start_ms && ov.start_ms < seg_end_ms)
             .collect();
         let scoped = ParticleLayer {
             density_overrides: relevant_overrides.into_iter().cloned().collect(),
@@ -1967,13 +2112,13 @@ fn compute_segment_content_hash(
         hasher.update_json(&scoped);
     }
 
-    // Shared 2.5D depth camera & per-clip depth planes (invalidate cache whenever camera/focus/Z changes).
+    // Shared 2.5D depth camera & per-clip depth planes scoped to clips overlapping this segment.
     hasher.update_str("DEPTH_CAMERA");
     if let Some(ref cam) = sequence.depth_camera {
         if cam.enabled {
             hasher.update_json(cam);
             for (clip_id, plane) in &sequence.clip_depth_planes {
-                if plane.enabled {
+                if plane.enabled && overlapping_visual_clip_ids.contains(clip_id.as_str()) {
                     hasher.update_str(clip_id);
                     hasher.update_json(plane);
                 }
@@ -1981,19 +2126,29 @@ fn compute_segment_content_hash(
         }
     }
 
-    // Renderable subtitle cues overlapping [seg_start_ms, seg_end_ms).
+    // Renderable subtitle cues overlapping [seg_start_ms, seg_end_ms), preserving track identity & z-order.
     hasher.update_str("SUBTITLES");
     hasher.update_json(&sequence.default_karaoke_subtitle);
-    let mut cues: Vec<&SubtitleCue> = sequence
-        .tracks
-        .iter()
-        .filter(|track| is_subtitle_track_renderable(track))
-        .flat_map(|track| track.subtitle_cues.iter())
-        .filter(|cue| ranges_overlap(cue.start_ms, cue.end_ms, seg_start_ms, seg_end_ms))
-        .collect();
-    cues.sort_by_key(|cue| (cue.start_ms, cue.end_ms, cue.id.as_str()));
-    for cue in cues {
-        hasher.update_json(cue);
+    let mut sub_order = 0usize;
+    for track in &sequence.tracks {
+        if !is_subtitle_track_renderable(track) {
+            continue;
+        }
+        let mut cues: Vec<&SubtitleCue> = track
+            .subtitle_cues
+            .iter()
+            .filter(|cue| ranges_overlap(cue.start_ms, cue.end_ms, seg_start_ms, seg_end_ms))
+            .collect();
+        if cues.is_empty() {
+            continue;
+        }
+        hasher.update_usize(sub_order);
+        hasher.update_str(&track.id);
+        cues.sort_by_key(|cue| (cue.start_ms, cue.end_ms, cue.id.as_str()));
+        for cue in cues {
+            hasher.update_json(cue);
+        }
+        sub_order += 1;
     }
 
     hasher.finish_hex()
@@ -2052,8 +2207,9 @@ impl StableSegmentHasher {
     }
 
     fn update_json<T: Serialize>(&mut self, value: &T) {
-        if let Ok(serialized) = serde_json::to_vec(value) {
-            self.update_bytes(&serialized);
+        match serde_json::to_vec(value) {
+            Ok(serialized) => self.update_bytes(&serialized),
+            Err(_) => self.update_bytes(b"__JSON_SERIALIZE_ERROR__"),
         }
     }
 
