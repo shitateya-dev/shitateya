@@ -284,6 +284,7 @@ fn scenario_soft_brush_paint_mask_hide_partial_transparency_and_mask_reveal_reco
         opacity: 0.7,
         color_hex: "#000000".to_string(),
         spacing: 0.2,
+        selection: None,
     };
 
     let top_masked = base_retouch_layer("top_orange", Some(top_str.clone()))
@@ -347,6 +348,7 @@ fn scenario_soft_brush_paint_mask_hide_partial_transparency_and_mask_reveal_reco
         opacity: 1.0,
         color_hex: "#ffffff".to_string(),
         spacing: 0.2,
+        selection: None,
     };
     let top_recovered = base_retouch_layer("top_orange", Some(top_str.clone()))
         .with_brush_strokes(vec![soft_hide_stroke, reveal_stroke]);
@@ -389,6 +391,7 @@ fn scenario_soft_brush_paint_mask_hide_partial_transparency_and_mask_reveal_reco
         opacity: 1.0,
         color_hex: "#22c55e".to_string(),
         spacing: 0.2,
+        selection: None,
     };
     let painted_layer =
         base_retouch_layer("base_paint", Some(bottom_str)).with_brush_strokes(vec![paint_stroke]);
@@ -615,6 +618,7 @@ fn scenario_serde_backwards_compatibility_and_validation_guards() {
         opacity: 1.0,
         color_hex: "#ffffff".to_string(),
         spacing: 0.25,
+        selection: None,
     });
     assert!(matches!(
         flows.render_retouch_preview(&bad_brush_req),

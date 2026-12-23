@@ -579,6 +579,7 @@ fn presets_retouch_audio_mix_and_mcp_batch_end_to_end_scenario() {
             hardness: 1.0,
             opacity: 1.0,
             points: vec![(30.0, 40.0)],
+            selection: None,
         },
         "gui",
     )
@@ -595,6 +596,7 @@ fn presets_retouch_audio_mix_and_mcp_batch_end_to_end_scenario() {
             hardness: 1.0,
             opacity: 1.0,
             points: vec![(90.0, 40.0)],
+            selection: None,
         },
         "gui",
     )

@@ -168,6 +168,7 @@ fn retouch_curves_color_wheels_selection_mask_strokes_undo_and_sht_persistence_s
         hardness: 0.65,
         opacity: 0.85,
         points: vec![(520.0, 310.0), (560.5, 325.0), (610.0, 342.25)],
+        selection: None,
     };
     let mask_hide_stroke = LayerBrushStroke {
         id: "stroke_mask_hide_01".to_string(),
@@ -177,6 +178,7 @@ fn retouch_curves_color_wheels_selection_mask_strokes_undo_and_sht_persistence_s
         hardness: 0.25,
         opacity: 1.0,
         points: vec![(800.0, 420.0), (845.0, 460.0), (910.0, 515.0)],
+        selection: None,
     };
     let mask_reveal_stroke = LayerBrushStroke {
         id: "stroke_mask_reveal_01".to_string(),
@@ -186,6 +188,7 @@ fn retouch_curves_color_wheels_selection_mask_strokes_undo_and_sht_persistence_s
         hardness: 0.9,
         opacity: 0.75,
         points: vec![(830.0, 450.0)],
+        selection: None,
     };
 
     flows
@@ -197,12 +200,24 @@ fn retouch_curves_color_wheels_selection_mask_strokes_undo_and_sht_persistence_s
     let after_strokes = flows
         .append_layer_brush_stroke(&project_id, &base_layer_id, mask_reveal_stroke.clone())
         .expect("mask_reveal stroke should append");
+    let expected_paint = LayerBrushStroke {
+        selection: Some(subject_selection.clone()),
+        ..paint_stroke.clone()
+    };
+    let expected_hide = LayerBrushStroke {
+        selection: Some(subject_selection.clone()),
+        ..mask_hide_stroke.clone()
+    };
+    let expected_reveal = LayerBrushStroke {
+        selection: Some(subject_selection.clone()),
+        ..mask_reveal_stroke.clone()
+    };
     assert_eq!(
         after_strokes.document.layers[0].brush_strokes,
         vec![
-            paint_stroke.clone(),
-            mask_hide_stroke.clone(),
-            mask_reveal_stroke.clone()
+            expected_paint.clone(),
+            expected_hide.clone(),
+            expected_reveal.clone()
         ]
     );
 
@@ -220,6 +235,7 @@ fn retouch_curves_color_wheels_selection_mask_strokes_undo_and_sht_persistence_s
         hardness: 0.5,
         opacity: 1.0,
         points: vec![(100.0, 100.0)],
+        selection: None,
     };
     let append_err = flows.append_layer_brush_stroke(&project_id, &base_layer_id, blocked_stroke);
     assert!(
@@ -257,9 +273,9 @@ fn retouch_curves_color_wheels_selection_mask_strokes_undo_and_sht_persistence_s
     assert_eq!(
         after_undo_clear.document.layers[0].brush_strokes,
         vec![
-            paint_stroke.clone(),
-            mask_hide_stroke.clone(),
-            mask_reveal_stroke.clone()
+            expected_paint.clone(),
+            expected_hide.clone(),
+            expected_reveal.clone()
         ]
     );
 
@@ -274,9 +290,9 @@ fn retouch_curves_color_wheels_selection_mask_strokes_undo_and_sht_persistence_s
     assert_eq!(
         restored_before_save.document.layers[0].brush_strokes,
         vec![
-            paint_stroke.clone(),
-            mask_hide_stroke.clone(),
-            mask_reveal_stroke.clone()
+            expected_paint.clone(),
+            expected_hide.clone(),
+            expected_reveal.clone()
         ]
     );
 
@@ -340,7 +356,7 @@ fn retouch_curves_color_wheels_selection_mask_strokes_undo_and_sht_persistence_s
     );
     assert_eq!(
         reopened.document.layers[0].brush_strokes,
-        vec![paint_stroke, mask_hide_stroke, mask_reveal_stroke]
+        vec![expected_paint, expected_hide, expected_reveal]
     );
 }
 
@@ -558,6 +574,7 @@ fn legacy_sht_without_retouch_fields_loads_with_defaults_and_rejects_invalid_ret
                 hardness: 0.5,
                 opacity: 1.0,
                 points: vec![(10.0, 10.0)],
+                selection: None,
             },
         )
         .is_err());
@@ -573,6 +590,7 @@ fn legacy_sht_without_retouch_fields_loads_with_defaults_and_rejects_invalid_ret
                 hardness: 0.5,
                 opacity: 1.0,
                 points: vec![(10.0, 10.0)],
+                selection: None,
             },
         )
         .is_err());
@@ -588,6 +606,7 @@ fn legacy_sht_without_retouch_fields_loads_with_defaults_and_rejects_invalid_ret
                 hardness: 0.5,
                 opacity: 1.0,
                 points: vec![(10.0, 10.0)],
+                selection: None,
             },
         )
         .is_err());
@@ -603,6 +622,7 @@ fn legacy_sht_without_retouch_fields_loads_with_defaults_and_rejects_invalid_ret
                 hardness: 0.5,
                 opacity: 1.0,
                 points: Vec::new(),
+                selection: None,
             },
         )
         .is_err());
@@ -623,6 +643,7 @@ fn legacy_sht_without_retouch_fields_loads_with_defaults_and_rejects_invalid_ret
         hardness: 0.7,
         opacity: 0.9,
         points: vec![(50.0, 50.0), (80.0, 75.0)],
+        selection: None,
     };
     flows
         .append_layer_brush_stroke(project_id, "layer_legacy_01", first_stroke.clone())

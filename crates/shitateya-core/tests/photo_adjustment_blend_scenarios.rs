@@ -328,6 +328,7 @@ fn scenario_adjustment_layer_grades_only_layers_below_and_restores_when_hidden()
             hardness: 1.0,
             opacity: 1.0,
             points: vec![(10.0, 10.0)],
+            selection: None,
         },
         "gui",
     )

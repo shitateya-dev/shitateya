@@ -3713,6 +3713,7 @@ fn to_brush_stroke_spec(stroke: &LayerBrushStroke) -> BrushStrokeSpec {
         opacity: stroke.opacity as f32,
         color_hex: stroke.color_hex.clone(),
         spacing: 0.25,
+        selection: stroke.selection.as_ref().map(to_selection_spec),
     }
 }
 

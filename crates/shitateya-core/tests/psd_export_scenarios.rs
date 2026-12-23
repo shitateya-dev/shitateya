@@ -249,6 +249,7 @@ fn scenario_export_multilayer_retouch_psd_and_roundtrip_with_psd_crate_and_shita
         opacity: 1.0,
         color_hex: "#22c55e".to_string(),
         spacing: 0.25,
+        selection: None,
     }]);
 
     let request = RetouchRenderRequest {

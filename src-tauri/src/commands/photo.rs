@@ -1276,6 +1276,7 @@ fn from_brush_stroke_dto(dto: LayerBrushStrokeDto) -> LayerBrushStroke {
         hardness: dto.hardness,
         opacity: dto.opacity,
         points: dto.points.into_iter().map(|pt| (pt.x, pt.y)).collect(),
+        selection: None,
     }
 }
 

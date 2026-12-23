@@ -505,6 +505,7 @@ fn s2_individual_layer_blur_and_tone_curve_selection_clipping() {
             opacity: 1.0,
             color_hex: "#00ff00".to_string(),
             spacing: 0.25,
+            selection: None,
         },
         BrushStrokeSpec {
             target: BrushTarget::MaskHide,
@@ -514,6 +515,7 @@ fn s2_individual_layer_blur_and_tone_curve_selection_clipping() {
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.25,
+            selection: None,
         },
     ];
     combo_layer
@@ -531,6 +533,7 @@ fn s2_individual_layer_blur_and_tone_curve_selection_clipping() {
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.25,
+            selection: None,
         }));
     combo_layer
         .base
@@ -644,6 +647,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
             hardness: 1.0,
             opacity: 1.0,
             points: vec![(4.0, 32.0), (76.0, 32.0)],
+            selection: None,
         },
         "test",
     )
@@ -659,6 +663,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
             hardness: 1.0,
             opacity: 1.0,
             points: vec![(22.0, 26.0)],
+            selection: None,
         },
         "test",
     )
@@ -674,6 +679,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
             hardness: 1.0,
             opacity: 1.0,
             points: vec![(22.0, 26.0)],
+            selection: None,
         },
         "test",
     )
@@ -922,6 +928,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
         opacity: 1.0,
         color_hex: "#00ff00".to_string(),
         spacing: 0.25,
+        selection: None,
     }];
     let red_decoded = DecodedLayerImage {
         width: 40,
@@ -972,6 +979,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.25,
+            selection: None,
         }));
     fx_mask
         .base
@@ -1018,6 +1026,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
         opacity: 1.0,
         color_hex: "#000000".to_string(),
         spacing: 0.25,
+        selection: None,
     }];
     ds_inv.base.effects.push(LayerEffectSpec::DropShadow {
         offset_x: 4.0,
@@ -1037,6 +1046,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.25,
+            selection: None,
         }));
     let ds_inv_req = RetouchRenderRequest {
         project_id: "ds_inv".to_string(),
@@ -1092,6 +1102,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
         opacity: 1.0,
         color_hex: "#000000".to_string(),
         spacing: 0.25,
+        selection: None,
     }];
     adj_layer.mask_inverted = true;
 
@@ -1189,6 +1200,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.25,
+            selection: None,
         },
         BrushStrokeSpec {
             target: BrushTarget::MaskHide,
@@ -1198,6 +1210,7 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
             opacity: 0.0,
             color_hex: "#000000".to_string(),
             spacing: 0.25,
+            selection: None,
         },
     ];
     let adj_empty_req = RetouchRenderRequest {
