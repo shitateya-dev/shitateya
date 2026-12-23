@@ -22,6 +22,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -243,11 +244,43 @@ export function parseLevelsNumericDraft(
 ): number | null {
   const normalized = normalizeNumericDraftText(rawText);
   if (normalized.length === 0) return null;
-  const parsed = Number.parseFloat(normalized);
-  if (!Number.isFinite(parsed)) return null;
+  if (!/^\+?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0 || Object.is(parsed, -0)) return null;
+  if (field === "gamma" && parsed < MIN_GAMMA) return null;
   const base = normalizeLevelsChannel(currentSpec);
   const next = normalizeLevelsChannel({ ...base, [field]: parsed });
   return next[field];
+}
+
+function readTextFileSafely(file: File): Promise<string> {
+  if (typeof file.text === "function") {
+    try {
+      return Promise.resolve(file.text());
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+  if (typeof FileReader === "undefined") {
+    return Promise.reject(new Error("FileReader is unavailable"));
+  }
+  return new Promise<string>((resolve, reject) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") {
+          resolve(reader.result);
+        } else {
+          reject(new Error("Failed to read file as text"));
+        }
+      };
+      reader.onerror = () => reject(reader.error ?? new Error("File read error"));
+      reader.onabort = () => reject(new Error("File read aborted"));
+      reader.readAsText(file);
+    } catch (err) {
+      reject(err);
+    }
+  });
 }
 
 /**
@@ -968,6 +1001,7 @@ export function PhotoLevelsHslPanel({
   defaultShareOpen = false,
   recipeStorage,
 }: PhotoLevelsHslPanelProps) {
+  const outputGradId = useId();
   const [localLevels, setLocalLevels] = useState<LevelsState>(() => createDefaultLevelsState());
   const [localHsl, setLocalHsl] = useState<HslMixerState>(() => createDefaultHslMixerState());
   const [activeLevelsChannel, setActiveLevelsChannel] =
@@ -981,6 +1015,8 @@ export function PhotoLevelsHslPanel({
   const numericDraftRef = useRef<NumericDraftState | null>(null);
   numericDraftRef.current = numericDraft;
   const numericEditSettledRef = useRef(true);
+  const activeNumericInputRef = useRef<HTMLInputElement | null>(null);
+  const numericAlertActiveRef = useRef(false);
   const activeChannelRef = useRef(activeLevelsChannel);
   activeChannelRef.current = activeLevelsChannel;
 
@@ -989,21 +1025,44 @@ export function PhotoLevelsHslPanel({
   const [snapshotA, setSnapshotA] = useState<LevelsHslSnapshot | null>(null);
   const [snapshotB, setSnapshotB] = useState<LevelsHslSnapshot | null>(null);
   const [abView, setAbView] = useState<"a" | "b" | null>(null);
+  const abViewRef = useRef(abView);
+  abViewRef.current = abView;
   const [hasClipboard, setHasClipboard] = useState<boolean>(() => hasLevelsHslClipboard());
   const [recipeState, setRecipeState] = useState<PhotoLevelsHslRecipeState>(() =>
     loadPhotoLevelsHslRecipeState(recipeStorage),
   );
+  const recipeStateRef = useRef(recipeState);
+  recipeStateRef.current = recipeState;
   const [recipesOpen, setRecipesOpen] = useState(defaultRecipesOpen);
   const [shareOpen, setShareOpen] = useState(defaultShareOpen);
   const [recipeName, setRecipeName] = useState("");
+  const recipeNameRef = useRef(recipeName);
+  recipeNameRef.current = recipeName;
   const [recipeMemo, setRecipeMemo] = useState("");
+  const recipeMemoRef = useRef(recipeMemo);
+  recipeMemoRef.current = recipeMemo;
   const [recipeQuery, setRecipeQuery] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [jsonText, setJsonText] = useState("");
   const [duplicateMode, setDuplicateMode] = useState<PhotoLevelsHslDuplicateMode>("skip");
+  const duplicateModeRef = useRef(duplicateMode);
+  duplicateModeRef.current = duplicateMode;
   const [feedback, setFeedback] = useState<{ tone: LhFeedbackTone; message: string } | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const importBusyRef = useRef(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const exportBusyRef = useRef(false);
+  const [focusedAuxInput, setFocusedAuxInput] = useState<
+    "recipeName" | "recipeMemo" | "recipeSearch" | "jsonText" | null
+  >(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastEmittedRef = useRef<LevelsHslSnapshot | null>(null);
+  const prevStorageRef = useRef(recipeStorage);
+  const mountedRef = useRef(true);
+  const asyncGenRef = useRef(0);
+  const revokeTimersRef = useRef<Map<ReturnType<typeof setTimeout>, string>>(new Map());
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
 
   const compareEyedropperState = usePhotoCompareEyedropperState();
 
@@ -1040,15 +1099,55 @@ export function PhotoLevelsHslPanel({
     }
   }, []);
 
+  const clearPendingRevokeTimers = useCallback(() => {
+    for (const [timer, url] of revokeTimersRef.current.entries()) {
+      clearTimeout(timer);
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore revoke errors during cleanup.
+      }
+    }
+    revokeTimersRef.current.clear();
+  }, []);
+
+  const clearNumericAlertIfActive = useCallback(() => {
+    if (!numericAlertActiveRef.current) return;
+    numericAlertActiveRef.current = false;
+    setFeedback(null);
+  }, []);
+
+  const cancelNumericEdit = useCallback(() => {
+    numericEditSettledRef.current = true;
+    numericDraftRef.current = null;
+    setNumericDraft(null);
+    clearNumericAlertIfActive();
+  }, [clearNumericAlertIfActive]);
+
+  const cancelNumericEditAndBlur = useCallback(() => {
+    cancelNumericEdit();
+    const inputEl = activeNumericInputRef.current;
+    activeNumericInputRef.current = null;
+    if (inputEl && typeof inputEl.blur === "function") {
+      inputEl.blur();
+    }
+  }, [cancelNumericEdit]);
+
   const commitLevels = (next: LevelsState) => {
-    if (areLevelsStatesEqual(next, latestLevelsRef.current)) return;
+    if (disabledRef.current) return;
+    const currentLevels = latestLevelsRef.current;
+    const currentHsl = latestHslRef.current;
+    if (areLevelsStatesEqual(next, currentLevels)) return;
     const prevSnap: LevelsHslSnapshot = {
-      levels: latestLevelsRef.current,
-      hsl: latestHslRef.current,
+      levels: currentLevels,
+      hsl: currentHsl,
     };
-    const nextSnap: LevelsHslSnapshot = { levels: next, hsl: latestHslRef.current };
+    const nextSnap: LevelsHslSnapshot = { levels: next, hsl: currentHsl };
     setHistory((h) => recordLevelsHslHistory(h, prevSnap, nextSnap));
-    if (abView === "a") setAbView("b");
+    if (abViewRef.current === "a") {
+      abViewRef.current = "b";
+      setAbView("b");
+    }
     lastEmittedRef.current = cloneLevelsHslSnapshot(nextSnap);
     latestLevelsRef.current = next;
     if (!latestControlledLevelsRef.current) {
@@ -1058,14 +1157,20 @@ export function PhotoLevelsHslPanel({
   };
 
   const commitHsl = (next: HslMixerState) => {
-    if (areHslMixerStatesEqual(next, latestHslRef.current)) return;
+    if (disabledRef.current) return;
+    const currentLevels = latestLevelsRef.current;
+    const currentHsl = latestHslRef.current;
+    if (areHslMixerStatesEqual(next, currentHsl)) return;
     const prevSnap: LevelsHslSnapshot = {
-      levels: latestLevelsRef.current,
-      hsl: latestHslRef.current,
+      levels: currentLevels,
+      hsl: currentHsl,
     };
-    const nextSnap: LevelsHslSnapshot = { levels: latestLevelsRef.current, hsl: next };
+    const nextSnap: LevelsHslSnapshot = { levels: currentLevels, hsl: next };
     setHistory((h) => recordLevelsHslHistory(h, prevSnap, nextSnap));
-    if (abView === "a") setAbView("b");
+    if (abViewRef.current === "a") {
+      abViewRef.current = "b";
+      setAbView("b");
+    }
     lastEmittedRef.current = cloneLevelsHslSnapshot(nextSnap);
     latestHslRef.current = next;
     if (!latestControlledHslRef.current) {
@@ -1075,6 +1180,7 @@ export function PhotoLevelsHslPanel({
   };
 
   const applySnapshotDirectly = (target: LevelsHslSnapshot, recordUndo: boolean) => {
+    if (disabledRef.current) return;
     const clean = cloneLevelsHslSnapshot(target);
     const prevSnap: LevelsHslSnapshot = {
       levels: latestLevelsRef.current,
@@ -1108,10 +1214,30 @@ export function PhotoLevelsHslPanel({
   }, []);
 
   useEffect(() => {
+    if (prevStorageRef.current === recipeStorage) return;
+    prevStorageRef.current = recipeStorage;
+    asyncGenRef.current += 1;
+    importBusyRef.current = false;
+    setImportBusy(false);
+    exportBusyRef.current = false;
+    setExportBusy(false);
+    cleanupWindowFallback();
+    dragControllerRef.current?.cancel();
+    cancelNumericEditAndBlur();
+    setFocusedAuxInput(null);
+    setRecipeName("");
+    setRecipeMemo("");
+    setRecipeQuery("");
+    setFavoritesOnly(false);
+    setJsonText("");
+    numericAlertActiveRef.current = false;
+    setFeedback(null);
     if (recipeStorage !== undefined) {
-      setRecipeState(loadPhotoLevelsHslRecipeState(recipeStorage));
+      const loaded = loadPhotoLevelsHslRecipeState(recipeStorage);
+      recipeStateRef.current = loaded;
+      setRecipeState(loaded);
     }
-  }, [recipeStorage]);
+  }, [recipeStorage, cleanupWindowFallback, cancelNumericEditAndBlur]);
 
   // Reset per-layer Undo/Redo & A/B only on true external controlled prop changes.
   useEffect(() => {
@@ -1121,13 +1247,27 @@ export function PhotoLevelsHslPanel({
       return;
     }
     if (lastEmittedRef.current !== null) {
+      cleanupWindowFallback();
+      dragControllerRef.current?.cancel();
+      cancelNumericEditAndBlur();
+      setFocusedAuxInput(null);
+      numericAlertActiveRef.current = false;
+      setFeedback(null);
       setHistory(createLevelsHslHistory());
       setSnapshotA(null);
       setSnapshotB(null);
+      abViewRef.current = null;
       setAbView(null);
     }
     lastEmittedRef.current = cloneLevelsHslSnapshot(incoming);
-  }, [controlledLevels, controlledHsl, levels, hsl]);
+  }, [
+    controlledLevels,
+    controlledHsl,
+    levels,
+    hsl,
+    cleanupWindowFallback,
+    cancelNumericEditAndBlur,
+  ]);
 
   const dragControllerRef = useRef<ReturnType<typeof createLevelsDragController> | null>(null);
   if (!dragControllerRef.current) {
@@ -1136,6 +1276,7 @@ export function PhotoLevelsHslPanel({
         setDraftLevelsSpec(spec ? { channel, spec } : null);
       },
       onCommit: (channel, spec) => {
+        if (disabledRef.current) return;
         const current = latestLevelsRef.current;
         if (areLevelsChannelsEqual(spec, current[channel])) return;
         const next: LevelsState = {
@@ -1145,6 +1286,10 @@ export function PhotoLevelsHslPanel({
         const prevSnap: LevelsHslSnapshot = { levels: current, hsl: latestHslRef.current };
         const nextSnap: LevelsHslSnapshot = { levels: next, hsl: latestHslRef.current };
         setHistory((h) => recordLevelsHslHistory(h, prevSnap, nextSnap));
+        if (abViewRef.current === "a") {
+          abViewRef.current = "b";
+          setAbView("b");
+        }
         lastEmittedRef.current = cloneLevelsHslSnapshot(nextSnap);
         latestLevelsRef.current = next;
         if (!latestControlledLevelsRef.current) {
@@ -1166,31 +1311,67 @@ export function PhotoLevelsHslPanel({
   const isNumericEditing = numericDraft !== null;
   // Register LIFO modal Escape preemption while a numeric input holds focus/draft
   useEffect(() => {
-    if (!isNumericEditing) return;
+    if (disabled || !isNumericEditing) return;
     return attachActiveDragAbortListeners({
       onCancel: () => {
-        numericEditSettledRef.current = true;
-        numericDraftRef.current = null;
-        setNumericDraft(null);
+        cancelNumericEditAndBlur();
       },
     });
-  }, [isNumericEditing]);
+  }, [disabled, isNumericEditing, cancelNumericEditAndBlur]);
+
+  const focusedAuxHasText =
+    focusedAuxInput === "recipeName"
+      ? recipeName.length > 0
+      : focusedAuxInput === "recipeMemo"
+        ? recipeMemo.length > 0
+        : focusedAuxInput === "recipeSearch"
+          ? recipeQuery.length > 0
+          : focusedAuxInput === "jsonText"
+            ? jsonText.length > 0
+            : false;
+
+  useEffect(() => {
+    if (disabled || !focusedAuxInput || !focusedAuxHasText) return;
+    return attachActiveDragAbortListeners({
+      onCancel: () => {
+        if (focusedAuxInput === "recipeName") {
+          recipeNameRef.current = "";
+          setRecipeName("");
+        } else if (focusedAuxInput === "recipeMemo") {
+          recipeMemoRef.current = "";
+          setRecipeMemo("");
+        } else if (focusedAuxInput === "recipeSearch") {
+          setRecipeQuery("");
+        } else if (focusedAuxInput === "jsonText") {
+          setJsonText("");
+        }
+      },
+    });
+  }, [disabled, focusedAuxInput, focusedAuxHasText]);
 
   useEffect(() => {
     if (!disabled) return;
+    asyncGenRef.current += 1;
+    importBusyRef.current = false;
+    setImportBusy(false);
+    exportBusyRef.current = false;
+    setExportBusy(false);
     cleanupWindowFallback();
     dragControllerRef.current?.dispose();
-    numericEditSettledRef.current = true;
-    numericDraftRef.current = null;
-    setNumericDraft(null);
-  }, [disabled, cleanupWindowFallback]);
+    cancelNumericEditAndBlur();
+    setFocusedAuxInput(null);
+  }, [disabled, cleanupWindowFallback, cancelNumericEditAndBlur]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      asyncGenRef.current += 1;
       cleanupWindowFallback();
       dragControllerRef.current?.dispose();
+      clearPendingRevokeTimers();
     };
-  }, [cleanupWindowFallback]);
+  }, [cleanupWindowFallback, clearPendingRevokeTimers]);
 
   const committedChannelSpec = normalizeLevelsChannel(levels[activeLevelsChannel]);
   const activeChannelSpec =
@@ -1204,14 +1385,18 @@ export function PhotoLevelsHslPanel({
   const activeBandValues = hsl[activeHslBand];
 
   const updateCurrentLevelsChannel = (patch: Partial<LevelsChannelSpec>) => {
+    if (disabledRef.current) return;
+    const ch = activeChannelRef.current;
+    const currentLevels = latestLevelsRef.current;
+    const currentSpec = normalizeLevelsChannel(currentLevels[ch]);
     const nextChannel = normalizeLevelsChannel({
-      ...committedChannelSpec,
+      ...currentSpec,
       ...patch,
     });
-    if (areLevelsChannelsEqual(nextChannel, committedChannelSpec)) return;
+    if (areLevelsChannelsEqual(nextChannel, currentSpec)) return;
     commitLevels({
-      ...levels,
-      [activeLevelsChannel]: nextChannel,
+      ...currentLevels,
+      [ch]: nextChannel,
     });
   };
 
@@ -1297,6 +1482,7 @@ export function PhotoLevelsHslPanel({
     if (disabled || e.button !== 0) return;
     const ctrl = dragControllerRef.current;
     if (!ctrl || ctrl.isDragging()) return;
+    cancelNumericEditAndBlur();
     const targetHandle = (e.target as Element | null)?.getAttribute(
       "data-levels-handle",
     ) as LevelsDragHandle | null;
@@ -1356,6 +1542,7 @@ export function PhotoLevelsHslPanel({
     if (disabled || e.button !== 0) return;
     const ctrl = dragControllerRef.current;
     if (!ctrl || ctrl.isDragging()) return;
+    cancelNumericEditAndBlur();
     const targetHandle = (e.target as Element | null)?.getAttribute(
       "data-levels-handle",
     ) as LevelsDragHandle | null;
@@ -1428,23 +1615,23 @@ export function PhotoLevelsHslPanel({
   };
 
   const switchLevelsChannel = (nextChannel: LevelsChannelId) => {
-    if (nextChannel === activeLevelsChannel) return;
+    if (nextChannel === activeChannelRef.current) return;
     dragControllerRef.current?.cancel();
     // Invalidate any pending numeric draft BEFORE late blur fires so old channel never cross-commits
-    numericEditSettledRef.current = true;
-    numericDraftRef.current = null;
-    setNumericDraft(null);
+    cancelNumericEditAndBlur();
     activeChannelRef.current = nextChannel;
     setActiveLevelsChannel(nextChannel);
   };
 
-  const beginNumericEdit = (field: LevelsNumericField) => {
-    if (disabled) return;
-    const startValue = committedChannelSpec[field];
+  const beginNumericEdit = (field: LevelsNumericField, inputEl: HTMLInputElement | null) => {
+    if (disabledRef.current) return;
+    activeNumericInputRef.current = inputEl;
+    const ch = activeChannelRef.current;
+    const startValue = normalizeLevelsChannel(latestLevelsRef.current[ch])[field];
     numericEditSettledRef.current = false;
     const nextDraft: NumericDraftState = {
       field,
-      channel: activeLevelsChannel,
+      channel: ch,
       startValue,
       text: String(startValue),
     };
@@ -1458,25 +1645,38 @@ export function PhotoLevelsHslPanel({
     numericEditSettledRef.current = true;
     numericDraftRef.current = null;
     setNumericDraft(null);
+    if (disabledRef.current) return;
     // Guard against cross-channel late blur commit
     if (draft.channel !== activeChannelRef.current) return;
-    const parsed = parseLevelsNumericDraft(field, draft.text, levels[draft.channel]);
-    if (parsed === null || Math.abs(parsed - draft.startValue) < 1e-6) return;
+    const trimmed = draft.text.trim();
+    if (trimmed.length === 0) {
+      clearNumericAlertIfActive();
+      return;
+    }
+    const currentChannel = normalizeLevelsChannel(latestLevelsRef.current[draft.channel]);
+    const parsed = parseLevelsNumericDraft(field, draft.text, currentChannel);
+    if (parsed === null) {
+      numericAlertActiveRef.current = true;
+      setFeedback({
+        tone: "error",
+        message:
+          field === "gamma"
+            ? "ガンマは 0.1〜9.99 の正の数値を入力してください（元の値に戻しました）"
+            : "0 以上の正しい数値を入力してください（元の値に戻しました）",
+      });
+      return;
+    }
+    clearNumericAlertIfActive();
+    if (Math.abs(parsed - draft.startValue) < 1e-6) return;
     const nextChannel = normalizeLevelsChannel({
-      ...levels[draft.channel],
+      ...currentChannel,
       [field]: parsed,
     });
-    if (areLevelsChannelsEqual(nextChannel, levels[draft.channel])) return;
+    if (areLevelsChannelsEqual(nextChannel, currentChannel)) return;
     commitLevels({
-      ...levels,
+      ...latestLevelsRef.current,
       [draft.channel]: nextChannel,
     });
-  };
-
-  const cancelNumericEdit = () => {
-    numericEditSettledRef.current = true;
-    numericDraftRef.current = null;
-    setNumericDraft(null);
   };
 
   const getNumericInputValue = (field: LevelsNumericField): string => {
@@ -1495,34 +1695,42 @@ export function PhotoLevelsHslPanel({
     inputMode: "decimal" as const,
     disabled,
     value: getNumericInputValue(field),
-    onFocus: () => beginNumericEdit(field),
+    onFocus: (e: React.FocusEvent<HTMLInputElement>) => beginNumericEdit(field, e.currentTarget),
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+      if (disabledRef.current) return;
       const text = e.target.value;
-      setNumericDraft((prev) => {
-        const base =
-          prev && prev.field === field && prev.channel === activeLevelsChannel
-            ? prev
-            : {
-                field,
-                channel: activeLevelsChannel,
-                startValue: committedChannelSpec[field],
-                text: String(committedChannelSpec[field]),
-              };
-        numericEditSettledRef.current = false;
-        const next = { ...base, text };
-        numericDraftRef.current = next;
-        return next;
-      });
+      const ch = activeChannelRef.current;
+      const prev = numericDraftRef.current;
+      const base =
+        prev && prev.field === field && prev.channel === ch
+          ? prev
+          : {
+              field,
+              channel: ch,
+              startValue: normalizeLevelsChannel(latestLevelsRef.current[ch])[field],
+              text: String(normalizeLevelsChannel(latestLevelsRef.current[ch])[field]),
+            };
+      numericEditSettledRef.current = false;
+      const next: NumericDraftState = { ...base, text };
+      numericDraftRef.current = next;
+      setNumericDraft(next);
     },
-    onBlur: () => commitNumericEdit(field),
+    onBlur: (e: React.FocusEvent<HTMLInputElement>) => {
+      if (activeNumericInputRef.current === e.currentTarget) {
+        activeNumericInputRef.current = null;
+      }
+      commitNumericEdit(field);
+    },
     onKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => {
       e.stopPropagation();
-      if (isImeComposingKeyEvent(e)) return;
+      if (disabledRef.current || isImeComposingKeyEvent(e)) return;
       if (e.key === "Enter") {
+        if (e.repeat || e.nativeEvent?.repeat) return;
         e.preventDefault();
         commitNumericEdit(field);
         e.currentTarget.blur();
       } else if (e.key === "Escape") {
+        if (e.repeat || e.nativeEvent?.repeat) return;
         e.preventDefault();
         cancelNumericEdit();
         e.currentTarget.blur();
@@ -1531,28 +1739,32 @@ export function PhotoLevelsHslPanel({
   });
 
   const handleAutoLevels = () => {
-    if (disabled || !histogram) return;
+    if (disabledRef.current || !histogram) return;
     dragControllerRef.current?.cancel();
-    cancelNumericEdit();
-    const next = applyAutoLevelsToState(levels, histogram, activeLevelsChannel);
+    cancelNumericEditAndBlur();
+    const next = applyAutoLevelsToState(
+      latestLevelsRef.current,
+      histogram,
+      activeChannelRef.current,
+    );
     commitLevels(next);
   };
 
   const handleResetCurrentLevelsChannel = () => {
-    if (disabled) return;
+    if (disabledRef.current) return;
     dragControllerRef.current?.cancel();
-    cancelNumericEdit();
+    cancelNumericEditAndBlur();
     const next = {
-      ...levels,
-      [activeLevelsChannel]: createDefaultLevelsChannel(),
+      ...latestLevelsRef.current,
+      [activeChannelRef.current]: createDefaultLevelsChannel(),
     };
     commitLevels(next);
   };
 
   const handleResetAllLevels = () => {
-    if (disabled) return;
+    if (disabledRef.current) return;
     dragControllerRef.current?.cancel();
-    cancelNumericEdit();
+    cancelNumericEditAndBlur();
     commitLevels(createDefaultLevelsState());
   };
 
@@ -1587,140 +1799,232 @@ export function PhotoLevelsHslPanel({
   );
 
   const persistRecipes = (next: PhotoLevelsHslRecipeState) => {
+    recipeStateRef.current = next;
     setRecipeState(next);
     savePhotoLevelsHslRecipeState(next, recipeStorage);
   };
 
+  const getCurrentSnapshotFromRefs = (): LevelsHslSnapshot => ({
+    levels: latestLevelsRef.current,
+    hsl: latestHslRef.current,
+  });
+
   const handleUndo = () => {
-    if (disabled || history.past.length === 0) return;
-    const res = undoLevelsHslHistory(history, currentSnapshot);
+    if (disabledRef.current || history.past.length === 0) return;
+    dragControllerRef.current?.cancel();
+    cancelNumericEditAndBlur();
+    const res = undoLevelsHslHistory(history, getCurrentSnapshotFromRefs());
     if (!res.snapshot) return;
     setHistory(res.history);
     applySnapshotDirectly(res.snapshot, false);
+    numericAlertActiveRef.current = false;
     setFeedback({ tone: "ok", message: "直前のレベル・HSL 設定へ戻しました" });
   };
 
   const handleRedo = () => {
-    if (disabled || history.future.length === 0) return;
-    const res = redoLevelsHslHistory(history, currentSnapshot);
+    if (disabledRef.current || history.future.length === 0) return;
+    dragControllerRef.current?.cancel();
+    cancelNumericEditAndBlur();
+    const res = redoLevelsHslHistory(history, getCurrentSnapshotFromRefs());
     if (!res.snapshot) return;
     setHistory(res.history);
     applySnapshotDirectly(res.snapshot, false);
+    numericAlertActiveRef.current = false;
     setFeedback({ tone: "ok", message: "レベル・HSL 設定をやり直しました" });
   };
 
   const handleCopyAll = () => {
-    copyLevelsHslToClipboard(currentSnapshot);
+    if (disabledRef.current) return;
+    cancelNumericEditAndBlur();
+    copyLevelsHslToClipboard(getCurrentSnapshotFromRefs());
+    numericAlertActiveRef.current = false;
     setFeedback({ tone: "ok", message: "レベル・HSL 設定一式をコピーしました" });
   };
 
   const handlePasteAll = () => {
-    if (disabled) return;
+    if (disabledRef.current) return;
+    dragControllerRef.current?.cancel();
+    cancelNumericEditAndBlur();
     const copied = getLevelsHslClipboard();
     if (!copied) {
+      numericAlertActiveRef.current = false;
       setFeedback({ tone: "warn", message: "先に設定一式をコピーしてください" });
       return;
     }
     applySnapshotDirectly(copied, true);
+    numericAlertActiveRef.current = false;
     setFeedback({ tone: "ok", message: "コピーしたレベル・HSL 設定を貼り付けました" });
   };
 
   const handleStoreSnapshotA = () => {
-    setSnapshotA(cloneLevelsHslSnapshot(currentSnapshot));
+    if (disabledRef.current) return;
+    cancelNumericEditAndBlur();
+    setSnapshotA(cloneLevelsHslSnapshot(getCurrentSnapshotFromRefs()));
     setSnapshotB(null);
+    abViewRef.current = "b";
     setAbView("b");
+    numericAlertActiveRef.current = false;
     setFeedback({ tone: "ok", message: "現在の設定を比較基準（案A）として記憶しました" });
   };
 
   const handleToggleAB = () => {
-    if (disabled || !snapshotA) return;
-    if (abView === "a") {
-      const targetB = snapshotB ?? currentSnapshot;
+    if (disabledRef.current || !snapshotA) return;
+    dragControllerRef.current?.cancel();
+    cancelNumericEditAndBlur();
+    const freshSnap = getCurrentSnapshotFromRefs();
+    if (abViewRef.current === "a") {
+      const targetB = snapshotB ?? freshSnap;
+      abViewRef.current = "b";
       setAbView("b");
       applySnapshotDirectly(targetB, false);
+      numericAlertActiveRef.current = false;
       setFeedback({ tone: "ok", message: "追い込み後（案B）へ切り替えました" });
     } else {
-      setSnapshotB(cloneLevelsHslSnapshot(currentSnapshot));
+      setSnapshotB(cloneLevelsHslSnapshot(freshSnap));
+      abViewRef.current = "a";
       setAbView("a");
       applySnapshotDirectly(snapshotA, false);
+      numericAlertActiveRef.current = false;
       setFeedback({ tone: "ok", message: "比較基準（案A）へ切り替えました" });
     }
   };
 
   const handleSaveRecipe = () => {
-    const res = savePhotoLevelsHslRecipe(recipeState, {
-      name: recipeName,
-      memo: recipeMemo,
-      levels,
-      hsl,
+    if (disabledRef.current) return;
+    cancelNumericEditAndBlur();
+    const freshSnap = getCurrentSnapshotFromRefs();
+    const res = savePhotoLevelsHslRecipe(recipeStateRef.current, {
+      name: recipeNameRef.current,
+      memo: recipeMemoRef.current,
+      levels: freshSnap.levels,
+      hsl: freshSnap.hsl,
     });
     if (!res.ok) {
+      numericAlertActiveRef.current = false;
       setFeedback({ tone: "error", message: res.error });
       return;
     }
     persistRecipes(res.state);
+    recipeNameRef.current = "";
+    recipeMemoRef.current = "";
     setRecipeName("");
     setRecipeMemo("");
+    numericAlertActiveRef.current = false;
     setFeedback({ tone: "ok", message: `レシピ「${res.recipe.name}」を保存しました` });
   };
 
   const handleApplyRecipe = (recipe: PhotoLevelsHslRecipe) => {
-    if (disabled) return;
+    if (disabledRef.current) return;
+    dragControllerRef.current?.cancel();
+    cancelNumericEditAndBlur();
     applySnapshotDirectly({ levels: recipe.levels, hsl: recipe.hsl }, true);
+    numericAlertActiveRef.current = false;
     setFeedback({ tone: "ok", message: `レシピ「${recipe.name}」を適用しました` });
   };
 
   const handleDeleteRecipe = (recipe: PhotoLevelsHslRecipe) => {
-    persistRecipes(deletePhotoLevelsHslRecipe(recipeState, recipe.id));
-    setFeedback({ tone: "warn", message: `レシピ「${recipe.name}」を削除しました` });
+    if (disabledRef.current) return;
+    persistRecipes(deletePhotoLevelsHslRecipe(recipeStateRef.current, recipe.id));
+    numericAlertActiveRef.current = false;
+    setFeedback({ tone: "ok", message: `レシピ「${recipe.name}」を削除しました` });
   };
 
   const handleToggleFavorite = (recipeId: string) => {
-    persistRecipes(togglePhotoLevelsHslFavorite(recipeState, recipeId));
+    if (disabledRef.current) return;
+    persistRecipes(togglePhotoLevelsHslFavorite(recipeStateRef.current, recipeId));
   };
 
   const handleExportJson = async () => {
-    const res = exportPhotoLevelsHslPackJson(recipeState.recipes);
+    if (disabledRef.current || exportBusyRef.current) return;
+    const res = exportPhotoLevelsHslPackJson(recipeStateRef.current.recipes);
     if (!res.ok) {
+      numericAlertActiveRef.current = false;
       setFeedback({ tone: "warn", message: res.error });
       return;
     }
+    exportBusyRef.current = true;
+    setExportBusy(true);
+    const reqGen = asyncGenRef.current;
     setJsonText(res.json);
     setShareOpen(true);
+    let copied = false;
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(res.json);
+        copied = true;
       }
     } catch {
-      // Ignore clipboard failures in restricted environments.
+      copied = false;
+    } finally {
+      if (mountedRef.current && asyncGenRef.current === reqGen) {
+        exportBusyRef.current = false;
+        setExportBusy(false);
+      }
     }
-    setFeedback({ tone: "ok", message: `自作レシピ ${res.count}件の JSON を書き出しました` });
+    if (!mountedRef.current || asyncGenRef.current !== reqGen || disabledRef.current) return;
+    numericAlertActiveRef.current = false;
+    if (copied) {
+      setFeedback({ tone: "ok", message: `自作レシピ ${res.count}件の JSON を書き出しました` });
+    } else {
+      setFeedback({
+        tone: "warn",
+        message: `自作レシピ ${res.count}件の JSON を表示しました（自動コピーに失敗したため手動でコピーしてください）`,
+      });
+    }
   };
 
   const handleDownloadJson = () => {
-    const res = exportPhotoLevelsHslPackJson(recipeState.recipes);
+    if (disabledRef.current) return;
+    const res = exportPhotoLevelsHslPackJson(recipeStateRef.current.recipes);
     if (!res.ok) {
+      numericAlertActiveRef.current = false;
       setFeedback({ tone: "warn", message: res.error });
       return;
     }
     setJsonText(res.json);
-    const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "photo-levels-hsl-recipes.json";
-    anchor.click();
-    URL.revokeObjectURL(url);
-    setFeedback({ tone: "ok", message: `自作レシピ ${res.count}件をファイル保存しました` });
+    let objectUrl: string | null = null;
+    try {
+      const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+      objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = "photo-levels-hsl-recipes.json";
+      anchor.click();
+      const urlToRevoke = objectUrl;
+      const timer = setTimeout(() => {
+        revokeTimersRef.current.delete(timer);
+        try {
+          URL.revokeObjectURL(urlToRevoke);
+        } catch {
+          // Ignore revoke errors after download delay.
+        }
+      }, 1000);
+      revokeTimersRef.current.set(timer, urlToRevoke);
+      numericAlertActiveRef.current = false;
+      setFeedback({ tone: "ok", message: `自作レシピ ${res.count}件をファイル保存しました` });
+    } catch {
+      if (objectUrl) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Ignore cleanup errors.
+        }
+      }
+      numericAlertActiveRef.current = false;
+      setFeedback({ tone: "error", message: "JSON ファイルの保存に失敗しました" });
+    }
   };
 
   const handleImportJson = (raw: string) => {
-    const res = importPhotoLevelsHslPackJson(recipeState, raw, duplicateMode);
+    if (disabledRef.current) return;
+    const res = importPhotoLevelsHslPackJson(recipeStateRef.current, raw, duplicateModeRef.current);
     if (!res.ok) {
+      numericAlertActiveRef.current = false;
       setFeedback({ tone: "error", message: res.error ?? "取り込みに失敗しました" });
       return;
     }
     persistRecipes(res.state);
+    numericAlertActiveRef.current = false;
     setFeedback({
       tone: res.rejected > 0 ? "warn" : "ok",
       message: `取込完了: 追加 ${res.added} / 上書 ${res.overwritten} / 省略 ${res.skipped} / 除外 ${res.rejected}`,
@@ -1728,15 +2032,27 @@ export function PhotoLevelsHslPanel({
   };
 
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || disabled) return;
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (disabledRef.current || !file || importBusyRef.current) return;
+    importBusyRef.current = true;
+    setImportBusy(true);
+    const reqGen = asyncGenRef.current;
     try {
-      const content = await file.text();
+      const content = await readTextFileSafely(file);
+      if (!mountedRef.current || asyncGenRef.current !== reqGen || disabledRef.current) return;
       setJsonText(content);
       handleImportJson(content);
     } catch {
+      if (!mountedRef.current || asyncGenRef.current !== reqGen || disabledRef.current) return;
+      numericAlertActiveRef.current = false;
       setFeedback({ tone: "error", message: "ファイルの読み込みに失敗しました" });
+    } finally {
+      if (mountedRef.current && asyncGenRef.current === reqGen) {
+        importBusyRef.current = false;
+        setImportBusy(false);
+      }
     }
   };
 
@@ -1745,7 +2061,7 @@ export function PhotoLevelsHslPanel({
       {/* Compact Operations Bar: Copy/Paste + A/B Snapshot Compare + Undo/Redo */}
       <div
         data-testid="levels-hsl-ops-bar"
-        className="space-y-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-1.5"
+        className="space-y-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-1">
           <div className="flex flex-wrap items-center gap-1">
@@ -1830,8 +2146,8 @@ export function PhotoLevelsHslPanel({
         </div>
         {feedback && (
           <div
-            role="status"
-            aria-live="polite"
+            role={feedback.tone === "ok" ? "status" : "alert"}
+            aria-live={feedback.tone === "ok" ? "polite" : "assertive"}
             data-testid="levels-hsl-feedback"
             className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${LH_FEEDBACK_TONE_CLASS[feedback.tone]}`}
           >
@@ -1846,24 +2162,24 @@ export function PhotoLevelsHslPanel({
       <section
         data-testid="photo-levels-section"
         aria-label="レベル補正"
-        className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-2"
+        className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
       >
-        <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
             <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
               レベル補正
             </span>
             <span className="text-[10px] text-[var(--text-muted)]">Levels</span>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               disabled={disabled}
               data-testid="levels-auto-btn"
               onClick={handleAutoLevels}
               title="ヒストグラムの黒点・白点から自動レベル補正を適用"
-              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex min-h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Sparkles className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
               <span>自動レベル補正</span>
@@ -1899,7 +2215,10 @@ export function PhotoLevelsHslPanel({
                 data-armed={isArmed ? "true" : "false"}
                 aria-pressed={isArmed}
                 title={opt.title}
-                onClick={() => photoCompareEyedropperActions.armEyedropper(opt.id)}
+                onClick={() => {
+                  if (disabledRef.current) return;
+                  photoCompareEyedropperActions.armEyedropper(opt.id);
+                }}
                 className={`flex h-[20px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   isArmed
                     ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] ring-1 ring-inset ring-[var(--tone-cyan-border)]"
@@ -1908,7 +2227,7 @@ export function PhotoLevelsHslPanel({
               >
                 <span
                   aria-hidden="true"
-                  className="inline-block h-2 w-2 shrink-0 rounded-[1px] border border-white/45"
+                  className="inline-block h-2 w-2 shrink-0 rounded-[1px] border border-[var(--border-default)]"
                   style={{ backgroundColor: opt.swatchHex }}
                 />
                 <span>{opt.label}</span>
@@ -1966,13 +2285,14 @@ export function PhotoLevelsHslPanel({
         </div>
 
         {/* Histogram Backdrop SVG + Draggable Input Black / Gamma / White Sliders */}
-        <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#141518] p-1">
+        <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--meter-well-bg)] p-1">
           <svg
             ref={inputTrackRef}
             viewBox="0 0 256 104"
             role="img"
             aria-label={`レベル補正ヒストグラム (${activeChannelMeta.label} チャンネル)`}
             data-testid="levels-histogram-svg"
+            data-disabled={disabled ? "true" : undefined}
             onPointerDown={handleInputSvgPointerDown}
             onPointerMove={handleInputSvgPointerMove}
             onPointerUp={(e) => handleSvgPointerUp("input", e)}
@@ -2018,7 +2338,7 @@ export function PhotoLevelsHslPanel({
                 strokeWidth="1"
               />
             ) : (
-              <text x="128" y="45" textAnchor="middle" fill="#555c6b" fontSize="9">
+              <text x="128" y="45" textAnchor="middle" fill="var(--canvas-hud-muted)" fontSize="10">
                 ヒストグラム待機中
               </text>
             )}
@@ -2116,28 +2436,28 @@ export function PhotoLevelsHslPanel({
 
         {/* Input Levels Numeric Readout & Direct Entry */}
         <div className="grid grid-cols-3 gap-1.5 text-[10px] tabular-nums">
-          <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
-            <span className="text-[10px]">入力黒点</span>
+          <label className="flex min-w-0 flex-col gap-0.5 text-[var(--text-muted)]">
+            <span className="truncate text-[10px]">入力黒点</span>
             <input
               {...buildNumericInputProps("inputBlack")}
               aria-label="入力黒点数値"
-              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              className={`h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${LH_DISABLED_BTN_CLASS}`}
             />
           </label>
-          <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
-            <span className="text-[10px]">ガンマ</span>
+          <label className="flex min-w-0 flex-col gap-0.5 text-[var(--text-muted)]">
+            <span className="truncate text-[10px]">ガンマ</span>
             <input
               {...buildNumericInputProps("gamma")}
               aria-label="中間調ガンマ数値"
-              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              className={`h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${LH_DISABLED_BTN_CLASS}`}
             />
           </label>
-          <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
-            <span className="text-[10px]">入力白点</span>
+          <label className="flex min-w-0 flex-col gap-0.5 text-[var(--text-muted)]">
+            <span className="truncate text-[10px]">入力白点</span>
             <input
               {...buildNumericInputProps("inputWhite")}
               aria-label="入力白点数値"
-              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              className={`h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${LH_DISABLED_BTN_CLASS}`}
             />
           </label>
         </div>
@@ -2157,6 +2477,7 @@ export function PhotoLevelsHslPanel({
             role="img"
             aria-label="出力レベルレンジ"
             data-testid="levels-output-svg"
+            data-disabled={disabled ? "true" : undefined}
             onPointerDown={handleOutputSvgPointerDown}
             onPointerMove={handleOutputSvgPointerMove}
             onPointerUp={(e) => handleSvgPointerUp("output", e)}
@@ -2165,7 +2486,7 @@ export function PhotoLevelsHslPanel({
             className="block h-[26px] w-full touch-none select-none"
           >
             <defs>
-              <linearGradient id="st-levels-output-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <linearGradient id={outputGradId} x1="0%" y1="0%" x2="100%" y2="0%">
                 <stop offset="0%" stopColor="#090a0c" />
                 <stop offset="100%" stopColor="#f3f5f8" />
               </linearGradient>
@@ -2176,7 +2497,7 @@ export function PhotoLevelsHslPanel({
               width="256"
               height="10"
               rx="1"
-              fill="url(#st-levels-output-grad)"
+              fill={`url(#${outputGradId})`}
               stroke="#323742"
               strokeWidth="1"
             />
@@ -2217,20 +2538,20 @@ export function PhotoLevelsHslPanel({
           </svg>
 
           <div className="grid grid-cols-2 gap-1.5 text-[10px] tabular-nums">
-            <label className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
-              <span>出力黒</span>
+            <label className="flex min-w-0 items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap">出力黒</span>
               <input
                 {...buildNumericInputProps("outputBlack")}
                 aria-label="出力黒点数値"
-                className="h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                className={`h-[20px] w-14 min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${LH_DISABLED_BTN_CLASS}`}
               />
             </label>
-            <label className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
-              <span>出力白</span>
+            <label className="flex min-w-0 items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap">出力白</span>
               <input
                 {...buildNumericInputProps("outputWhite")}
                 aria-label="出力白点数値"
-                className="h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                className={`h-[20px] w-14 min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${LH_DISABLED_BTN_CLASS}`}
               />
             </label>
           </div>
@@ -2243,24 +2564,31 @@ export function PhotoLevelsHslPanel({
       <section
         data-testid="photo-hsl-mixer-section"
         aria-label="HSL カラーミキサー"
-        className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-2"
+        className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
       >
-        <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
             <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
               HSL / 特定色域ミキサー
             </span>
-            <span className="text-[10px] text-[var(--text-muted)]">8色帯</span>
+            <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+              8色帯
+            </span>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               disabled={disabled || activeBandNeutral}
               data-testid="hsl-reset-band-btn"
-              onClick={() => commitHsl(resetHslBand(hsl, activeHslBand))}
+              onClick={() => {
+                if (disabledRef.current) return;
+                dragControllerRef.current?.cancel();
+                cancelNumericEditAndBlur();
+                commitHsl(resetHslBand(latestHslRef.current, activeHslBandRef.current));
+              }}
               title={`${activeBandMeta.label}の色相・彩度・輝度をリセット`}
-              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex min-h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <span>色帯リセット</span>
             </button>
@@ -2268,12 +2596,17 @@ export function PhotoLevelsHslPanel({
               type="button"
               disabled={disabled || hslNeutral}
               data-testid="hsl-reset-all-btn"
-              onClick={() => commitHsl(createDefaultHslMixerState())}
+              onClick={() => {
+                if (disabledRef.current) return;
+                dragControllerRef.current?.cancel();
+                cancelNumericEditAndBlur();
+                commitHsl(createDefaultHslMixerState());
+              }}
               title="すべての色帯の HSL 調整を初期化"
               aria-label="HSL をすべてリセット"
-              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex min-h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
-              <RotateCcw className="h-2.5 w-2.5" />
+              <RotateCcw className="h-2.5 w-2.5 shrink-0" />
               <span>全リセット</span>
             </button>
           </div>
@@ -2302,7 +2635,7 @@ export function PhotoLevelsHslPanel({
               >
                 <span
                   aria-hidden="true"
-                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-black/35"
+                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-[var(--border-default)]"
                   style={{
                     background: isMaster
                       ? "conic-gradient(#e05555, #e88c38, #e0c844, #4eb873, #38adc4, #4b8df8, #9662e8, #d958a0, #e05555)"
@@ -2334,12 +2667,12 @@ export function PhotoLevelsHslPanel({
             <span>変化</span>
             <span
               data-testid="hsl-preview-before"
-              className="inline-block h-3 w-5 rounded-l-[2px] border border-black/40"
+              className="inline-block h-3 w-5 rounded-l-[2px] border border-[var(--border-default)]"
               style={{ backgroundColor: previewBeforeHex }}
             />
             <span
               data-testid="hsl-preview-after"
-              className="inline-block h-3 w-5 rounded-r-[2px] border border-black/40"
+              className="inline-block h-3 w-5 rounded-r-[2px] border border-[var(--border-default)]"
               style={{ backgroundColor: previewAfterHex }}
             />
           </div>
@@ -2358,11 +2691,12 @@ export function PhotoLevelsHslPanel({
             precision={0}
             bipolar
             disabled={disabled}
-            onChange={(next) =>
+            onChange={(next) => {
+              if (disabledRef.current) return;
               commitHsl(
                 updateHslBand(latestHslRef.current, activeHslBandRef.current, { hue: next }),
-              )
-            }
+              );
+            }}
           />
           <InspectorSlider
             label="彩度 (Saturation)"
@@ -2374,13 +2708,14 @@ export function PhotoLevelsHslPanel({
             precision={0}
             bipolar
             disabled={disabled}
-            onChange={(next) =>
+            onChange={(next) => {
+              if (disabledRef.current) return;
               commitHsl(
                 updateHslBand(latestHslRef.current, activeHslBandRef.current, {
                   saturation: next,
                 }),
-              )
-            }
+              );
+            }}
           />
           <InspectorSlider
             label="輝度 (Lightness)"
@@ -2392,13 +2727,14 @@ export function PhotoLevelsHslPanel({
             precision={0}
             bipolar
             disabled={disabled}
-            onChange={(next) =>
+            onChange={(next) => {
+              if (disabledRef.current) return;
               commitHsl(
                 updateHslBand(latestHslRef.current, activeHslBandRef.current, {
                   lightness: next,
                 }),
-              )
-            }
+              );
+            }}
           />
         </div>
       </section>
@@ -2407,7 +2743,7 @@ export function PhotoLevelsHslPanel({
       <section
         data-testid="levels-hsl-recipes-section"
         aria-label="自作レベル・HSLレシピ"
-        className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75"
+        className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
       >
         <button
           type="button"
@@ -2445,11 +2781,25 @@ export function PhotoLevelsHslPanel({
                 type="text"
                 disabled={disabled}
                 value={recipeName}
-                onChange={(e) => setRecipeName(e.target.value)}
+                onFocus={() => setFocusedAuxInput("recipeName")}
+                onBlur={() => setFocusedAuxInput((prev) => (prev === "recipeName" ? null : prev))}
+                onChange={(e) => {
+                  if (disabledRef.current) return;
+                  recipeNameRef.current = e.target.value;
+                  setRecipeName(e.target.value);
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !isImeComposingKeyEvent(e)) {
+                  e.stopPropagation();
+                  if (disabledRef.current || isImeComposingKeyEvent(e)) return;
+                  if (e.key === "Enter") {
+                    if (e.repeat || e.nativeEvent?.repeat) return;
                     e.preventDefault();
                     handleSaveRecipe();
+                  } else if (e.key === "Escape") {
+                    if (e.repeat || e.nativeEvent?.repeat) return;
+                    e.preventDefault();
+                    recipeNameRef.current = "";
+                    setRecipeName("");
                   }
                 }}
                 placeholder="レシピ名（例：白背景くっきり）"
@@ -2472,7 +2822,23 @@ export function PhotoLevelsHslPanel({
               type="text"
               disabled={disabled}
               value={recipeMemo}
-              onChange={(e) => setRecipeMemo(e.target.value)}
+              onFocus={() => setFocusedAuxInput("recipeMemo")}
+              onBlur={() => setFocusedAuxInput((prev) => (prev === "recipeMemo" ? null : prev))}
+              onChange={(e) => {
+                if (disabledRef.current) return;
+                recipeMemoRef.current = e.target.value;
+                setRecipeMemo(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (disabledRef.current || isImeComposingKeyEvent(e)) return;
+                if (e.key === "Escape") {
+                  if (e.repeat || e.nativeEvent?.repeat) return;
+                  e.preventDefault();
+                  recipeMemoRef.current = "";
+                  setRecipeMemo("");
+                }
+              }}
               placeholder="メモ（任意：肌色保護・空色強調など）"
               aria-label="レシピのメモ"
               data-testid="levels-hsl-recipe-memo"
@@ -2485,7 +2851,23 @@ export function PhotoLevelsHslPanel({
                   type="search"
                   disabled={disabled}
                   value={recipeQuery}
-                  onChange={(e) => setRecipeQuery(e.target.value)}
+                  onFocus={() => setFocusedAuxInput("recipeSearch")}
+                  onBlur={() =>
+                    setFocusedAuxInput((prev) => (prev === "recipeSearch" ? null : prev))
+                  }
+                  onChange={(e) => {
+                    if (disabledRef.current) return;
+                    setRecipeQuery(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (disabledRef.current || isImeComposingKeyEvent(e)) return;
+                    if (e.key === "Escape") {
+                      if (e.repeat || e.nativeEvent?.repeat) return;
+                      e.preventDefault();
+                      setRecipeQuery("");
+                    }
+                  }}
                   placeholder="レシピ検索"
                   aria-label="自作レシピを検索"
                   data-testid="levels-hsl-recipe-search"
@@ -2613,7 +2995,7 @@ export function PhotoLevelsHslPanel({
                   <div className="grid grid-cols-2 gap-1">
                     <button
                       type="button"
-                      disabled={recipeState.recipes.length === 0}
+                      disabled={disabled || exportBusy || recipeState.recipes.length === 0}
                       data-testid="levels-hsl-json-export"
                       onClick={() => {
                         void handleExportJson();
@@ -2625,7 +3007,7 @@ export function PhotoLevelsHslPanel({
                     </button>
                     <button
                       type="button"
-                      disabled={recipeState.recipes.length === 0}
+                      disabled={disabled || recipeState.recipes.length === 0}
                       data-testid="levels-hsl-json-download"
                       onClick={handleDownloadJson}
                       className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
@@ -2638,13 +3020,17 @@ export function PhotoLevelsHslPanel({
                     <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                       <span className="shrink-0">重複時</span>
                       <select
+                        disabled={disabled || importBusy}
                         value={duplicateMode}
-                        onChange={(e) =>
-                          setDuplicateMode(e.target.value as PhotoLevelsHslDuplicateMode)
-                        }
+                        onChange={(e) => {
+                          if (disabledRef.current) return;
+                          const nextMode = e.target.value as PhotoLevelsHslDuplicateMode;
+                          duplicateModeRef.current = nextMode;
+                          setDuplicateMode(nextMode);
+                        }}
                         aria-label="重複レシピの取り込み方法"
                         data-testid="levels-hsl-json-duplicate-mode"
-                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        className={`h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none ${LH_DISABLED_BTN_CLASS}`}
                       >
                         <option value="skip">スキップ</option>
                         <option value="rename">別名追加</option>
@@ -2663,27 +3049,45 @@ export function PhotoLevelsHslPanel({
                     />
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={disabled || importBusy}
                       data-testid="levels-hsl-json-file-btn"
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={() => {
+                        if (disabledRef.current || importBusyRef.current) return;
+                        fileInputRef.current?.click();
+                      }}
                       className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
                     >
                       <Upload className="h-3 w-3 shrink-0" />
-                      <span>ファイル</span>
+                      <span>{importBusy ? "読込中…" : "ファイル"}</span>
                     </button>
                   </div>
                   <textarea
+                    disabled={disabled || importBusy}
                     value={jsonText}
-                    onChange={(e) => setJsonText(e.target.value)}
+                    onFocus={() => setFocusedAuxInput("jsonText")}
+                    onBlur={() => setFocusedAuxInput((prev) => (prev === "jsonText" ? null : prev))}
+                    onChange={(e) => {
+                      if (disabledRef.current) return;
+                      setJsonText(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (disabledRef.current || isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Escape") {
+                        if (e.repeat || e.nativeEvent?.repeat) return;
+                        e.preventDefault();
+                        setJsonText("");
+                      }
+                    }}
                     rows={4}
                     placeholder="書き出した JSON をコピー、またはここに貼り付けて取り込み"
                     aria-label="レシピ共有 JSON テキスト"
                     data-testid="levels-hsl-json-textarea"
-                    className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    className={`w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${LH_DISABLED_BTN_CLASS}`}
                   />
                   <button
                     type="button"
-                    disabled={jsonText.trim().length === 0}
+                    disabled={disabled || importBusy || jsonText.trim().length === 0}
                     data-testid="levels-hsl-json-import"
                     onClick={() => handleImportJson(jsonText)}
                     className={`flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${LH_DISABLED_BTN_CLASS}`}
