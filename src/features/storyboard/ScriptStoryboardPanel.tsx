@@ -4,6 +4,7 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  Download,
   Edit3,
   FileText,
   FileUp,
@@ -12,9 +13,12 @@ import {
   MapPin,
   Plus,
   RefreshCw,
+  Search,
+  Share2,
   ShieldCheck,
   Sparkles,
   Unlock,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -27,6 +31,16 @@ import {
   type ScriptCutApplyDecision,
   type ScriptDocument,
 } from "./scriptStoryboardEngine";
+import {
+  collectScriptSpeakers,
+  exportScriptBreakdownCsv,
+  exportScriptBreakdownJson,
+  exportScriptBreakdownMarkdown,
+  filterScriptDocumentBeats,
+  planScriptBreakdownImport,
+  type ScriptBeatFilterKind,
+  type ScriptImportDuplicatePolicy,
+} from "./scriptStoryboardExport";
 import type { StoryboardCut } from "./storyboardEngine";
 import type { StoryboardHighlightedScriptTarget } from "./storyboardStore";
 
@@ -118,6 +132,16 @@ export function ScriptStoryboardPanel({
   const [editingBeatKey, setEditingBeatKey] = useState<string | null>(null);
   const [editingBeatText, setEditingBeatText] = useState("");
   const [decisionMap, setDecisionMap] = useState<Record<string, CutDecisionUiState>>({});
+  const [beatSearchQuery, setBeatSearchQuery] = useState("");
+  const [beatKindFilter, setBeatKindFilter] = useState<ScriptBeatFilterKind>("all");
+  const [beatSpeakerFilter, setBeatSpeakerFilter] = useState("");
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [exchangeText, setExchangeText] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<ScriptImportDuplicatePolicy>("skip");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -304,6 +328,80 @@ export function ScriptStoryboardPanel({
   const totalBeatsCount =
     scriptDocument?.scenes.reduce((sum, scene) => sum + scene.beats.length, 0) ?? 0;
 
+  const availableSpeakers = useMemo(() => collectScriptSpeakers(scriptDocument), [scriptDocument]);
+
+  const filteredResult = useMemo(
+    () =>
+      scriptDocument
+        ? filterScriptDocumentBeats(scriptDocument, usageMap, {
+            query: beatSearchQuery,
+            kind: beatKindFilter,
+            speaker: beatSpeakerFilter,
+          })
+        : null,
+    [scriptDocument, usageMap, beatSearchQuery, beatKindFilter, beatSpeakerFilter],
+  );
+
+  const handleClearBeatFilters = () => {
+    setBeatSearchQuery("");
+    setBeatKindFilter("all");
+    setBeatSpeakerFilter("");
+  };
+
+  const handleExportMarkdown = () => {
+    if (!scriptDocument) {
+      setExchangeFeedback({ kind: "error", text: "書き出す脚本がまだ取り込まれていません。" });
+      return;
+    }
+    setExchangeText(exportScriptBreakdownMarkdown(scriptDocument, usageMap));
+    setExchangeFeedback({ kind: "ok", text: "打ち合わせ向けの文書（Markdown）を書き出しました。" });
+  };
+
+  const handleExportCsv = () => {
+    if (!scriptDocument) {
+      setExchangeFeedback({ kind: "error", text: "書き出す脚本がまだ取り込まれていません。" });
+      return;
+    }
+    setExchangeText(exportScriptBreakdownCsv(scriptDocument, usageMap));
+    setExchangeFeedback({
+      kind: "ok",
+      text: "表計算ソフト向けの一覧表（CSV・UTF-8 BOM付・数式防御済）を書き出しました。",
+    });
+  };
+
+  const handleExportJson = () => {
+    if (!scriptDocument) {
+      setExchangeFeedback({ kind: "error", text: "書き出す脚本がまだ取り込まれていません。" });
+      return;
+    }
+    setExchangeText(exportScriptBreakdownJson(scriptDocument, usageMap));
+    setExchangeFeedback({
+      kind: "ok",
+      text: "共有データ（JSON・内部識別子なし）を書き出しました。",
+    });
+  };
+
+  const handleImportJson = () => {
+    const plan = planScriptBreakdownImport(scriptDocument, exchangeText, duplicatePolicy);
+    if (plan.error) {
+      setExchangeFeedback({ kind: "error", text: plan.error });
+      return;
+    }
+    if (plan.shouldApply && plan.rawText) {
+      if (plan.mode === "revise" && scriptDocument) {
+        onReviseScriptText(plan.rawText, { title: plan.title, bibleEntries });
+      } else {
+        onImportScriptText(plan.rawText, {
+          title: plan.title,
+          bibleEntries,
+          replaceExisting: true,
+        });
+      }
+      setSubMode("structured");
+    }
+    setExchangeFeedback({ kind: "ok", text: `取込完了: ${plan.summary}` });
+  };
+
   return (
     <div
       data-testid="script-storyboard-panel"
@@ -397,8 +495,123 @@ export function ScriptStoryboardPanel({
                 <span>設定照合</span>
               </button>
             )}
+            <button
+              type="button"
+              data-testid="script-exchange-toggle-btn"
+              aria-expanded={exchangeOpen}
+              onClick={() => setExchangeOpen((prev) => !prev)}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                exchangeOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Share2 className="h-3 w-3 shrink-0" />
+              <span>書出・共有</span>
+            </button>
           </div>
         </div>
+
+        {/* Collapsible 3-Format Export & Safe JSON Import Drawer */}
+        {exchangeOpen && (
+          <div
+            data-testid="script-exchange-drawer"
+            className="shrink-0 space-y-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="script-export-md-btn"
+                  onClick={handleExportMarkdown}
+                  className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>MD書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="script-export-csv-btn"
+                  onClick={handleExportCsv}
+                  className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>CSV書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="script-export-json-btn"
+                  onClick={handleExportJson}
+                  className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>JSON書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="script-import-json-btn"
+                  onClick={handleImportJson}
+                  className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                >
+                  <Upload className="h-2.5 w-2.5 shrink-0" />
+                  <span>JSON読込</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[10px] text-[var(--text-secondary)]">重複時:</span>
+                {(
+                  [
+                    { id: "skip", label: "スキップ" },
+                    { id: "overwrite", label: "上書き" },
+                    { id: "rename", label: "別名追加" },
+                  ] as const
+                ).map((opt) => {
+                  const selected = duplicatePolicy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`script-dup-policy-${opt.id}`}
+                      aria-pressed={selected}
+                      onClick={() => setDuplicatePolicy(opt.id)}
+                      className={`h-[20px] whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                        selected
+                          ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {exchangeFeedback && (
+              <output
+                data-testid="script-exchange-feedback"
+                className={`block rounded-[2px] border px-2 py-1 text-[10px] ${
+                  exchangeFeedback.kind === "error"
+                    ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                    : "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
+                }`}
+              >
+                {exchangeFeedback.text}
+              </output>
+            )}
+
+            <textarea
+              data-testid="script-exchange-textarea"
+              aria-label="脚本分解データ（Markdown / CSV / JSON）"
+              value={exchangeText}
+              onChange={(e) => setExchangeText(e.currentTarget.value)}
+              placeholder="書き出し結果、または読み込む JSON 共有データを貼り付け"
+              rows={4}
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+        )}
 
         {/* Highlight Banner when jumping from a Cut to Script Source */}
         {highlightedTarget && (
@@ -534,414 +747,517 @@ export function ScriptStoryboardPanel({
               </button>
             </div>
 
+            {/* Beat Search / Kind / Speaker Filter Bar */}
+            <div
+              data-testid="script-beat-filter-bar"
+              className="flex flex-wrap items-center gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10px]"
+            >
+              <div className="relative min-w-[140px] flex-1">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 left-1.5 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
+                />
+                <input
+                  type="search"
+                  data-testid="script-beat-search-input"
+                  aria-label="セリフ・ト書き・場面を検索"
+                  value={beatSearchQuery}
+                  onChange={(e) => setBeatSearchQuery(e.currentTarget.value)}
+                  placeholder="セリフ・ト書き・話者・場面で検索"
+                  className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
+                {(
+                  [
+                    { id: "all", label: "すべて" },
+                    { id: "dialogue", label: "セリフ" },
+                    { id: "action", label: "ト書き" },
+                    { id: "unused", label: "未割当" },
+                  ] as const
+                ).map((opt) => {
+                  const selected = beatKindFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`script-beat-kind-filter-${opt.id}`}
+                      aria-pressed={selected}
+                      onClick={() => setBeatKindFilter(opt.id)}
+                      className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium transition-colors ${
+                        selected
+                          ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <select
+                data-testid="script-beat-speaker-select"
+                aria-label="話者で絞り込み"
+                value={beatSpeakerFilter}
+                onChange={(e) => setBeatSpeakerFilter(e.currentTarget.value)}
+                className="h-[22px] max-w-[130px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+              >
+                <option value="">すべての話者</option>
+                {availableSpeakers.map((speaker) => (
+                  <option key={speaker} value={speaker}>
+                    {speaker}
+                  </option>
+                ))}
+              </select>
+
+              <span
+                data-testid="script-beat-filter-count"
+                className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
+              >
+                表示 {filteredResult?.matchedBeats ?? totalBeatsCount} /{" "}
+                {filteredResult?.totalBeats ?? totalBeatsCount} 件
+              </span>
+
+              <button
+                type="button"
+                disabled={!filteredResult?.isFiltering}
+                data-testid="script-beat-filter-clear-btn"
+                onClick={handleClearBeatFilters}
+                className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              >
+                解除
+              </button>
+            </div>
+
             {/* Scene Cards */}
-            {scriptDocument.scenes.map((scene) => {
-              const selectedBeatIds = selectedBeatsByScene[scene.sceneId] ?? [];
-              const isSceneHighlighted = highlightedTarget?.sceneId === scene.sceneId;
-              const boundLocation = scene.locationBibleEntryId
-                ? bibleById.get(scene.locationBibleEntryId)
-                : undefined;
-
-              return (
-                <div
-                  key={scene.sceneId}
-                  data-testid={`script-scene-card-${scene.sceneCode}`}
-                  className={`overflow-hidden rounded-[3px] border bg-[var(--bg-panel)] ${
-                    isSceneHighlighted
-                      ? "border-[var(--accent-focus)] ring-1 ring-[var(--accent-focus)]/50"
-                      : "border-[var(--border-default)]"
-                  }`}
+            {filteredResult?.isFiltering && filteredResult.matchedBeats === 0 ? (
+              <div
+                data-testid="script-beat-filter-empty"
+                className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-3 text-[10px] text-[var(--text-secondary)]"
+              >
+                <span>絞り込み条件に一致するセリフ・ト書きが見つかりませんでした。</span>
+                <button
+                  type="button"
+                  onClick={handleClearBeatFilters}
+                  className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
-                  {/* Scene Heading + Location / Time / Bible Binding */}
-                  <div className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-blue-fg)]">
-                          {scene.sceneCode}
-                        </span>
-                        <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
-                          {scene.heading}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-                        <input
-                          type="text"
-                          aria-label={`${scene.sceneCode} の場所`}
-                          value={scene.locationName}
-                          onChange={(e) =>
-                            onEditSceneMeta(scene.sceneId, { locationName: e.target.value })
-                          }
-                          className="h-[20px] w-[112px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
-                          placeholder="場所"
-                        />
-                        <input
-                          type="text"
-                          aria-label={`${scene.sceneCode} の時間帯`}
-                          value={scene.timeOfDay}
-                          onChange={(e) =>
-                            onEditSceneMeta(scene.sceneId, { timeOfDay: e.target.value })
-                          }
-                          className="h-[20px] w-[96px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
-                          placeholder="時間帯"
-                        />
-                      </div>
-                    </div>
+                  絞り込み条件を解除
+                </button>
+              </div>
+            ) : (
+              (
+                filteredResult?.scenes ??
+                scriptDocument.scenes.map((scene) => ({ scene, beats: scene.beats }))
+              ).map(({ scene, beats: visibleBeats }) => {
+                const selectedBeatIds = selectedBeatsByScene[scene.sceneId] ?? [];
+                const isSceneHighlighted = highlightedTarget?.sceneId === scene.sceneId;
+                const boundLocation = scene.locationBibleEntryId
+                  ? bibleById.get(scene.locationBibleEntryId)
+                  : undefined;
 
-                    {/* World Bible Bindings Row */}
-                    <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                      <label className="flex items-center gap-1">
-                        <MapPin className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
-                        <span className="shrink-0 text-[var(--text-secondary)]">場所設定:</span>
-                        <select
-                          data-testid={`script-location-bible-select-${scene.sceneCode}`}
-                          aria-label={`${scene.sceneCode} の場所設定資料`}
-                          value={scene.locationBibleEntryId ?? ""}
-                          onChange={(e) =>
-                            onBindLocation(scene.sceneId, e.target.value || undefined)
-                          }
-                          className="h-[21px] max-w-[170px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
-                        >
-                          <option value="">（未紐づけ）</option>
-                          {locationBibleOptions.map((entry) => (
-                            <option key={entry.entryId} value={entry.entryId}>
-                              {entry.title}
-                            </option>
-                          ))}
-                        </select>
-                        {boundLocation && (
-                          <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-emerald-fg)]">
-                            設定連携済
+                return (
+                  <div
+                    key={scene.sceneId}
+                    data-testid={`script-scene-card-${scene.sceneCode}`}
+                    className={`overflow-hidden rounded-[3px] border bg-[var(--bg-panel)] ${
+                      isSceneHighlighted
+                        ? "border-[var(--accent-focus)] ring-1 ring-[var(--accent-focus)]/50"
+                        : "border-[var(--border-default)]"
+                    }`}
+                  >
+                    {/* Scene Heading + Location / Time / Bible Binding */}
+                    <div className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-blue-fg)]">
+                            {scene.sceneCode}
                           </span>
-                        )}
-                      </label>
-
-                      {scene.characterBindings.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Users className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-                          {scene.characterBindings.map((binding) => (
-                            <label
-                              key={binding.speakerName}
-                              className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5"
-                            >
-                              <span className="font-semibold text-[var(--text-primary)]">
-                                {binding.speakerName}
-                              </span>
-                              <select
-                                data-testid={`script-char-bible-select-${scene.sceneCode}-${binding.speakerName}`}
-                                aria-label={`${binding.speakerName} の人物設定資料`}
-                                value={binding.bibleEntryId ?? ""}
-                                onChange={(e) =>
-                                  onBindCharacter(
-                                    scene.sceneId,
-                                    binding.speakerName,
-                                    e.target.value || undefined,
-                                  )
-                                }
-                                className="h-[19px] max-w-[130px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)]"
-                              >
-                                <option value="">（設定未紐づけ）</option>
-                                {characterBibleOptions.map((entry) => (
-                                  <option key={entry.entryId} value={entry.entryId}>
-                                    {entry.title}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                          ))}
+                          <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
+                            {scene.heading}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  </div>
+                        <div className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                          <input
+                            type="text"
+                            aria-label={`${scene.sceneCode} の場所`}
+                            value={scene.locationName}
+                            onChange={(e) =>
+                              onEditSceneMeta(scene.sceneId, { locationName: e.target.value })
+                            }
+                            className="h-[20px] w-[112px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                            placeholder="場所"
+                          />
+                          <input
+                            type="text"
+                            aria-label={`${scene.sceneCode} の時間帯`}
+                            value={scene.timeOfDay}
+                            onChange={(e) =>
+                              onEditSceneMeta(scene.sceneId, { timeOfDay: e.target.value })
+                            }
+                            className="h-[20px] w-[96px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                            placeholder="時間帯"
+                          />
+                        </div>
+                      </div>
 
-                  {/* Scene Beats List */}
-                  <div className="divide-y divide-[var(--border-subtle)]">
-                    {scene.beats.map((beat) => {
-                      const assignedCuts = usageMap[beat.beatId] ?? [];
-                      const isUnused = assignedCuts.length === 0;
-                      const isChecked = selectedBeatIds.includes(beat.beatId);
-                      const isHighlighted =
-                        highlightedTarget?.sceneId === scene.sceneId &&
-                        highlightedTarget.beatIds.includes(beat.beatId);
-                      const isEditing = editingBeatKey === beat.beatId;
-                      const speakerBible = beat.speakerBibleEntryId
-                        ? bibleById.get(beat.speakerBibleEntryId)
-                        : undefined;
+                      {/* World Bible Bindings Row */}
+                      <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                        <label className="flex items-center gap-1">
+                          <MapPin className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
+                          <span className="shrink-0 text-[var(--text-secondary)]">場所設定:</span>
+                          <select
+                            data-testid={`script-location-bible-select-${scene.sceneCode}`}
+                            aria-label={`${scene.sceneCode} の場所設定資料`}
+                            value={scene.locationBibleEntryId ?? ""}
+                            onChange={(e) =>
+                              onBindLocation(scene.sceneId, e.target.value || undefined)
+                            }
+                            className="h-[21px] max-w-[170px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                          >
+                            <option value="">（未紐づけ）</option>
+                            {locationBibleOptions.map((entry) => (
+                              <option key={entry.entryId} value={entry.entryId}>
+                                {entry.title}
+                              </option>
+                            ))}
+                          </select>
+                          {boundLocation && (
+                            <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-emerald-fg)]">
+                              設定連携済
+                            </span>
+                          )}
+                        </label>
 
-                      return (
-                        <div
-                          key={beat.beatId}
-                          data-testid={`script-beat-row-${beat.beatId}`}
-                          className={`flex flex-col gap-1 px-2.5 py-1.5 text-[10px] transition-colors ${
-                            isHighlighted
-                              ? "bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                              : isUnused
-                                ? "bg-[var(--status-warn)]/10"
-                                : "hover:bg-[var(--bg-hover)]/40"
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex min-w-0 flex-1 items-start gap-1.5">
-                              <input
-                                type="checkbox"
-                                aria-label={`${beat.text} を選択`}
-                                checked={isChecked}
-                                onChange={() => toggleBeatSelection(scene.sceneId, beat.beatId)}
-                                className="mt-0.5 shrink-0"
-                              />
-                              <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-1">
-                                  <span
-                                    className={`shrink-0 rounded-[2px] px-1 py-0 text-[10px] font-semibold ${
-                                      beat.kind === "dialogue"
-                                        ? "border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
-                                        : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                                    }`}
-                                  >
-                                    {beat.kind === "dialogue"
-                                      ? beat.speakerName || "セリフ"
-                                      : "ト書き"}
-                                  </span>
-                                  {speakerBible && (
-                                    <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0 text-[10px] font-medium text-[var(--tone-emerald-fg)]">
-                                      {speakerBible.title}
-                                    </span>
-                                  )}
-                                  {isHighlighted && (
-                                    <span
-                                      data-testid="script-beat-highlighted-badge"
-                                      className="rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[10px] font-bold text-[var(--accent-on-solid)]"
-                                    >
-                                      出典箇所
-                                    </span>
-                                  )}
-                                  {isUnused ? (
-                                    <span
-                                      data-testid={`script-beat-unused-badge-${beat.beatId}`}
-                                      className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
-                                    >
-                                      未使用
-                                    </span>
-                                  ) : (
-                                    assignedCuts.map((ref) => (
-                                      <span
-                                        key={ref.cutId}
-                                        className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] font-semibold text-[var(--text-primary)]"
-                                      >
-                                        <button
-                                          type="button"
-                                          data-testid={`script-beat-jump-cut-${beat.beatId}-${ref.cutId}`}
-                                          title={`割当済みカット ${ref.cutCode} へ移動`}
-                                          aria-label={`割当済みカット ${ref.cutCode} へ移動`}
-                                          onClick={() => onSelectCut(ref.cutId)}
-                                          className="inline-flex items-center gap-0.5 hover:text-[var(--accent-focus)]"
-                                        >
-                                          <ArrowRight className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
-                                          <span>{ref.cutCode}へ移動</span>
-                                        </button>
-                                        {ref.dialogueApproved && (
-                                          <Lock className="h-2.5 w-2.5 text-[var(--status-warn)]" />
-                                        )}
-                                        <button
-                                          type="button"
-                                          title={`${ref.cutCode} との割当を解除`}
-                                          aria-label={`${ref.cutCode} との割当を解除`}
-                                          onClick={() =>
-                                            onUnassignBeatFromCut(ref.cutId, beat.beatId)
-                                          }
-                                          className="ml-0.5 text-[var(--text-muted)] hover:text-[var(--status-danger)]"
-                                        >
-                                          ×
-                                        </button>
-                                      </span>
-                                    ))
-                                  )}
-                                  {beat.revisionNumber > 1 && (
-                                    <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
-                                      rev.{beat.revisionNumber}
-                                    </span>
-                                  )}
-                                </div>
-
-                                {isEditing ? (
-                                  <div className="flex items-center gap-1 pt-0.5">
-                                    <input
-                                      type="text"
-                                      data-testid={`script-beat-inline-input-${beat.beatId}`}
-                                      value={editingBeatText}
-                                      onChange={(e) => setEditingBeatText(e.target.value)}
-                                      onKeyDown={(e) => {
-                                        if (e.key === "Enter" && editingBeatText.trim()) {
-                                          onEditBeatText(
-                                            scene.sceneId,
-                                            beat.beatId,
-                                            editingBeatText,
-                                          );
-                                          setEditingBeatKey(null);
-                                        } else if (e.key === "Escape") {
-                                          setEditingBeatKey(null);
-                                        }
-                                      }}
-                                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:outline-none"
-                                    />
-                                    <button
-                                      type="button"
-                                      data-testid={`script-beat-inline-save-${beat.beatId}`}
-                                      onClick={() => {
-                                        if (editingBeatText.trim()) {
-                                          onEditBeatText(
-                                            scene.sceneId,
-                                            beat.beatId,
-                                            editingBeatText,
-                                          );
-                                        }
-                                        setEditingBeatKey(null);
-                                      }}
-                                      className="flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)]"
-                                    >
-                                      <Check className="h-2.5 w-2.5" />
-                                      改訂保存
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setEditingBeatKey(null)}
-                                      className="h-[22px] rounded-[2px] px-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    >
-                                      取消
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <p className="break-words text-[11px] leading-snug text-[var(--text-primary)]">
-                                    {beat.kind === "dialogue"
-                                      ? `「${beat.text}」`
-                                      : `（${beat.text}）`}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Quick Per-Beat Actions */}
-                            {!isEditing && (
-                              <div className="flex shrink-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  data-testid={`script-beat-edit-btn-${beat.beatId}`}
-                                  title="このセリフ・ト書きを直接改訂"
-                                  onClick={() => {
-                                    setEditingBeatKey(beat.beatId);
-                                    setEditingBeatText(beat.text);
-                                  }}
-                                  className="h-[20px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                  改訂
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid={`script-beat-create-cut-${beat.beatId}`}
-                                  title="このビートから新規カットを作成"
-                                  onClick={() =>
-                                    onAssignBeatsToNewCut(
+                        {scene.characterBindings.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Users className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+                            {scene.characterBindings.map((binding) => (
+                              <label
+                                key={binding.speakerName}
+                                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5"
+                              >
+                                <span className="font-semibold text-[var(--text-primary)]">
+                                  {binding.speakerName}
+                                </span>
+                                <select
+                                  data-testid={`script-char-bible-select-${scene.sceneCode}-${binding.speakerName}`}
+                                  aria-label={`${binding.speakerName} の人物設定資料`}
+                                  value={binding.bibleEntryId ?? ""}
+                                  onChange={(e) =>
+                                    onBindCharacter(
                                       scene.sceneId,
-                                      [beat.beatId],
-                                      bibleEntries,
+                                      binding.speakerName,
+                                      e.target.value || undefined,
                                     )
                                   }
-                                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                  className="h-[19px] max-w-[130px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)]"
                                 >
-                                  <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
-                                  <span>新規カット</span>
-                                </button>
-                                {selectedCut &&
-                                  (() => {
-                                    const alreadyAssignedToSelected = assignedCuts.some(
-                                      (ref) => ref.cutId === selectedCut.cutId,
-                                    );
-                                    if (alreadyAssignedToSelected) {
+                                  <option value="">（設定未紐づけ）</option>
+                                  {characterBibleOptions.map((entry) => (
+                                    <option key={entry.entryId} value={entry.entryId}>
+                                      {entry.title}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Scene Beats List */}
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                      {visibleBeats.map((beat) => {
+                        const assignedCuts = usageMap[beat.beatId] ?? [];
+                        const isUnused = assignedCuts.length === 0;
+                        const isChecked = selectedBeatIds.includes(beat.beatId);
+                        const isHighlighted =
+                          highlightedTarget?.sceneId === scene.sceneId &&
+                          highlightedTarget.beatIds.includes(beat.beatId);
+                        const isEditing = editingBeatKey === beat.beatId;
+                        const speakerBible = beat.speakerBibleEntryId
+                          ? bibleById.get(beat.speakerBibleEntryId)
+                          : undefined;
+
+                        return (
+                          <div
+                            key={beat.beatId}
+                            data-testid={`script-beat-row-${beat.beatId}`}
+                            className={`flex flex-col gap-1 px-2.5 py-1.5 text-[10px] transition-colors ${
+                              isHighlighted
+                                ? "bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                                : isUnused
+                                  ? "bg-[var(--status-warn)]/10"
+                                  : "hover:bg-[var(--bg-hover)]/40"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`${beat.text} を選択`}
+                                  checked={isChecked}
+                                  onChange={() => toggleBeatSelection(scene.sceneId, beat.beatId)}
+                                  className="mt-0.5 shrink-0"
+                                />
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span
+                                      className={`shrink-0 rounded-[2px] px-1 py-0 text-[10px] font-semibold ${
+                                        beat.kind === "dialogue"
+                                          ? "border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                                          : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                      }`}
+                                    >
+                                      {beat.kind === "dialogue"
+                                        ? beat.speakerName || "セリフ"
+                                        : "ト書き"}
+                                    </span>
+                                    {speakerBible && (
+                                      <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0 text-[10px] font-medium text-[var(--tone-emerald-fg)]">
+                                        {speakerBible.title}
+                                      </span>
+                                    )}
+                                    {isHighlighted && (
+                                      <span
+                                        data-testid="script-beat-highlighted-badge"
+                                        className="rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[10px] font-bold text-[var(--accent-on-solid)]"
+                                      >
+                                        出典箇所
+                                      </span>
+                                    )}
+                                    {isUnused ? (
+                                      <span
+                                        data-testid={`script-beat-unused-badge-${beat.beatId}`}
+                                        className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
+                                      >
+                                        未使用
+                                      </span>
+                                    ) : (
+                                      assignedCuts.map((ref) => (
+                                        <span
+                                          key={ref.cutId}
+                                          className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] font-semibold text-[var(--text-primary)]"
+                                        >
+                                          <button
+                                            type="button"
+                                            data-testid={`script-beat-jump-cut-${beat.beatId}-${ref.cutId}`}
+                                            title={`割当済みカット ${ref.cutCode} へ移動`}
+                                            aria-label={`割当済みカット ${ref.cutCode} へ移動`}
+                                            onClick={() => onSelectCut(ref.cutId)}
+                                            className="inline-flex items-center gap-0.5 hover:text-[var(--accent-focus)]"
+                                          >
+                                            <ArrowRight className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                                            <span>{ref.cutCode}へ移動</span>
+                                          </button>
+                                          {ref.dialogueApproved && (
+                                            <Lock className="h-2.5 w-2.5 text-[var(--status-warn)]" />
+                                          )}
+                                          <button
+                                            type="button"
+                                            title={`${ref.cutCode} との割当を解除`}
+                                            aria-label={`${ref.cutCode} との割当を解除`}
+                                            onClick={() =>
+                                              onUnassignBeatFromCut(ref.cutId, beat.beatId)
+                                            }
+                                            className="ml-0.5 text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                                          >
+                                            ×
+                                          </button>
+                                        </span>
+                                      ))
+                                    )}
+                                    {beat.revisionNumber > 1 && (
+                                      <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                                        rev.{beat.revisionNumber}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {isEditing ? (
+                                    <div className="flex items-center gap-1 pt-0.5">
+                                      <input
+                                        type="text"
+                                        data-testid={`script-beat-inline-input-${beat.beatId}`}
+                                        value={editingBeatText}
+                                        onChange={(e) => setEditingBeatText(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter" && editingBeatText.trim()) {
+                                            onEditBeatText(
+                                              scene.sceneId,
+                                              beat.beatId,
+                                              editingBeatText,
+                                            );
+                                            setEditingBeatKey(null);
+                                          } else if (e.key === "Escape") {
+                                            setEditingBeatKey(null);
+                                          }
+                                        }}
+                                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:outline-none"
+                                      />
+                                      <button
+                                        type="button"
+                                        data-testid={`script-beat-inline-save-${beat.beatId}`}
+                                        onClick={() => {
+                                          if (editingBeatText.trim()) {
+                                            onEditBeatText(
+                                              scene.sceneId,
+                                              beat.beatId,
+                                              editingBeatText,
+                                            );
+                                          }
+                                          setEditingBeatKey(null);
+                                        }}
+                                        className="flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)]"
+                                      >
+                                        <Check className="h-2.5 w-2.5" />
+                                        改訂保存
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingBeatKey(null)}
+                                        className="h-[22px] rounded-[2px] px-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                      >
+                                        取消
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <p className="break-words text-[11px] leading-snug text-[var(--text-primary)]">
+                                      {beat.kind === "dialogue"
+                                        ? `「${beat.text}」`
+                                        : `（${beat.text}）`}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Quick Per-Beat Actions */}
+                              {!isEditing && (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    data-testid={`script-beat-edit-btn-${beat.beatId}`}
+                                    title="このセリフ・ト書きを直接改訂"
+                                    onClick={() => {
+                                      setEditingBeatKey(beat.beatId);
+                                      setEditingBeatText(beat.text);
+                                    }}
+                                    className="h-[20px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                  >
+                                    改訂
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`script-beat-create-cut-${beat.beatId}`}
+                                    title="このビートから新規カットを作成"
+                                    onClick={() =>
+                                      onAssignBeatsToNewCut(
+                                        scene.sceneId,
+                                        [beat.beatId],
+                                        bibleEntries,
+                                      )
+                                    }
+                                    className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                  >
+                                    <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                                    <span>新規カット</span>
+                                  </button>
+                                  {selectedCut &&
+                                    (() => {
+                                      const alreadyAssignedToSelected = assignedCuts.some(
+                                        (ref) => ref.cutId === selectedCut.cutId,
+                                      );
+                                      if (alreadyAssignedToSelected) {
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled
+                                            data-testid={`script-beat-assign-selected-${beat.beatId}`}
+                                            title={`すでに選択中カット ${selectedCut.cutCode} へ割り当て済みです（二重割当防止）`}
+                                            className="flex h-[20px] cursor-not-allowed items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)]"
+                                          >
+                                            <Check className="h-2.5 w-2.5" />
+                                            <span>{selectedCut.cutCode} 割当済</span>
+                                          </button>
+                                        );
+                                      }
+                                      const hasOtherCutAssignment = assignedCuts.length > 0;
+                                      const actionLabel = hasOtherCutAssignment
+                                        ? `${selectedCut.cutCode}へ追加割当`
+                                        : `${selectedCut.cutCode}へ割当`;
                                       return (
                                         <button
                                           type="button"
-                                          disabled
                                           data-testid={`script-beat-assign-selected-${beat.beatId}`}
-                                          title={`すでに選択中カット ${selectedCut.cutCode} へ割り当て済みです（二重割当防止）`}
-                                          className="flex h-[20px] cursor-not-allowed items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)] opacity-90"
+                                          title={`現在選択中のカット ${selectedCut.cutCode} へ割り当て（割当済みカットへの移動は左の移動ボタンを使用）`}
+                                          onClick={() =>
+                                            onAssignBeatsToExistingCut(
+                                              selectedCut.cutId,
+                                              scene.sceneId,
+                                              [beat.beatId],
+                                              bibleEntries,
+                                            )
+                                          }
+                                          className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] enabled:hover:brightness-110"
                                         >
-                                          <Check className="h-2.5 w-2.5" />
-                                          <span>{selectedCut.cutCode} 割当済</span>
+                                          <Plus className="h-2.5 w-2.5" />
+                                          <span>{actionLabel}</span>
                                         </button>
                                       );
-                                    }
-                                    const hasOtherCutAssignment = assignedCuts.length > 0;
-                                    const actionLabel = hasOtherCutAssignment
-                                      ? `${selectedCut.cutCode}へ追加割当`
-                                      : `${selectedCut.cutCode}へ割当`;
-                                    return (
-                                      <button
-                                        type="button"
-                                        data-testid={`script-beat-assign-selected-${beat.beatId}`}
-                                        title={`現在選択中のカット ${selectedCut.cutCode} へ割り当て（割当済みカットへの移動は左の移動ボタンを使用）`}
-                                        onClick={() =>
-                                          onAssignBeatsToExistingCut(
-                                            selectedCut.cutId,
-                                            scene.sceneId,
-                                            [beat.beatId],
-                                            bibleEntries,
-                                          )
-                                        }
-                                        className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-110"
-                                      >
-                                        <Plus className="h-2.5 w-2.5" />
-                                        <span>{actionLabel}</span>
-                                      </button>
-                                    );
-                                  })()}
-                              </div>
-                            )}
+                                    })()}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
 
-                  {/* Multi-Beat Batch Assignment Footer */}
-                  {selectedBeatIds.length > 0 && (
-                    <div className="flex items-center justify-between gap-2 border-t border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px]">
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        {scene.sceneCode} で {selectedBeatIds.length} ビート選択中
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onAssignBeatsToNewCut(scene.sceneId, selectedBeatIds, bibleEntries);
-                            clearSceneSelection(scene.sceneId);
-                          }}
-                          className="flex h-[21px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>まとめて新規カット作成</span>
-                        </button>
-                        {selectedCut && (
+                    {/* Multi-Beat Batch Assignment Footer */}
+                    {selectedBeatIds.length > 0 && (
+                      <div className="flex items-center justify-between gap-2 border-t border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px]">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {scene.sceneCode} で {selectedBeatIds.length} ビート選択中
+                        </span>
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
-                              onAssignBeatsToExistingCut(
-                                selectedCut.cutId,
-                                scene.sceneId,
-                                selectedBeatIds,
-                                bibleEntries,
-                              );
+                              onAssignBeatsToNewCut(scene.sceneId, selectedBeatIds, bibleEntries);
                               clearSceneSelection(scene.sceneId);
                             }}
-                            className="h-[21px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            className="flex h-[21px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                           >
-                            {selectedCut.cutCode} へ割当
+                            <Plus className="h-3 w-3" />
+                            <span>まとめて新規カット作成</span>
                           </button>
-                        )}
+                          {selectedCut && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onAssignBeatsToExistingCut(
+                                  selectedCut.cutId,
+                                  scene.sceneId,
+                                  selectedBeatIds,
+                                  bibleEntries,
+                                );
+                                clearSceneSelection(scene.sceneId);
+                              }}
+                              className="h-[21px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              {selectedCut.cutCode} へ割当
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                    )}
+                  </div>
+                );
+              })
+            )}
           </div>
         )}
       </section>
@@ -1267,7 +1583,7 @@ export function ScriptStoryboardPanel({
                             {cut.cutCode}
                           </span>
                           <span className="truncate text-[var(--text-secondary)]">
-                            {scene?.sceneCode ?? link.sceneId} · {link.beatIds.length}ビート · rev.
+                            {scene?.sceneCode ?? "別場面"} · {link.beatIds.length}ビート · rev.
                             {link.syncedRevision}
                           </span>
                         </div>
