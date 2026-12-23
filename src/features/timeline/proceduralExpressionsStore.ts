@@ -142,19 +142,76 @@ function isValidProperty(value: unknown): value is KeyframePropertyDto {
   return typeof value === "string" && VALID_PROPERTIES.has(value);
 }
 
+function isSafeEasing(easing: unknown): easing is EasingKindDto {
+  if (
+    easing === "linear" ||
+    easing === "ease_in" ||
+    easing === "ease_out" ||
+    easing === "ease_in_out" ||
+    easing === "hold"
+  ) {
+    return true;
+  }
+  if (typeof easing === "object" && easing !== null && "cubic_bezier" in easing) {
+    const cb = (easing as { cubic_bezier?: unknown }).cubic_bezier;
+    if (!cb || typeof cb !== "object" || Array.isArray(cb)) return false;
+    const rec = cb as Record<string, unknown>;
+    return (
+      Number.isFinite(Number(rec.x1)) &&
+      Number.isFinite(Number(rec.y1)) &&
+      Number.isFinite(Number(rec.x2)) &&
+      Number.isFinite(Number(rec.y2))
+    );
+  }
+  return false;
+}
+
 function cloneEasing(easing: EasingKindDto): EasingKindDto {
   if (isCubicBezierEasing(easing)) {
     const cb = easing.cubic_bezier;
+    if (!cb || typeof cb !== "object") return "linear";
     return {
       cubic_bezier: {
-        x1: cb.x1,
-        y1: cb.y1,
-        x2: cb.x2,
-        y2: cb.y2,
+        x1: Number.isFinite(Number(cb.x1)) ? Number(cb.x1) : 0.42,
+        y1: Number.isFinite(Number(cb.y1)) ? Number(cb.y1) : 0,
+        x2: Number.isFinite(Number(cb.x2)) ? Number(cb.x2) : 0.58,
+        y2: Number.isFinite(Number(cb.y2)) ? Number(cb.y2) : 1,
       },
     };
   }
   return easing;
+}
+
+function hasForbiddenKeyRecursive(value: unknown, depth = 0): boolean {
+  if (depth > MAX_EXPRESSION_JSON_DEPTH || value === null || typeof value !== "object") {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenKeyRecursive(item, depth + 1));
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      return true;
+    }
+    if (hasForbiddenKeyRecursive((value as Record<string, unknown>)[key], depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+let presetIdCounter = 0;
+function generateUniquePresetId(
+  existing: readonly CustomExpressionPreset[],
+  prefix: string,
+): string {
+  const used = new Set(existing.map((p) => p.id));
+  const stamp = Date.now().toString(36);
+  for (;;) {
+    presetIdCounter += 1;
+    const candidate = `${prefix}_${stamp}_${presetIdCounter.toString(36)}`;
+    if (!used.has(candidate)) return candidate;
+  }
 }
 
 function cloneBackup(backup: AppliedExpressionBackup): AppliedExpressionBackup {
@@ -172,6 +229,15 @@ function cloneBackup(backup: AppliedExpressionBackup): AppliedExpressionBackup {
     })),
     handlesById,
     appliedAt: backup.appliedAt,
+  };
+}
+
+function cloneRuleEntry(entry: StoredExpressionRule, clipPropKey: string): StoredExpressionRule {
+  const prop = extractPropertyFromClipPropKey(clipPropKey) ?? "zoom";
+  return {
+    rule: cloneRule(entry.rule, prop),
+    bakeFps: normalizeBakeFps(entry.bakeFps),
+    applied: Boolean(entry.applied),
   };
 }
 
@@ -312,7 +378,7 @@ function parseSnapshotFromStorage(raw: string | null): ProjectExpressionsSnapsho
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return cloneSnapshot(EMPTY_SNAPSHOT);
   }
-  if (measureJsonDepth(parsed) > MAX_EXPRESSION_JSON_DEPTH) {
+  if (measureJsonDepth(parsed) > MAX_EXPRESSION_JSON_DEPTH || hasForbiddenKeyRecursive(parsed)) {
     return cloneSnapshot(EMPTY_SNAPSHOT);
   }
   const obj = parsed as Record<string, unknown>;
@@ -360,15 +426,7 @@ function parseSnapshotFromStorage(raw: string | null): ProjectExpressionsSnapsho
             : Number.isFinite(Number(kfo.value))
               ? clampKeyframePropertyValue(kfo.property, Number(kfo.value))
               : null;
-        const easing =
-          kfo.easing === "linear" ||
-          kfo.easing === "ease_in" ||
-          kfo.easing === "ease_out" ||
-          kfo.easing === "ease_in_out" ||
-          kfo.easing === "hold" ||
-          (typeof kfo.easing === "object" && kfo.easing !== null && "cubic_bezier" in kfo.easing)
-            ? (kfo.easing as EasingKindDto)
-            : "linear";
+        const easing: EasingKindDto = isSafeEasing(kfo.easing) ? kfo.easing : "linear";
         keyframes.push({
           id: kfo.id,
           property: kfo.property,
@@ -738,11 +796,10 @@ export const proceduralExpressionsStoreActions = {
     const baseTarget = cloneSnapshot(bucket.undoStack[bucket.undoStack.length - 1]);
     const nextRules: Record<string, StoredExpressionRule> = { ...baseTarget.rulesByClipProp };
     for (const [k, currEntry] of Object.entries(current.rulesByClipProp)) {
-      if (nextRules[k]) {
-        nextRules[k] = {
-          ...nextRules[k],
-          applied: currEntry.applied,
-        };
+      if (currEntry.applied || current.backupsByClipProp[k]) {
+        nextRules[k] = nextRules[k]
+          ? { ...nextRules[k], applied: true }
+          : { ...cloneRuleEntry(currEntry, k), applied: true };
       }
     }
     const target: ProjectExpressionsSnapshot = {
@@ -769,11 +826,10 @@ export const proceduralExpressionsStoreActions = {
     const baseTarget = cloneSnapshot(bucket.redoStack[bucket.redoStack.length - 1]);
     const nextRules: Record<string, StoredExpressionRule> = { ...baseTarget.rulesByClipProp };
     for (const [k, currEntry] of Object.entries(current.rulesByClipProp)) {
-      if (nextRules[k]) {
-        nextRules[k] = {
-          ...nextRules[k],
-          applied: currEntry.applied,
-        };
+      if (currEntry.applied || current.backupsByClipProp[k]) {
+        nextRules[k] = nextRules[k]
+          ? { ...nextRules[k], applied: true }
+          : { ...cloneRuleEntry(currEntry, k), applied: true };
       }
     }
     const target: ProjectExpressionsSnapshot = {
@@ -815,7 +871,7 @@ export const proceduralExpressionsStoreActions = {
       return { ok: false, message: `同名のプリセット「${name}」が既に存在します。` };
     }
 
-    const id = `exp_${Date.now().toString(36)}_${snap.customPresets.length + 1}`;
+    const id = generateUniquePresetId(snap.customPresets, "exp");
     const preset: CustomExpressionPreset = {
       id,
       name,
@@ -941,9 +997,22 @@ export const proceduralExpressionsStoreActions = {
     if (measureJsonDepth(parsed) > MAX_EXPRESSION_JSON_DEPTH) {
       return fail("データの階層が深すぎるため取り込みを拒否しました。");
     }
+    if (hasForbiddenKeyRecursive(parsed)) {
+      return fail("安全ではないキーが含まれているため取り込みを拒否しました。");
+    }
     const obj = parsed as Record<string, unknown>;
-    if (obj.schema !== PROCEDURAL_EXPRESSIONS_PACK_SCHEMA || !Array.isArray(obj.presets)) {
-      return fail("対応するプロシージャル式共有パックではありません。");
+    if (
+      obj.schema !== PROCEDURAL_EXPRESSIONS_PACK_SCHEMA ||
+      obj.version !== PROCEDURAL_EXPRESSIONS_PACK_VERSION ||
+      !Array.isArray(obj.presets)
+    ) {
+      return fail("対応するプロシージャル式共有パック（v1）ではありません。");
+    }
+    if (obj.presets.length > MAX_EXPRESSION_PRESETS) {
+      return fail(
+        `共有パックの件数が上限（${MAX_EXPRESSION_PRESETS} 件）を超えているため取り込みを拒否しました。`,
+        obj.presets.length - MAX_EXPRESSION_PRESETS,
+      );
     }
 
     const snap = cloneSnapshot(loadProjectSnapshot(pid));
@@ -1012,7 +1081,7 @@ export const proceduralExpressionsStoreActions = {
         }
         const uniqueName = makeUniquePresetName(snap.customPresets, name);
         snap.customPresets.push({
-          id: `exp_imp_${Date.now().toString(36)}_${i}`,
+          id: generateUniquePresetId(snap.customPresets, "exp_imp"),
           name: uniqueName,
           note,
           property: pObj.property,
@@ -1029,7 +1098,7 @@ export const proceduralExpressionsStoreActions = {
         continue;
       }
       snap.customPresets.push({
-        id: `exp_imp_${Date.now().toString(36)}_${i}`,
+        id: generateUniquePresetId(snap.customPresets, "exp_imp"),
         name,
         note,
         property: pObj.property,

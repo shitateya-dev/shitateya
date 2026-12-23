@@ -5,9 +5,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIP_TRANSFORM, ZERO_CLIP_ADJUSTMENT } from "../app/studioTypes";
 import type { StudioStateController } from "../app/useStudioState";
-import { KeyframeInspectorTab } from "../features/timeline/KeyframeInspectorTab";
+import {
+  executeSinglePropertyKeyframeReplace,
+  KeyframeInspectorTab,
+} from "../features/timeline/KeyframeInspectorTab";
 import {
   evaluateKeyframeSeries,
+  getKeyframePropertyMeta,
   normalizeKeyframesForProperty,
 } from "../features/timeline/keyframeCurveMath";
 import { ProceduralExpressionsPanel } from "../features/timeline/ProceduralExpressionsPanel";
@@ -19,6 +23,7 @@ import {
   DEMO_AUDIO_ENVELOPE_SAMPLES,
   evaluateAudioReactive,
   evaluateBeatPulse,
+  evaluateExpressionSamples,
   evaluateLinearKeyframesCompat,
   evaluateLoopOut,
   evaluateWiggle,
@@ -35,6 +40,7 @@ import {
   getExpressionsStorageKey,
   getExpressionsStoreView,
   MAX_EXPRESSION_PACK_BYTES,
+  MAX_EXPRESSION_PRESETS,
   makeClipPropKey,
   PROCEDURAL_EXPRESSIONS_PACK_SCHEMA,
   proceduralExpressionsStoreActions,
@@ -583,5 +589,304 @@ describe("Issue #1224: プロシージャル式・オーディオリアクティ
     expect(panelSrc).not.toContain("disabled:opacity-");
     expect(panelSrc).not.toContain("hover:brightness-");
     expect(panelSrc).not.toMatch(/text-\[[0-9]px\]/);
+  });
+
+  it("監査回帰: Douglas-Peucker 間引き誤差が BeatPulse exp でも <= epsilon を厳密に満たす", () => {
+    const rule: BeatPulseRule = {
+      kind: "beat_pulse",
+      bpm: 120,
+      phaseMs: 0,
+      attackMs: 15,
+      decayMs: 900,
+      amplitude: 2.0,
+      waveform: "exp",
+    };
+    const meta = getKeyframePropertyMeta("zoom");
+    const epsilon = Math.max(meta.step * 0.1, (meta.max - meta.min) * 0.005);
+    const baked = bakeExpressionToKeyframes({
+      property: "zoom",
+      rule,
+      clipDurationMs: 2500,
+      baseValue: 1.0,
+      fps: 60,
+    });
+    expect(baked.ok).toBe(true);
+    if (!baked.ok) return;
+    expect(baked.downsampled).toBe(false);
+
+    const sampleTimes = Array.from({ length: 151 }, (_, i) => Math.round((i * 2500) / 150));
+    const exactValues = evaluateExpressionSamples(
+      { property: "zoom", rule, clipDurationMs: 2500, baseValue: 1.0, fps: 60 },
+      sampleTimes,
+    );
+    let maxErr = 0;
+    for (let i = 0; i < sampleTimes.length; i += 1) {
+      const approx = evaluateLinearKeyframesCompat(baked.keyframes, "zoom", sampleTimes[i], 1.0);
+      maxErr = Math.max(maxErr, Math.abs(exactValues[i] - approx));
+    }
+    expect(maxErr).toBeLessThanOrEqual(epsilon + 1e-6);
+  });
+
+  it("監査回帰: 差分差し替えの失敗検知・ロールバック・他プロパティ保護・クリップ切替中断", async () => {
+    const zoomOld: KeyframeSpecDto = {
+      id: "old_z",
+      property: "zoom",
+      timeMs: 0,
+      value: 1.0,
+      easing: "linear",
+    };
+    const opacityKeep: KeyframeSpecDto = {
+      id: "keep_o",
+      property: "opacity",
+      timeMs: 0,
+      value: 0.7,
+      easing: "linear",
+    };
+    const clip = makeClip("clip-diff", 2000, [zoomOld, opacityKeep]);
+    const nextZoom: KeyframeSpecDto[] = [
+      { id: "new_z0", property: "zoom", timeMs: 0, value: 1.1, easing: "linear" },
+      { id: "new_z1", property: "zoom", timeMs: 1000, value: 1.5, easing: "linear" },
+    ];
+
+    const atomicFail = await executeSinglePropertyKeyframeReplace({
+      studio: {
+        selectedTrackId: "v1",
+        removeClipKeyframe: async () => undefined,
+        upsertClipKeyframe: async () => undefined,
+        replaceClipPropertyKeyframes: async () => ({ ok: false, error: "IPC failure" }),
+      },
+      clip,
+      targetProperty: "zoom",
+      nextKeyframesForProp: nextZoom,
+    });
+    expect(atomicFail).toEqual({ ok: false, error: "IPC failure" });
+
+    const ops: string[] = [];
+    let failOnSecond = false;
+    const legacyFail = await executeSinglePropertyKeyframeReplace({
+      studio: {
+        selectedTrackId: "v1",
+        removeClipKeyframe: async (id) => {
+          ops.push(`rm:${id}`);
+        },
+        upsertClipKeyframe: async (kf) => {
+          ops.push(`up:${kf.id}`);
+          if (kf.id === "new_z1" && !failOnSecond) {
+            failOnSecond = true;
+            throw new Error("write failed");
+          }
+        },
+      },
+      clip,
+      targetProperty: "zoom",
+      nextKeyframesForProp: nextZoom,
+    });
+    expect(legacyFail.ok).toBe(false);
+    expect(ops).not.toContain("rm:keep_o");
+    expect(ops).toContain("rm:new_z0");
+    expect(ops).toContain("up:old_z");
+
+    let active = true;
+    const switched = await executeSinglePropertyKeyframeReplace({
+      studio: {
+        selectedTrackId: "v1",
+        removeClipKeyframe: async () => {
+          active = false;
+        },
+        upsertClipKeyframe: async () => undefined,
+      },
+      clip,
+      targetProperty: "zoom",
+      nextKeyframesForProp: nextZoom,
+      isClipStillActive: () => active,
+    });
+    expect(switched.ok).toBe(false);
+  });
+
+  it("監査回帰: duration<=0・LoopOut小数/dt=0・厳密CSV数値・ストア整合・JSON強化防御", () => {
+    expect(
+      bakeExpressionToKeyframes({
+        property: "zoom",
+        rule: { kind: "wiggle", freqHz: 2, amplitude: 0.1, octaves: 2, seed: 1 },
+        clipDurationMs: 0,
+        baseValue: 1,
+      }).ok,
+    ).toBe(false);
+
+    const sameTimeKfs: KeyframeSpecDto[] = [
+      { id: "s0", property: "zoom", timeMs: 500, value: 1.0, easing: "linear" },
+      { id: "s1", property: "zoom", timeMs: 500, value: 1.5, easing: "linear" },
+    ];
+    expect(
+      evaluateLoopOut(
+        { kind: "loop_out", mode: "continue", numKeyframes: 2.9 },
+        "zoom",
+        1000,
+        sameTimeKfs,
+        undefined,
+        1.0,
+      ),
+    ).toBe(1.5);
+
+    expect(parseAudioEnvelopeText("12px, 34abc, 2026-12-24").ok).toBe(false);
+
+    mockStorage.setItem(
+      getExpressionsStorageKey("proj-corrupt-cb"),
+      JSON.stringify({
+        rulesByClipProp: {},
+        backupsByClipProp: {
+          "c1::zoom": {
+            keyframes: [
+              { id: "k0", property: "zoom", timeMs: 0, value: 1.0, easing: { cubic_bezier: null } },
+            ],
+            handlesById: {},
+            appliedAt: 1,
+          },
+        },
+        customPresets: [],
+        favoritePresetIds: [],
+      }),
+    );
+    const recovered = getExpressionsStoreView("proj-corrupt-cb");
+    expect(
+      recovered.snapshot.backupsByClipProp[makeClipPropKey("c1", "zoom")].keyframes[0].easing,
+    ).toBe("linear");
+
+    const wr: WiggleRule = { kind: "wiggle", freqHz: 2, amplitude: 0.1, octaves: 2, seed: 5 };
+    proceduralExpressionsStoreActions.setRuleDraft("proj-u", "c1", "zoom", wr, 30, {
+      pushUndo: true,
+    });
+    proceduralExpressionsStoreActions.recordAppliedRule(
+      "proj-u",
+      "c1",
+      "zoom",
+      wr,
+      30,
+      [{ id: "z0", property: "zoom", timeMs: 0, value: 1, easing: "linear" }],
+      {},
+    );
+    proceduralExpressionsStoreActions.undoRuleEdits("proj-u");
+    const afterUndo = getExpressionsStoreView("proj-u");
+    expect(afterUndo.snapshot.rulesByClipProp[makeClipPropKey("c1", "zoom")].applied).toBe(true);
+    expect(
+      afterUndo.snapshot.backupsByClipProp[makeClipPropKey("c1", "zoom")].keyframes.length,
+    ).toBe(1);
+
+    const prevCanUndo = getExpressionsStoreView("proj-u").canUndo;
+    const prevCanRedo = getExpressionsStoreView("proj-u").canRedo;
+    mockStorage.throwOnSet = true;
+    expect(
+      proceduralExpressionsStoreActions.saveCustomPreset("proj-u", "失敗P", "", "zoom", wr, 30).ok,
+    ).toBe(false);
+    mockStorage.throwOnSet = false;
+    expect(getExpressionsStoreView("proj-u").canUndo).toBe(prevCanUndo);
+    expect(getExpressionsStoreView("proj-u").canRedo).toBe(prevCanRedo);
+
+    const p1 = proceduralExpressionsStoreActions.saveCustomPreset(
+      "proj-id",
+      "A",
+      "",
+      "zoom",
+      wr,
+      30,
+    );
+    const p2 = proceduralExpressionsStoreActions.saveCustomPreset(
+      "proj-id",
+      "B",
+      "",
+      "zoom",
+      wr,
+      30,
+    );
+    expect(p1.ok && p2.ok && p1.preset.id !== p2.preset.id).toBe(true);
+    if (p1.ok) {
+      proceduralExpressionsStoreActions.toggleFavoritePreset("proj-id", p1.preset.id);
+    }
+
+    const unicodeProto = `{"schema":"${PROCEDURAL_EXPRESSIONS_PACK_SCHEMA}","version":1,"presets":[],"\\u005f\\u005fproto\\u005f\\u005f":{}}`;
+    expect(
+      proceduralExpressionsStoreActions.importPackJson("proj-id", unicodeProto, "skip").ok,
+    ).toBe(false);
+    expect(
+      proceduralExpressionsStoreActions.importPackJson(
+        "proj-id",
+        JSON.stringify({
+          schema: PROCEDURAL_EXPRESSIONS_PACK_SCHEMA,
+          version: 1,
+          presets: [],
+          constructor: {},
+        }),
+        "skip",
+      ).ok,
+    ).toBe(false);
+    expect(
+      proceduralExpressionsStoreActions.importPackJson(
+        "proj-id",
+        JSON.stringify({
+          schema: PROCEDURAL_EXPRESSIONS_PACK_SCHEMA,
+          version: 99,
+          presets: [],
+        }),
+        "skip",
+      ).ok,
+    ).toBe(false);
+    let deep: unknown = { leaf: 1 };
+    for (let i = 0; i < 15; i += 1) deep = { child: deep };
+    expect(
+      proceduralExpressionsStoreActions.importPackJson("proj-id", JSON.stringify(deep), "skip").ok,
+    ).toBe(false);
+    const tooMany = Array.from({ length: MAX_EXPRESSION_PRESETS + 1 }, (_, i) => ({
+      name: `P${i}`,
+      property: "zoom",
+      rule: wr,
+    }));
+    expect(
+      proceduralExpressionsStoreActions.importPackJson(
+        "proj-id",
+        JSON.stringify({
+          schema: PROCEDURAL_EXPRESSIONS_PACK_SCHEMA,
+          version: 1,
+          presets: tooMany,
+        }),
+        "skip",
+      ).ok,
+    ).toBe(false);
+
+    const overwriteJson = JSON.stringify({
+      schema: PROCEDURAL_EXPRESSIONS_PACK_SCHEMA,
+      version: 1,
+      presets: [{ name: "A", note: "更新メモ", property: "zoom", bakeFps: 60, rule: wr }],
+    });
+    const ov = proceduralExpressionsStoreActions.importPackJson(
+      "proj-id",
+      overwriteJson,
+      "overwrite",
+    );
+    expect(ov.ok).toBe(true);
+    expect(ov.overwritten).toBe(1);
+    if (p1.ok) {
+      const updated = getExpressionsStoreView("proj-id").snapshot.customPresets.find(
+        (p) => p.name === "A",
+      );
+      expect(updated?.id).toBe(p1.preset.id);
+      expect(updated?.note).toBe("更新メモ");
+      expect(getExpressionsStoreView("proj-id").snapshot.favoritePresetIds).toContain(p1.preset.id);
+    }
+
+    mockStorage.throwOnSet = true;
+    const impFail = proceduralExpressionsStoreActions.importPackJson(
+      "proj-id",
+      JSON.stringify({
+        schema: PROCEDURAL_EXPRESSIONS_PACK_SCHEMA,
+        version: 1,
+        presets: [{ name: "C", property: "zoom", rule: wr }],
+      }),
+      "skip",
+    );
+    mockStorage.throwOnSet = false;
+    expect(impFail.ok).toBe(false);
+    expect(
+      getExpressionsStoreView("proj-id").snapshot.customPresets.some((p) => p.name === "C"),
+    ).toBe(false);
   });
 });

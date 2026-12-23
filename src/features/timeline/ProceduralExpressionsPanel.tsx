@@ -193,6 +193,7 @@ export function ProceduralExpressionsPanel({
   const [shareInvalid, setShareInvalid] = useState(false);
 
   const busyRef = useRef(false);
+  const preserveNextNoticeRef = useRef(false);
   const activeIdentityRef = useRef(`${projectId ?? "default"}::${clip.id}::${property}`);
   activeIdentityRef.current = `${projectId ?? "default"}::${clip.id}::${property}`;
 
@@ -209,7 +210,11 @@ export function ProceduralExpressionsPanel({
       : createDefaultRuleForKind("wiggle", property);
     setDraftRule(nextRule);
     setBakeFps(nextEntry ? normalizeBakeFps(nextEntry.bakeFps) : 30);
-    setNotice(null);
+    if (preserveNextNoticeRef.current) {
+      preserveNextNoticeRef.current = false;
+    } else {
+      setNotice(null);
+    }
     setEnvelopeInvalid(false);
     setBpmInvalid(false);
     setFreqInvalid(false);
@@ -225,17 +230,19 @@ export function ProceduralExpressionsPanel({
     }
   }, [projectId, clip.id, property, storeView.snapshot.rulesByClipProp]);
 
-  // LIFO Escape handler for collapsible share drawer (cleaned up on close/unmount/busy).
+  // LIFO Escape handler for collapsible share drawer (capture phase + IME keyCode 229 guard).
   useEffect(() => {
     if (!shareOpen || isBusy) return;
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key === "Escape" && !ev.isComposing && !ev.repeat) {
+      if (ev.key === "Escape" && !ev.isComposing && ev.keyCode !== 229 && !ev.repeat) {
+        ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation();
         setShareOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [shareOpen, isBusy]);
 
   const propMeta = getKeyframePropertyMeta(property);
@@ -360,6 +367,7 @@ export function ProceduralExpressionsPanel({
   ]);
 
   const updateDraftRule = (nextRule: ExpressionRule, pushUndo = true) => {
+    const swappedAudio = nextRule.kind === "audio_reactive" && nextRule.minVal > nextRule.maxVal;
     const sanitized = sanitizeExpressionRule(nextRule, property);
     setDraftRule(sanitized);
     proceduralExpressionsStoreActions.setRuleDraft(
@@ -372,6 +380,12 @@ export function ProceduralExpressionsPanel({
         pushUndo,
       },
     );
+    if (swappedAudio) {
+      setNotice({
+        tone: "info",
+        text: "出力最小値が最大値より大きかったため、自動で入れ替えて正規化しました。",
+      });
+    }
   };
 
   const handleSwitchRuleKind = (kind: ExpressionRuleKind) => {
@@ -390,6 +404,7 @@ export function ProceduralExpressionsPanel({
 
   const handleApplyPresetTemplate = (tpl: ExpressionPresetTemplate) => {
     if (tpl.defaultProperty !== property) {
+      preserveNextNoticeRef.current = true;
       onSelectProperty(tpl.defaultProperty);
     }
     const targetProp = tpl.defaultProperty;
@@ -420,6 +435,7 @@ export function ProceduralExpressionsPanel({
 
   const handleApplyCustomPreset = (preset: CustomExpressionPreset) => {
     if (preset.property !== property) {
+      preserveNextNoticeRef.current = true;
       onSelectProperty(preset.property);
     }
     const sanitized = sanitizeExpressionRule(preset.rule, preset.property);
@@ -455,7 +471,7 @@ export function ProceduralExpressionsPanel({
       ...draftRule,
       bpm: cfg.bpm,
       phaseMs: 0,
-      ...(clipLocalHits.length > 0 ? { customBeatTimesAbsMs: clipLocalHits } : {}),
+      customBeatTimesAbsMs: clipLocalHits.length > 0 ? clipLocalHits : undefined,
     };
     setBpmDraft(String(cfg.bpm));
     setBpmInvalid(false);
@@ -539,15 +555,15 @@ export function ProceduralExpressionsPanel({
       }
       const replaced = await onReplacePropertyKeyframes(originProp, baked.keyframes, clearHandles);
       if (!replaced.ok) {
-        setNotice({
-          tone: "error",
-          text: replaced.error ?? "キーフレームの反映に失敗したため変更を中止しました。",
-        });
+        if (activeIdentityRef.current === originIdentity) {
+          setNotice({
+            tone: "error",
+            text: replaced.error ?? "キーフレームの反映に失敗したため変更を中止しました。",
+          });
+        }
         return;
       }
-      if (activeIdentityRef.current !== originIdentity) {
-        return;
-      }
+      // ALWAYS persist applied rule & backup for the target clip+property, even if user switched tabs mid-flight.
       const committed = proceduralExpressionsStoreActions.recordAppliedRule(
         projectId,
         originClipId,
@@ -557,6 +573,9 @@ export function ProceduralExpressionsPanel({
         preBakeForProp,
         preBakeHandles,
       );
+      if (activeIdentityRef.current !== originIdentity) {
+        return;
+      }
       if (!committed.ok) {
         setNotice({
           tone: "error",
@@ -599,19 +618,21 @@ export function ProceduralExpressionsPanel({
         nextHandles,
       );
       if (!restored.ok) {
-        setNotice({
-          tone: "error",
-          text: restored.error ?? "元のキーフレーム復元中にエラーが発生しました。",
-        });
+        if (activeIdentityRef.current === originIdentity) {
+          setNotice({
+            tone: "error",
+            text: restored.error ?? "元のキーフレーム復元中にエラーが発生しました。",
+          });
+        }
         return;
       }
-      if (activeIdentityRef.current !== originIdentity) return;
-
+      // ALWAYS clear backup for the target clip+property once keyframes are restored.
       const committed = proceduralExpressionsStoreActions.clearAppliedBackup(
         projectId,
         originClipId,
         originProp,
       );
+      if (activeIdentityRef.current !== originIdentity) return;
       if (!committed.ok) {
         setNotice({ tone: "error", text: committed.error ?? "ルール解除の保存に失敗しました。" });
         return;
@@ -626,19 +647,30 @@ export function ProceduralExpressionsPanel({
     }
   };
 
+  const syncDraftAfterHistory = () => {
+    const latest = getExpressionsStoreView(projectId).snapshot.rulesByClipProp[clipPropKey];
+    const nextRule = latest
+      ? sanitizeExpressionRule(latest.rule, property)
+      : createDefaultRuleForKind("wiggle", property);
+    setDraftRule(nextRule);
+    setBakeFps(latest ? latest.bakeFps : 30);
+    if (nextRule.kind === "beat_pulse") setBpmDraft(String(nextRule.bpm));
+    if (nextRule.kind === "wiggle") setFreqDraft(String(nextRule.freqHz));
+    if (nextRule.kind === "audio_reactive") {
+      setEnvelopeText(nextRule.envelopeSamples.slice(0, 64).join(", "));
+    }
+    setBpmInvalid(false);
+    setFreqInvalid(false);
+    setEnvelopeInvalid(false);
+  };
+
   const handleUndoRule = () => {
     const res = proceduralExpressionsStoreActions.undoRuleEdits(projectId);
     if (!res.ok) {
       setNotice({ tone: "error", text: res.error ?? "取り消しに失敗しました。" });
       return;
     }
-    const latest = getExpressionsStoreView(projectId).snapshot.rulesByClipProp[clipPropKey];
-    if (latest) {
-      setDraftRule(sanitizeExpressionRule(latest.rule, property));
-      setBakeFps(latest.bakeFps);
-      if (latest.rule.kind === "beat_pulse") setBpmDraft(String(latest.rule.bpm));
-      if (latest.rule.kind === "wiggle") setFreqDraft(String(latest.rule.freqHz));
-    }
+    syncDraftAfterHistory();
     setNotice({
       tone: "info",
       text: "ルール設定の変更を 1 つ戻しました（反映済み動きは再適用で更新）。",
@@ -651,13 +683,7 @@ export function ProceduralExpressionsPanel({
       setNotice({ tone: "error", text: res.error ?? "やり直しに失敗しました。" });
       return;
     }
-    const latest = getExpressionsStoreView(projectId).snapshot.rulesByClipProp[clipPropKey];
-    if (latest) {
-      setDraftRule(sanitizeExpressionRule(latest.rule, property));
-      setBakeFps(latest.bakeFps);
-      if (latest.rule.kind === "beat_pulse") setBpmDraft(String(latest.rule.bpm));
-      if (latest.rule.kind === "wiggle") setFreqDraft(String(latest.rule.freqHz));
-    }
+    syncDraftAfterHistory();
     setNotice({ tone: "info", text: "ルール設定の変更をやり直しました。" });
   };
 
@@ -759,6 +785,7 @@ export function ProceduralExpressionsPanel({
             type="button"
             data-testid="expr-share-toggle-btn"
             aria-expanded={shareOpen}
+            disabled={isBusy}
             onClick={() => setShareOpen((v) => !v)}
             className={shareOpen ? ACCENT_BTN_CLASS : ACTION_BTN_CLASS}
           >
@@ -1005,7 +1032,7 @@ export function ProceduralExpressionsPanel({
             }
             setBpmInvalid(false);
             setNotice(null);
-            updateDraftRule({ ...draftRule, bpm: num }, true);
+            updateDraftRule({ ...draftRule, bpm: num, customBeatTimesAbsMs: undefined }, true);
           }}
           onImportTimelineBeats={handleImportTimelineBeats}
           onChange={(next) => updateDraftRule(next, true)}
@@ -1156,10 +1183,11 @@ export function ProceduralExpressionsPanel({
                     type="button"
                     aria-pressed={isFav}
                     aria-label={`「${preset.name}」をお気に入り切替`}
+                    disabled={isBusy}
                     onClick={() =>
                       proceduralExpressionsStoreActions.toggleFavoritePreset(projectId, preset.id)
                     }
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] ${
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] ${
                       isFav ? "text-[var(--tone-amber-fg)]" : "text-[var(--text-muted)]"
                     }`}
                   >
@@ -1171,6 +1199,7 @@ export function ProceduralExpressionsPanel({
                   <button
                     type="button"
                     aria-label={`「${preset.name}」を読み込む`}
+                    disabled={isBusy}
                     onClick={() => handleApplyCustomPreset(preset)}
                     className={ACTION_BTN_CLASS}
                   >
@@ -1179,6 +1208,7 @@ export function ProceduralExpressionsPanel({
                   <button
                     type="button"
                     aria-label={`「${preset.name}」を削除`}
+                    disabled={isBusy}
                     onClick={() => {
                       const res = proceduralExpressionsStoreActions.deleteCustomPreset(
                         projectId,
@@ -1186,7 +1216,7 @@ export function ProceduralExpressionsPanel({
                       );
                       setNotice({ tone: res.ok ? "info" : "error", text: res.message });
                     }}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -1208,6 +1238,7 @@ export function ProceduralExpressionsPanel({
             <select
               aria-label="共有パック重複時の扱い"
               data-testid="expr-share-policy-select"
+              disabled={isBusy}
               value={sharePolicy}
               onChange={(e) => setSharePolicy(e.target.value as ExpressionConflictPolicy)}
               className="h-[24px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none"
@@ -1221,6 +1252,7 @@ export function ProceduralExpressionsPanel({
             aria-label="ルール共有 JSON"
             data-testid="expr-share-textarea"
             rows={4}
+            disabled={isBusy}
             value={shareText}
             aria-invalid={shareInvalid}
             onChange={(e) => {
@@ -1234,6 +1266,7 @@ export function ProceduralExpressionsPanel({
             <button
               type="button"
               data-testid="expr-export-json-btn"
+              disabled={isBusy}
               onClick={handleExportPack}
               className={ACTION_BTN_CLASS}
             >
@@ -1243,6 +1276,7 @@ export function ProceduralExpressionsPanel({
             <button
               type="button"
               data-testid="expr-import-json-btn"
+              disabled={isBusy}
               onClick={handleImportPack}
               className={ACCENT_BTN_CLASS}
             >

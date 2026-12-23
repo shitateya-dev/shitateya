@@ -749,8 +749,9 @@ export function parseAudioEnvelopeText(raw: string): EnvelopeSampleParseResult {
     const num =
       typeof token === "number"
         ? token
-        : typeof token === "string"
-          ? Number.parseFloat(token)
+        : typeof token === "string" &&
+            /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(token.trim())
+          ? Number(token.trim())
           : Number.NaN;
     if (!Number.isFinite(num)) {
       ignoredCount += 1;
@@ -901,45 +902,79 @@ export function buildSampleTimesMs(durationMs: number, fps: ExpressionBakeFps): 
   return raw;
 }
 
-/** Thin collinear intermediate samples within epsilon while preserving endpoints & local extrema. */
+function perpendicularValueError(
+  start: ExpressionSamplePoint,
+  end: ExpressionSamplePoint,
+  point: ExpressionSamplePoint,
+): number {
+  const spanT = end.timeMs - start.timeMs;
+  const interp =
+    spanT > 0
+      ? start.value + ((end.value - start.value) * (point.timeMs - start.timeMs)) / spanT
+      : start.value;
+  return Math.abs(point.value - interp);
+}
+
+/**
+ * Douglas-Peucker simplification with mandatory retention of endpoints and strict local extrema.
+ * Guarantees every omitted sample deviates by at most `epsilon` from the linear segment connecting
+ * its enclosing kept samples.
+ */
 export function thinExpressionSamples(
   samples: readonly ExpressionSamplePoint[],
   epsilon: number,
 ): ExpressionSamplePoint[] {
   if (samples.length <= 2) return [...samples];
-  const kept: ExpressionSamplePoint[] = [samples[0]];
-  let lastKeptIdx = 0;
+  const safeEps = Math.max(0, finiteOr(epsilon, 0));
+  const keep = new Uint8Array(samples.length);
+  keep[0] = 1;
+  keep[samples.length - 1] = 1;
 
   for (let i = 1; i < samples.length - 1; i += 1) {
-    const prev = samples[i - 1];
-    const curr = samples[i];
-    const next = samples[i + 1];
-
-    const isLocalExtrema =
-      (curr.value > prev.value && curr.value >= next.value) ||
-      (curr.value < prev.value && curr.value <= next.value) ||
-      (curr.value >= prev.value && curr.value > next.value) ||
-      (curr.value <= prev.value && curr.value < next.value);
-
-    if (isLocalExtrema) {
-      kept.push(curr);
-      lastKeptIdx = i;
-      continue;
-    }
-
-    const start = samples[lastKeptIdx];
-    const spanT = next.timeMs - start.timeMs;
-    const interp =
-      spanT > 0
-        ? start.value + ((next.value - start.value) * (curr.timeMs - start.timeMs)) / spanT
-        : curr.value;
-    if (Math.abs(curr.value - interp) > epsilon) {
-      kept.push(curr);
-      lastKeptIdx = i;
+    const prev = samples[i - 1].value;
+    const curr = samples[i].value;
+    const next = samples[i + 1].value;
+    if ((curr > prev && curr > next) || (curr < prev && curr < next)) {
+      keep[i] = 1;
     }
   }
 
-  kept.push(samples[samples.length - 1]);
+  const anchors: number[] = [];
+  for (let i = 0; i < samples.length; i += 1) {
+    if (keep[i] === 1) anchors.push(i);
+  }
+  const stack: Array<[number, number]> = [];
+  for (let a = 0; a < anchors.length - 1; a += 1) {
+    stack.push([anchors[a], anchors[a + 1]]);
+  }
+
+  while (stack.length > 0) {
+    const pair = stack.pop();
+    if (!pair) break;
+    const [startIdx, endIdx] = pair;
+    if (endIdx - startIdx <= 1) continue;
+
+    let maxErr = -1;
+    let splitIdx = -1;
+    const startPt = samples[startIdx];
+    const endPt = samples[endIdx];
+    for (let i = startIdx + 1; i < endIdx; i += 1) {
+      const err = perpendicularValueError(startPt, endPt, samples[i]);
+      if (err > maxErr) {
+        maxErr = err;
+        splitIdx = i;
+      }
+    }
+    if (maxErr > safeEps && splitIdx > startIdx && splitIdx < endIdx) {
+      keep[splitIdx] = 1;
+      stack.push([startIdx, splitIdx], [splitIdx, endIdx]);
+    }
+  }
+
+  const kept: ExpressionSamplePoint[] = [];
+  for (let i = 0; i < samples.length; i += 1) {
+    if (keep[i] === 1) kept.push(samples[i]);
+  }
   return kept;
 }
 

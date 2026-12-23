@@ -2224,6 +2224,12 @@ export interface StudioStateController {
     patch: { timeMs?: number | null; value?: number | null; easing?: EasingKindDto | null },
   ) => Promise<void>;
   removeClipKeyframe: (keyframeId: string) => Promise<void>;
+  replaceClipPropertyKeyframes?: (
+    trackId: string,
+    clipId: string,
+    property: KeyframePropertyDto,
+    nextKeyframes: readonly KeyframeSpecDto[],
+  ) => Promise<{ ok: boolean; error?: string }>;
   addClipEffect: (effect: EffectSpecDto_Deserialize) => Promise<void>;
   removeClipEffect: (effectId: string) => Promise<void>;
   upsertDuckingRule: (rule: DuckingRuleDto) => Promise<void>;
@@ -5490,6 +5496,84 @@ export function useStudioState(
     [client, project, runAction, selectedClipId, selectedTrackId],
   );
 
+  const replaceClipPropertyKeyframes = useCallback(
+    async (
+      trackId: string,
+      clipId: string,
+      property: KeyframePropertyDto,
+      nextKeyframes: readonly KeyframeSpecDto[],
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!project) {
+        return { ok: false, error: "プロジェクトが開かれていません。" };
+      }
+      const snapshotTimeline = timeline ?? (await client.getTimeline(project.id));
+      const clip = snapshotTimeline.tracks
+        .find((track) => track.id === trackId)
+        ?.clips.find((item) => item.id === clipId);
+      if (!clip) {
+        return { ok: false, error: "対象のクリップが見つかりません。" };
+      }
+
+      const currentForProp = clip.keyframes.filter((kf) => kf.property === property);
+      const currentPropIds = new Set(currentForProp.map((kf) => kf.id));
+      const nextPropIds = new Set(nextKeyframes.map((kf) => kf.id));
+      const idsToRemove = [...currentPropIds].filter((id) => !nextPropIds.has(id));
+
+      const removedIds: string[] = [];
+      const upsertedIds: string[] = [];
+      let latestTimeline = snapshotTimeline;
+
+      try {
+        setLastError(null);
+        for (const oldId of idsToRemove) {
+          latestTimeline = await client.removeClipKeyframe({
+            projectId: project.id,
+            trackId,
+            clipId,
+            keyframeId: oldId,
+          });
+          removedIds.push(oldId);
+        }
+        for (const kf of nextKeyframes) {
+          latestTimeline = await client.upsertClipKeyframe({
+            projectId: project.id,
+            trackId,
+            clipId,
+            keyframe: kf,
+          });
+          upsertedIds.push(kf.id);
+        }
+        setTimeline(latestTimeline);
+        setIsDirty(true);
+        setStatusMessage(`キーフレーム反映: ${property} (${nextKeyframes.length} 点)`);
+        return { ok: true };
+      } catch (err) {
+        let rolledBack = latestTimeline;
+        for (const uid of upsertedIds) {
+          if (!currentPropIds.has(uid)) {
+            rolledBack = await client
+              .removeClipKeyframe({ projectId: project.id, trackId, clipId, keyframeId: uid })
+              .catch(() => rolledBack);
+          }
+        }
+        for (const oldKf of currentForProp) {
+          if (removedIds.includes(oldKf.id) || upsertedIds.includes(oldKf.id)) {
+            rolledBack = await client
+              .upsertClipKeyframe({ projectId: project.id, trackId, clipId, keyframe: oldKf })
+              .catch(() => rolledBack);
+          }
+        }
+        setTimeline(rolledBack);
+        const rawMessage = extractBackendErrorMessage(err, "キーフレームの反映に失敗しました");
+        const message = formatUserFacingOperationError(rawMessage);
+        setLastError(message);
+        setStatusMessage(message);
+        return { ok: false, error: message };
+      }
+    },
+    [client, project, timeline],
+  );
+
   const addClipEffect = useCallback(
     async (effect: EffectSpecDto_Deserialize) => {
       if (!project || !selectedTrackId || !selectedClipId) return;
@@ -6307,6 +6391,7 @@ export function useStudioState(
     upsertClipKeyframe,
     updateClipKeyframe,
     removeClipKeyframe,
+    replaceClipPropertyKeyframes,
     addClipEffect,
     removeClipEffect,
     upsertDuckingRule,
