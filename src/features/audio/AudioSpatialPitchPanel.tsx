@@ -23,6 +23,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -80,6 +81,168 @@ export interface AudioSpatialPitchPanelProps {
 const MAX_SPATIAL_UNDO_STEPS = 50;
 const DISABLED_CONTROL_CLS =
   "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+const MAX_IMPORT_JSON_BYTES = 1_048_576;
+const MAX_JSON_DEPTH = 24;
+const MAX_JSON_NODES = 10_000;
+const SPATIAL_NAME_MAX_BYTES = AUDIO_SPATIAL_PRESET_NAME_MAX * 4;
+const SPATIAL_NOTE_MAX_BYTES = AUDIO_SPATIAL_PRESET_NOTE_MAX * 4;
+const DANGEROUS_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const SINGLE_LINE_JSON_FIELDS = new Set(["name", "memo", "note"]);
+
+function hasSingleLineControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasMultiLineControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+function isSelectElementTarget(target: EventTarget | null): boolean {
+  return Boolean(
+    target && typeof target === "object" && (target as { tagName?: string }).tagName === "SELECT",
+  );
+}
+
+function createKeyDeduper(): (base: string) => string {
+  const counts = new Map<string, number>();
+  return (base: string) => {
+    const seen = (counts.get(base) ?? 0) + 1;
+    counts.set(base, seen);
+    return seen === 1 ? base : `${base}__${seen}`;
+  };
+}
+
+function validateSpatialSingleLineText(
+  raw: string,
+  options: {
+    readonly label: string;
+    readonly maxChars: number;
+    readonly maxBytes: number;
+    readonly required?: boolean;
+  },
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  const { label, maxChars, maxBytes, required = false } = options;
+  if (hasSingleLineControlChar(raw)) {
+    return { ok: false, message: `${label}に制御文字・改行は使用できません。` };
+  }
+  if (required && raw.trim().length === 0) {
+    return { ok: false, message: `${label}を入力してください。` };
+  }
+  if (raw.length > maxChars || Array.from(raw).length > maxChars) {
+    return { ok: false, message: `${label}は ${maxChars} 文字以内で入力してください。` };
+  }
+  if (utf8ByteLength(raw) > maxBytes) {
+    return { ok: false, message: `${label}のデータ長が上限（${maxBytes} バイト）を超えています。` };
+  }
+  return { ok: true };
+}
+
+function validateSpatialJsonText(
+  rawJson: string,
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  if (!rawJson.trim()) {
+    return { ok: false, message: "取り込む設定データを入力してください。" };
+  }
+  if (hasMultiLineControlChar(rawJson)) {
+    return { ok: false, message: "設定データに使用できない制御文字が含まれています。" };
+  }
+  if (utf8ByteLength(rawJson) > MAX_IMPORT_JSON_BYTES) {
+    return { ok: false, message: "設定データが上限サイズ（1 MiB）を超えています。" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return {
+      ok: false,
+      message: "設定データの形式を読み取れませんでした（JSON が破損しています）。",
+    };
+  }
+  const stack: Array<{
+    readonly value: unknown;
+    readonly depth: number;
+    readonly fieldName: string | null;
+  }> = [{ value: parsed, depth: 0, fieldName: null }];
+  let nodes = 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    nodes += 1;
+    if (nodes > MAX_JSON_NODES) {
+      return { ok: false, message: "設定データの項目数が上限（10,000 件）を超えています。" };
+    }
+    if (current.depth > MAX_JSON_DEPTH) {
+      return { ok: false, message: "設定データの入れ子が上限（24 階層）を超えています。" };
+    }
+    const { value, depth, fieldName } = current;
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      return { ok: false, message: "設定データに非有限の数値が含まれています。" };
+    }
+    if (
+      typeof value === "string" &&
+      fieldName !== null &&
+      SINGLE_LINE_JSON_FIELDS.has(fieldName) &&
+      hasSingleLineControlChar(value)
+    ) {
+      return {
+        ok: false,
+        message: `設定データの「${fieldName}」項目に制御文字・改行は使用できません。`,
+      };
+    }
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        stack.push({ value: value[i], depth: depth + 1, fieldName: null });
+      }
+      continue;
+    }
+    if (value && typeof value === "object") {
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (DANGEROUS_JSON_KEYS.has(key)) {
+          return { ok: false, message: "設定データに安全でないキー名が含まれています。" };
+        }
+        if (hasSingleLineControlChar(key)) {
+          return { ok: false, message: "設定データのキー名に制御文字・改行は使用できません。" };
+        }
+        stack.push({ value: record[key], depth: depth + 1, fieldName: key });
+      }
+    }
+  }
+  return { ok: true };
+}
+
+type SpatialInvalidField = "presetName" | "presetNote" | "presetSearch" | "importJson";
 
 const PAN_SVG_WIDTH = 640;
 const PAN_SVG_HEIGHT = 104;
@@ -218,6 +381,8 @@ export function AudioSpatialPitchPanel({
   className = "",
 }: AudioSpatialPitchPanelProps) {
   const [isOpen, setIsOpen] = useState<boolean>(defaultOpen);
+  const rawUid = useId();
+  const importPolicySelectId = `spatial-import-policy-${rawUid.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const panSvgRef = useRef<SVGSVGElement | null>(null);
 
   const safeDurationMs = Math.max(
@@ -253,6 +418,9 @@ export function AudioSpatialPitchPanel({
     readonly kind: "ok" | "error";
     readonly text: string;
   } | null>(null);
+  const [invalidFields, setInvalidFields] = useState<ReadonlySet<SpatialInvalidField>>(
+    () => new Set(),
+  );
 
   const gestureBaseRef = useRef<AudioSpatialPresetParams | null>(null);
   const lastEmittedRef = useRef<AudioSpatialPresetParams | null>(null);
@@ -260,7 +428,41 @@ export function AudioSpatialPitchPanel({
   const mountedRef = useRef(true);
   const copyInFlightRef = useRef(false);
   const copyScopeGenRef = useRef(0);
+  const syncLocksRef = useRef<Set<string>>(new Set());
   const rangeDrafts = useStudioRangeSliderDrafts<string>();
+
+  const setFieldInvalid = (field: SpatialInvalidField, isInvalid: boolean) => {
+    setInvalidFields((prev) => {
+      if (isInvalid === prev.has(field)) return prev;
+      const next = new Set(prev);
+      if (isInvalid) next.add(field);
+      else next.delete(field);
+      return next;
+    });
+  };
+
+  const clearFieldInvalid = (field: SpatialInvalidField) => {
+    setFieldInvalid(field, false);
+  };
+
+  const runSyncGuarded = (opKey: string, targetFeedback: "preset" | "exchange", fn: () => void) => {
+    if (disabled || syncLocksRef.current.has(opKey)) return;
+    syncLocksRef.current.add(opKey);
+    try {
+      fn();
+    } catch {
+      const msg = {
+        kind: "error" as const,
+        text: "操作の処理に失敗しました。入力内容を確認して再度お試しください。",
+      };
+      if (targetFeedback === "exchange") setExchangeFeedback(msg);
+      else setPresetFeedback(msg);
+    } finally {
+      queueMicrotask(() => {
+        syncLocksRef.current.delete(opKey);
+      });
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -286,12 +488,16 @@ export function AudioSpatialPitchPanel({
     prevTrackScopeRef.current = trackScopeKey;
     if (scopeChanged) {
       copyScopeGenRef.current += 1;
-      rangeDrafts.cancelActive(undefined, true);
+      copyInFlightRef.current = false;
+      rangeDrafts.cancelActive(undefined, false);
       setUndoPast([]);
       setUndoFuture([]);
       setSlotA(null);
       setSlotB(null);
       setActiveSlot(null);
+      setPresetFeedback(null);
+      setExchangeFeedback(null);
+      setInvalidFields(new Set());
       gestureBaseRef.current = null;
       lastEmittedRef.current = currentSpatialParams;
       return;
@@ -331,122 +537,159 @@ export function AudioSpatialPitchPanel({
   };
 
   const handleUndo = () => {
-    if (disabled || undoPast.length === 0) return;
-    const target = undoPast[undoPast.length - 1];
-    setUndoPast((prev) => prev.slice(0, -1));
-    setUndoFuture((prev) => [...prev, currentSpatialParams].slice(-MAX_SPATIAL_UNDO_STEPS));
-    gestureBaseRef.current = null;
-    const nextChain = applyAudioSpatialParamsToChain(chain, target, safeDurationMs);
-    lastEmittedRef.current = extractAudioSpatialParams(nextChain, safeDurationMs);
-    onChangeChain(nextChain, { immediate: true });
-    setPresetFeedback({ kind: "ok", text: "直前の空間設定変更を取り消しました。" });
+    runSyncGuarded("undo", "preset", () => {
+      if (undoPast.length === 0) return;
+      const target = undoPast[undoPast.length - 1];
+      setUndoPast((prev) => prev.slice(0, -1));
+      setUndoFuture((prev) => [...prev, currentSpatialParams].slice(-MAX_SPATIAL_UNDO_STEPS));
+      gestureBaseRef.current = null;
+      const nextChain = applyAudioSpatialParamsToChain(chain, target, safeDurationMs);
+      lastEmittedRef.current = extractAudioSpatialParams(nextChain, safeDurationMs);
+      onChangeChain(nextChain, { immediate: true });
+      setPresetFeedback({ kind: "ok", text: "直前の空間設定変更を取り消しました。" });
+    });
   };
 
   const handleRedo = () => {
-    if (disabled || undoFuture.length === 0) return;
-    const target = undoFuture[undoFuture.length - 1];
-    setUndoFuture((prev) => prev.slice(0, -1));
-    setUndoPast((prev) => [...prev, currentSpatialParams].slice(-MAX_SPATIAL_UNDO_STEPS));
-    gestureBaseRef.current = null;
-    const nextChain = applyAudioSpatialParamsToChain(chain, target, safeDurationMs);
-    lastEmittedRef.current = extractAudioSpatialParams(nextChain, safeDurationMs);
-    onChangeChain(nextChain, { immediate: true });
-    setPresetFeedback({ kind: "ok", text: "取り消した空間設定変更をやり直しました。" });
+    runSyncGuarded("redo", "preset", () => {
+      if (undoFuture.length === 0) return;
+      const target = undoFuture[undoFuture.length - 1];
+      setUndoFuture((prev) => prev.slice(0, -1));
+      setUndoPast((prev) => [...prev, currentSpatialParams].slice(-MAX_SPATIAL_UNDO_STEPS));
+      gestureBaseRef.current = null;
+      const nextChain = applyAudioSpatialParamsToChain(chain, target, safeDurationMs);
+      lastEmittedRef.current = extractAudioSpatialParams(nextChain, safeDurationMs);
+      onChangeChain(nextChain, { immediate: true });
+      setPresetFeedback({ kind: "ok", text: "取り消した空間設定変更をやり直しました。" });
+    });
   };
 
   const handleCopySpatial = () => {
-    if (disabled) return;
-    audioSpatialPresetActions.copyFromChain(chain, safeDurationMs);
-    setPresetFeedback({ kind: "ok", text: "現在の空間演出設定一式をコピーしました。" });
+    runSyncGuarded("copy-spatial", "preset", () => {
+      audioSpatialPresetActions.copyFromChain(chain, safeDurationMs);
+      setPresetFeedback({ kind: "ok", text: "現在の空間演出設定一式をコピーしました。" });
+    });
   };
 
   const handlePasteSpatial = () => {
-    if (disabled) return;
-    const pasted = audioSpatialPresetActions.pasteOntoChain(chain, safeDurationMs);
-    if (!pasted) {
-      setPresetFeedback({ kind: "error", text: "コピー済みの空間演出設定がありません。" });
-      return;
-    }
-    const pastedParams = extractAudioSpatialParams(pasted, safeDurationMs);
-    if (areAudioSpatialParamsEqual(currentSpatialParams, pastedParams)) {
-      setPresetFeedback({ kind: "ok", text: "すでに同じ空間演出設定が適用されています。" });
-      return;
-    }
-    emitSpatialChange(pasted, true);
-    setPresetFeedback({ kind: "ok", text: "コピー済みの空間演出設定を一括貼り付けしました。" });
+    runSyncGuarded("paste-spatial", "preset", () => {
+      const pasted = audioSpatialPresetActions.pasteOntoChain(chain, safeDurationMs);
+      if (!pasted) {
+        setPresetFeedback({ kind: "error", text: "コピー済みの空間演出設定がありません。" });
+        return;
+      }
+      const pastedParams = extractAudioSpatialParams(pasted, safeDurationMs);
+      if (areAudioSpatialParamsEqual(currentSpatialParams, pastedParams)) {
+        setPresetFeedback({ kind: "ok", text: "すでに同じ空間演出設定が適用されています。" });
+        return;
+      }
+      emitSpatialChange(pasted, true);
+      setPresetFeedback({ kind: "ok", text: "コピー済みの空間演出設定を一括貼り付けしました。" });
+    });
   };
 
   const handleSaveSlotA = () => {
-    if (disabled) return;
-    setSlotA(currentSpatialParams);
-    setActiveSlot("A");
-    setPresetFeedback({ kind: "ok", text: "現在の設定を案Aに控えました。" });
+    runSyncGuarded("save-slot-a", "preset", () => {
+      setSlotA(currentSpatialParams);
+      setActiveSlot("A");
+      setPresetFeedback({ kind: "ok", text: "現在の設定を案Aに控えました。" });
+    });
   };
 
   const handleSaveSlotB = () => {
-    if (disabled) return;
-    setSlotB(currentSpatialParams);
-    setActiveSlot("B");
-    setPresetFeedback({ kind: "ok", text: "現在の設定を案Bに控えました。" });
+    runSyncGuarded("save-slot-b", "preset", () => {
+      setSlotB(currentSpatialParams);
+      setActiveSlot("B");
+      setPresetFeedback({ kind: "ok", text: "現在の設定を案Bに控えました。" });
+    });
   };
 
   const handleToggleAB = () => {
-    if (disabled || !slotA) return;
-    if (!slotB) {
-      setSlotB(currentSpatialParams);
-      setActiveSlot("A");
-      emitSpatialChange(applyAudioSpatialParamsToChain(chain, slotA, safeDurationMs), true);
-      setPresetFeedback({ kind: "ok", text: "案Aへ切り替えました（調整後を案Bに控え済み）。" });
-      return;
-    }
-    if (activeSlot === "A") {
-      setActiveSlot("B");
-      emitSpatialChange(applyAudioSpatialParamsToChain(chain, slotB, safeDurationMs), true);
-      setPresetFeedback({ kind: "ok", text: "案Bへ切り替えました。" });
-    } else {
-      setActiveSlot("A");
-      emitSpatialChange(applyAudioSpatialParamsToChain(chain, slotA, safeDurationMs), true);
-      setPresetFeedback({ kind: "ok", text: "案Aへ切り替えました。" });
-    }
+    runSyncGuarded("ab-toggle", "preset", () => {
+      if (!slotA) return;
+      if (!slotB) {
+        setSlotB(currentSpatialParams);
+        setActiveSlot("A");
+        emitSpatialChange(applyAudioSpatialParamsToChain(chain, slotA, safeDurationMs), true);
+        setPresetFeedback({ kind: "ok", text: "案Aへ切り替えました（調整後を案Bに控え済み）。" });
+        return;
+      }
+      if (activeSlot === "A") {
+        setActiveSlot("B");
+        emitSpatialChange(applyAudioSpatialParamsToChain(chain, slotB, safeDurationMs), true);
+        setPresetFeedback({ kind: "ok", text: "案Bへ切り替えました。" });
+      } else {
+        setActiveSlot("A");
+        emitSpatialChange(applyAudioSpatialParamsToChain(chain, slotA, safeDurationMs), true);
+        setPresetFeedback({ kind: "ok", text: "案Aへ切り替えました。" });
+      }
+    });
   };
 
   const handleSaveCustomPreset = () => {
-    if (disabled) return;
-    const res = audioSpatialPresetActions.savePreset({
-      name: presetNameDraft,
-      note: presetNoteDraft,
-      chain,
-      durationMs: safeDurationMs,
-      favorite: presetFavDraft,
+    runSyncGuarded("save-preset", "preset", () => {
+      const nameCheck = validateSpatialSingleLineText(presetNameDraft, {
+        label: "設定名",
+        maxChars: AUDIO_SPATIAL_PRESET_NAME_MAX,
+        maxBytes: SPATIAL_NAME_MAX_BYTES,
+        required: true,
+      });
+      if (!nameCheck.ok) {
+        setFieldInvalid("presetName", true);
+        setPresetFeedback({ kind: "error", text: nameCheck.message });
+        return;
+      }
+      const noteCheck = validateSpatialSingleLineText(presetNoteDraft, {
+        label: "演出メモ",
+        maxChars: AUDIO_SPATIAL_PRESET_NOTE_MAX,
+        maxBytes: SPATIAL_NOTE_MAX_BYTES,
+      });
+      if (!noteCheck.ok) {
+        setFieldInvalid("presetNote", true);
+        setPresetFeedback({ kind: "error", text: noteCheck.message });
+        return;
+      }
+      clearFieldInvalid("presetName");
+      clearFieldInvalid("presetNote");
+      const res = audioSpatialPresetActions.savePreset({
+        name: presetNameDraft,
+        note: presetNoteDraft,
+        chain,
+        durationMs: safeDurationMs,
+        favorite: presetFavDraft,
+      });
+      if (!res.ok || !res.preset) {
+        setFieldInvalid("presetName", true);
+        setPresetFeedback({ kind: "error", text: res.error ?? "設定を保存できませんでした。" });
+        return;
+      }
+      setPresetNameDraft("");
+      setPresetNoteDraft("");
+      setPresetFavDraft(false);
+      setPresetFeedback({ kind: "ok", text: `「${res.preset.name}」を保存しました。` });
     });
-    if (!res.ok || !res.preset) {
-      setPresetFeedback({ kind: "error", text: res.error ?? "設定を保存できませんでした。" });
-      return;
-    }
-    setPresetNameDraft("");
-    setPresetNoteDraft("");
-    setPresetFavDraft(false);
-    setPresetFeedback({ kind: "ok", text: `「${res.preset.name}」を保存しました。` });
   };
 
   const handleApplyCustomPreset = (preset: AudioSpatialPreset) => {
-    if (disabled) return;
-    emitSpatialChange(applyAudioSpatialParamsToChain(chain, preset.params, safeDurationMs), true);
-    setPresetFeedback({ kind: "ok", text: `「${preset.name}」を適用しました。` });
+    runSyncGuarded(`apply-preset-${preset.id}`, "preset", () => {
+      emitSpatialChange(applyAudioSpatialParamsToChain(chain, preset.params, safeDurationMs), true);
+      setPresetFeedback({ kind: "ok", text: `「${preset.name}」を適用しました。` });
+    });
   };
 
   const handleExportJson = () => {
-    if (disabled) return;
-    const res = audioSpatialPresetActions.exportToJson();
-    if (!res.ok) {
-      setExportJsonText("");
-      setExchangeFeedback({ kind: "error", text: res.error ?? "書き出しできませんでした。" });
-      return;
-    }
-    setExportJsonText(res.json);
-    setExchangeFeedback({
-      kind: "ok",
-      text: `自作設定 ${res.count}件の共有データを書き出しました。`,
+    runSyncGuarded("export-json", "exchange", () => {
+      const res = audioSpatialPresetActions.exportToJson();
+      if (!res.ok) {
+        setExportJsonText("");
+        setExchangeFeedback({ kind: "error", text: res.error ?? "書き出しできませんでした。" });
+        return;
+      }
+      setExportJsonText(res.json);
+      setExchangeFeedback({
+        kind: "ok",
+        text: `自作設定 ${res.count}件の共有データを書き出しました。`,
+      });
     });
   };
 
@@ -455,7 +698,10 @@ export function AudioSpatialPitchPanel({
     const gen = copyScopeGenRef.current;
     copyInFlightRef.current = true;
     try {
-      if (!navigator.clipboard?.writeText) {
+      if (
+        typeof navigator === "undefined" ||
+        typeof navigator.clipboard?.writeText !== "function"
+      ) {
         throw new Error("clipboard unavailable");
       }
       await navigator.clipboard.writeText(exportJsonText);
@@ -470,16 +716,33 @@ export function AudioSpatialPitchPanel({
         });
       }
     } finally {
-      copyInFlightRef.current = false;
+      if (copyScopeGenRef.current === gen) {
+        copyInFlightRef.current = false;
+      }
     }
   };
 
   const handleInputKeyDown = (
     e: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
     onEnter?: () => void,
+    field?: SpatialInvalidField,
+    feedbackScope?: "preset" | "exchange",
   ) => {
     if (isImeComposingKeyEvent(e)) return;
+    if (e.repeat && (e.key === "Enter" || e.key === "Escape")) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.key === "Escape") {
+      if (field && invalidFields.has(field)) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearFieldInvalid(field);
+        if (feedbackScope === "exchange") setExchangeFeedback(null);
+        else if (feedbackScope === "preset") setPresetFeedback(null);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       e.currentTarget.blur();
@@ -492,14 +755,65 @@ export function AudioSpatialPitchPanel({
     }
   };
 
-  const handleImportJson = () => {
-    if (disabled) return;
-    const res = audioSpatialPresetActions.importFromJson(importJsonText, importPolicy);
-    if (!res.ok) {
-      setExchangeFeedback({ kind: "error", text: res.error ?? res.summary });
+  const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLDetailsElement>) => {
+    if (!isOpen || isImeComposingKeyEvent(e) || e.repeat || e.key !== "Escape") return;
+    if (isSelectElementTarget(e.target) || rangeDrafts.isAnyDragging()) return;
+    const hasVisiblePresetError =
+      invalidFields.has("presetName") ||
+      invalidFields.has("presetNote") ||
+      invalidFields.has("presetSearch");
+    const hasVisibleExchangeError = exchangeOpen && invalidFields.has("importJson");
+    const hasVisibleExchangeFeedback = exchangeOpen && exchangeFeedback !== null;
+    if (
+      !presetFeedback &&
+      !hasVisibleExchangeFeedback &&
+      !hasVisiblePresetError &&
+      !hasVisibleExchangeError
+    ) {
       return;
     }
-    setExchangeFeedback({ kind: "ok", text: res.summary });
+    e.preventDefault();
+    e.stopPropagation();
+    if (presetFeedback) setPresetFeedback(null);
+    if (hasVisibleExchangeFeedback) setExchangeFeedback(null);
+    if (hasVisiblePresetError || hasVisibleExchangeError) {
+      setInvalidFields((prev) => {
+        const next = new Set(prev);
+        next.delete("presetName");
+        next.delete("presetNote");
+        next.delete("presetSearch");
+        if (exchangeOpen) next.delete("importJson");
+        return next;
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    runSyncGuarded("import-json", "exchange", () => {
+      const jsonCheck = validateSpatialJsonText(importJsonText);
+      if (!jsonCheck.ok) {
+        setFieldInvalid("importJson", true);
+        setExchangeFeedback({ kind: "error", text: jsonCheck.message });
+        return;
+      }
+      const res = audioSpatialPresetActions.importFromJson(importJsonText, importPolicy);
+      if (!res.ok) {
+        setFieldInvalid("importJson", true);
+        setExchangeFeedback({ kind: "error", text: res.error ?? res.summary });
+        return;
+      }
+      const changedCount = res.addedCount + res.overwrittenCount;
+      if (changedCount === 0) {
+        setFieldInvalid("importJson", true);
+        setExchangeFeedback({
+          kind: "error",
+          text: `${res.summary}（反映された項目は 0 件のため、入力内容は保持しています。）`,
+        });
+        return;
+      }
+      clearFieldInvalid("importJson");
+      setExchangeFeedback({ kind: "ok", text: res.summary });
+    });
   };
 
   const filteredCustomPresets = useMemo(
@@ -592,55 +906,66 @@ export function AudioSpatialPitchPanel({
   };
 
   const handleApplyPanPreset = (presetId: PanSweepPresetId) => {
-    const nextLane = buildPanSweepAutomationLane(presetId, safeDurationMs);
-    const nextChain: FairlightAudioChain = {
-      ...chain,
-      activePresetId: null,
-      panAutomation: nextLane,
-    };
-    if (
-      areAudioSpatialParamsEqual(
-        currentSpatialParams,
-        extractAudioSpatialParams(nextChain, safeDurationMs),
-      )
-    ) {
-      return;
-    }
-    emitSpatialChange(nextChain, true);
+    runSyncGuarded(`pan-preset-${presetId}`, "preset", () => {
+      const nextLane = buildPanSweepAutomationLane(presetId, safeDurationMs);
+      const nextChain: FairlightAudioChain = {
+        ...chain,
+        activePresetId: null,
+        panAutomation: nextLane,
+      };
+      if (
+        areAudioSpatialParamsEqual(
+          currentSpatialParams,
+          extractAudioSpatialParams(nextChain, safeDurationMs),
+        )
+      ) {
+        return;
+      }
+      emitSpatialChange(nextChain, true);
+    });
   };
 
   const handleAddPanPoint = () => {
-    const existing = panEnabled ? panPoints : [];
-    const basePoints: AutomationKeyframe[] =
-      existing.length > 0
-        ? existing
-        : [
-            { timeMs: 0, value: 0, easing: "smooth" },
-            { timeMs: safeDurationMs, value: 0, easing: "smooth" },
-          ];
-    // Find largest time gap to place the new point cleanly
-    let bestTimeMs = Math.round(safeDurationMs * 0.5);
-    let bestSpan = -1;
-    for (let i = 0; i < basePoints.length - 1; i += 1) {
-      const span = basePoints[i + 1].timeMs - basePoints[i].timeMs;
-      if (span > bestSpan) {
-        bestSpan = span;
-        bestTimeMs = Math.round((basePoints[i].timeMs + basePoints[i + 1].timeMs) / 2);
+    runSyncGuarded("pan-add-point", "preset", () => {
+      const existing = panEnabled ? panPoints : [];
+      const basePoints: AutomationKeyframe[] =
+        existing.length > 0
+          ? existing
+          : [
+              { timeMs: 0, value: 0, easing: "smooth" },
+              { timeMs: safeDurationMs, value: 0, easing: "smooth" },
+            ];
+      // Find largest time gap to place the new point cleanly
+      let bestTimeMs = Math.round(safeDurationMs * 0.5);
+      let bestSpan = -1;
+      for (let i = 0; i < basePoints.length - 1; i += 1) {
+        const span = basePoints[i + 1].timeMs - basePoints[i].timeMs;
+        if (span > bestSpan) {
+          bestSpan = span;
+          bestTimeMs = Math.round((basePoints[i].timeMs + basePoints[i + 1].timeMs) / 2);
+        }
       }
-    }
-    const interpolatedPan = Number(evaluatePanAutomationAt(basePoints, bestTimeMs).toFixed(2));
-    commitPanPoints(
-      [...basePoints, { timeMs: bestTimeMs, value: interpolatedPan, easing: "smooth" }],
-      true,
-      true,
-    );
+      const interpolatedPan = Number(evaluatePanAutomationAt(basePoints, bestTimeMs).toFixed(2));
+      commitPanPoints(
+        [...basePoints, { timeMs: bestTimeMs, value: interpolatedPan, easing: "smooth" }],
+        true,
+        true,
+      );
+    });
   };
 
   const handlePanSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (disabled || e.button !== 0 || !panSvgRef.current) return;
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     const rect = panSvgRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height) ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return;
+    }
     const svgX = ((e.clientX - rect.left) / rect.width) * PAN_SVG_WIDTH;
     const svgY = ((e.clientY - rect.top) / rect.height) * PAN_SVG_HEIGHT;
     const plotWidth = PAN_SVG_WIDTH - PAN_PAD_LEFT - PAN_PAD_RIGHT;
@@ -675,6 +1000,7 @@ export function AudioSpatialPitchPanel({
     patch: Partial<Pick<AutomationKeyframe, "timeMs" | "value" | "easing">>,
     immediate: boolean,
   ) => {
+    if (disabled) return;
     const next = panPoints.map((pt, idx) =>
       idx === index
         ? {
@@ -687,20 +1013,27 @@ export function AudioSpatialPitchPanel({
   };
 
   const handleRemovePanPoint = (index: number) => {
-    if (panPoints.length <= 1) {
-      handleApplyPanPreset("clear");
-      return;
-    }
-    const remaining = panPoints.filter((_, idx) => idx !== index);
-    commitPanPoints(remaining, true, true);
+    runSyncGuarded(`pan-rm-${index}`, "preset", () => {
+      if (panPoints.length <= 1) {
+        handleApplyPanPreset("clear");
+        return;
+      }
+      const remaining = panPoints.filter((_, idx) => idx !== index);
+      commitPanPoints(remaining, true, true);
+    });
   };
 
   const hasAnyActive = reverb.enabled || echo.enabled || pitchActive || panEnabled;
+  const panDotKey = createKeyDeduper();
+  const panRowKey = createKeyDeduper();
+  const panDraftKey = createKeyDeduper();
+  const customPresetKey = createKeyDeduper();
 
   return (
     <details
       open={isOpen}
       onToggle={(e) => setIsOpen(e.currentTarget.open)}
+      onKeyDown={handlePanelKeyDown}
       data-testid="audio-spatial-pitch-panel"
       data-panel-open={isOpen ? "true" : "false"}
       data-reverb-enabled={reverb.enabled ? "true" : "false"}
@@ -709,7 +1042,7 @@ export function AudioSpatialPitchPanel({
       data-echo-pingpong={echo.pingPong ? "true" : "false"}
       data-pitch-semitones={effectivePitchSemitones}
       data-pan-enabled={panEnabled ? "true" : "false"}
-      className={`shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
+      className={`min-w-0 max-w-full shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
     >
       <summary
         data-testid="audio-spatial-pitch-summary"
@@ -893,7 +1226,7 @@ export function AudioSpatialPitchPanel({
             aria-label="空間リバーブ"
             className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
           >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] pb-1.5">
               <div className="flex min-w-0 items-center gap-1.5">
                 <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-purple-fg)]" />
                 <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
@@ -908,9 +1241,11 @@ export function AudioSpatialPitchPanel({
                 aria-pressed={reverb.enabled}
                 disabled={disabled}
                 onClick={() =>
-                  emitSpatialChange(
-                    applyInteractiveReverbEdit(chain, { enabled: !reverb.enabled }),
-                    true,
+                  runSyncGuarded("reverb-toggle", "preset", () =>
+                    emitSpatialChange(
+                      applyInteractiveReverbEdit(chain, { enabled: !reverb.enabled }),
+                      true,
+                    ),
                   )
                 }
                 className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${DISABLED_CONTROL_CLS} ${
@@ -926,7 +1261,7 @@ export function AudioSpatialPitchPanel({
 
             <fieldset
               aria-label="リバーブ空間プリセット"
-              className="m-0 grid grid-cols-4 gap-1 border-0 p-0"
+              className="m-0 grid grid-cols-2 gap-1 border-0 p-0 sm:grid-cols-4"
             >
               {BACKEND_REVERB_PRESETS.map((preset) => {
                 const active = activeReverbPreset === preset.id;
@@ -937,18 +1272,20 @@ export function AudioSpatialPitchPanel({
                     data-testid={`spatial-reverb-preset-${preset.id}`}
                     aria-pressed={active}
                     disabled={disabled}
-                    onClick={() => {
-                      const nextChain = applyBackendReverbPresetToChain(chain, preset.id);
-                      if (
-                        areAudioSpatialParamsEqual(
-                          currentSpatialParams,
-                          extractAudioSpatialParams(nextChain, safeDurationMs),
-                        )
-                      ) {
-                        return;
-                      }
-                      emitSpatialChange(nextChain, true);
-                    }}
+                    onClick={() =>
+                      runSyncGuarded(`reverb-preset-${preset.id}`, "preset", () => {
+                        const nextChain = applyBackendReverbPresetToChain(chain, preset.id);
+                        if (
+                          areAudioSpatialParamsEqual(
+                            currentSpatialParams,
+                            extractAudioSpatialParams(nextChain, safeDurationMs),
+                          )
+                        ) {
+                          return;
+                        }
+                        emitSpatialChange(nextChain, true);
+                      })
+                    }
                     className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
                       active && reverb.enabled
                         ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] font-semibold text-[var(--tone-purple-fg)]"
@@ -963,7 +1300,7 @@ export function AudioSpatialPitchPanel({
               })}
             </fieldset>
 
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+            <div className="grid grid-cols-1 gap-x-3 gap-y-1.5 sm:grid-cols-2">
               {(() => {
                 const wetCommitted = Math.round(reverb.wetMix * 100);
                 const wetDisplay = rangeDrafts.getValue("reverb-wet", wetCommitted);
@@ -1069,7 +1406,7 @@ export function AudioSpatialPitchPanel({
             aria-label="ステレオエコー"
             className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
           >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] pb-1.5">
               <div className="flex min-w-0 items-center gap-1.5">
                 <Radio className="h-3 w-3 shrink-0 text-[var(--tone-cyan-fg)]" />
                 <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
@@ -1079,7 +1416,7 @@ export function AudioSpatialPitchPanel({
                   反響・ピンポン
                 </span>
               </div>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 flex-wrap items-center gap-1">
                 <button
                   type="button"
                   data-testid="spatial-echo-pingpong-toggle"
@@ -1087,9 +1424,11 @@ export function AudioSpatialPitchPanel({
                   aria-pressed={echo.pingPong}
                   disabled={disabled}
                   onClick={() =>
-                    emitSpatialChange(
-                      applyInteractiveEchoEdit(chain, { pingPong: !echo.pingPong }),
-                      true,
+                    runSyncGuarded("echo-pingpong-toggle", "preset", () =>
+                      emitSpatialChange(
+                        applyInteractiveEchoEdit(chain, { pingPong: !echo.pingPong }),
+                        true,
+                      ),
                     )
                   }
                   className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${DISABLED_CONTROL_CLS} ${
@@ -1107,9 +1446,11 @@ export function AudioSpatialPitchPanel({
                   aria-pressed={echo.enabled}
                   disabled={disabled}
                   onClick={() =>
-                    emitSpatialChange(
-                      applyInteractiveEchoEdit(chain, { enabled: !echo.enabled }),
-                      true,
+                    runSyncGuarded("echo-toggle", "preset", () =>
+                      emitSpatialChange(
+                        applyInteractiveEchoEdit(chain, { enabled: !echo.enabled }),
+                        true,
+                      ),
                     )
                   }
                   className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${DISABLED_CONTROL_CLS} ${
@@ -1206,7 +1547,7 @@ export function AudioSpatialPitchPanel({
             aria-label="音程調整（尺維持）"
             className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
           >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] pb-1.5">
               <div className="flex min-w-0 items-center gap-1.5">
                 <Music className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
                 <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
@@ -1263,18 +1604,20 @@ export function AudioSpatialPitchPanel({
                     data-testid={`spatial-pitch-chip-${chip.id}`}
                     aria-pressed={isSelected}
                     disabled={disabled}
-                    onClick={() => {
-                      const nextChain = applyInteractivePitchEdit(chain, chip.semitones);
-                      if (
-                        areAudioSpatialParamsEqual(
-                          currentSpatialParams,
-                          extractAudioSpatialParams(nextChain, safeDurationMs),
-                        )
-                      ) {
-                        return;
-                      }
-                      emitSpatialChange(nextChain, true);
-                    }}
+                    onClick={() =>
+                      runSyncGuarded(`pitch-chip-${chip.id}`, "preset", () => {
+                        const nextChain = applyInteractivePitchEdit(chain, chip.semitones);
+                        if (
+                          areAudioSpatialParamsEqual(
+                            currentSpatialParams,
+                            extractAudioSpatialParams(nextChain, safeDurationMs),
+                          )
+                        ) {
+                          return;
+                        }
+                        emitSpatialChange(nextChain, true);
+                      })
+                    }
                     className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
                       isSelected
                         ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -1294,10 +1637,10 @@ export function AudioSpatialPitchPanel({
             aria-label="左右定位（パン）オートメーション"
             className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
           >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] pb-1.5">
               <div className="flex min-w-0 items-center gap-1.5">
                 <Compass className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
-                <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
+                <span className="min-w-0 truncate text-[10px] font-semibold text-[var(--text-primary)]">
                   左右定位（パン）オートメーション
                 </span>
               </div>
@@ -1314,10 +1657,14 @@ export function AudioSpatialPitchPanel({
                   aria-label="左右定位オートメーション有効切替"
                   aria-pressed={panEnabled}
                   disabled={disabled}
-                  onClick={() => commitPanPoints(panPoints, !panEnabled, true)}
+                  onClick={() =>
+                    runSyncGuarded("pan-toggle", "preset", () =>
+                      commitPanPoints(panPoints, !panEnabled, true),
+                    )
+                  }
                   className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${DISABLED_CONTROL_CLS} ${
                     panEnabled
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
                   }`}
                 >
@@ -1408,7 +1755,7 @@ export function AudioSpatialPitchPanel({
                 {panEnabled &&
                   panPoints.map((pt, idx) => (
                     <circle
-                      key={`pan-dot-${pt.timeMs}`}
+                      key={panDotKey(`pan-dot-${pt.timeMs}`)}
                       data-testid={`spatial-pan-svg-point-${idx}`}
                       data-offset-ms={pt.timeMs}
                       data-pan-value={pt.value}
@@ -1477,17 +1824,17 @@ export function AudioSpatialPitchPanel({
             {panEnabled && (
               <div
                 data-testid="spatial-pan-keyframe-list"
-                className="max-h-[104px] space-y-1 overflow-y-auto border-t border-[var(--border-subtle)] pt-1.5"
+                className="max-h-[132px] space-y-1 overflow-y-auto border-t border-[var(--border-subtle)] pt-1.5"
               >
                 {panPoints.map((pt, idx) => {
-                  const kfKey = `pan-kf-${pt.timeMs}`;
+                  const kfKey = panDraftKey(`pan-kf-${pt.timeMs}`);
                   const committedPct = Math.round(pt.value * 100);
                   const displayPct = rangeDrafts.getValue(kfKey, committedPct);
                   return (
                     <div
-                      key={`pan-kf-row-${pt.timeMs}`}
+                      key={panRowKey(`pan-kf-row-${pt.timeMs}`)}
                       data-testid={`spatial-pan-kf-row-${idx}`}
-                      className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-[10px]"
+                      className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-[10px]"
                     >
                       <span className="w-[38px] shrink-0 whitespace-nowrap font-timecode text-[var(--text-muted)]">
                         {formatTimeSec(pt.timeMs)}
@@ -1504,7 +1851,7 @@ export function AudioSpatialPitchPanel({
                         {...rangeDrafts.bindRange(kfKey, committedPct, kfKey, (nextPct) =>
                           handleUpdatePanPoint(idx, { value: nextPct / 100 }, true),
                         )}
-                        className="h-1 flex-1 cursor-pointer accent-[var(--status-ok)] disabled:cursor-not-allowed disabled:opacity-100"
+                        className="h-1 min-w-[72px] flex-1 cursor-pointer accent-[var(--status-ok)] disabled:cursor-not-allowed disabled:opacity-100"
                       />
                       <span className="w-[46px] shrink-0 whitespace-nowrap text-right font-timecode text-[10px] text-[var(--text-primary)]">
                         {formatPanLabel(displayPct / 100)}
@@ -1582,26 +1929,44 @@ export function AudioSpatialPitchPanel({
             <input
               type="text"
               disabled={disabled}
-              maxLength={AUDIO_SPATIAL_PRESET_NAME_MAX}
               value={presetNameDraft}
               data-testid="spatial-preset-name-input"
               placeholder="設定名（例: 回想シーン・柔らか残響）"
               aria-label="自作空間設定の名前"
-              onChange={(e) => setPresetNameDraft(e.target.value)}
-              onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomPreset)}
-              className={`min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+              aria-invalid={invalidFields.has("presetName") || undefined}
+              onChange={(e) => {
+                setPresetNameDraft(e.target.value);
+                if (invalidFields.has("presetName")) clearFieldInvalid("presetName");
+              }}
+              onKeyDown={(e) =>
+                handleInputKeyDown(e, handleSaveCustomPreset, "presetName", "preset")
+              }
+              className={`min-w-[min(140px,100%)] flex-1 rounded-[2px] border bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${
+                invalidFields.has("presetName")
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-default)]"
+              } ${DISABLED_CONTROL_CLS}`}
             />
             <input
               type="text"
               disabled={disabled}
-              maxLength={AUDIO_SPATIAL_PRESET_NOTE_MAX}
               value={presetNoteDraft}
               data-testid="spatial-preset-note-input"
               placeholder="演出メモ（場面・用途）"
               aria-label="演出メモ"
-              onChange={(e) => setPresetNoteDraft(e.target.value)}
-              onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomPreset)}
-              className={`min-w-[130px] flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+              aria-invalid={invalidFields.has("presetNote") || undefined}
+              onChange={(e) => {
+                setPresetNoteDraft(e.target.value);
+                if (invalidFields.has("presetNote")) clearFieldInvalid("presetNote");
+              }}
+              onKeyDown={(e) =>
+                handleInputKeyDown(e, handleSaveCustomPreset, "presetNote", "preset")
+              }
+              className={`min-w-[min(130px,100%)] flex-1 rounded-[2px] border bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${
+                invalidFields.has("presetNote")
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-subtle)]"
+              } ${DISABLED_CONTROL_CLS}`}
             />
             <button
               type="button"
@@ -1612,7 +1977,7 @@ export function AudioSpatialPitchPanel({
               onClick={() => setPresetFavDraft((prev) => !prev)}
               className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border ${DISABLED_CONTROL_CLS} ${
                 presetFavDraft
-                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--status-warn)]"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -1634,6 +1999,7 @@ export function AudioSpatialPitchPanel({
             <p
               data-testid="spatial-preset-feedback"
               role={presetFeedback.kind === "error" ? "alert" : "status"}
+              aria-live={presetFeedback.kind === "error" ? "assertive" : "polite"}
               className={`m-0 rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
                 presetFeedback.kind === "error"
                   ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
@@ -1645,7 +2011,7 @@ export function AudioSpatialPitchPanel({
           )}
 
           <div className="flex flex-wrap items-center gap-1">
-            <div className="relative min-w-[140px] flex-1">
+            <div className="relative min-w-[min(140px,100%)] flex-1">
               <Search
                 aria-hidden="true"
                 className="pointer-events-none absolute top-1/2 left-1.5 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
@@ -1657,9 +2023,47 @@ export function AudioSpatialPitchPanel({
                 data-testid="spatial-preset-search-input"
                 placeholder="設定名・メモ・効果で検索"
                 aria-label="自作空間設定を検索"
-                onChange={(e) => setPresetSearchQuery(e.target.value)}
-                onKeyDown={(e) => handleInputKeyDown(e)}
-                className={`w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] py-1 pr-1.5 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+                aria-invalid={invalidFields.has("presetSearch") || undefined}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setPresetSearchQuery(nextVal);
+                  const check = validateSpatialSingleLineText(nextVal, {
+                    label: "検索語",
+                    maxChars: AUDIO_SPATIAL_PRESET_NAME_MAX,
+                    maxBytes: SPATIAL_NAME_MAX_BYTES,
+                  });
+                  if (!check.ok) {
+                    setFieldInvalid("presetSearch", true);
+                    setPresetFeedback({ kind: "error", text: check.message });
+                  } else if (invalidFields.has("presetSearch")) {
+                    clearFieldInvalid("presetSearch");
+                  }
+                }}
+                onKeyDown={(e) =>
+                  handleInputKeyDown(
+                    e,
+                    () => {
+                      const check = validateSpatialSingleLineText(presetSearchQuery, {
+                        label: "検索語",
+                        maxChars: AUDIO_SPATIAL_PRESET_NAME_MAX,
+                        maxBytes: SPATIAL_NAME_MAX_BYTES,
+                      });
+                      if (!check.ok) {
+                        setFieldInvalid("presetSearch", true);
+                        setPresetFeedback({ kind: "error", text: check.message });
+                      } else {
+                        clearFieldInvalid("presetSearch");
+                      }
+                    },
+                    "presetSearch",
+                    "preset",
+                  )
+                }
+                className={`w-full rounded-[2px] border bg-[var(--bg-subbar)] py-1 pr-1.5 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${
+                  invalidFields.has("presetSearch")
+                    ? "border-[var(--btn-danger-border)]"
+                    : "border-[var(--border-subtle)]"
+                } ${DISABLED_CONTROL_CLS}`}
               />
             </div>
             <button
@@ -1702,7 +2106,7 @@ export function AudioSpatialPitchPanel({
                 if (preset.params.panAutomation.enabled) badges.push("定位");
                 return (
                   <li
-                    key={preset.id}
+                    key={customPresetKey(preset.id)}
                     data-testid="spatial-custom-preset-item"
                     className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
                   >
@@ -1733,10 +2137,14 @@ export function AudioSpatialPitchPanel({
                         data-testid="spatial-custom-preset-fav-btn"
                         aria-pressed={isFav}
                         aria-label={`${preset.name}をお気に入り切替`}
-                        onClick={() => audioSpatialPresetActions.toggleFavorite(preset.id)}
+                        onClick={() =>
+                          runSyncGuarded(`fav-${preset.id}`, "preset", () =>
+                            audioSpatialPresetActions.toggleFavorite(preset.id),
+                          )
+                        }
                         className={`flex h-5 w-5 items-center justify-center rounded-[2px] border ${DISABLED_CONTROL_CLS} ${
                           isFav
-                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--status-warn)]"
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                             : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -1756,13 +2164,15 @@ export function AudioSpatialPitchPanel({
                         disabled={disabled}
                         data-testid="spatial-custom-preset-delete-btn"
                         aria-label={`${preset.name}を削除`}
-                        onClick={() => {
-                          audioSpatialPresetActions.deletePreset(preset.id);
-                          setPresetFeedback({
-                            kind: "ok",
-                            text: `「${preset.name}」を削除しました。`,
-                          });
-                        }}
+                        onClick={() =>
+                          runSyncGuarded(`del-${preset.id}`, "preset", () => {
+                            audioSpatialPresetActions.deletePreset(preset.id);
+                            setPresetFeedback({
+                              kind: "ok",
+                              text: `「${preset.name}」を削除しました。`,
+                            });
+                          })
+                        }
                         className={`flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_CONTROL_CLS}`}
                       >
                         <Trash2 className="h-2.5 w-2.5" />
@@ -1777,7 +2187,7 @@ export function AudioSpatialPitchPanel({
           {exchangeOpen && (
             <div
               data-testid="spatial-exchange-drawer"
-              className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] p-2"
+              className="min-w-0 max-w-full space-y-1.5 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] p-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-1">
                 <span className="whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
@@ -1822,13 +2232,13 @@ export function AudioSpatialPitchPanel({
               <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <label
-                    htmlFor="spatial-import-policy-select"
+                    htmlFor={importPolicySelectId}
                     className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]"
                   >
                     重複時の扱い
                   </label>
                   <select
-                    id="spatial-import-policy-select"
+                    id={importPolicySelectId}
                     disabled={disabled}
                     value={importPolicy}
                     data-testid="spatial-import-policy-select"
@@ -1847,9 +2257,17 @@ export function AudioSpatialPitchPanel({
                   data-testid="spatial-import-json-textarea"
                   placeholder="受け取った JSON 設定データを貼り付け"
                   aria-label="取り込む空間演出設定データ"
-                  onChange={(e) => setImportJsonText(e.target.value)}
-                  onKeyDown={(e) => handleInputKeyDown(e)}
-                  className={`font-timecode w-full resize-y rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+                  aria-invalid={invalidFields.has("importJson") || undefined}
+                  onChange={(e) => {
+                    setImportJsonText(e.target.value);
+                    if (invalidFields.has("importJson")) clearFieldInvalid("importJson");
+                  }}
+                  onKeyDown={(e) => handleInputKeyDown(e, undefined, "importJson", "exchange")}
+                  className={`font-timecode w-full min-w-0 resize-y rounded-[2px] border bg-[var(--bg-panel)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${
+                    invalidFields.has("importJson")
+                      ? "border-[var(--btn-danger-border)]"
+                      : "border-[var(--border-subtle)]"
+                  } ${DISABLED_CONTROL_CLS}`}
                 />
                 <button
                   type="button"
@@ -1867,6 +2285,7 @@ export function AudioSpatialPitchPanel({
                 <p
                   data-testid="spatial-exchange-feedback"
                   role={exchangeFeedback.kind === "error" ? "alert" : "status"}
+                  aria-live={exchangeFeedback.kind === "error" ? "assertive" : "polite"}
                   className={`m-0 rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
                     exchangeFeedback.kind === "error"
                       ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
