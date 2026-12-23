@@ -149,7 +149,7 @@ fn s1_subtitle_style_and_cue_hygiene_colors_bounds_and_serde() {
         id: "cue_valid_01".to_string(),
         start_ms: 0,
         end_ms: 2_000,
-        text: "一行目\r\n二行目\t全角\u{3000}空白\n三行目".to_string(),
+        text: "一行目 Hello🎬\r\n二行目\t全角\u{3000}空白\n三行目".to_string(),
         style: SubtitleStyle {
             font_family: "Noto Sans JP".to_string(),
             font_size: 8,
@@ -764,6 +764,33 @@ fn s3_subtitle_motion_svg_and_typewriter_safety_and_baseline() {
         tw_svg.contains(r#"fill-opacity="0""#),
         "Typewriter 分割 <tspan> 経路を通ること"
     );
+
+    // 非有限数値（NaN / ±Infinity）を SVG 全 3 入口へ直接渡しても不正トークンが出ないこと
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut nf_cue = make_cue("svg_nf", 0, 1_000, "非有限テスト");
+        nf_cue.style.offset_x = bad;
+        nf_cue.style.offset_y = bad;
+        nf_cue.style.outline_width = bad;
+        nf_cue.style.background_opacity = bad;
+        nf_cue.style.letter_spacing = bad;
+        nf_cue.style.animation = SubtitleAnimation::Typewriter;
+
+        assert_no_bad_svg_tokens(
+            &build_subtitle_overlay_svg(&nf_cue, 1280, 720),
+            &format!("svg non-finite {bad}"),
+        );
+        assert_no_bad_svg_tokens(
+            &build_subtitle_overlay_svg_with_font(&nf_cue, 1280, 720, "Sans", 700),
+            &format!("svg_with_font non-finite {bad}"),
+        );
+        let nf_tw_svg =
+            build_subtitle_overlay_svg_at_ms_with_font(&nf_cue, 200, 1280, 720, "Sans", 700);
+        assert_no_bad_svg_tokens(&nf_tw_svg, &format!("svg_at_ms_with_font non-finite {bad}"));
+        assert!(
+            nf_tw_svg.contains(r#"fill-opacity="0""#),
+            "非有限値でも Typewriter 分割 <tspan> 経路を通ること"
+        );
+    }
 
     // 通常の負の字間 (-0.02 等) は誤検知されないこと
     let mut neg_ls_cue = make_cue("neg_ls", 0, 1_000, "info");
@@ -1492,6 +1519,210 @@ fn s5_model3d_numeric_safety_bounds_patch_split_and_serde() {
         assert!((left_c.fov_y_deg - orig_c.fov_y_deg).abs() <= 1e-6);
         assert!((right_c.fov_y_deg - orig_c.fov_y_deg).abs() <= 1e-6);
     }
+
+    // 先頭キーフレーム（500ms）より前（200ms）の分割（left.is_empty() 分岐）
+    let late_start_spec = Model3dClipSpec {
+        position: [9.0, -9.0, 9.0],
+        camera_position: [0.0, 9.0, 15.0],
+        transform_keyframes: vec![
+            Model3dTransformKeyframeSpec {
+                time_ms: 500,
+                position: [-1.0, 0.0, 0.0],
+                rotation_deg: [0.0, 15.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+                easing: EasingKind::Linear,
+            },
+            Model3dTransformKeyframeSpec {
+                time_ms: 1_500,
+                position: [1.0, 0.0, 0.0],
+                rotation_deg: [0.0, 90.0, 0.0],
+                scale: [2.0, 2.0, 2.0],
+                easing: EasingKind::EaseInOut,
+            },
+        ],
+        camera_keyframes: vec![
+            Model3dCameraKeyframeSpec {
+                time_ms: 500,
+                position: [0.0, 1.0, 5.0],
+                target: [0.0, 0.0, 0.0],
+                fov_y_deg: 40.0,
+                roll_deg: 0.0,
+                easing: EasingKind::Linear,
+                hold: false,
+            },
+            Model3dCameraKeyframeSpec {
+                time_ms: 1_500,
+                position: [2.0, 1.0, 6.0],
+                target: [0.5, 0.0, 0.0],
+                fov_y_deg: 55.0,
+                roll_deg: 5.0,
+                easing: EasingKind::EaseOut,
+                hold: false,
+            },
+        ],
+        ..Model3dClipSpec::default()
+    };
+    let (pre_l, pre_r) = late_start_spec.split_at(200);
+    pre_l.validate().expect("before-first left valid");
+    pre_r.validate().expect("before-first right valid");
+    let pre_orig_t = late_start_spec.evaluate_transform_at_ms(200.0);
+    assert_vec3_close(
+        pre_l.evaluate_transform_at_ms(200.0).position,
+        pre_orig_t.position,
+        1e-6,
+        "before-first left transform pos",
+    );
+    assert_vec3_close(
+        pre_r.evaluate_transform_at_ms(0.0).position,
+        pre_orig_t.position,
+        1e-6,
+        "before-first right transform pos",
+    );
+    let pre_orig_c = late_start_spec.evaluate_camera_at_ms(200.0);
+    assert_vec3_close(
+        pre_l.evaluate_camera_at_ms(200.0).position,
+        pre_orig_c.position,
+        1e-6,
+        "before-first left cam pos",
+    );
+    assert_vec3_close(
+        pre_r.evaluate_camera_at_ms(0.0).position,
+        pre_orig_c.position,
+        1e-6,
+        "before-first right cam pos",
+    );
+
+    // 重複時刻（instant cut）を含むトラックの分割（重複点ちょうど・重複点以外）
+    let cut_spec = Model3dClipSpec {
+        transform_keyframes: vec![
+            Model3dTransformKeyframeSpec {
+                time_ms: 0,
+                position: [-2.0, 0.0, 0.0],
+                rotation_deg: [0.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+                easing: EasingKind::Linear,
+            },
+            Model3dTransformKeyframeSpec {
+                time_ms: 1_000,
+                position: [-1.0, 0.0, 0.0],
+                rotation_deg: [0.0, 30.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+                easing: EasingKind::Hold,
+            },
+            Model3dTransformKeyframeSpec {
+                time_ms: 1_000,
+                position: [2.0, 1.0, 0.0],
+                rotation_deg: [0.0, 180.0, 0.0],
+                scale: [1.5, 1.5, 1.5],
+                easing: EasingKind::Linear,
+            },
+            Model3dTransformKeyframeSpec {
+                time_ms: 2_000,
+                position: [3.0, 1.0, 0.0],
+                rotation_deg: [0.0, 270.0, 0.0],
+                scale: [1.5, 1.5, 1.5],
+                easing: EasingKind::Linear,
+            },
+        ],
+        camera_keyframes: vec![
+            Model3dCameraKeyframeSpec {
+                time_ms: 0,
+                position: [-2.0, 1.0, 5.0],
+                target: [0.0, 0.0, 0.0],
+                fov_y_deg: 50.0,
+                roll_deg: 0.0,
+                easing: EasingKind::Linear,
+                hold: true,
+            },
+            Model3dCameraKeyframeSpec {
+                time_ms: 1_000,
+                position: [-1.0, 1.0, 5.0],
+                target: [0.0, 0.0, 0.0],
+                fov_y_deg: 45.0,
+                roll_deg: 0.0,
+                easing: EasingKind::Linear,
+                hold: true,
+            },
+            Model3dCameraKeyframeSpec {
+                time_ms: 1_000,
+                position: [2.5, 1.5, 4.0],
+                target: [0.0, 0.0, 0.0],
+                fov_y_deg: 30.0,
+                roll_deg: 8.0,
+                easing: EasingKind::Linear,
+                hold: false,
+            },
+            Model3dCameraKeyframeSpec {
+                time_ms: 2_000,
+                position: [3.0, 2.0, 3.5],
+                target: [0.0, 0.0, 0.0],
+                fov_y_deg: 28.0,
+                roll_deg: 10.0,
+                easing: EasingKind::Linear,
+                hold: false,
+            },
+        ],
+        ..Model3dClipSpec::default()
+    };
+    let (cut_mid_l, cut_mid_r) = cut_spec.split_at(1_500);
+    cut_mid_l
+        .validate()
+        .expect("instant-cut mid split left valid");
+    cut_mid_r
+        .validate()
+        .expect("instant-cut mid split right valid");
+    assert_vec3_close(
+        cut_mid_l.evaluate_transform_at_ms(1_500.0).position,
+        cut_spec.evaluate_transform_at_ms(1_500.0).position,
+        1e-6,
+        "instant-cut mid left transform pos",
+    );
+    assert_vec3_close(
+        cut_mid_r.evaluate_transform_at_ms(0.0).position,
+        cut_spec.evaluate_transform_at_ms(1_500.0).position,
+        1e-6,
+        "instant-cut mid right transform pos",
+    );
+    assert_vec3_close(
+        cut_mid_l.evaluate_camera_at_ms(1_500.0).position,
+        cut_spec.evaluate_camera_at_ms(1_500.0).position,
+        1e-6,
+        "instant-cut mid left cam pos",
+    );
+    assert_vec3_close(
+        cut_mid_r.evaluate_camera_at_ms(0.0).position,
+        cut_spec.evaluate_camera_at_ms(1_500.0).position,
+        1e-6,
+        "instant-cut mid right cam pos",
+    );
+
+    let (cut_at_l, cut_at_r) = cut_spec.split_at(1_000);
+    cut_at_l
+        .validate()
+        .expect("instant-cut exact split left valid");
+    cut_at_r
+        .validate()
+        .expect("instant-cut exact split right valid");
+    assert!(cut_at_l
+        .evaluate_transform_at_ms(1_000.0)
+        .position
+        .iter()
+        .all(|v| v.is_finite()));
+    assert!(cut_at_r
+        .evaluate_transform_at_ms(0.0)
+        .position
+        .iter()
+        .all(|v| v.is_finite()));
+    assert!(cut_at_l
+        .evaluate_camera_at_ms(1_000.0)
+        .position
+        .iter()
+        .all(|v| v.is_finite()));
+    assert!(cut_at_r
+        .evaluate_camera_at_ms(0.0)
+        .position
+        .iter()
+        .all(|v| v.is_finite()));
 
     let empty_spec: Model3dClipSpec = serde_json::from_str("{}").expect("empty spec JSON");
     assert_eq!(empty_spec, Model3dClipSpec::default());
