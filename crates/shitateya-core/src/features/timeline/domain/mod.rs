@@ -3040,7 +3040,7 @@ impl TimelineSequence {
         target: &VideoVariantTargetSpec,
     ) -> Result<(), TimelineError> {
         target.validate()?;
-        if !self.compound_definitions.is_empty() {
+        if self.has_compound_clips() {
             return Err(TimelineError::InvalidSpec(
                 "Cannot destructively apply aspect reframe to a sequence containing compound clips"
                     .to_string(),

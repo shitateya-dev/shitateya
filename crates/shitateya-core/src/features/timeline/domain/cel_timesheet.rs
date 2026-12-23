@@ -488,6 +488,7 @@ pub fn xdts_text_to_cel_timesheet(
     }
 
     let mut used_ids = std::collections::BTreeSet::new();
+    let mut consumed_meta = std::collections::BTreeSet::new();
     let mut layers = Vec::with_capacity(raw_tracks.len());
     for (idx, raw_track) in raw_tracks.iter().enumerate() {
         let track_no = raw_track
@@ -501,11 +502,34 @@ pub fn xdts_text_to_cel_timesheet(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("セル列 {}", idx + 1));
 
-        let meta_layer = meta_layers
-            .iter()
-            .copied()
-            .find(|m| m.get("name").and_then(serde_json::Value::as_str) == Some(name.as_str()))
-            .or_else(|| meta_layers.get(idx).copied());
+        // Prefer unconsumed meta entry at matching track_no/idx with the same name so
+        // duplicate display names never collide onto the first matching layer.
+        let matched_meta_idx = [track_no, idx]
+            .into_iter()
+            .find(|&mi| {
+                !consumed_meta.contains(&mi)
+                    && meta_layers
+                        .get(mi)
+                        .and_then(|m| m.get("name"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some(name.as_str())
+            })
+            .or_else(|| {
+                meta_layers.iter().enumerate().find_map(|(mi, m)| {
+                    (!consumed_meta.contains(&mi)
+                        && m.get("name").and_then(serde_json::Value::as_str) == Some(name.as_str()))
+                    .then_some(mi)
+                })
+            })
+            .or_else(|| {
+                [track_no, idx]
+                    .into_iter()
+                    .find(|&mi| !consumed_meta.contains(&mi) && mi < meta_layers.len())
+            });
+        let meta_layer = matched_meta_idx.and_then(|mi| {
+            consumed_meta.insert(mi);
+            meta_layers.get(mi).copied()
+        });
 
         let layer_id = if let Some(mid) = meta_layer
             .and_then(|m| m.get("id"))

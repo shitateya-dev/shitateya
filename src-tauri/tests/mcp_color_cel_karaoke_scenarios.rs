@@ -324,7 +324,7 @@ fn scenario_1_advanced_color_all_stages_pixel_diff_idempotency_undo_and_validati
         "film_look + power_window must alter rendered pixels"
     );
 
-    // Clear only power_window -> film_look stays
+    // Clear only power_window -> film_look stays; verify BOTH power_window and film_look independently alter pixels
     let after_clear_pw = mcp.call_ok(
         "set_clip_advanced_color",
         json!({
@@ -338,6 +338,15 @@ fn scenario_1_advanced_color_all_stages_pixel_diff_idempotency_undo_and_validati
     assert_eq!(
         after_clear_pw["advanced_color"]["film_look"]["enabled"],
         true
+    );
+    let film_only_img = render_png(&mcp, &project_path, 500, &dir.path("film_only.png"));
+    assert!(
+        mean_abs_rgb_diff(&film_img, &film_only_img) > 3.0,
+        "power_window must independently alter pixels beyond film_look"
+    );
+    assert!(
+        mean_abs_rgb_diff(&baseline, &film_only_img) > 10.0,
+        "film_look must independently alter pixels"
     );
 
     // Undo once -> can_redo: true -> idempotent re-apply keeps can_redo: true and .sht bytes intact
@@ -488,12 +497,54 @@ fn scenario_1_advanced_color_all_stages_pixel_diff_idempotency_undo_and_validati
     );
     assert_eq!(reloaded["lut_exists"], true);
 
+    // 1f. Custom-ID node_graph without selected_node_id auto-syncs to first node ID
+    let custom_nodes = mcp.call_ok(
+        "set_clip_advanced_color",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_main",
+            "node_graph": {
+                "nodes": [{ "id": "p1", "kind": "primary", "label": "P" }]
+            }
+        }),
+    );
+    assert_eq!(
+        custom_nodes["advanced_color"]["node_graph"]["selected_node_id"],
+        "p1"
+    );
+
+    // delete_custom_lut leaves dangling empty ClipLutSpec -> next update prunes it cleanly
+    mcp.call_ok(
+        "set_clip_advanced_color",
+        json!({ "project_path": project_path, "clip_id": "clip_main", "clear_node_graph": true }),
+    );
+    mcp.call_ok(
+        "delete_custom_lut",
+        json!({ "project_path": project_path, "lut_id": "my_invert" }),
+    );
+    let pruned = mcp.call_ok(
+        "set_clip_advanced_color",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_main",
+            "clear_film_look": true,
+        }),
+    );
+    assert!(
+        pruned["advanced_color"].is_null(),
+        "empty dangling ClipLutSpec must be pruned when clearing last active stage"
+    );
+
     // Strict validation errors (zero state/file mutation)
     let saved_bytes = fs::read(&project_path).unwrap();
     let bad_cases = [
         (
             "missing clip",
             json!({ "project_path": project_path, "clip_id": "no_such", "clear": true }),
+        ),
+        (
+            "selected node on empty",
+            json!({ "project_path": project_path, "clip_id": "clip_main", "node_graph": { "nodes": [], "selected_node_id": "bogus" } }),
         ),
         (
             "clear conflict",
@@ -736,7 +787,79 @@ fn scenario_2_cel_timesheet_xdts_roundtrip_null_blank_and_compositor_parity() {
     assert_eq!(idem["can_redo"], true);
     assert_eq!(fs::read(&project_path).unwrap(), bytes_before_idem);
 
+    // Duplicate display-name layers round-trip cleanly without losing distinct metadata
+    let dup_name_sheet = json!({
+        "fps": 24,
+        "total_frames": 6,
+        "layers": [
+            {
+                "id": "fx_1",
+                "name": "効果",
+                "z_order": 0,
+                "cells": { "1": cel_a.to_string_lossy() },
+                "exposures": [{ "start_frame": 0, "duration_frames": 6, "cell_key": "1", "hold": true }]
+            },
+            {
+                "id": "fx_2",
+                "name": "効果",
+                "z_order": 1,
+                "cells": { "2": cel_b.to_string_lossy() },
+                "exposures": [{ "start_frame": 0, "duration_frames": 6, "cell_key": "2", "hold": false }]
+            }
+        ]
+    });
+    mcp.call_ok(
+        "set_cel_timesheet",
+        json!({ "project_path": project_path, "timesheet": dup_name_sheet }),
+    );
+    let dup_xdts = mcp.call_ok(
+        "get_cel_timesheet",
+        json!({ "project_path": project_path, "include_xdts": true }),
+    )["xdts_text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    mcp.call_ok(
+        "set_cel_timesheet",
+        json!({ "project_path": project_path, "clear": true }),
+    );
+    let dup_rt = mcp.call_ok(
+        "set_cel_timesheet",
+        json!({ "project_path": project_path, "xdts_text": dup_xdts }),
+    );
+    let dup_layers = dup_rt["cel_timesheet"]["layers"].as_array().unwrap();
+    assert_eq!(dup_layers[0]["id"], "fx_1");
+    assert_eq!(dup_layers[1]["id"], "fx_2");
+    assert_eq!(dup_layers[1]["z_order"], 1);
+    assert_eq!(
+        dup_layers[1]["cells"]["2"],
+        cel_b.to_string_lossy().as_ref()
+    );
+    assert_eq!(dup_layers[1]["exposures"][0]["hold"], false);
+
+    // Fresh ShitateyaApp reload check
+    let reloaded_cel_app = ShitateyaApp::with_in_memory_presets();
+    let reloaded_cel_mcp = McpClient::new(&reloaded_cel_app);
+    let reloaded_cel =
+        reloaded_cel_mcp.call_ok("get_cel_timesheet", json!({ "project_path": project_path }));
+    assert_eq!(reloaded_cel["layer_count"], 2);
+    assert_eq!(reloaded_cel["cel_timesheet"]["layers"][1]["id"], "fx_2");
+
     // Validation errors
+    let bad_dup_frame_xdts = serde_json::to_string(&json!({
+        "version": 5,
+        "timeTables": [{
+            "duration": 6,
+            "name": "DUP",
+            "timeTableHeaders": [{ "fieldId": 0, "names": ["背景"] }],
+            "fields": [{ "fieldId": 0, "tracks": [{ "trackNo": 0, "frames": [
+                { "frame": 0, "data": [{ "id": 0, "values": ["BG"] }] },
+                { "frame": 0, "data": [{ "id": 0, "values": ["BG"] }] }
+            ]}]}]
+        }]
+    }))
+    .unwrap();
+    let bytes_before_bad = fs::read(&project_path).unwrap();
     let bad_cases = [
         (
             "empty layers",
@@ -759,6 +882,10 @@ fn scenario_2_cel_timesheet_xdts_roundtrip_null_blank_and_compositor_parity() {
             json!({ "project_path": project_path, "xdts_text": "{not json" }),
         ),
         (
+            "dup xdts frame",
+            json!({ "project_path": project_path, "xdts_text": bad_dup_frame_xdts }),
+        ),
+        (
             "conflict args",
             json!({ "project_path": project_path, "clear": true, "xdts_text": "{}" }),
         ),
@@ -768,7 +895,7 @@ fn scenario_2_cel_timesheet_xdts_roundtrip_null_blank_and_compositor_parity() {
         assert_japanese_error_no_english_leak(&err, label);
         assert_eq!(
             fs::read(&project_path).unwrap(),
-            bytes_before_idem,
+            bytes_before_bad,
             "[{label}] mutated .sht"
         );
     }
@@ -941,6 +1068,31 @@ fn scenario_3_subtitle_karaoke_sweep_word_default_hex_norm_and_validation() {
     let default_rendered = render_png(&mcp, &project_path, 400, &dir.path("default_char.png"));
     assert!(count_diff_pixels(&baseline_sub, &default_rendered, 10) > 10);
 
+    // apply_to_existing_cues: true writes onto all cues & survives fresh reload
+    mcp.call_ok(
+        "set_subtitle_karaoke",
+        json!({
+            "project_path": project_path,
+            "scope": "default",
+            "apply_to_existing_cues": true,
+            "karaoke": { "karaoke_mode": "word", "active_highlight_color": "#00FF88" }
+        }),
+    );
+    let reloaded_k_app = ShitateyaApp::with_in_memory_presets();
+    let reloaded_k_mcp = McpClient::new(&reloaded_k_app);
+    let reloaded_k =
+        reloaded_k_mcp.call_ok("inspect_project", json!({ "project_path": project_path }));
+    let cues = reloaded_k["timeline"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "sub_1")
+        .unwrap()["subtitle_cues"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cues[0]["karaoke"]["active_highlight_color"], "#00ff88");
+    assert_eq!(cues[1]["karaoke"]["active_highlight_color"], "#00ff88");
+
     // Strict validation errors (exact renderer bounds)
     let saved_bytes = fs::read(&project_path).unwrap();
     let bad_cases = [
@@ -1048,6 +1200,38 @@ fn scenario_4_aspect_reframe_dry_run_blur_fill_reapply_idempotency_and_compound_
             "style": { "font_size": 56 }
         }),
     );
+
+    // 4a-0. Same-aspect 16:9 blur_fill (no backdrop needed) must be idempotent & keep can_redo: true
+    mcp.call_ok(
+        "apply_aspect_reframe",
+        json!({
+            "project_path": project_path,
+            "preset": "16:9",
+            "reframe_mode": "blur_fill",
+            "subtitle_safe_reflow": false,
+            "dry_run": false
+        }),
+    );
+    mcp.call_ok(
+        "add_timeline_marker",
+        json!({ "project_path": project_path, "id": "marker_same_ar", "time_ms": 100, "label": "tmp" }),
+    );
+    let undone_same_ar = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert_eq!(undone_same_ar["can_redo"], true);
+    let same_ar_bytes = fs::read(&project_path).unwrap();
+    let same_ar_idem = mcp.call_ok(
+        "apply_aspect_reframe",
+        json!({
+            "project_path": project_path,
+            "preset": "16:9",
+            "reframe_mode": "blur_fill",
+            "subtitle_safe_reflow": false,
+            "dry_run": false
+        }),
+    );
+    assert_eq!(same_ar_idem["changed"], false);
+    assert_eq!(same_ar_idem["can_redo"], true);
+    assert_eq!(fs::read(&project_path).unwrap(), same_ar_bytes);
 
     // 4a. dry_run: true leaves .sht untouched
     let before_dry_bytes = fs::read(&project_path).unwrap();

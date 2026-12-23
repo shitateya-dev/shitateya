@@ -30,13 +30,13 @@ use shitateya_core::features::timeline::domain::cel_timesheet::{
 };
 use shitateya_core::features::timeline::domain::visibility::is_visual_track_renderable;
 use shitateya_core::features::timeline::domain::{
-    build_reframed_sequence_for_variant, builtin_studio_lut_by_id, normalize_even_video_dimension,
-    ClipAdvancedColorSpec, ClipFitMode, ClipLutSpec, ColorCurvePoint, ColorCurvesSpec,
-    ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology, ColorPipelineNode, FilmGrainSize,
-    FilmLookSpec, HslQualifierGrade, HslQualifierSpec, KaraokeMode, KaraokeSubtitleSpec,
-    PowerWindowGrade, PowerWindowShape, PowerWindowSpec, SerialCustomGradeDelta, TimelineError,
-    TimelineSequence, TrackKind, VideoAspectReframeMode, VideoVariantTargetSpec,
-    BLUR_FILL_TRACK_ID,
+    build_reframed_sequence_for_variant, builtin_studio_lut_by_id, is_model3d_path,
+    normalize_even_video_dimension, ClipAdvancedColorSpec, ClipFitMode, ClipLutSpec,
+    ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology,
+    ColorPipelineNode, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
+    KaraokeMode, KaraokeSubtitleSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec,
+    SerialCustomGradeDelta, TimelineError, TimelineSequence, TrackKind, VideoAspectReframeMode,
+    VideoVariantTargetSpec, BLUR_FILL_TRACK_ID,
 };
 
 use super::args::project_bundle_response;
@@ -821,11 +821,11 @@ impl ShitateyaMcpExecutor<'_> {
                 "blur_fill_backdrop_added": blur_fill_backdrop_added,
                 "track_count": preview.tracks.len(),
                 "reflowed_subtitles": reflowed_subtitles,
-                "has_compound_clips": !timeline.compound_definitions.is_empty(),
+                "has_compound_clips": timeline.has_compound_clips(),
             }));
         }
 
-        if !timeline.compound_definitions.is_empty() {
+        if timeline.has_compound_clips() {
             return Err(AgentBridgeError::InvalidRequest(
                 "複合クリップを含む作品には複数画角変換を直接適用できません（複合定義や履歴の損失を防ぐため）。確認のみ行う場合は dry_run: true を指定してください"
                     .to_string(),
@@ -895,74 +895,54 @@ fn is_reframe_already_applied(
         return false;
     }
     let has_blur_bg = timeline.tracks.iter().any(|t| t.id == BLUR_FILL_TRACK_ID);
-    let primary_track = timeline
-        .tracks
-        .iter()
-        .filter(|t| t.id != BLUR_FILL_TRACK_ID)
-        .find(|t| is_visual_track_renderable(t));
-
-    let expected_fit = match target.reframe_mode {
-        VideoAspectReframeMode::CoverCrop => ClipFitMode::Cover,
-        VideoAspectReframeMode::BlurFill | VideoAspectReframeMode::ContainLetterbox => {
-            ClipFitMode::Contain
-        }
-    };
-
-    match target.reframe_mode {
-        VideoAspectReframeMode::BlurFill => {
-            if !has_blur_bg {
-                // If there are no visual clips, no backdrop is needed.
-                if primary_track.is_none_or(|t| t.clips.is_empty()) {
-                    return true;
+    if target.reframe_mode == VideoAspectReframeMode::BlurFill && has_blur_bg {
+        let primary_track = timeline
+            .tracks
+            .iter()
+            .filter(|t| t.id != BLUR_FILL_TRACK_ID)
+            .find(|t| is_visual_track_renderable(t));
+        if let Some(track) = primary_track {
+            if track.default_fit_mode != Some(ClipFitMode::Contain) {
+                return false;
+            }
+            for clip in &track.clips {
+                let is_3d = is_model3d_path(&clip.source_path)
+                    || timeline.clip_model3d.contains_key(&clip.id);
+                if !is_3d && clip.fit_mode != Some(ClipFitMode::Contain) {
+                    return false;
                 }
+            }
+        }
+        if target.subtitle_safe_reflow {
+            let mut test_clone = timeline.clone();
+            let cleaned = test_clone.without_synthetic_reframe_backdrop();
+            let planned = build_reframed_sequence_for_variant(&cleaned, target);
+            test_clone.tracks.retain(|t| t.id != BLUR_FILL_TRACK_ID);
+            fn collect_cues(
+                seq: &TimelineSequence,
+            ) -> Vec<(
+                &str,
+                &shitateya_core::features::timeline::domain::SubtitleCue,
+            )> {
+                seq.tracks
+                    .iter()
+                    .filter(|t| t.kind == TrackKind::Subtitle)
+                    .flat_map(|t| t.subtitle_cues.iter().map(move |c| (t.id.as_str(), c)))
+                    .collect()
+            }
+            if collect_cues(&planned) != collect_cues(&test_clone) {
                 return false;
             }
         }
-        VideoAspectReframeMode::CoverCrop | VideoAspectReframeMode::ContainLetterbox => {
-            if has_blur_bg {
-                return false;
-            }
-        }
+        return true;
     }
 
-    if let Some(track) = primary_track {
-        if track.default_fit_mode != Some(expected_fit) {
-            return false;
-        }
-    }
-
-    if target.subtitle_safe_reflow {
-        let mut test_clone = timeline.clone();
-        // Compare against running the planner on same dimensions with backdrop preserved.
-        let cleaned = test_clone.without_synthetic_reframe_backdrop();
-        let planned = build_reframed_sequence_for_variant(&cleaned, target);
-        test_clone.tracks.retain(|t| t.id != BLUR_FILL_TRACK_ID);
-        let planned_sub_texts: Vec<(&str, &str, &str)> = planned
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Subtitle)
-            .flat_map(|t| {
-                t.subtitle_cues
-                    .iter()
-                    .map(move |c| (t.id.as_str(), c.id.as_str(), c.text.as_str()))
-            })
-            .collect();
-        let current_sub_texts: Vec<(&str, &str, &str)> = test_clone
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Subtitle)
-            .flat_map(|t| {
-                t.subtitle_cues
-                    .iter()
-                    .map(move |c| (t.id.as_str(), c.id.as_str(), c.text.as_str()))
-            })
-            .collect();
-        if planned_sub_texts != current_sub_texts {
-            return false;
-        }
-    }
-
-    true
+    // For same-aspect BlurFill (no backdrop needed), CoverCrop, and ContainLetterbox,
+    // compare against the exact planned sequence with `edit_transactions` preserved.
+    let cleaned = timeline.without_synthetic_reframe_backdrop();
+    let mut expected = build_reframed_sequence_for_variant(&cleaned, target);
+    expected.edit_transactions = timeline.edit_transactions.clone();
+    &expected == timeline
 }
 
 fn resolve_reframe_dimensions_ja(
@@ -1027,11 +1007,12 @@ fn resolve_lut_status(
     else {
         return (None, None);
     };
-    if let Some(builtin) = builtin_studio_lut_by_id(lut_id) {
-        return (Some(true), Some(builtin.title.clone()));
-    }
+    // Match `resolve_cube_lut` precedence: custom LUTs override built-in IDs.
     if let Some(custom) = timeline.custom_luts.get(lut_id) {
         return (Some(true), Some(custom.title.clone()));
+    }
+    if let Some(builtin) = builtin_studio_lut_by_id(lut_id) {
+        return (Some(true), Some(builtin.title.clone()));
     }
     (Some(false), None)
 }
@@ -1348,12 +1329,22 @@ fn parse_node_graph_ja(
     }
     if obj.contains_key("selected_node_id") {
         next.selected_node_id = opt_non_empty_ja(obj, "selected_node_id", "node_graph")?;
+    } else if obj.get("nodes").is_some_and(|v| !v.is_null()) {
+        // When the caller replaces `nodes` without specifying `selected_node_id`,
+        // avoid failing on a stale default `"node_primary"` ID.
+        let still_exists = next
+            .selected_node_id
+            .as_ref()
+            .is_some_and(|sel| next.nodes.iter().any(|n| &n.id == sel));
+        if !still_exists {
+            next.selected_node_id = next.nodes.first().map(|n| n.id.clone());
+        }
     }
     if obj.contains_key("active_template_id") {
         next.active_template_id = opt_non_empty_ja(obj, "active_template_id", "node_graph")?;
     }
     if let Some(ref sel) = next.selected_node_id {
-        if !next.nodes.is_empty() && !next.nodes.iter().any(|n| &n.id == sel) {
+        if !next.nodes.iter().any(|n| &n.id == sel) {
             let ids: Vec<String> = next.nodes.iter().map(|n| n.id.clone()).collect();
             return Err(AgentBridgeError::InvalidRequest(format_missing_id_hint(
                 "選択ノード",
