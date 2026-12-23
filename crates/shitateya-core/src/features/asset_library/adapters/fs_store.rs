@@ -432,6 +432,17 @@ impl AssetLibraryPort for FsAssetLibraryStore {
                 entry.id
             )));
         }
+        if entry.kind == AssetLibraryKind::Image {
+            let ext = extract_extension_lower(&entry.original_filename).unwrap_or_default();
+            if ext != "psd" {
+                crate::shared::image_io::decode_image_file(source).map_err(|err| {
+                    AssetLibraryError::InvalidSpec(format!(
+                        "画像ファイル '{}' を検証できないため共有素材ライブラリーへ登録できません: {err}",
+                        source.display()
+                    ))
+                })?;
+            }
+        }
         let asset_dir = entry_dir.join(ASSET_SUBDIR_NAME);
         fs::create_dir_all(&asset_dir).map_err(|err| {
             AssetLibraryError::Storage(format!(

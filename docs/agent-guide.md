@@ -471,7 +471,8 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | `shitateya cli inspect <project.sht>` | プロジェクトのキャンバス・レイヤー・MediaPool・タイムラインを JSON 出力 |
 | `shitateya cli apply <project.sht> <operation> ['{...}' \| -]` | 任意の編集操作を実行して `.sht` へ保存（`-` で標準入力から JSON 読込） |
 | `shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]` | 指定時刻の合成フレーム PNG を書き出し |
-| `shitateya cli export-image <project.sht> <output> [--format png\|jpeg\|webp]` | Photo 合成結果を静止画書き出し |
+| `shitateya cli export-image <project.sht> <output> [--format png\|jpeg\|webp\|avif] [--quality <1-100>] [--speed <1-10>]` | Photo 合成結果を静止画書き出し（WebP は可逆、AVIF は品質・速度対応、拡張子 `.avif` 自動推論） |
+| `shitateya cli compare-export-candidates <project.sht> [--max-bytes <N>] [--crop <x,y,w,h>] [--require-alpha <true\|false>] [--out-dir <dir>] [--no-preview-base64] [--json]` | 複数形式・品質候補（PNG/WebP 可逆/JPEG/AVIF）の容量・PSNR・局所 SSIM・透過喪失警告・推奨候補を一括比較 |
 | `shitateya cli export-psd <project.sht> <output.psd>` | Photo レイヤー構成を Photoshop 互換マルチレイヤー `.psd` で書き出し |
 | `shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix\|music_only\|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high\|balanced\|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project\|match_source\|blend] [--loudness off\|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]` | タイムライン動画を MP4 書き出し（仕上げの指定は MCP `export_video` の同名項目と同じ） |
 | `shitateya cli bundle-projects --output <dir> --projects <a.sht> [...] [--exclude-non-redistributable <path> ...]` | 複数案を内容一致の共有素材フォルダ付き一式へまとめ、無劣化重複削減レポートを JSON 出力 |

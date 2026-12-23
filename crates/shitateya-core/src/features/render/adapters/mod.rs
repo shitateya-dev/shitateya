@@ -298,6 +298,23 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         tmp_guard.disarm();
         Ok(())
     }
+
+    fn validate_output_directory(&self, out_dir: &str) -> Result<(), RenderError> {
+        let trimmed = out_dir.trim();
+        if trimmed.is_empty() {
+            return Err(RenderError::InvalidRequest(
+                "Export comparison out_dir must not be blank".to_string(),
+            ));
+        }
+        let target = Path::new(trimmed);
+        if target.exists() && !target.is_dir() {
+            return Err(RenderError::InvalidRequest(format!(
+                "Export comparison out_dir '{}' already exists and is not a directory",
+                target.display()
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn resize_rgba_if_needed(

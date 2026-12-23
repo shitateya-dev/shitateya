@@ -416,6 +416,10 @@ impl<'a> RenderFlows<'a> {
             ));
         }
 
+        if let Some(out_dir) = out_dir_opt {
+            self.renderer.validate_output_directory(out_dir)?;
+        }
+
         let canvas = self.evaluate_retouch_scene_for_export(request)?;
         let width = canvas.width();
         let height = canvas.height();
@@ -441,6 +445,7 @@ impl<'a> RenderFlows<'a> {
             .len() as u64;
 
         let mut candidates = Vec::with_capacity(candidate_specs.len());
+        let mut pending_writes: Vec<(String, Vec<u8>)> = Vec::new();
         for (index, spec) in candidate_specs.iter().enumerate() {
             let label = spec.resolved_label();
             let encoded_bytes = self.renderer.encode_image_with_quality_and_speed(
@@ -482,15 +487,26 @@ impl<'a> RenderFlows<'a> {
                 None
             };
 
+            let preview_png_base64 = if compare_req.include_preview_base64 {
+                preview_png_bytes.as_deref().map(encode_base64_standard)
+            } else {
+                None
+            };
+
             let (output_path, preview_output_path) = if let Some(out_dir) = out_dir_opt {
                 let stem = candidate_file_stem(index, &label);
-                let trimmed_dir = out_dir.trim_end_matches(['/', '\\']);
-                let out_path = format!("{trimmed_dir}/{stem}.{}", spec.format_extension());
-                self.renderer
-                    .write_exported_bytes(&out_path, &encoded_bytes)?;
-                let preview_path = if let Some(ref preview_bytes) = preview_png_bytes {
-                    let path = format!("{trimmed_dir}/{stem}.preview.png");
-                    self.renderer.write_exported_bytes(&path, preview_bytes)?;
+                let base_dir = std::path::Path::new(out_dir);
+                let out_path = base_dir
+                    .join(format!("{stem}.{}", spec.format_extension()))
+                    .to_string_lossy()
+                    .into_owned();
+                pending_writes.push((out_path.clone(), encoded_bytes));
+                let preview_path = if let Some(preview_bytes) = preview_png_bytes {
+                    let path = base_dir
+                        .join(format!("{stem}.preview.png"))
+                        .to_string_lossy()
+                        .into_owned();
+                    pending_writes.push((path.clone(), preview_bytes));
                     Some(path)
                 } else {
                     None
@@ -498,12 +514,6 @@ impl<'a> RenderFlows<'a> {
                 (Some(out_path), preview_path)
             } else {
                 (None, None)
-            };
-
-            let preview_png_base64 = if compare_req.include_preview_base64 {
-                preview_png_bytes.as_deref().map(encode_base64_standard)
-            } else {
-                None
             };
 
             candidates.push(ExportCandidateMetrics {
@@ -527,6 +537,11 @@ impl<'a> RenderFlows<'a> {
                 output_path,
                 preview_output_path,
             });
+        }
+
+        // Persist artifacts only after every candidate succeeds encoding and round-trip decoding.
+        for (path, bytes) in pending_writes {
+            self.renderer.write_exported_bytes(&path, &bytes)?;
         }
 
         let recommended_index = select_recommended_candidate(

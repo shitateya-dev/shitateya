@@ -98,6 +98,13 @@ pub trait ImageRendererPort: Send + Sync {
 
     /// Persists encoded image bytes to `output_path`, creating parent directories as needed.
     fn write_exported_bytes(&self, output_path: &str, bytes: &[u8]) -> Result<(), RenderError>;
+
+    /// Validates that `out_dir` does not collide with an existing non-directory file
+    /// before encoding any comparison candidate artifacts.
+    fn validate_output_directory(&self, out_dir: &str) -> Result<(), RenderError> {
+        let _ = out_dir;
+        Ok(())
+    }
 }
 
 /// External font boundary: resolves installed typefaces and lays out text into glyph coverage.

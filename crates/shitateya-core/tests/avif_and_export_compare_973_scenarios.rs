@@ -279,6 +279,58 @@ fn avif_import_probe_composite_timeline_library_and_corrupt_guards() {
     assert!(inspect_image_file_metadata(&truncated_avif).is_err());
     assert!(decode_image_file(&truncated_avif).is_err());
 
+    // Shared asset library must reject spoofed/truncated .avif explicitly instead of placeholder fallback
+    assert!(
+        app.save_asset_to_library(SaveAssetToLibraryRequest {
+            source_path: spoofed_png_as_avif.to_string_lossy().to_string(),
+            title: "Spoofed AVIF".to_string(),
+            kind: None,
+            recipe: AssetCreationRecipe::default(),
+            source_project: None,
+        })
+        .is_err(),
+        "asset library must reject PNG renamed to .avif"
+    );
+    assert!(
+        app.save_asset_to_library(SaveAssetToLibraryRequest {
+            source_path: truncated_avif.to_string_lossy().to_string(),
+            title: "Truncated AVIF".to_string(),
+            kind: None,
+            recipe: AssetCreationRecipe::default(),
+            source_project: None,
+        })
+        .is_err(),
+        "asset library must reject truncated .avif"
+    );
+
+    // Compare engine must fail cleanly when a layer points to a corrupt .avif
+    let bad_proj = app
+        .create_project(
+            "bad-avif-compare".to_string(),
+            CanvasSpec {
+                width: 64,
+                height: 48,
+                fps: 30,
+                background_hex: "#00000000".to_string(),
+            },
+            "test",
+        )
+        .unwrap();
+    app.add_layer(
+        &bad_proj.document.id,
+        "Corrupt AVIF".to_string(),
+        LayerKind::Image,
+        Some(truncated_avif.to_string_lossy().to_string()),
+        "test",
+    )
+    .unwrap();
+    assert!(app
+        .compare_project_export_candidates(
+            &bad_proj.document.id,
+            &ExportComparisonRequest::default()
+        )
+        .is_err());
+
     // 7. Original AVIF source bytes remain bit-for-bit untouched after all operations
     assert_eq!(fs::read(&avif_path).unwrap(), avif_bytes);
     assert_eq!(fs::read(&opaque_avif_path).unwrap(), opaque_avif_bytes);
@@ -585,6 +637,98 @@ fn compare_engine_metrics_alpha_warnings_budget_crop_and_out_dir() {
         let prev_img = image::open(p_prev).unwrap().to_rgba8();
         assert_eq!(prev_img.dimensions(), (48, 32));
     }
+
+    assert!(
+        res.source_has_alpha,
+        "transparent banner must detect source alpha"
+    );
+    assert!(
+        res.require_alpha_effective,
+        "require_alpha=None must auto-protect transparency"
+    );
+    assert!(!res.candidates[0].alpha_lost);
+    assert!(!res.candidates[1].alpha_lost);
+    assert!(
+        res.candidates[2].alpha_lost,
+        "JPEG candidate must report alpha_lost=true on transparent banner"
+    );
+    assert!(res.candidates[2].alpha_match_rate < 1.0);
+    assert!(
+        !res.candidates[3].alpha_lost
+            && !res.candidates[4].alpha_lost
+            && !res.candidates[5].alpha_lost,
+        "AVIF candidates must preserve transparency (alpha_lost=false)"
+    );
+    assert_ne!(
+        res.recommended_index,
+        Some(2),
+        "JPEG must be excluded from recommendation when alpha is required"
+    );
+
+    // Explicit require_alpha=false allows JPEG into contention
+    let allow_loss = app
+        .compare_project_export_candidates(
+            &project.document.id,
+            &ExportComparisonRequest {
+                candidates: Some(vec![ExportCandidateSpec {
+                    label: Some("Only JPEG".to_string()),
+                    format: ImageExportFormat::Jpeg,
+                    quality: Some(85),
+                    speed: None,
+                }]),
+                target_max_bytes: None,
+                crop: Some(CompareCropRect {
+                    x: 8,
+                    y: 8,
+                    width: 48,
+                    height: 32,
+                }),
+                require_alpha: Some(false),
+                include_preview_base64: false,
+                out_dir: None,
+            },
+        )
+        .unwrap();
+    assert!(!allow_loss.require_alpha_effective);
+    assert!(allow_loss.candidates[0].alpha_lost);
+    assert_eq!(allow_loss.recommended_index, Some(0));
+
+    // Solid color PNG is tiny while JPEG q=95 is larger -> savings_vs_png_percent must be negative
+    let solid_proj = app
+        .create_project(
+            "compare-solid-negative-savings".to_string(),
+            CanvasSpec {
+                width: 64,
+                height: 64,
+                fps: 30,
+                background_hex: "#2060c0".to_string(),
+            },
+            "test",
+        )
+        .unwrap();
+    let neg_res = app
+        .compare_project_export_candidates(
+            &solid_proj.document.id,
+            &ExportComparisonRequest {
+                candidates: Some(vec![ExportCandidateSpec {
+                    label: Some("JPEG q=95".to_string()),
+                    format: ImageExportFormat::Jpeg,
+                    quality: Some(95),
+                    speed: None,
+                }]),
+                include_preview_base64: false,
+                ..ExportComparisonRequest::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        neg_res.candidates[0].byte_size > neg_res.baseline_png_bytes
+            && neg_res.candidates[0].savings_vs_png_percent < 0.0,
+        "expected negative savings when JPEG ({}) > PNG ({}), got {}",
+        neg_res.candidates[0].byte_size,
+        neg_res.baseline_png_bytes,
+        neg_res.candidates[0].savings_vs_png_percent
+    );
 
     // Budget = 0 forces recommended_index = None (never fakes a recommendation)
     let zero_budget = app

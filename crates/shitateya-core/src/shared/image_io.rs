@@ -1,7 +1,7 @@
 //! Shared Pure-Rust image decoding, dimension probing, and AVIF encoding helpers.
 //!
-//! Uses `zenavif` (`rav1d-safe`, zero C/nasm dependencies) for AVIF decoding
-//! with full straight-alpha RGBA support, and `image`'s `ravif`-backed encoder
+//! Uses `heifer` (`MIT OR Apache-2.0`, `#![forbid(unsafe_code)]`, zero C/nasm dependencies)
+//! for AVIF decoding with full RGBA alpha support, and `image`'s `ravif`-backed encoder
 //! for Pure-Rust AVIF encoding.
 
 use std::fs::File;
@@ -11,8 +11,6 @@ use std::path::Path;
 
 use image::codecs::avif::AvifEncoder;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageReader, RgbaImage};
-use zenavif::{decode_with, DecoderConfig, Unstoppable};
-use zenpixels_convert::PixelPlan;
 
 /// Maximum input image bytes eagerly decoded during dimension+alpha probing
 /// for non-AVIF formats (larger files fall back to header metadata).
@@ -66,31 +64,21 @@ pub fn has_transparent_pixels(rgba: &RgbaImage) -> bool {
     rgba.pixels().any(|pixel| pixel.0[3] < 255)
 }
 
-/// Decodes AVIF bytes into straight-alpha sRGB `RgbaImage` using Pure-Rust `zenavif`.
+/// Decodes AVIF bytes into straight-alpha sRGB `RgbaImage` using Pure-Rust `heifer` (`MIT OR Apache-2.0`).
 pub fn decode_avif_bytes(bytes: &[u8]) -> Result<RgbaImage, String> {
     if !is_avif_bytes(bytes) {
         return Err("AVIF 形式のヘッダー（ftyp avif/avis）が見つかりません".to_string());
     }
-    let config = DecoderConfig::new().frame_size_limit(MAX_AVIF_FRAME_PIXELS);
+    let options = heifer::Options::new().with_max_pixels(u64::from(MAX_AVIF_FRAME_PIXELS));
     let decoded = panic::catch_unwind(AssertUnwindSafe(|| {
-        decode_with(bytes, &config, &Unstoppable).map_err(|err| err.to_string())
+        heifer::decode_srgb_rgba8(bytes, &options).map_err(|err| err.to_string())
     }))
     .map_err(|_| "AVIF デコード中に予期しないエラーが発生しました".to_string())?
     .map_err(|err| format!("AVIF 画像をデコードできませんでした: {err}"))?;
 
-    let rgba_buf = PixelPlan::to_rgba8(&decoded)
-        .map_err(|err| format!("AVIF 画素データを RGBA8 へ変換できませんでした: {err}"))?;
-    let width = rgba_buf.width();
-    let height = rgba_buf.height();
-    let raw = match rgba_buf.as_contiguous_bytes() {
-        Some(slice) => slice.to_vec(),
-        None => rgba_buf
-            .as_view()
-            .to_contiguous_bytes()
-            .map_err(|err| format!("AVIF 画素バッファの連結に失敗しました: {err}"))?
-            .into_owned(),
-    };
-    RgbaImage::from_raw(width, height, raw).ok_or_else(|| {
+    let width = decoded.width;
+    let height = decoded.height;
+    RgbaImage::from_raw(width, height, decoded.data).ok_or_else(|| {
         format!("AVIF 変換後のバッファ長が寸法 ({width}x{height} RGBA8) と一致しません")
     })
 }
