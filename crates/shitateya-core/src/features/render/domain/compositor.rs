@@ -493,7 +493,12 @@ impl LinearCanvas {
             .zip(adjusted.pixels.iter())
             .enumerate()
         {
-            if !dst.a.is_finite() || dst.a <= 1e-6 {
+            if !dst.a.is_finite() {
+                *dst = LinearRgba::TRANSPARENT;
+                continue;
+            }
+            dst.a = clamp_unit(dst.a);
+            if dst.a <= 1e-6 {
                 continue;
             }
             let mask_alpha = mask_pixels
@@ -573,7 +578,11 @@ impl LinearCanvas {
             let yp = (y + 1).min(h - 1);
             for x in 0..w {
                 let c11 = source[y * w + x];
-                if !c11.a.is_finite() || c11.a <= 1e-6 {
+                if !c11.a.is_finite() {
+                    self.pixels[y * w + x] = LinearRgba::TRANSPARENT;
+                    continue;
+                }
+                if c11.a <= 1e-6 {
                     continue;
                 }
                 let xm = x.saturating_sub(1);
@@ -581,26 +590,27 @@ impl LinearCanvas {
 
                 // Alpha-weighted 3x3 Gaussian blur so transparent/semi-transparent neighbors
                 // never inject halos or leak hidden RGB into visible edges.
+                // Accumulate in f64 to avoid f32 overflow on finite high-HDR pixels.
                 let neighbors = [
-                    (source[ym * w + xm], 1.0_f32),
-                    (source[ym * w + x], 2.0_f32),
-                    (source[ym * w + xp], 1.0_f32),
-                    (source[y * w + xm], 2.0_f32),
-                    (c11, 4.0_f32),
-                    (source[y * w + xp], 2.0_f32),
-                    (source[yp * w + xm], 1.0_f32),
-                    (source[yp * w + x], 2.0_f32),
-                    (source[yp * w + xp], 1.0_f32),
+                    (source[ym * w + xm], 1.0_f64),
+                    (source[ym * w + x], 2.0_f64),
+                    (source[ym * w + xp], 1.0_f64),
+                    (source[y * w + xm], 2.0_f64),
+                    (c11, 4.0_f64),
+                    (source[y * w + xp], 2.0_f64),
+                    (source[yp * w + xm], 1.0_f64),
+                    (source[yp * w + x], 2.0_f64),
+                    (source[yp * w + xp], 1.0_f64),
                 ];
-                let mut sum_r = 0.0_f32;
-                let mut sum_g = 0.0_f32;
-                let mut sum_b = 0.0_f32;
-                let mut sum_a = 0.0_f32;
+                let mut sum_r = 0.0_f64;
+                let mut sum_g = 0.0_f64;
+                let mut sum_b = 0.0_f64;
+                let mut sum_a = 0.0_f64;
                 for (px, weight) in neighbors {
-                    let wa = weight * clamp_unit(px.a);
-                    sum_r += sanitize_channel(px.r) * wa;
-                    sum_g += sanitize_channel(px.g) * wa;
-                    sum_b += sanitize_channel(px.b) * wa;
+                    let wa = weight * f64::from(clamp_unit(px.a));
+                    sum_r += f64::from(sanitize_channel(px.r)) * wa;
+                    sum_g += f64::from(sanitize_channel(px.g)) * wa;
+                    sum_b += f64::from(sanitize_channel(px.b)) * wa;
                     sum_a += wa;
                 }
                 if !sum_a.is_finite() || sum_a <= 1e-6 {
@@ -609,14 +619,15 @@ impl LinearCanvas {
                 let blur_r = sum_r / sum_a;
                 let blur_g = sum_g / sum_a;
                 let blur_b = sum_b / sum_a;
-                let c_r = sanitize_channel(c11.r);
-                let c_g = sanitize_channel(c11.g);
-                let c_b = sanitize_channel(c11.b);
+                let c_r = f64::from(sanitize_channel(c11.r));
+                let c_g = f64::from(sanitize_channel(c11.g));
+                let c_b = f64::from(sanitize_channel(c11.b));
+                let amt = f64::from(amount);
 
                 let dst = &mut self.pixels[y * w + x];
-                dst.r = sanitize_channel(c_r + amount * (c_r - blur_r));
-                dst.g = sanitize_channel(c_g + amount * (c_g - blur_g));
-                dst.b = sanitize_channel(c_b + amount * (c_b - blur_b));
+                dst.r = sanitize_channel_f64(c_r + amt * (c_r - blur_r));
+                dst.g = sanitize_channel_f64(c_g + amt * (c_g - blur_g));
+                dst.b = sanitize_channel_f64(c_b + amt * (c_b - blur_b));
             }
         }
     }
@@ -661,17 +672,13 @@ pub fn composite_scene(
             "Decoded layer count does not match render request layer count".to_string(),
         ));
     }
+    validate_scene_dimensions(request.width, request.height)?;
 
     let background = parse_hex_rgba(&request.background_hex);
     let mut canvas = LinearCanvas::solid(request.width, request.height, background)?;
 
     for (index, (spec, decoded)) in request.layers.iter().zip(decoded_layers.iter()).enumerate() {
-        if !spec.opacity.is_finite() {
-            return Err(RenderError::InvalidRequest(format!(
-                "Layer '{}' opacity must be finite",
-                spec.id
-            )));
-        }
+        validate_layer_opacity(&spec.id, spec.opacity)?;
         if !spec.visible || spec.opacity <= 0.0 {
             continue;
         }
@@ -750,18 +757,14 @@ pub fn composite_retouch_layers(
             "Decoded layer count does not match retouch render request layer count".to_string(),
         ));
     }
+    validate_scene_dimensions(request.width, request.height)?;
 
     let background = parse_hex_rgba(&request.background_hex);
     let mut canvas = LinearCanvas::solid(request.width, request.height, background)?;
 
     for (index, (spec, source)) in request.layers.iter().zip(sources.iter()).enumerate() {
         let base = &spec.base;
-        if !base.opacity.is_finite() {
-            return Err(RenderError::InvalidRequest(format!(
-                "Layer '{}' opacity must be finite",
-                base.id
-            )));
-        }
+        validate_layer_opacity(&base.id, base.opacity)?;
         if !base.visible || base.opacity <= 0.0 {
             continue;
         }
@@ -1050,18 +1053,18 @@ pub(crate) fn render_adjustment_layer(
     };
 
     let mut mask: Option<LinearCanvas> = None;
-    let mask_strokes: Vec<BrushStrokeSpec> = spec
-        .brush_strokes
-        .iter()
-        .filter(|stroke| {
-            matches!(
-                stroke.target,
-                BrushTarget::MaskHide | BrushTarget::MaskReveal
-            ) && !stroke.points.is_empty()
-                && stroke.opacity > 1e-6
-        })
-        .cloned()
-        .collect();
+    let mut mask_strokes: Vec<BrushStrokeSpec> = Vec::new();
+    for stroke in &spec.brush_strokes {
+        if matches!(
+            stroke.target,
+            BrushTarget::MaskHide | BrushTarget::MaskReveal
+        ) {
+            stroke.validate()?;
+            if !stroke.points.is_empty() && stroke.opacity > 1e-6 {
+                mask_strokes.push(stroke.clone());
+            }
+        }
+    }
     if !mask_strokes.is_empty() {
         let mut mask_canvas = LinearCanvas::solid(
             below.width(),
@@ -1132,6 +1135,10 @@ pub(crate) fn render_adjustment_layer(
                     BrushTarget::MaskHide | BrushTarget::MaskReveal
                 ) =>
             {
+                stroke.validate()?;
+                if stroke.points.is_empty() || stroke.opacity <= 1e-6 {
+                    continue;
+                }
                 let mask_canvas = match mask.as_mut() {
                     Some(existing) => existing,
                     None => {
@@ -1164,9 +1171,34 @@ pub(crate) fn render_adjustment_layer(
     Ok((adjusted, mask))
 }
 
+const MAX_SCENE_DIMENSION: u32 = 16_384;
+
+fn validate_scene_dimensions(width: u32, height: u32) -> Result<(), RenderError> {
+    if width == 0 || height == 0 {
+        return Err(RenderError::InvalidRequest(
+            "Render dimensions must be positive".to_string(),
+        ));
+    }
+    if width > MAX_SCENE_DIMENSION || height > MAX_SCENE_DIMENSION {
+        return Err(RenderError::InvalidRequest(format!(
+            "Render dimensions exceed {MAX_SCENE_DIMENSION}px limit"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_layer_opacity(layer_id: &str, opacity: f64) -> Result<(), RenderError> {
+    if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+        return Err(RenderError::InvalidRequest(format!(
+            "Layer '{layer_id}' opacity must be finite and between 0.0 and 1.0"
+        )));
+    }
+    Ok(())
+}
+
 #[inline]
 fn clamp_unit(v: f32) -> f32 {
-    if v.is_nan() {
+    if v.is_nan() || v == 0.0 {
         0.0
     } else {
         v.clamp(0.0, 1.0)
@@ -1176,7 +1208,26 @@ fn clamp_unit(v: f32) -> f32 {
 #[inline]
 fn sanitize_channel(v: f32) -> f32 {
     if v.is_finite() {
-        v.max(0.0)
+        if v <= 0.0 {
+            0.0
+        } else {
+            v
+        }
+    } else if v.is_infinite() && v.is_sign_positive() {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sanitize_channel_f64(v: f64) -> f32 {
+    if v.is_finite() {
+        if v <= 0.0 {
+            0.0
+        } else {
+            v.min(f64::from(f32::MAX)) as f32
+        }
     } else if v.is_infinite() && v.is_sign_positive() {
         1.0
     } else {
@@ -1187,7 +1238,12 @@ fn sanitize_channel(v: f32) -> f32 {
 #[inline]
 fn sanitize_param(v: f64, min: f64, max: f64) -> f64 {
     if v.is_finite() {
-        v.clamp(min, max)
+        let clamped = v.clamp(min, max);
+        if clamped == 0.0 {
+            0.0
+        } else {
+            clamped
+        }
     } else {
         0.0
     }
@@ -1202,8 +1258,11 @@ fn composite_blended_channel(
     sa: f32,
     out_a: f32,
 ) -> f32 {
-    let mixed_src = (1.0 - da) * src + da * blended;
-    sanitize_channel((sa * mixed_src + da * (1.0 - sa) * dst) / out_a)
+    let da64 = f64::from(da);
+    let sa64 = f64::from(sa);
+    let out_a64 = f64::from(out_a);
+    let mixed_src = (1.0 - da64) * f64::from(src) + da64 * f64::from(blended);
+    sanitize_channel_f64((sa64 * mixed_src + da64 * (1.0 - sa64) * f64::from(dst)) / out_a64)
 }
 
 #[inline]
@@ -1223,8 +1282,44 @@ fn checked_pixel_count(width: u32, height: u32) -> Result<usize, RenderError> {
         .ok_or_else(|| {
             RenderError::InvalidRequest("Canvas dimensions overflow pixel buffer size".to_string())
         })?;
-    count.checked_mul(4).ok_or_else(|| {
-        RenderError::InvalidRequest("Canvas dimensions overflow byte buffer size".to_string())
-    })?;
+    count
+        .checked_mul(std::mem::size_of::<LinearRgba>())
+        .ok_or_else(|| {
+            RenderError::InvalidRequest("Canvas dimensions overflow byte buffer size".to_string())
+        })?;
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_zero_normalizes_to_positive_zero() {
+        assert_eq!(clamp_unit(-0.0).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(sanitize_channel(-0.0).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(sanitize_channel_f64(-0.0).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(sanitize_param(-0.0, -5.0, 5.0).to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn blend_adjustment_over_normalizes_out_of_range_and_negative_zero_alpha() {
+        let adjusted =
+            LinearCanvas::solid(2, 2, LinearRgba::new(0.8, 0.2, 0.2, 1.0)).expect("adjusted");
+
+        let mut high_a =
+            LinearCanvas::solid(2, 2, LinearRgba::new(0.2, 0.4, 0.6, 5.0)).expect("high_a");
+        high_a.blend_adjustment_over(&adjusted, None, 0.5, RenderBlendMode::Normal);
+        assert_eq!(high_a.pixels()[0].a, 1.0);
+
+        let mut neg_a =
+            LinearCanvas::solid(2, 2, LinearRgba::new(0.2, 0.4, 0.6, -0.5)).expect("neg_a");
+        neg_a.blend_adjustment_over(&adjusted, None, 0.5, RenderBlendMode::Normal);
+        assert_eq!(neg_a.pixels()[0].a.to_bits(), 0.0_f32.to_bits());
+
+        let mut neg_zero_a =
+            LinearCanvas::solid(2, 2, LinearRgba::new(0.2, 0.4, 0.6, -0.0)).expect("neg_zero_a");
+        neg_zero_a.blend_adjustment_over(&adjusted, None, 0.5, RenderBlendMode::Normal);
+        assert_eq!(neg_zero_a.pixels()[0].a.to_bits(), 0.0_f32.to_bits());
+    }
 }
