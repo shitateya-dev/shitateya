@@ -39,6 +39,7 @@ import {
 } from "../../app/studioCanvasPointerGuards";
 import { formatTrackDisplayName, type MediaPoolItem } from "../../app/studioTypes";
 import { buildDeterministicWaveform, formatTimecode } from "../../app/timecode";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { ApplyThreePointEditResult, StudioStateController } from "../../app/useStudioState";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
 import {
@@ -108,6 +109,8 @@ function sourceAssetKindLabel(kind: SourceAssetKind): string {
   return "動画";
 }
 
+let threePointEditInFlight = false;
+
 /**
  * ソースモニターで選択中の IN/OUT 範囲を、タイムラインの現在位置へ
  * 割り込み挿入（Ripple Insert）または上書き配置（Overwrite）として反映する。
@@ -118,6 +121,9 @@ export async function executeSourceThreePointEdit(params: {
   readonly sourceState: SourceMonitorState;
   readonly targetTrackId?: string | null;
 }): Promise<ApplyThreePointEditResult | null> {
+  if (threePointEditInFlight) {
+    return null;
+  }
   const { studio, mode, sourceState, targetTrackId } = params;
   const timeline = studio.timeline;
   if (!timeline || !sourceState.assetId || sourceState.durationMs <= 0) {
@@ -168,6 +174,7 @@ export async function executeSourceThreePointEdit(params: {
     outMs: range.endMs,
   };
 
+  threePointEditInFlight = true;
   try {
     let result: ApplyThreePointEditResult | null = null;
     if (studio.applyThreePointEdit) {
@@ -265,6 +272,8 @@ export async function executeSourceThreePointEdit(params: {
       autoDismissMs: 4200,
     });
     return null;
+  } finally {
+    threePointEditInFlight = false;
   }
 }
 
@@ -274,8 +283,41 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   const panelRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const scrubBarRef = useRef<HTMLDivElement>(null);
+  const scrubTargetElRef = useRef<HTMLElement | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const copyReqSeqRef = useRef<number>(0);
+  const focusedEscapeCleanupRef = useRef<(() => void) | null>(null);
+  const [threePointBusy, setThreePointBusy] = useState<boolean>(false);
   const sourceRef = useRef(source);
   sourceRef.current = source;
+
+  const releaseFocusedEscape = useCallback(() => {
+    const cleanup = focusedEscapeCleanupRef.current;
+    focusedEscapeCleanupRef.current = null;
+    cleanup?.();
+  }, []);
+
+  const bindScopedInputEscape = useCallback(
+    (event: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>, onEscape?: () => void) => {
+      releaseFocusedEscape();
+      const inputEl = event.currentTarget;
+      let active = true;
+      const unregister = registerModalEscapeHandler(() => {
+        if (!active) return;
+        active = false;
+        focusedEscapeCleanupRef.current = null;
+        unregister();
+        onEscape?.();
+        inputEl?.blur?.();
+      });
+      focusedEscapeCleanupRef.current = () => {
+        if (!active) return;
+        active = false;
+        unregister();
+      };
+    },
+    [releaseFocusedEscape],
+  );
 
   const scrubControllerRef = useRef<StudioDragSessionController<
     { readonly originMs: number; readonly assetId: string | null },
@@ -286,14 +328,17 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
     scrubControllerRef.current = createStudioDragSessionController({
       hasChanged: (origin, draft) => origin.originMs !== draft.nextMs,
       onCommit: (draft, origin) => {
+        scrubTargetElRef.current = null;
         if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
         sourceMonitorStoreActions.setPlayheadMs(draft.nextMs);
       },
       onCancel: (origin) => {
+        scrubTargetElRef.current = null;
         if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
         sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
       },
       onRestore: (origin) => {
+        scrubTargetElRef.current = null;
         if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
         sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
       },
@@ -304,9 +349,11 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
           latest.durationMs <= 0 ||
           latest.assetId !== session.origin.assetId
         ) {
+          scrubControllerRef.current?.cancel(event.pointerId);
           return;
         }
-        const rect = session.draft.rect;
+        const liveRect = scrubTargetElRef.current?.getBoundingClientRect();
+        const rect = liveRect && liveRect.width > 0 ? liveRect : session.draft.rect;
         if (rect.width <= 0) return;
         const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
         const nextMs = Math.round(ratio * latest.durationMs);
@@ -317,11 +364,16 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   }
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = scrubControllerRef.current;
     return () => {
+      mountedRef.current = false;
+      copyReqSeqRef.current += 1;
+      releaseFocusedEscape();
+      scrubTargetElRef.current = null;
       controller?.dispose();
     };
-  }, []);
+  }, [releaseFocusedEscape]);
 
   const prevAssetIdRef = useRef<string | null>(source.assetId);
   const [bookmarks, setBookmarks] = useState<readonly SourceMonitorBookmark[]>(() =>
@@ -348,13 +400,32 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   useEffect(() => {
     if (prevAssetIdRef.current !== source.assetId) {
       prevAssetIdRef.current = source.assetId;
+      copyReqSeqRef.current += 1;
+      releaseFocusedEscape();
+      scrubTargetElRef.current = null;
       scrubControllerRef.current?.dispose();
       setBookmarks(loadSourceBookmarks(source.assetId));
       const entry = source.assetId ? assetHistoryMapRef.current.get(source.assetId) : undefined;
       setHistoryCounts({ past: entry?.past.length ?? 0, future: entry?.future.length ?? 0 });
+      setBookmarkNameDraft("");
+      setBookmarkNoteDraft("");
+      setBookmarkSearch("");
+      setShareText("");
       setLogFeedback(null);
+      if (!source.assetId) {
+        setBookmarksOpen(false);
+        setShareOpen(false);
+      }
     }
-  }, [source.assetId]);
+  }, [releaseFocusedEscape, source.assetId]);
+
+  useEffect(() => {
+    if (source.durationMs <= 0) {
+      releaseFocusedEscape();
+      setBookmarksOpen(false);
+      setShareOpen(false);
+    }
+  }, [releaseFocusedEscape, source.durationMs]);
 
   const filteredBookmarks = useMemo(
     () => filterSourceBookmarks(bookmarks, bookmarkSearch),
@@ -488,6 +559,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   const handleDeleteBookmark = (name: string) => {
     const assetId = source.assetId;
     if (!assetId) return;
+    if (!bookmarks.some((b) => b.name === name)) return;
     recordActionBeforeMutate();
     const res = deleteSourceBookmark(bookmarks, name);
     if (!res.deleted) return;
@@ -510,7 +582,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
     });
   };
 
-  const handleCopyShareText = () => {
+  const handleCopyShareText = async () => {
     const res = buildFormattedExport(exportFormat, bookmarks);
     const text = shareText.trim() || (res.ok ? res.text : "");
     if (!text) {
@@ -518,10 +590,39 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       return;
     }
     if (!shareText.trim() && res.ok) setShareText(res.text);
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => undefined);
+    const reqId = copyReqSeqRef.current + 1;
+    copyReqSeqRef.current = reqId;
+    const targetAssetId = sourceRef.current.assetId;
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+      setLogFeedback({
+        tone: "error",
+        text: "この環境ではクリップボードコピーを利用できません。下の入力欄から手動でコピーしてください。",
+      });
+      return;
     }
-    setLogFeedback({ tone: "ok", text: "共有テキストをクリップボードへコピーしました。" });
+    try {
+      await navigator.clipboard.writeText(text);
+      if (
+        !mountedRef.current ||
+        copyReqSeqRef.current !== reqId ||
+        sourceRef.current.assetId !== targetAssetId
+      ) {
+        return;
+      }
+      setLogFeedback({ tone: "ok", text: "共有テキストをクリップボードへコピーしました。" });
+    } catch {
+      if (
+        !mountedRef.current ||
+        copyReqSeqRef.current !== reqId ||
+        sourceRef.current.assetId !== targetAssetId
+      ) {
+        return;
+      }
+      setLogFeedback({
+        tone: "error",
+        text: "クリップボードへのコピーに失敗しました。下の入力欄から手動でコピーしてください。",
+      });
+    }
   };
 
   const handleImportLog = () => {
@@ -535,10 +636,12 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       setLogFeedback({ tone: "error", text: res.message });
       return;
     }
-    recordActionBeforeMutate();
-    setBookmarks(res.bookmarks);
-    saveSourceBookmarks(assetId, res.bookmarks);
     const s = res.summary;
+    if (s.added > 0 || s.overwritten > 0) {
+      recordActionBeforeMutate();
+      setBookmarks(res.bookmarks);
+      saveSourceBookmarks(assetId, res.bookmarks);
+    }
     const parts = [`追加 ${s.added}件`, `上書き ${s.overwritten}件`, `スキップ ${s.skipped}件`];
     if (s.renamed > 0) parts.push(`別名 ${s.renamed}件`);
     if (s.normalized > 0) parts.push(`補正 ${s.normalized}箇所`);
@@ -748,20 +851,24 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       if (!hasLoadedAsset || !isPrimaryPointerEvent(event)) return;
       const controller = scrubControllerRef.current;
       if (!controller) return;
-      const rect = event.currentTarget.getBoundingClientRect();
+      const targetEl = event.currentTarget;
+      const rect = targetEl.getBoundingClientRect();
       const nextMs = computeScrubMsFromClientX(event.clientX, rect);
       if (nextMs === null) return;
       const latest = sourceRef.current;
       sourceMonitorStoreActions.setSourceFocused(true);
+      scrubTargetElRef.current = targetEl;
       const started = controller.begin({
         pointerId: event.pointerId,
         button: event.button,
         origin: { originMs: latest.playheadMs, assetId: latest.assetId },
         initialDraft: { nextMs, rect },
-        target: event.currentTarget,
+        target: targetEl,
       });
       if (started) {
         sourceMonitorStoreActions.setPlayheadMs(nextMs);
+      } else {
+        scrubTargetElRef.current = null;
       }
     },
     [computeScrubMsFromClientX, hasLoadedAsset],
@@ -773,11 +880,13 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       const active = controller?.getActive();
       if (!controller || !active || active.pointerId !== event.pointerId) return;
       const latest = sourceRef.current;
-      if (latest.assetId !== active.origin.assetId) {
+      if (latest.assetId !== active.origin.assetId || latest.durationMs <= 0) {
+        scrubTargetElRef.current = null;
         controller.dispose();
         return;
       }
-      const rect = active.draft.rect;
+      const liveRect = scrubTargetElRef.current?.getBoundingClientRect();
+      const rect = liveRect && liveRect.width > 0 ? liveRect : active.draft.rect;
       const nextMs = computeScrubMsFromClientX(event.clientX, rect);
       if (nextMs === null) return;
       controller.update(event.pointerId, { nextMs, rect });
@@ -829,11 +938,15 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
 
   const handleThreePointEdit = useCallback(
     (mode: ThreePointEditMode) => {
+      if (threePointEditInFlight) return;
+      setThreePointBusy(true);
       void executeSourceThreePointEdit({
         studio,
         mode,
         sourceState: sourceRef.current,
         targetTrackId: targetTrack?.id ?? studio.selectedTrackId,
+      }).finally(() => {
+        if (mountedRef.current) setThreePointBusy(false);
       });
     },
     [studio, targetTrack?.id],
@@ -1313,7 +1426,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
           <button
             type="button"
             data-testid="source-three-point-insert-button"
-            disabled={!hasLoadedAsset || !targetTrack}
+            disabled={!hasLoadedAsset || !targetTrack || threePointBusy}
             onClick={() => handleThreePointEdit("insert")}
             title="現在の再生ヘッド位置へ割り込み挿入（既存クリップを後ろへずらして差し込む · F9）"
             className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-semibold text-[var(--tone-cyan-fg)] transition-colors hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1325,7 +1438,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
           <button
             type="button"
             data-testid="source-three-point-overwrite-button"
-            disabled={!hasLoadedAsset || !targetTrack}
+            disabled={!hasLoadedAsset || !targetTrack || threePointBusy}
             onClick={() => handleThreePointEdit("overwrite")}
             title="現在の再生ヘッド位置へ上書き配置（後続クリップをずらさず区間を置き換える · F10）"
             className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/30 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1416,24 +1529,43 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
               <input
                 type="text"
                 data-testid="source-bookmark-name-input"
+                disabled={!hasLoadedAsset}
                 placeholder="見どころ区間名"
                 value={bookmarkNameDraft}
+                onFocus={(e) => bindScopedInputEscape(e)}
+                onBlur={releaseFocusedEscape}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.repeat && !isImeComposingStudioKey(e)) {
+                    e.preventDefault();
+                    handleSaveBookmark();
+                  }
+                }}
                 onChange={(e) => setBookmarkNameDraft(e.target.value)}
-                className="h-[22px] min-w-[110px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+                className="h-[22px] min-w-[110px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
               <input
                 type="text"
                 data-testid="source-bookmark-note-input"
+                disabled={!hasLoadedAsset}
                 placeholder="メモ（任意）"
                 value={bookmarkNoteDraft}
+                onFocus={(e) => bindScopedInputEscape(e)}
+                onBlur={releaseFocusedEscape}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.repeat && !isImeComposingStudioKey(e)) {
+                    e.preventDefault();
+                    handleSaveBookmark();
+                  }
+                }}
                 onChange={(e) => setBookmarkNoteDraft(e.target.value)}
-                className="h-[22px] min-w-[110px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+                className="h-[22px] min-w-[110px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
               <button
                 type="button"
                 data-testid="source-bookmark-save-btn"
+                disabled={!hasLoadedAsset}
                 onClick={handleSaveBookmark}
-                className="inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                className="inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Save className="h-2.5 w-2.5 shrink-0" />
                 控え保存
@@ -1446,10 +1578,13 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 <input
                   type="text"
                   data-testid="source-bookmark-search-input"
+                  disabled={!hasLoadedAsset}
                   placeholder="名前・メモで検索"
                   value={bookmarkSearch}
+                  onFocus={(e) => bindScopedInputEscape(e, () => setBookmarkSearch(""))}
+                  onBlur={releaseFocusedEscape}
                   onChange={(e) => setBookmarkSearch(e.target.value)}
-                  className="h-[20px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+                  className="h-[20px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </div>
               <span
@@ -1488,14 +1623,14 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                       onClick={() => handleApplyBookmark(bm)}
                       className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-left"
                     >
-                      <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                      <span className="min-w-0 max-w-full truncate text-[10px] font-semibold text-[var(--text-primary)]">
                         {bm.name}
                       </span>
                       <span className="shrink-0 font-timecode text-[10px] text-[var(--tone-cyan-fg)]">
                         {formatTimecode(bm.inMs, fps)}–{formatTimecode(bm.outMs, fps)}
                       </span>
                       {bm.note ? (
-                        <span className="truncate text-[10px] text-[var(--text-secondary)]">
+                        <span className="min-w-0 max-w-full truncate text-[10px] text-[var(--text-secondary)]">
                           {bm.note}
                         </span>
                       ) : null}
@@ -1545,13 +1680,14 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                     key={fmt}
                     type="button"
                     data-testid={`source-log-format-${fmt}`}
+                    disabled={!hasLoadedAsset}
                     aria-pressed={exportFormat === fmt}
                     onClick={() => {
                       setExportFormat(fmt);
                       const res = buildFormattedExport(fmt, bookmarks);
                       if (res.ok) setShareText(res.text);
                     }}
-                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       exportFormat === fmt
                         ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1565,9 +1701,10 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 <span className="whitespace-nowrap">重複時の扱い</span>
                 <select
                   data-testid="source-log-policy-select"
+                  disabled={!hasLoadedAsset}
                   value={importPolicy}
                   onChange={(e) => setImportPolicy(e.target.value as SourceMonitorImportPolicy)}
-                  className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] outline-none"
+                  className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <option value="rename">別名追加</option>
                   <option value="overwrite">上書き</option>
@@ -1579,8 +1716,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
               <button
                 type="button"
                 data-testid="source-log-export-btn"
+                disabled={!hasLoadedAsset}
                 onClick={() => handleExportLog(exportFormat)}
-                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Download className="h-2.5 w-2.5" />
                 書き出し
@@ -1588,8 +1726,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
               <button
                 type="button"
                 data-testid="source-log-copy-btn"
-                onClick={handleCopyShareText}
-                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                disabled={!hasLoadedAsset}
+                onClick={() => void handleCopyShareText()}
+                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Copy className="h-2.5 w-2.5" />
                 コピー
@@ -1597,8 +1736,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
               <button
                 type="button"
                 data-testid="source-log-import-btn"
+                disabled={!hasLoadedAsset}
                 onClick={handleImportLog}
-                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)]"
+                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Upload className="h-2.5 w-2.5" />
                 JSON取り込み
@@ -1606,11 +1746,14 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             </div>
             <textarea
               data-testid="source-log-textarea"
+              disabled={!hasLoadedAsset}
               rows={3}
               placeholder="書き出したロギング表、または受け取った共有 JSON を貼り付け"
               value={shareText}
+              onFocus={(e) => bindScopedInputEscape(e)}
+              onBlur={releaseFocusedEscape}
               onChange={(e) => setShareText(e.target.value)}
-              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </div>
         ) : null}
@@ -1618,7 +1761,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
         {logFeedback ? (
           <div
             data-testid="source-log-feedback"
-            role="status"
+            role={logFeedback.tone === "error" ? "alert" : "status"}
             className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] leading-snug ${
               logFeedback.tone === "error"
                 ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
