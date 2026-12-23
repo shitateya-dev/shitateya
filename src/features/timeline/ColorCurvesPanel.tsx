@@ -1,4 +1,18 @@
-import { Redo2, RotateCcw, Sparkles, Undo2 } from "lucide-react";
+import {
+  ClipboardCopy,
+  ClipboardPaste,
+  Download,
+  FolderCog,
+  Redo2,
+  RotateCcw,
+  Save,
+  Search,
+  Sparkles,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+} from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   attachActiveDragAbortListeners,
@@ -16,6 +30,7 @@ import {
   type ColorCurvePoint,
   type ColorCurvesPresetId,
   type ColorCurvesSpec,
+  createDefaultColorCurvesSpec,
   evaluateColorCurve,
   hueDegToUnit,
   hueUnitToDeg,
@@ -28,6 +43,20 @@ import {
   upsertColorCurvePoint,
   wrapHueUnit,
 } from "./colorCurvesEngine";
+import {
+  ALL_COLOR_CURVE_KINDS,
+  areColorCurvesSpecsEqual,
+  COLOR_CURVES_PRESET_NAME_MAX,
+  COLOR_CURVES_PRESET_NOTE_MAX,
+  type ColorCurvesConflictPolicy,
+  type ColorCurvesCustomPreset,
+  cloneColorCurvesSpec,
+  colorCurvesPresetActions,
+  diffColorCurveChannels,
+  filterAndSortColorCurvesPresets,
+  matchColorCurvesPresetId,
+  useColorCurvesPresetStore,
+} from "./colorCurvesPresetStore";
 
 export interface ColorCurvesPanelProps {
   readonly spec: ColorCurvesSpec;
@@ -42,7 +71,15 @@ export interface ColorCurvesPanelProps {
   readonly canRedo?: boolean;
   readonly onUndo?: () => void;
   readonly onRedo?: () => void;
+  /** Optional clip identifier to isolate Undo/Redo fallback and A/B snapshots across clips */
+  readonly clipScopeKey?: string;
+  /** Optional initial expanded state for the JSON share/exchange drawer */
+  readonly defaultExchangeOpen?: boolean;
 }
+
+const MAX_UNDO_STEPS = 50;
+const DISABLED_CONTROL_CLS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
 
 const SVG_WIDTH = 240;
 const SVG_HEIGHT = 148;
@@ -175,18 +212,50 @@ export function ColorCurvesPanel({
   nodeBypassed = false,
   initialCurveKind = "hue_vs_hue",
   onChange,
-  onApplyPreset,
+  onApplyPreset: _onApplyPreset,
   onResetCurve,
   onResetAll,
   canUndo = false,
   canRedo = false,
   onUndo,
   onRedo,
+  clipScopeKey,
+  defaultExchangeOpen = false,
 }: ColorCurvesPanelProps) {
   const uid = useId().replace(/:/g, "");
   const [activeKind, setActiveKind] = useState<ColorCurveKind>(initialCurveKind);
   const [selectedPointIndex, setSelectedPointIndex] = useState<number | null>(null);
   const [draftSpec, setDraftSpec] = useState<ColorCurvesSpec | null>(null);
+
+  // Per-clip Undo/Redo fallback (used only when parent does not provide onUndo/onRedo) & A/B compare
+  const [localPast, setLocalPast] = useState<readonly ColorCurvesSpec[]>([]);
+  const [localFuture, setLocalFuture] = useState<readonly ColorCurvesSpec[]>([]);
+  const [slotA, setSlotA] = useState<ColorCurvesSpec | null>(null);
+  const [slotB, setSlotB] = useState<ColorCurvesSpec | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B" | null>(null);
+
+  // Custom looks store & UI state
+  const presetStore = useColorCurvesPresetStore();
+  const [nameDraft, setNameDraft] = useState("");
+  const [noteDraft, setNoteDraft] = useState("");
+  const [favDraft, setFavDraft] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    readonly kind: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+
+  // JSON share drawer state
+  const [exchangeOpen, setExchangeOpen] = useState(defaultExchangeOpen);
+  const [exportJsonText, setExportJsonText] = useState("");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [importPolicy, setImportPolicy] = useState<ColorCurvesConflictPolicy>("skip");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    readonly kind: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragStateRef = useRef<ActiveCurveDrag | null>(null);
   const abortCleanupRef = useRef<(() => void) | null>(null);
@@ -194,6 +263,56 @@ export function ColorCurvesPanel({
   specRef.current = spec;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const lastEmittedRef = useRef<ColorCurvesSpec | null>(null);
+  const prevClipScopeRef = useRef<string | undefined>(clipScopeKey);
+
+  const hasParentUndo = Boolean(onUndo);
+  const hasParentRedo = Boolean(onRedo);
+  const effectiveCanUndo = hasParentUndo ? canUndo : localPast.length > 0;
+  const effectiveCanRedo = hasParentRedo ? canRedo : localFuture.length > 0;
+
+  const commitSpec = (next: ColorCurvesSpec) => {
+    const current = specRef.current;
+    const clonedNext = cloneColorCurvesSpec(next);
+    if (!areColorCurvesSpecsEqual(clonedNext, current)) {
+      if (!hasParentUndo) {
+        setLocalPast((prev) => [...prev, cloneColorCurvesSpec(current)].slice(-MAX_UNDO_STEPS));
+        setLocalFuture([]);
+      }
+      lastEmittedRef.current = clonedNext;
+    }
+    onChangeRef.current(clonedNext);
+  };
+  const commitSpecRef = useRef(commitSpec);
+  commitSpecRef.current = commitSpec;
+
+  // Reset local Undo/Redo fallback & A/B snapshots ONLY on external clip changes
+  useEffect(() => {
+    const scopeChanged = prevClipScopeRef.current !== clipScopeKey;
+    prevClipScopeRef.current = clipScopeKey;
+
+    if (scopeChanged) {
+      setLocalPast([]);
+      setLocalFuture([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+      lastEmittedRef.current = cloneColorCurvesSpec(spec);
+      return;
+    }
+
+    if (
+      lastEmittedRef.current !== null &&
+      !areColorCurvesSpecsEqual(spec, lastEmittedRef.current)
+    ) {
+      setLocalPast([]);
+      setLocalFuture([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+    }
+    lastEmittedRef.current = cloneColorCurvesSpec(spec);
+  }, [spec, clipScopeKey]);
 
   const effectiveSpec = draftSpec ?? spec;
   const activeChannel =
@@ -202,6 +321,7 @@ export function ColorCurvesPanel({
   const activeCurveFlat = isCurveFlat(activePoints);
   const isDefault = isColorCurvesDefault(effectiveSpec);
   const periodic = activeChannel.isPeriodicHue;
+  const matchedPresetId = useMemo(() => matchColorCurvesPresetId(effectiveSpec), [effectiveSpec]);
 
   const clearAbortListeners = () => {
     const cleanup = abortCleanupRef.current;
@@ -229,7 +349,7 @@ export function ColorCurvesPanel({
     setDraftSpec(null);
     releasePointerCaptureSafely(svgRef.current, drag.pointerId);
     if (haveColorCurvesChanged(drag.startSpec, drag.latestSpec)) {
-      onChangeRef.current(drag.latestSpec);
+      commitSpecRef.current(drag.latestSpec);
     }
   };
   const finishActiveDragRef = useRef(finishActiveDrag);
@@ -306,19 +426,60 @@ export function ColorCurvesPanel({
   }, []);
 
   const handleToggleEnabled = (enabled: boolean) => {
-    onChange({
+    commitSpec({
       ...spec,
       enabled,
     });
   };
 
+  const handleUndoClick = () => {
+    if (disabled) return;
+    if (onUndo) {
+      onUndo();
+      return;
+    }
+    if (localPast.length === 0) return;
+    const target = localPast[localPast.length - 1];
+    const currentClone = cloneColorCurvesSpec(spec);
+    setLocalPast((prev) => prev.slice(0, -1));
+    setLocalFuture((prev) => [...prev, currentClone].slice(-MAX_UNDO_STEPS));
+    const restored = cloneColorCurvesSpec(target);
+    lastEmittedRef.current = restored;
+    onChange(restored);
+    setSelectedPointIndex(null);
+    setFeedback({ kind: "ok", text: "直前のカーブ変更を取り消しました。" });
+  };
+
+  const handleRedoClick = () => {
+    if (disabled) return;
+    if (onRedo) {
+      onRedo();
+      return;
+    }
+    if (localFuture.length === 0) return;
+    const target = localFuture[localFuture.length - 1];
+    const currentClone = cloneColorCurvesSpec(spec);
+    setLocalFuture((prev) => prev.slice(0, -1));
+    setLocalPast((prev) => [...prev, currentClone].slice(-MAX_UNDO_STEPS));
+    const restored = cloneColorCurvesSpec(target);
+    lastEmittedRef.current = restored;
+    onChange(restored);
+    setSelectedPointIndex(null);
+    setFeedback({ kind: "ok", text: "取り消したカーブ変更をやり直しました。" });
+  };
+
   const handleResetActiveCurve = () => {
     setSelectedPointIndex(null);
     if (onResetCurve) {
+      lastEmittedRef.current = cloneColorCurvesSpec({
+        ...spec,
+        presetId: null,
+        [activeKind]: [],
+      });
       onResetCurve(activeKind);
       return;
     }
-    onChange({
+    commitSpec({
       ...spec,
       presetId: null,
       [activeKind]: Object.freeze([]),
@@ -327,16 +488,20 @@ export function ColorCurvesPanel({
 
   const handleResetAllClick = () => {
     setSelectedPointIndex(null);
+    if (!hasParentUndo && !isDefault) {
+      setLocalPast((prev) => [...prev, cloneColorCurvesSpec(spec)].slice(-MAX_UNDO_STEPS));
+      setLocalFuture([]);
+    }
+    lastEmittedRef.current = cloneColorCurvesSpec(createDefaultColorCurvesSpec());
     onResetAll();
   };
 
   const handlePresetClick = (presetId: ColorCurvesPresetId) => {
     setSelectedPointIndex(null);
-    if (onApplyPreset) {
-      onApplyPreset(presetId);
-      return;
-    }
-    onChange(buildColorCurvesPresetSpec(presetId));
+    const next = buildColorCurvesPresetSpec(presetId);
+    commitSpec(next);
+    const label = COLOR_CURVES_PRESETS.find((p) => p.id === presetId)?.label ?? "";
+    setFeedback({ kind: "ok", text: `「${label}」を適用しました。` });
   };
 
   const handleQuickHueAnchorClick = (hueDeg: number) => {
@@ -348,12 +513,134 @@ export function ColorCurvesPanel({
     const nextPoints = buildQuickHueAnchorPoints(spec[targetKind], hueDeg);
     const centerIdx = findNearestPointIndex(nextPoints, hueDegToUnit(hueDeg), true);
     setSelectedPointIndex(centerIdx >= 0 ? centerIdx : null);
-    onChange({
+    commitSpec({
       ...spec,
       enabled: true,
       presetId: null,
       [targetKind]: nextPoints,
     });
+  };
+
+  const handleCopy = () => {
+    if (disabled) return;
+    colorCurvesPresetActions.copySpec(spec);
+    setFeedback({ kind: "ok", text: "現在の4系統カーブ設定をコピーしました。" });
+  };
+
+  const handlePaste = () => {
+    if (disabled) return;
+    const pasted = colorCurvesPresetActions.pasteSpec();
+    if (!pasted) {
+      setFeedback({ kind: "error", text: "コピー済みのカーブ設定がありません。" });
+      return;
+    }
+    commitSpec({
+      ...pasted,
+      presetId: matchColorCurvesPresetId(pasted),
+    });
+    setSelectedPointIndex(null);
+    setFeedback({ kind: "ok", text: "コピー済みの4系統カーブ設定を貼り付けました。" });
+  };
+
+  const handleSaveSlotA = () => {
+    if (disabled) return;
+    setSlotA(cloneColorCurvesSpec(spec));
+    setActiveSlot("A");
+    setFeedback({ kind: "ok", text: "現在のカーブを案Aに控えました。" });
+  };
+
+  const handleSaveSlotB = () => {
+    if (disabled) return;
+    setSlotB(cloneColorCurvesSpec(spec));
+    setActiveSlot("B");
+    setFeedback({ kind: "ok", text: "現在のカーブを案Bに控えました。" });
+  };
+
+  const handleToggleAB = () => {
+    if (disabled || !slotA) return;
+    if (!slotB) {
+      setSlotB(cloneColorCurvesSpec(spec));
+      setActiveSlot("A");
+      commitSpec(slotA);
+      setSelectedPointIndex(null);
+      setFeedback({ kind: "ok", text: "案Aへ切り替えました（調整後を案Bに控え済み）。" });
+      return;
+    }
+    if (activeSlot === "A") {
+      setActiveSlot("B");
+      commitSpec(slotB);
+      setFeedback({ kind: "ok", text: "案Bへ切り替えました。" });
+    } else {
+      setActiveSlot("A");
+      commitSpec(slotA);
+      setFeedback({ kind: "ok", text: "案Aへ切り替えました。" });
+    }
+    setSelectedPointIndex(null);
+  };
+
+  const handleSaveCustomPreset = () => {
+    if (disabled) return;
+    const res = colorCurvesPresetActions.savePreset({
+      name: nameDraft,
+      note: noteDraft,
+      spec,
+      favorite: favDraft,
+    });
+    if (!res.ok || !res.preset) {
+      setFeedback({ kind: "error", text: res.error ?? "ルックを保存できませんでした。" });
+      return;
+    }
+    setNameDraft("");
+    setNoteDraft("");
+    setFavDraft(false);
+    setFeedback({ kind: "ok", text: `「${res.preset.name}」を保存しました。` });
+  };
+
+  const handleApplyCustomPreset = (preset: ColorCurvesCustomPreset) => {
+    if (disabled) return;
+    const cloned = cloneColorCurvesSpec(preset.spec);
+    commitSpec({
+      ...cloned,
+      presetId: matchColorCurvesPresetId(cloned),
+    });
+    setSelectedPointIndex(null);
+    setFeedback({ kind: "ok", text: `「${preset.name}」を適用しました。` });
+  };
+
+  const handleExportJson = () => {
+    const res = colorCurvesPresetActions.exportToJson();
+    if (!res.ok) {
+      setExportJsonText("");
+      setExchangeFeedback({ kind: "error", text: res.error ?? "書き出しできませんでした。" });
+      return;
+    }
+    setExportJsonText(res.json);
+    setExchangeFeedback({
+      kind: "ok",
+      text: `自作ルック ${res.count}件の共有データを書き出しました。`,
+    });
+  };
+
+  const handleCopyExportJson = async () => {
+    if (!exportJsonText) return;
+    try {
+      await navigator.clipboard?.writeText(exportJsonText);
+      setExchangeFeedback({ kind: "ok", text: "共有データをクリップボードへ複製しました。" });
+    } catch {
+      setExchangeFeedback({
+        kind: "error",
+        text: "クリップボードへ複製できませんでした。下の欄から選択してコピーしてください。",
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    const res = colorCurvesPresetActions.importFromJson(importJsonText, importPolicy);
+    if (!res.ok) {
+      setExchangeFeedback({ kind: "error", text: res.error ?? res.summary });
+      return;
+    }
+    setExchangeFeedback({ kind: "ok", text: res.summary });
   };
 
   const handleCanvasPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
@@ -410,12 +697,29 @@ export function ColorCurvesPanel({
     cancelActiveDrag();
     const nextPoints = removeColorCurvePoint(activeKind, specRef.current[activeKind], index);
     setSelectedPointIndex(null);
-    onChange({
+    commitSpec({
       ...specRef.current,
       presetId: null,
       [activeKind]: nextPoints,
     });
   };
+
+  const filteredPresets = useMemo(
+    () =>
+      filterAndSortColorCurvesPresets(
+        presetStore.presets,
+        presetStore.favoriteIds,
+        searchQuery,
+        favoritesOnly,
+      ),
+    [presetStore.presets, presetStore.favoriteIds, searchQuery, favoritesOnly],
+  );
+  const favoriteIdSet = useMemo(() => new Set(presetStore.favoriteIds), [presetStore.favoriteIds]);
+  const hasClipboard = presetStore.clipboard !== null;
+  const abDiffCount = useMemo(() => {
+    if (!slotA) return null;
+    return diffColorCurveChannels(slotA, slotB ?? spec).length;
+  }, [slotA, slotB, spec]);
 
   const hueGradientId = `color-curves-hue-grad-${uid}`;
   const lumGradientId = `color-curves-lum-grad-${uid}`;
@@ -423,7 +727,7 @@ export function ColorCurvesPanel({
   return (
     <div
       data-testid="color-curves-panel"
-      className={`space-y-2 text-[10px] text-[var(--text-primary)]`}
+      className="space-y-2 text-[10px] text-[var(--text-primary)]"
     >
       {/* Top Bar: Enable Toggle + Reset Active Curve / Reset All */}
       <div className="flex items-center justify-between gap-1">
@@ -444,39 +748,35 @@ export function ColorCurvesPanel({
         </label>
 
         <div className="flex shrink-0 items-center gap-1">
-          {onUndo && (
-            <button
-              type="button"
-              data-testid="color-curves-undo-btn"
-              aria-label="トーンカーブ操作を元に戻す"
-              disabled={disabled || !canUndo}
-              onClick={onUndo}
-              title="トーンカーブ操作を元に戻す"
-              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
-            >
-              <Undo2 className="h-2.5 w-2.5" />
-            </button>
-          )}
-          {onRedo && (
-            <button
-              type="button"
-              data-testid="color-curves-redo-btn"
-              aria-label="トーンカーブ操作をやり直す"
-              disabled={disabled || !canRedo}
-              onClick={onRedo}
-              title="トーンカーブ操作をやり直す"
-              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
-            >
-              <Redo2 className="h-2.5 w-2.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="color-curves-undo-btn"
+            aria-label="トーンカーブ操作を元に戻す"
+            disabled={disabled || !effectiveCanUndo}
+            onClick={handleUndoClick}
+            title="カーブ操作を元に戻す"
+            className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+          >
+            <Undo2 className="h-2.5 w-2.5" />
+          </button>
+          <button
+            type="button"
+            data-testid="color-curves-redo-btn"
+            aria-label="トーンカーブ操作をやり直す"
+            disabled={disabled || !effectiveCanRedo}
+            onClick={handleRedoClick}
+            title="カーブ操作をやり直す"
+            className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+          >
+            <Redo2 className="h-2.5 w-2.5" />
+          </button>
           <button
             type="button"
             data-testid="color-curves-reset-curve-btn"
             disabled={disabled || (activeCurveFlat && activePoints.length === 0)}
             onClick={handleResetActiveCurve}
             title={`「${activeChannel.label}」カーブをフラットに戻す`}
-            className="h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+            className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
           >
             このカーブを戻す
           </button>
@@ -486,11 +786,100 @@ export function ColorCurvesPanel({
             disabled={disabled || isDefault}
             onClick={handleResetAllClick}
             title="4つの色相・彩度・輝度カーブをすべて初期状態に戻す"
-            className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+            className={`flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>すべて戻す</span>
           </button>
+        </div>
+      </div>
+
+      {/* Quick Ops Bar: Copy / Paste / A-B Compare */}
+      <div
+        data-testid="color-curves-quick-ops-bar"
+        className="flex flex-wrap items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1"
+      >
+        <button
+          type="button"
+          disabled={disabled}
+          data-testid="color-curves-copy-btn"
+          onClick={handleCopy}
+          className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+        >
+          <ClipboardCopy className="h-3 w-3 shrink-0" />
+          <span>コピー</span>
+        </button>
+        <button
+          type="button"
+          disabled={disabled || !hasClipboard}
+          data-testid="color-curves-paste-btn"
+          onClick={handlePaste}
+          className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${DISABLED_CONTROL_CLS} ${
+            hasClipboard && !disabled
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+          }`}
+        >
+          <ClipboardPaste className="h-3 w-3 shrink-0" />
+          <span>貼付</span>
+        </button>
+        <div className="flex w-full flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] pt-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-curves-save-a-btn"
+            aria-pressed={activeSlot === "A"}
+            onClick={handleSaveSlotA}
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${DISABLED_CONTROL_CLS} ${
+              activeSlot === "A"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            案A保存{slotA ? "・済" : ""}
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-curves-save-b-btn"
+            aria-pressed={activeSlot === "B"}
+            onClick={handleSaveSlotB}
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${DISABLED_CONTROL_CLS} ${
+              activeSlot === "B"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            案B保存{slotB ? "・済" : ""}
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotA}
+            data-testid="color-curves-ab-toggle"
+            aria-pressed={activeSlot === "B"}
+            onClick={handleToggleAB}
+            className={`flex-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-center text-[10px] font-medium ${DISABLED_CONTROL_CLS} ${
+              slotA && !disabled
+                ? "border-[var(--accent-focus)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+            }`}
+          >
+            {slotA
+              ? activeSlot === "A"
+                ? "案A中"
+                : activeSlot === "B"
+                  ? "案B中"
+                  : "A/B切替"
+              : "A/B（未保存）"}
+          </button>
+          {abDiffCount !== null && (
+            <span
+              data-testid="color-curves-ab-diff-badge"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              {abDiffCount === 0 ? "同一" : `差分 ${abDiffCount}系統`}
+            </span>
+          )}
         </div>
       </div>
 
@@ -526,7 +915,7 @@ export function ColorCurvesPanel({
                 setSelectedPointIndex(null);
               }}
               title={channel.description}
-              className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
+              className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
                 isSelected
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -739,7 +1128,7 @@ export function ColorCurvesPanel({
               disabled={disabled}
               onClick={() => handleQuickHueAnchorClick(anchor.hueDeg)}
               title={`${anchor.label} (${anchor.hueDeg}°) の前後 ±25° を固定する3点アンカーを追加`}
-              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_CONTROL_CLS}`}
             >
               <span
                 aria-hidden="true"
@@ -760,7 +1149,7 @@ export function ColorCurvesPanel({
         </div>
         <div data-testid="color-curves-presets" className="grid grid-cols-2 gap-1">
           {COLOR_CURVES_PRESETS.map((preset, idx) => {
-            const active = effectiveSpec.enabled && effectiveSpec.presetId === preset.id;
+            const active = matchedPresetId === preset.id;
             const spanFull =
               idx === COLOR_CURVES_PRESETS.length - 1 && COLOR_CURVES_PRESETS.length % 2 === 1;
             return (
@@ -772,7 +1161,7 @@ export function ColorCurvesPanel({
                 disabled={disabled}
                 onClick={() => handlePresetClick(preset.id)}
                 title={preset.description}
-                className={`flex min-h-[28px] flex-col items-stretch justify-center gap-1 rounded-[2px] border px-1.5 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
+                className={`flex min-h-[28px] flex-col items-stretch justify-center gap-1 rounded-[2px] border px-1.5 py-1 text-left transition-colors ${DISABLED_CONTROL_CLS} ${
                   spanFull ? "col-span-2" : ""
                 } ${
                   active
@@ -794,6 +1183,326 @@ export function ColorCurvesPanel({
             );
           })}
         </div>
+      </div>
+
+      {/* Custom 4-Curve Looks & JSON Share */}
+      <div
+        data-testid="color-curves-custom-presets-section"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1 whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
+            <FolderCog className="h-3 w-3 shrink-0" />
+            <span>自作ルック（{presetStore.presets.length}）</span>
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-curves-exchange-toggle"
+            aria-expanded={exchangeOpen}
+            onClick={() => setExchangeOpen((prev) => !prev)}
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${DISABLED_CONTROL_CLS} ${
+              exchangeOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            共有・入出力
+          </button>
+        </div>
+
+        <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5">
+          <div className="flex min-w-0 items-center gap-1">
+            <input
+              type="text"
+              disabled={disabled}
+              maxLength={COLOR_CURVES_PRESET_NAME_MAX}
+              value={nameDraft}
+              data-testid="color-curves-preset-name-input"
+              placeholder="ルック名（例: 夕景ティール強調）"
+              aria-label="自作ルックの名前"
+              onChange={(e) => setNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) handleSaveCustomPreset();
+              }}
+              className={`min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+            />
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="color-curves-preset-draft-fav-toggle"
+              aria-pressed={favDraft}
+              aria-label="保存時にお気に入り固定"
+              onClick={() => setFavDraft((prev) => !prev)}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border ${DISABLED_CONTROL_CLS} ${
+                favDraft
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--status-warn)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Star className="h-3 w-3" />
+            </button>
+          </div>
+          <div className="flex min-w-0 items-center gap-1">
+            <input
+              type="text"
+              disabled={disabled}
+              maxLength={COLOR_CURVES_PRESET_NOTE_MAX}
+              value={noteDraft}
+              data-testid="color-curves-preset-note-input"
+              placeholder="用途メモ（番組本編・夕景カットなど）"
+              aria-label="用途メモ"
+              onChange={(e) => setNoteDraft(e.target.value)}
+              className={`min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+            />
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="color-curves-preset-save-btn"
+              onClick={handleSaveCustomPreset}
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 py-1 text-[10px] font-medium text-[var(--accent-on-solid)] ${DISABLED_CONTROL_CLS}`}
+            >
+              <Save className="h-3 w-3 shrink-0" />
+              <span>保存</span>
+            </button>
+          </div>
+        </div>
+
+        {feedback && (
+          <p
+            data-testid="color-curves-preset-feedback"
+            role={feedback.kind === "error" ? "alert" : "status"}
+            className={`m-0 rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+              feedback.kind === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+            }`}
+          >
+            {feedback.text}
+          </p>
+        )}
+
+        <div className="flex min-w-0 items-center gap-1">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-1.5 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
+            />
+            <input
+              type="search"
+              disabled={disabled}
+              value={searchQuery}
+              data-testid="color-curves-preset-search-input"
+              placeholder="ルック名・メモで検索"
+              aria-label="自作ルックを検索"
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className={`w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1 pr-1.5 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-curves-preset-fav-filter"
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly((prev) => !prev)}
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium ${DISABLED_CONTROL_CLS} ${
+              favoritesOnly
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Star className="h-3 w-3 shrink-0" />
+            <span>お気に入り</span>
+          </button>
+        </div>
+
+        {filteredPresets.length === 0 ? (
+          <p
+            data-testid="color-curves-custom-presets-empty"
+            className="m-0 rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+          >
+            {presetStore.presets.length === 0
+              ? "まだ自作ルックがありません。現在の4系統カーブを名前付きで保存できます。"
+              : "条件に一致する自作ルックはありません。"}
+          </p>
+        ) : (
+          <ul
+            data-testid="color-curves-custom-presets-list"
+            className="m-0 flex max-h-44 list-none flex-col gap-1 overflow-y-auto p-0"
+          >
+            {filteredPresets.map((preset) => {
+              const isFav = favoriteIdSet.has(preset.id);
+              const activeCurves = ALL_COLOR_CURVE_KINDS.filter(
+                (kind) => !isCurveFlat(preset.spec[kind]),
+              ).length;
+              return (
+                <li
+                  key={preset.id}
+                  data-testid="color-curves-custom-preset-item"
+                  className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-1.5">
+                    <span className="min-w-0 flex-1 truncate text-[10px] font-medium text-[var(--text-primary)]">
+                      {preset.name}
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                      {activeCurves}系統
+                    </span>
+                  </div>
+                  {preset.note && (
+                    <p className="m-0 break-words text-[10px] leading-snug text-[var(--text-muted)]">
+                      {preset.note}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="color-curves-custom-preset-fav-btn"
+                      aria-pressed={isFav}
+                      aria-label={`${preset.name}をお気に入り切替`}
+                      onClick={() => colorCurvesPresetActions.toggleFavorite(preset.id)}
+                      className={`flex h-5 w-5 items-center justify-center rounded-[2px] border ${DISABLED_CONTROL_CLS} ${
+                        isFav
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--status-warn)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Star className="h-2.5 w-2.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="color-curves-custom-preset-apply-btn"
+                      onClick={() => handleApplyCustomPreset(preset)}
+                      className={`whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)] ${DISABLED_CONTROL_CLS}`}
+                    >
+                      適用
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="color-curves-custom-preset-delete-btn"
+                      aria-label={`${preset.name}を削除`}
+                      onClick={() => {
+                        colorCurvesPresetActions.deletePreset(preset.id);
+                        setFeedback({
+                          kind: "ok",
+                          text: `「${preset.name}」を削除しました。`,
+                        });
+                      }}
+                      className={`flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_CONTROL_CLS}`}
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {exchangeOpen && (
+          <div
+            data-testid="color-curves-exchange-drawer"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
+                カーブルック共有データ（JSON）
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="color-curves-export-json-btn"
+                  onClick={handleExportJson}
+                  className={`flex items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_CONTROL_CLS}`}
+                >
+                  <Download className="h-3 w-3 shrink-0" />
+                  <span>書き出し</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled || !exportJsonText}
+                  data-testid="color-curves-copy-json-btn"
+                  onClick={handleCopyExportJson}
+                  className={`whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+                >
+                  複製
+                </button>
+              </div>
+            </div>
+
+            {exportJsonText && (
+              <textarea
+                readOnly
+                rows={4}
+                value={exportJsonText}
+                data-testid="color-curves-export-json-textarea"
+                aria-label="書き出した共有データ"
+                className="font-timecode w-full resize-y rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none"
+              />
+            )}
+
+            <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <label
+                  htmlFor="color-curves-import-policy-select"
+                  className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]"
+                >
+                  重複時の扱い
+                </label>
+                <select
+                  id="color-curves-import-policy-select"
+                  disabled={disabled}
+                  value={importPolicy}
+                  data-testid="color-curves-import-policy-select"
+                  onChange={(e) => setImportPolicy(e.target.value as ColorCurvesConflictPolicy)}
+                  className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名追加</option>
+                </select>
+              </div>
+              <textarea
+                rows={3}
+                disabled={disabled}
+                value={importJsonText}
+                data-testid="color-curves-import-json-textarea"
+                placeholder="受け取った共有データを貼り付け"
+                aria-label="取り込む共有データ"
+                onChange={(e) => setImportJsonText(e.target.value)}
+                className={`font-timecode w-full resize-y rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+              />
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="color-curves-import-json-btn"
+                onClick={handleImportJson}
+                className={`flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)] ${DISABLED_CONTROL_CLS}`}
+              >
+                <Upload className="h-3 w-3 shrink-0" />
+                <span>ルックを取り込む</span>
+              </button>
+            </div>
+
+            {exchangeFeedback && (
+              <p
+                data-testid="color-curves-exchange-feedback"
+                role={exchangeFeedback.kind === "error" ? "alert" : "status"}
+                className={`m-0 rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+                  exchangeFeedback.kind === "error"
+                    ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                    : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                }`}
+              >
+                {exchangeFeedback.text}
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
