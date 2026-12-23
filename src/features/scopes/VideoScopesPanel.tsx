@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -1174,6 +1175,7 @@ export function VideoScopesPanel({
 }: VideoScopesPanelProps) {
   const [internalMode, setInternalMode] = useState<VideoScopeMode>(initialMode);
   const [isCieStudioOpen, setIsCieStudioOpen] = useState<boolean>(defaultCieScopeOpen);
+  const handleCloseCieStudio = useCallback(() => setIsCieStudioOpen(false), []);
   const [gain, setGain] = useState<number>(() => clampNumber(initialGain, 0.5, 3.0));
   const [showSkinToneLine, setShowSkinToneLine] = useState<boolean>(initialShowSkinToneLine);
   const [showSafeGuides, setShowSafeGuides] = useState<boolean>(initialShowSafeGuides);
@@ -2634,7 +2636,7 @@ export function VideoScopesPanel({
             targetLabel={targetLabel}
             projectId={projectId}
             compact={compact}
-            onClose={() => setIsCieStudioOpen(false)}
+            onClose={handleCloseCieStudio}
           />
         </div>
       )}

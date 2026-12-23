@@ -1250,14 +1250,14 @@ export function parseStrictCieJson(
   };
 
   const parseValue = (depth: number): unknown => {
-    if (depth > limits.maxDepth) {
-      throw new Error(`JSON ネスト深さ上限（${limits.maxDepth}）を超過しています。`);
-    }
     skipWs();
     if (pos >= len) throw new Error("予期しない JSON 終端です。");
     bumpNode();
     const ch = raw[pos];
     if (ch === "{") {
+      if (depth + 1 > limits.maxDepth) {
+        throw new Error(`JSON ネスト深さ上限（${limits.maxDepth}）を超過しています。`);
+      }
       pos += 1;
       skipWs();
       const obj = Object.create(null) as Record<string, unknown>;
@@ -1288,6 +1288,9 @@ export function parseStrictCieJson(
       }
     }
     if (ch === "[") {
+      if (depth + 1 > limits.maxDepth) {
+        throw new Error(`JSON ネスト深さ上限（${limits.maxDepth}）を超過しています。`);
+      }
       pos += 1;
       skipWs();
       const arr: unknown[] = [];
@@ -1360,19 +1363,22 @@ function stripEmbeddedBomsAndControls(text: string): string {
 
 export function escapeCsvCell(raw: unknown): string {
   const str = stripLocalPaths(stripEmbeddedBomsAndControls(String(raw ?? "")));
-  // Skip leading whitespace / NBSP / CR / LF / tab / control chars / BOM for formula check
+  // Skip leading whitespace (including Unicode WS such as NBSP / fullwidth space),
+  // control chars and embedded BOMs for formula check while keeping \t and \r triggerable.
   let idx = 0;
   while (idx < str.length) {
     const code = str.charCodeAt(idx);
+    const ch = str[idx];
     const isLeadingWs =
-      code === 0x20 ||
-      code === 0x0a ||
-      code === 0xa0 ||
-      code === 0xfeff ||
-      (code >= 0x00 && code <= 0x08) ||
-      code === 0x0b ||
-      code === 0x0c ||
-      (code >= 0x0e && code <= 0x1f);
+      code !== 0x09 &&
+      code !== 0x0d &&
+      (code === 0x20 ||
+        code === 0x0a ||
+        code === 0xa0 ||
+        code === 0xfeff ||
+        code === 0x7f ||
+        code < 0x20 ||
+        /\s/.test(ch));
     if (isLeadingWs) idx += 1;
     else break;
   }
@@ -1394,7 +1400,10 @@ function formatFinite(value: number, digits = 2): string {
 }
 
 function escapeMarkdownSinglePass(raw: unknown): string {
-  const cleaned = stripLocalPaths(stripEmbeddedBomsAndControls(String(raw ?? "")));
+  const cleaned = stripLocalPaths(stripEmbeddedBomsAndControls(String(raw ?? ""))).replace(
+    /[\r\n]+/g,
+    " ",
+  );
   return cleaned.replace(/[\\|`<>[\]*_~]/g, (m) => `\\${m}`);
 }
 

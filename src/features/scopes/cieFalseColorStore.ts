@@ -150,10 +150,10 @@ export function createCieFalseColorStore(
   // Non-destructive storage hydration (never calls setItem / removeItem)
   const hydrateFromStorage = () => {
     if (hydrated) return;
-    hydrated = true;
 
     const storage = getStorage();
     if (!storage) return;
+    hydrated = true;
 
     let raw: string | null = null;
     try {
@@ -161,6 +161,7 @@ export function createCieFalseColorStore(
     } catch {
       readOnlyCacheCorrupted = true;
       globalCorruptMessage = "保存領域の読み込みに失敗しました。";
+      snapshotCache = new Map();
       return;
     }
     if (raw === null) return;
@@ -175,6 +176,7 @@ export function createCieFalseColorStore(
       readOnlyCacheCorrupted = true;
       globalCorruptMessage =
         parsed.error ?? "保存データが破損しているため既定値で安全復旧しました。";
+      snapshotCache = new Map();
       return;
     }
 
@@ -188,6 +190,7 @@ export function createCieFalseColorStore(
     ) {
       readOnlyCacheCorrupted = true;
       globalCorruptMessage = "保存形式が一致しないため既定値で安全復旧しました。";
+      snapshotCache = new Map();
       return;
     }
 
@@ -237,6 +240,7 @@ export function createCieFalseColorStore(
       });
     }
     buckets = nextBuckets;
+    snapshotCache = new Map();
   };
 
   const ensureBucket = (key: string): InternalProjectBucket => {
@@ -382,7 +386,8 @@ export function createCieFalseColorStore(
     },
     hydrateFromStorage,
     updateSettings(projectId, patch) {
-      return commitMutation(
+      let rejected = false;
+      const result = commitMutation(
         projectId,
         (bucket) => {
           const merged: CieScopeSettings = {
@@ -391,12 +396,17 @@ export function createCieFalseColorStore(
           };
           const validated = validateCieSettingsObject(merged);
           if (!validated) {
+            rejected = true;
             return { next: bucket, changed: false };
           }
           return pushHistorySetting(bucket, validated);
         },
         "検品設定を更新しました。",
       );
+      if (rejected) {
+        return { ok: false, message: "検品設定が不正なため更新できませんでした。" };
+      }
+      return result;
     },
     replaceSettings(projectId, nextSettings) {
       const validated = validateCieSettingsObject(nextSettings);

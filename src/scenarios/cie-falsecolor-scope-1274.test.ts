@@ -5,7 +5,11 @@ import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { invokeTopModalEscapeHandler, registerModalEscapeHandler } from "../app/useStudioShortcuts";
+import {
+  hasActiveModalEscapeHandler,
+  invokeTopModalEscapeHandler,
+  registerModalEscapeHandler,
+} from "../app/useStudioShortcuts";
 import { CieFalseColorScopePanel } from "../features/scopes/CieFalseColorScopePanel";
 import {
   analyzeCieFalseColor,
@@ -23,6 +27,7 @@ import {
   MAX_CIE_JSON_DEPTH,
   MAX_CIE_PACK_BYTES,
   MAX_CIE_PACK_NODES,
+  parseStrictCieJson,
   pointInGamutTriangle,
   rgbToCieXy,
   stripLocalPaths,
@@ -757,11 +762,35 @@ describe("Issue #1274: フォルスカラー露出計・デュアルゼブラ・
     expect(snapAfterFail.settings.zebraHighIre).toBe(snapBeforeFail.settings.zebraHighIre);
     expect(snapAfterFail.past.length).toBe(snapBeforeFail.past.length);
 
-    // Fresh store hydrates before mutation (pre-hydrate defaults must NOT enter Undo stack)
+    // Fresh store hydrates before mutation directly (pre-hydrate defaults must NOT enter Undo stack)
     const freshStore = createCieFalseColorStore(storage);
-    const beforeMutPast = freshStore.getState("proj-a").past.length;
+    const savedHigh = store.getState("proj-a").settings.zebraHighIre;
     freshStore.updateSettings("proj-a", { zebraLowIre: 8 });
-    expect(freshStore.getState("proj-a").past.length).toBe(beforeMutPast + 1);
+    expect(freshStore.getState("proj-a").settings.zebraHighIre).toBe(savedHigh);
+    expect(freshStore.getState("proj-a").past.length).toBe(1);
+    expect(freshStore.getState("proj-a").past[0].zebraHighIre).toBe(savedHigh);
+
+    // Invalid patch returns ok: false and leaves state untouched
+    const badPatch = freshStore.updateSettings("proj-a", {
+      zebraSkinLowIre: 80,
+      zebraSkinHighIre: 40,
+    });
+    expect(badPatch.ok).toBe(false);
+    expect(freshStore.getState("proj-a").settings.zebraSkinLowIre).toBe(
+      DEFAULT_CIE_SCOPE_SETTINGS.zebraSkinLowIre,
+    );
+
+    // Missing storage (SSR) must NOT lock hydrated=true; later storage availability hydrates properly
+    const prevLs = (globalThis as Record<string, unknown>).localStorage;
+    try {
+      (globalThis as Record<string, unknown>).localStorage = undefined;
+      const globalSsrStore = createCieFalseColorStore();
+      expect(globalSsrStore.getState("proj-a").settings.targetGamut).toBe("rec709");
+      (globalThis as Record<string, unknown>).localStorage = storage;
+      expect(globalSsrStore.getState("proj-a").settings.targetGamut).toBe("rec2020");
+    } finally {
+      (globalThis as Record<string, unknown>).localStorage = prevLs;
+    }
 
     // Non-destructive read + per-project quarantine without polluting other project
     const corruptStorage = new MemoryStorage();
@@ -823,33 +852,41 @@ describe("Issue #1274: フォルスカラー露出計・デュアルゼブラ・
     expect(roundtrip.ok).toBe(true);
     expect(roundtrip.settings).toEqual(DEFAULT_CIE_SCOPE_SETTINGS);
 
-    // Strict JSON rejections
-    expect(importCieJsonPack("").ok).toBe(false);
-    expect(importCieJsonPack("   ").ok).toBe(false);
-    expect(importCieJsonPack(`${pack} trailing`).ok).toBe(false);
-    expect(importCieJsonPack('{"__proto__":{"polluted":true}}').ok).toBe(false);
+    // Strict JSON direct parser verification (no false-positive schema rejection masking)
+    expect(parseStrictCieJson("").ok).toBe(false);
+    expect(parseStrictCieJson("   ").ok).toBe(false);
+    expect(parseStrictCieJson(`${pack} trailing`).error).toContain("末尾");
+    expect(parseStrictCieJson('{"__proto__":{"polluted":true}}').error).toContain("__proto__");
+    expect(parseStrictCieJson('{"constructor":{}}').error).toContain("constructor");
+    expect(parseStrictCieJson('{"prototype":{}}').error).toContain("prototype");
     // Duplicate decoded key (including unicode escape)
     expect(
-      importCieJsonPack(
+      parseStrictCieJson(
         '{"schema":"shitateya.cie-falsecolor-pack","\\u0073chema":"shitateya.cie-falsecolor-pack"}',
-      ).ok,
-    ).toBe(false);
+      ).error,
+    ).toContain("重複");
     // Control char & 0x7F
-    expect(importCieJsonPack('{"a":"\u0001"}').ok).toBe(false);
-    expect(importCieJsonPack('{"a":"\u007f"}').ok).toBe(false);
+    expect(parseStrictCieJson('{"a":"\u0001"}').error).toContain("制御文字");
+    expect(parseStrictCieJson('{"a":"\u007f"}').error).toContain("0x7F");
     // Raw & escaped lone surrogate
-    expect(importCieJsonPack('{"a":"\ud800"}').ok).toBe(false);
-    expect(importCieJsonPack('{"a":"\\uD800"}').ok).toBe(false);
-    // Depth > 16
-    expect(
-      importCieJsonPack(
-        `${"[".repeat(MAX_CIE_JSON_DEPTH + 2)}${"]".repeat(MAX_CIE_JSON_DEPTH + 2)}`,
-      ).ok,
-    ).toBe(false);
-    // Nodes > 10,000
-    expect(importCieJsonPack(`[${"0,".repeat(MAX_CIE_PACK_NODES + 1)}0]`).ok).toBe(false);
+    expect(parseStrictCieJson('{"a":"\ud800"}').error).toContain("サロゲート");
+    expect(parseStrictCieJson('{"a":"\\uD800"}').error).toContain("サロゲート");
+    // Depth 16 allowed, depth 17 rejected (array & object)
+    const depth16Arr = `${"[".repeat(MAX_CIE_JSON_DEPTH)}${"]".repeat(MAX_CIE_JSON_DEPTH)}`;
+    const depth17Arr = `${"[".repeat(MAX_CIE_JSON_DEPTH + 1)}${"]".repeat(MAX_CIE_JSON_DEPTH + 1)}`;
+    expect(parseStrictCieJson(depth16Arr).ok).toBe(true);
+    expect(parseStrictCieJson(depth17Arr).error).toContain("深さ上限");
+    const depth16Obj = `${'{"a":'.repeat(MAX_CIE_JSON_DEPTH)}1${"}".repeat(MAX_CIE_JSON_DEPTH)}`;
+    const depth17Obj = `${'{"a":'.repeat(MAX_CIE_JSON_DEPTH + 1)}1${"}".repeat(MAX_CIE_JSON_DEPTH + 1)}`;
+    expect(parseStrictCieJson(depth16Obj).ok).toBe(true);
+    expect(parseStrictCieJson(depth17Obj).error).toContain("深さ上限");
+    // Nodes 10,000 allowed (1 array root + 9,999 elements), 10,001 rejected
+    expect(parseStrictCieJson(`[${"0,".repeat(MAX_CIE_PACK_NODES - 2)}0]`).ok).toBe(true);
+    expect(parseStrictCieJson(`[${"0,".repeat(MAX_CIE_PACK_NODES - 1)}0]`).error).toContain(
+      "ノード数上限",
+    );
     // Non-finite overflow number (1e309)
-    expect(importCieJsonPack('{"x":1e309}').ok).toBe(false);
+    expect(parseStrictCieJson('{"x":1e309}').error).toContain("非有限数");
     // Exact UTF-8 1 MiB vs 1 MiB + 1 byte (multibyte safe)
     const exactPack = `${pack}${" ".repeat(MAX_CIE_PACK_BYTES - new TextEncoder().encode(pack).length)}`;
     expect(importCieJsonPack(exactPack).ok).toBe(true);
@@ -857,11 +894,12 @@ describe("Issue #1274: フォルスカラー露出計・デュアルゼブラ・
     const overMbMulti = `${pack}${"あ".repeat(Math.ceil((MAX_CIE_PACK_BYTES + 3) / 3))}`;
     expect(importCieJsonPack(overMbMulti).ok).toBe(false);
 
-    // CSV single BOM, formula injection guard with leading whitespace/NBSP/BOM, path stripping
+    // CSV single BOM, formula injection guard with leading whitespace/NBSP/fullwidth/BOM, path stripping
     const csv = buildCieCsvReport(analysis, DEFAULT_CIE_SCOPE_SETTINGS, "\uFEFF=SUM(A1)");
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv.slice(1).includes("\uFEFF")).toBe(false);
     expect(escapeCsvCell(" \u00A0\n\uFEFF=1+1")).toMatch(/^"'/);
+    expect(escapeCsvCell("\u3000=SUM(A1)")).toMatch(/^"'/);
     expect(escapeCsvCell("+cmd")).toMatch(/^"'/);
     expect(escapeCsvCell("-1")).toMatch(/^"'/);
     expect(escapeCsvCell("@foo")).toMatch(/^"'/);
@@ -871,7 +909,7 @@ describe("Issue #1274: フォルスカラー露出計・デュアルゼブラ・
     expect(stripLocalPaths("file:///Users/alice/test.mov v1.0 1/2")).toContain("v1.0");
     expect(stripLocalPaths("file:///Users/alice/test.mov v1.0 1/2")).toContain("1/2");
 
-    // Markdown single-pass escape & non-finite -> "—"
+    // Markdown single-pass escape, multiline label collapse & non-finite -> "—"
     const nanAnalysis = {
       ...analysis,
       qc: {
@@ -880,11 +918,12 @@ describe("Issue #1274: フォルスカラー露出計・デュアルゼブラ・
         highlightClipRate: Number.POSITIVE_INFINITY,
       },
     };
-    const md = buildCieMarkdownReport(nanAnalysis, DEFAULT_CIE_SCOPE_SETTINGS, "a|b<c>");
+    const md = buildCieMarkdownReport(nanAnalysis, DEFAULT_CIE_SCOPE_SETTINGS, "a|b<c>\n# fake");
     expect(md).not.toContain("NaN");
     expect(md).not.toContain("Infinity");
     expect(md).toContain("—");
     expect(md).toContain("\\|");
+    expect(md).not.toContain("\n# fake");
 
     // SVG resolved HEX (no var(--...)) & XML escaping
     const svg = buildCieSvgReport(analysis, DEFAULT_CIE_SCOPE_SETTINGS, "案件<A>&\"'");
@@ -937,6 +976,33 @@ describe("Issue #1274: フォルスカラー露出計・デュアルゼブラ・
       });
       expect(skinLowInput.getAttribute("aria-invalid")).toBe("true");
       expect(skinLowInput.value).toBe("");
+
+      // Skin range inversion rejected (skinLow 80 > skinHigh 68) with aria-invalid="true"
+      await act(async () => {
+        reactProps(skinLowInput).onChange?.({ target: { value: "80" } });
+      });
+      expect(skinLowInput.getAttribute("aria-invalid")).toBe("true");
+      expect(skinLowInput.value).toBe("80");
+
+      // guardButtonKey blocks IME / activation key modifiers & repeat, allows Ctrl+S / Alt+1 shortcuts
+      const presetBtn = h.container.findByTestId("cie-preset-cinema_p3");
+      if (!presetBtn) throw new Error("Missing preset button");
+      const makeKeyEv = (init: Record<string, unknown>) => {
+        let prevented = false;
+        reactProps(presetBtn).onKeyDown?.({
+          ...init,
+          preventDefault: () => {
+            prevented = true;
+          },
+        });
+        return prevented;
+      };
+      expect(makeKeyEv({ key: "Enter", isComposing: true })).toBe(true);
+      expect(makeKeyEv({ key: "Enter", repeat: true })).toBe(true);
+      expect(makeKeyEv({ key: " ", altKey: true })).toBe(true);
+      expect(makeKeyEv({ key: "Enter", ctrlKey: true })).toBe(true);
+      expect(makeKeyEv({ key: "s", ctrlKey: true })).toBe(false);
+      expect(makeKeyEv({ key: "1", altKey: true })).toBe(false);
 
       // FileReader 1,048,577 pre-reject, 1,048,576 accepted, empty file error, abort + late ignore
       const fileInput = h.container.findByTestId("cie-import-file-input");
@@ -998,7 +1064,7 @@ describe("Issue #1274: フォルスカラー露出計・デュアルゼブラ・
       });
       expect(h.container.findByTestId("cie-import-confirm-modal")).toBeNull();
 
-      // Valid r2 opens confirmation modal; LIFO Escape closes modal first (not outer handler)
+      // Valid r2 opens confirmation modal; parent re-render with NEW inline onClose must NOT invert LIFO
       const validPack = buildCieJsonPack(
         { ...DEFAULT_CIE_SCOPE_SETTINGS, targetGamut: "display_p3" },
         analyzeCieFalseColor(makeSolidFrame(2, 2, 128, 128, 128), DEFAULT_CIE_SCOPE_SETTINGS),
@@ -1009,44 +1075,99 @@ describe("Issue #1274: フォルスカラー露出計・デュアルゼブラ・
       });
       expect(h.container.findByTestId("cie-import-confirm-modal")).not.toBeNull();
 
-      // IME / repeat / altKey / ctrlKey must NOT close modal
+      const panelCloseSpy = vi.fn();
+      await h.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(CieFalseColorScopePanel, {
+            projectId: "p-corrupt",
+            frame: makeSolidFrame(4, 4, 128, 128, 128),
+            onClose: () => panelCloseSpy(),
+          }),
+        ),
+      );
+      // LIFO step 1: modal closes first, panelCloseSpy NOT called
       await act(async () => {
-        h.doc.dispatchKey({ key: "Escape", isComposing: true });
-        h.doc.dispatchKey({ key: "Escape", repeat: true });
-        h.doc.dispatchKey({ key: "Escape", altKey: true });
-        h.doc.dispatchKey({ key: "Escape", ctrlKey: true });
-      });
-      expect(h.container.findByTestId("cie-import-confirm-modal")).not.toBeNull();
-
-      // Normal LIFO Escape closes modal first, outer handler not called
-      await act(async () => {
-        const handled = invokeTopModalEscapeHandler();
-        expect(handled).toBe(true);
+        expect(invokeTopModalEscapeHandler()).toBe(true);
       });
       expect(h.container.findByTestId("cie-import-confirm-modal")).toBeNull();
-      expect(outerEscSpy).not.toHaveBeenCalled();
-      unregOuter();
+      expect(panelCloseSpy).not.toHaveBeenCalled();
 
-      // Export tracks blob URL and revokes on try/finally & unmount
+      // LIFO step 2: panel closes next, outerEscSpy NOT called
+      await act(async () => {
+        expect(invokeTopModalEscapeHandler()).toBe(true);
+      });
+      expect(panelCloseSpy).toHaveBeenCalledTimes(1);
+      expect(outerEscSpy).not.toHaveBeenCalled();
+
+      // Re-open via paste & verify Cancel leaves state untouched, Confirm applies
+      const pasteInput = h.container.findByTestId("cie-import-paste-input");
+      const pasteBtn = h.container.findByTestId("cie-import-paste-btn");
+      if (!pasteInput || !pasteBtn) throw new Error("Missing paste controls");
+      await act(async () => {
+        reactProps(pasteInput).onChange?.({ target: { value: validPack } });
+      });
+      await act(async () => {
+        pasteBtn.click();
+      });
+      expect(h.container.findByTestId("cie-import-confirm-modal")).not.toBeNull();
+      const cancelBtn = h.container.findByTestId("cie-import-cancel-btn");
+      if (!cancelBtn) throw new Error("Missing cancel button");
+      await act(async () => {
+        cancelBtn.click();
+      });
+      expect(h.container.findByTestId("cie-import-confirm-modal")).toBeNull();
+      expect(h.container.findByTestId("cie-gamut-btn-rec709")?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+
+      // Confirm applies display_p3
+      await act(async () => {
+        pasteBtn.click();
+      });
+      const confirmBtn = h.container.findByTestId("cie-import-confirm-btn");
+      if (!confirmBtn) throw new Error("Missing confirm button");
+      await act(async () => {
+        confirmBtn.click();
+      });
+      expect(
+        h.container.findByTestId("cie-gamut-btn-display_p3")?.getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      // Export tracks blob URL and revokes on normal path AND on post-createObjectURL exception (try/finally)
       const exportBtn = h.container.findByTestId("cie-export-csv-btn");
-      if (!exportBtn) throw new Error("Missing export CSV button");
+      const svgExportBtn = h.container.findByTestId("cie-export-svg-btn");
+      if (!exportBtn || !svgExportBtn) throw new Error("Missing export buttons");
       await act(async () => {
         exportBtn.click();
       });
-      expect(h.createdUrls.length).toBeGreaterThanOrEqual(1);
-      h.setThrowOnCreateUrl(true);
-      await act(async () => {
-        h.container.findByTestId("cie-export-svg-btn")?.click();
-      });
-      h.setThrowOnCreateUrl(false);
+      expect(h.createdUrls.length).toBe(1);
+      expect(h.revokedUrls.length).toBe(1);
 
-      // Unmount cleans up keydown listeners & remaining blob URLs
-      const listenersBefore = h.doc.listenerCount;
+      const origCreateEl = h.doc.createElement.bind(h.doc);
+      h.doc.createElement = (tag: string) => {
+        const el = origCreateEl(tag);
+        if (tag.toLowerCase() === "a") {
+          el.click = () => {
+            throw new Error("anchor click failed");
+          };
+        }
+        return el;
+      };
+      await act(async () => {
+        svgExportBtn.click();
+      });
+      h.doc.createElement = origCreateEl;
+      expect(h.createdUrls.length).toBe(2);
+      expect(h.revokedUrls.length).toBe(2);
+      expect(h.container.findAllByRole("alert").length).toBe(1);
+
+      // Unmount cleans up Escape handler stack & all tracked blob URLs
+      unregOuter();
       await h.unmount();
       expect(h.revokedUrls.length).toBe(h.createdUrls.length);
-      expect(h.doc.listenerCount).toBeLessThanOrEqual(listenersBefore);
-      expect(h.doc.listeners.get("keydown")?.size ?? 0).toBe(0);
-      expect(h.win.listeners.get("keydown")?.size ?? 0).toBe(0);
+      expect(hasActiveModalEscapeHandler()).toBe(false);
     } finally {
       h.restore();
     }

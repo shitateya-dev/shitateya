@@ -68,7 +68,12 @@ function safeRevokeUrl(url: string) {
 }
 
 function guardButtonKey(e: ReactKeyboardEvent<HTMLButtonElement>) {
-  if (isImeComposingStudioKey(e) || e.repeat || e.altKey || e.ctrlKey || e.metaKey) {
+  if (isImeComposingStudioKey(e)) {
+    e.preventDefault();
+    return;
+  }
+  const isActivationKey = e.key === "Enter" || e.key === " " || e.key === "Spacebar";
+  if (isActivationKey && (e.repeat || e.altKey || e.ctrlKey || e.metaKey)) {
     e.preventDefault();
   }
 }
@@ -182,13 +187,17 @@ export function CieFalseColorScopePanel({
     };
   }, [abortActiveReader]);
 
-  // LIFO Escape registration: panel close first (bottom), confirm modal on top
+  // LIFO Escape registration: keep stable ref so parent re-renders never invert stack order
+  const hasOnClose = Boolean(onClose);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
-    if (!onClose) return;
+    if (!hasOnClose) return;
     return registerModalEscapeHandler(() => {
-      onClose();
+      onCloseRef.current?.();
     });
-  }, [onClose]);
+  }, [hasOnClose]);
 
   useEffect(() => {
     if (!pendingImport) return;
