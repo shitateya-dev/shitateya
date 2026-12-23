@@ -244,6 +244,11 @@ fn scenario_a_disabled_subprocess_spawns_zero_threads_and_makes_zero_connections
             "child failed for ({otel_val:?}, {pyro_val:?}): {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        assert!(
+            output.stderr.is_empty(),
+            "expected empty stderr for whitespace opt-out ({otel_val:?}, {pyro_val:?}), got: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     // Partial opt-in independence: OTLP only vs Pyroscope only.
@@ -686,7 +691,17 @@ fn scenario_d_pyroscope_folded_nanoseconds_upload_and_offline_resilience() {
     assert!(req.path.contains("aggregationType=sum"));
     assert!(req.path.contains("spyName=rust"));
     assert!(req.path.contains("sampleRate=99"));
-    assert!(req.path.contains("service_name"));
+    assert!(
+        req.path
+            .contains(&format!("name={SERVICE_NAME_DESKTOP}%7B")),
+        "expected Pyroscope app name prefix '{SERVICE_NAME_DESKTOP}{{...}}', got: {}",
+        req.path
+    );
+    assert!(
+        !req.path.contains("service_name%3D"),
+        "Pyroscope /ingest must not duplicate service_name inside label braces: {}",
+        req.path
+    );
     assert!(req.path.contains("from="));
     assert!(req.path.contains("until="));
     assert!(

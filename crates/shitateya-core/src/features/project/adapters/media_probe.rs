@@ -392,30 +392,32 @@ fn extract_waveform_peaks(path: &str, buckets: usize) -> Vec<f64> {
 fn extract_video_thumbnail_image(path: &str) -> Result<DynamicImage, ProjectError> {
     let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
         .map_err(|err| ProjectError::MediaProbe(err.to_string()))?;
-    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
-    let output = Command::new(&ffmpeg.path)
-        .args([
-            "-v",
-            "error",
-            "-ss",
-            "0.2",
-            "-i",
-            path,
-            "-frames:v",
-            "1",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "png",
-            "pipe:1",
-        ])
-        .output()
-        .map_err(|err| {
-            ProjectError::MediaProbe(format!(
-                "サムネイル生成用 ffmpeg ({}) の起動に失敗しました: {err}",
-                ffmpeg.path.display()
-            ))
-        })?;
+    let output = {
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
+        Command::new(&ffmpeg.path)
+            .args([
+                "-v",
+                "error",
+                "-ss",
+                "0.2",
+                "-i",
+                path,
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "pipe:1",
+            ])
+            .output()
+    }
+    .map_err(|err| {
+        ProjectError::MediaProbe(format!(
+            "サムネイル生成用 ffmpeg ({}) の起動に失敗しました: {err}",
+            ffmpeg.path.display()
+        ))
+    })?;
     if !output.status.success() || output.stdout.is_empty() {
         // Retry at t=0 for very short clips (< 0.2s)
         let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();

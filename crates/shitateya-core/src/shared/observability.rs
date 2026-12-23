@@ -319,6 +319,10 @@ fn parse_optional_env_endpoint(
     allow_remote: bool,
 ) -> Option<ValidatedEndpoint> {
     let val = raw?;
+    // Pure whitespace (including tabs/newlines, without NUL) is treated as explicit opt-out.
+    if val.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+        return None;
+    }
     if contains_disallowed_control(val) {
         eprintln!(
             "[shitateya-observability] ignoring {var_name}: endpoint URL contains control characters"
@@ -326,9 +330,6 @@ fn parse_optional_env_endpoint(
         return None;
     }
     let trimmed = val.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
     match parse_safe_endpoint(trimmed, allow_remote) {
         Ok(ep) => Some(ep),
         Err(err) => {
@@ -1277,10 +1278,12 @@ pub fn shutdown() {
     OTEL_ENABLED.store(false, Ordering::Release);
     PYROSCOPE_ENABLED.store(false, Ordering::Release);
     ANY_ENABLED.store(false, Ordering::Release);
-    if let Ok(mut slot) = global_runtime_slot().lock() {
-        if let Some(mut runtime) = slot.take() {
-            runtime.shutdown();
-        }
+    let runtime = global_runtime_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(mut runtime) = runtime {
+        runtime.shutdown();
     }
 }
 
@@ -1728,8 +1731,11 @@ fn format_folded_nanoseconds(report: &pprof::Report, sample_rate_hz: u32) -> Str
     out
 }
 
-/// Builds the Pyroscope `/ingest` query path targeting `process_cpu:cpu:nanoseconds:cpu:nanoseconds`
-/// and `{service_name="<svc>"}` selector expected by Grafana Panel 12.
+/// Builds the Pyroscope 1.x `/ingest` query path.
+///
+/// Pyroscope automatically expands the app prefix before `{...}` into the
+/// `service_name` label, so we MUST NOT duplicate `service_name` inside `{...}`
+/// (which can trigger HTTP 422 duplicate label errors on Pyroscope 1.x).
 pub fn build_pyroscope_ingest_path(
     service_name: &str,
     env_name: &str,
@@ -1737,9 +1743,7 @@ pub fn build_pyroscope_ingest_path(
     until_unix: u64,
     sample_rate_hz: u32,
 ) -> String {
-    let raw_name = format!(
-        "process_cpu.cpu{{service_name=\"{service_name}\",deployment_environment=\"{env_name}\"}}"
-    );
+    let raw_name = format!("{service_name}{{deployment_environment=\"{env_name}\"}}");
     let encoded_name = percent_encode_query_value(&raw_name);
     format!(
         "/ingest?name={encoded_name}&from={from_unix}&until={until_unix}&format=folded&spyName=rust&units=nanoseconds&aggregationType=sum&sampleRate={sample_rate_hz}"
