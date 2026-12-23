@@ -553,8 +553,22 @@ fn render_objects_into_rgba(
         let mut fp_min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
         let mut fp_max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for v in &obj.mesh.vertices {
+            if !v.position.is_finite()
+                || !v.normal.is_finite()
+                || !v.uv.is_finite()
+                || !v.color.is_finite()
+            {
+                scratch.transformed_verts.push(ClipVertex {
+                    clip: Vec4::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN),
+                    world_pos: Vec3::ZERO,
+                    world_normal: Vec3::UNIT_Z,
+                    uv: Vec2::ZERO,
+                    color: ColorRgba::WHITE,
+                });
+                continue;
+            }
             let world_pos = model_mat.transform_point(v.position);
-            if collect_footprints {
+            if collect_footprints && world_pos.is_finite() {
                 fp_min = fp_min.min(world_pos);
                 fp_max = fp_max.max(world_pos);
             }
@@ -666,6 +680,38 @@ fn render_objects_into_rgba(
             {
                 continue;
             }
+            // Trivial 6-plane frustum outcode reject before invoking the clipper.
+            let outcode = |c: Vec4| -> u8 {
+                let mut code = 0_u8;
+                if c.z < 0.0 {
+                    code |= 1;
+                }
+                if c.w < w_min {
+                    code |= 2;
+                }
+                if c.z > c.w {
+                    code |= 4;
+                }
+                if c.x < -c.w {
+                    code |= 8;
+                }
+                if c.x > c.w {
+                    code |= 16;
+                }
+                if c.y < -c.w {
+                    code |= 32;
+                }
+                if c.y > c.w {
+                    code |= 64;
+                }
+                code
+            };
+            let oc0 = outcode(c0.clip);
+            let oc1 = outcode(c1.clip);
+            let oc2 = outcode(c2.clip);
+            if (oc0 & oc1 & oc2) != 0 {
+                continue;
+            }
 
             let resolved = if obj.use_mesh_materials {
                 obj.mesh
@@ -679,16 +725,7 @@ fn render_objects_into_rgba(
                 fallback_resolved
             };
 
-            let in_frustum = |c: Vec4| {
-                c.w >= w_min
-                    && c.z >= 0.0
-                    && c.z <= c.w
-                    && c.x >= -c.w
-                    && c.x <= c.w
-                    && c.y >= -c.w
-                    && c.y <= c.w
-            };
-            let all_inside = in_frustum(c0.clip) && in_frustum(c1.clip) && in_frustum(c2.clip);
+            let all_inside = (oc0 | oc1 | oc2) == 0;
 
             let mut clipped_poly = [c0; 12];
             let poly_len = if all_inside {

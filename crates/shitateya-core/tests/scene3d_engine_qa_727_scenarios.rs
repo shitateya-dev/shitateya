@@ -214,7 +214,7 @@ fn s1_parsers_and_mesh_reject_malformed_assets_and_guard_bounds() {
         "GLB with declared byteLength exceeding BIN chunk must be rejected"
     );
 
-    // 2b. GLB data URI buffer.byteLength > decoded length.
+    // 2b. GLB data URI buffer.byteLength > decoded length & non-data: URI rejected.
     let data_uri = format!(
         "data:application/octet-stream;base64,{}",
         base64_encode(&bin)
@@ -230,6 +230,14 @@ fn s1_parsers_and_mesh_reject_malformed_assets_and_guard_bounds() {
             Err(Scene3DError::ParseError(_))
         ),
         "GLB with data URI byteLength exceeding decoded payload must be rejected"
+    );
+    let non_data_glb_json = minimal_triangle_gltf_json(json!({ "uri": "hello,world" }));
+    assert!(
+        matches!(
+            parse_glb_bytes(&pack_glb(&non_data_glb_json, &bin), "non_data_uri"),
+            Err(Scene3DError::ParseError(_))
+        ),
+        "GLB buffer URI without 'data:' prefix must be rejected"
     );
 
     // 3. Invalid Base64 padding & trailing data after padded quantum.
@@ -279,6 +287,31 @@ fn s1_parsers_and_mesh_reject_malformed_assets_and_guard_bounds() {
             Err(Scene3DError::ParseError(_))
         ),
         "exponential diamond DAG glTF must be rejected instead of hanging/OOMing"
+    );
+
+    // 4b. Meshless diamond DAG (leaf node has NO mesh!) must also be rejected immediately.
+    let mut meshless_dag_nodes = Vec::new();
+    for i in 0..40 {
+        meshless_dag_nodes.push(json!({ "children": [i + 1, i + 1] }));
+    }
+    meshless_dag_nodes.push(json!({}));
+    let meshless_dag_json = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": meshless_dag_nodes,
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+    })
+    .to_string();
+    assert!(
+        matches!(
+            parse_glb_bytes(&pack_glb(&meshless_dag_json, &bin), "meshless_diamond_dag"),
+            Err(Scene3DError::ParseError(_))
+        ),
+        "meshless diamond DAG glTF must be rejected by traversal visit cap"
     );
 
     let chain_len = 600_usize;
@@ -605,6 +638,34 @@ fn s2_math_camera_and_transforms_resist_extreme_and_non_finite_values() {
     assert!(
         flat_y.is_finite() && flat_y.y.abs() > 0.99,
         "flat scale (1,0,1) must preserve UNIT_Y normal orientation, got {flat_y:?}"
+    );
+
+    // Tiny reflected scale (-1e-12, 1e-12, 1e-12): preserve reflection sign (det < 0).
+    let tiny_refl_nm = Mat4::from_scale(Vec3::new(-1e-12, 1e-12, 1e-12)).normal_matrix_3x3();
+    let tr_x = transform_normal(&tiny_refl_nm, Vec3::UNIT_X);
+    let tr_y = transform_normal(&tiny_refl_nm, Vec3::UNIT_Y);
+    assert!(
+        (tr_x - (-Vec3::UNIT_X)).length() < 1e-3 && (tr_y - Vec3::UNIT_Y).length() < 1e-3,
+        "tiny reflected scale must preserve negative-det sign: tr_x={tr_x:?} tr_y={tr_y:?}"
+    );
+
+    // Tiny uniform scale (1e-16, 1e-16, 1e-16): must NOT collapse UNIT_X/UNIT_Y to UNIT_Z.
+    let tiny_uni_nm = Mat4::from_scale(Vec3::new(1e-16, 1e-16, 1e-16)).normal_matrix_3x3();
+    let tu_x = transform_normal(&tiny_uni_nm, Vec3::UNIT_X);
+    let tu_y = transform_normal(&tiny_uni_nm, Vec3::UNIT_Y);
+    assert!(
+        (tu_x - Vec3::UNIT_X).length() < 1e-3 && (tu_y - Vec3::UNIT_Y).length() < 1e-3,
+        "tiny uniform scale must preserve X/Y axes: tu_x={tu_x:?} tu_y={tu_y:?}"
+    );
+
+    // Rotated huge flat scale Rx(90°) * S(1e20, 0, 1e20): UNIT_Y rotates to +/-Z (not lost to IDENTITY).
+    let rot_huge_flat = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+        .mul_mat4(Mat4::from_scale(Vec3::new(1e20, 0.0, 1e20)))
+        .normal_matrix_3x3();
+    let rhf_y = transform_normal(&rot_huge_flat, Vec3::UNIT_Y);
+    assert!(
+        rhf_y.is_finite() && rhf_y.z.abs() > 0.99,
+        "rotated huge flat scale must map UNIT_Y onto +/-Z, got {rhf_y:?}"
     );
 
     let huge_norm = transform_normal(
@@ -999,37 +1060,129 @@ fn s3_extreme_lighting_near_clip_studio_lighting_and_dof_stay_sound() {
     )
     .expect("overflowing area triangle must not panic or hang");
 
-    let nan_mesh = Mesh3D::new(
-        "NanVert",
+    // Normal large quad crossing near plane fills viewport center continuously without holes.
+    let mut near_quad_scene = Scene3D::new();
+    near_quad_scene.camera = Camera3D {
+        position: Vec3::ZERO,
+        target: Vec3::new(0.0, 0.0, -1.0),
+        up: Vec3::UNIT_Y,
+        fov_y_deg: 60.0,
+        roll_deg: 0.0,
+        near: 0.1,
+        far: 100.0,
+    };
+    let near_quad_mesh = Mesh3D::new(
+        "NearSpanQuad",
         vec![
-            Vertex3D::new(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
-            Vertex3D::new(Vec3::new(1.0, 0.0, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
-            Vertex3D::new(Vec3::new(0.0, 1.0, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
+            Vertex3D::new(Vec3::new(-4.0, -4.0, 1.0), Vec3::UNIT_Z, Vec2::ZERO),
+            Vertex3D::new(Vec3::new(4.0, -4.0, 1.0), Vec3::UNIT_Z, Vec2::ZERO),
+            Vertex3D::new(Vec3::new(4.0, 4.0, -2.0), Vec3::UNIT_Z, Vec2::ZERO),
+            Vertex3D::new(Vec3::new(-4.0, 4.0, -2.0), Vec3::UNIT_Z, Vec2::ZERO),
         ],
-        vec![0, 1, 2],
+        vec![0, 1, 2, 0, 2, 3],
     );
-    let mut nan_out = vec![0_u8; 64 * 64 * 4];
-    render_single_mesh_into(
-        &SingleMeshRenderParams {
-            mesh: &nan_mesh,
-            transform: Transform3D::default(),
-            material: Material3D::default(),
-            use_mesh_materials: false,
-            camera: &Camera3D::default(),
-            lighting: &LightingRig::default(),
-            dof: DepthOfFieldConfig::default(),
-            settings,
-            mesh_already_validated: true,
-            allow_internal_parallel: false,
-        },
-        &mut scratch,
-        &mut nan_out,
-    )
-    .expect("NaN vertex triangle with mesh_already_validated=true must not panic");
-    assert!(
-        nan_out.as_chunks::<4>().0.iter().all(|px| px[3] == 0),
-        "NaN vertex triangle must be safely rejected (0 opaque pixels)"
-    );
+    near_quad_scene.add_object(SceneObject3D::new("nq", "NQ", near_quad_mesh));
+    let nq_img = render_scene_frame(&near_quad_scene, 0.0, &settings).unwrap();
+    for y in 24..40 {
+        for x in 24..40 {
+            assert_eq!(
+                nq_img.pixel(x, y)[3],
+                255,
+                "near-crossing quad must fill center without holes at ({x},{y})"
+            );
+        }
+    }
+
+    // Corrupt NaN position / NaN normal / NaN UV triangles with mesh_already_validated=true
+    // must each be rejected (0 opaque pixels), and must not disturb a coexisting valid triangle.
+    for (bad_v, label) in [
+        (
+            Vertex3D::new(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
+            "nan_pos",
+        ),
+        (
+            Vertex3D::new(
+                Vec3::new(-1.0, -1.0, 0.0),
+                Vec3::new(f32::NAN, 0.0, 1.0),
+                Vec2::ZERO,
+            ),
+            "nan_normal",
+        ),
+        (
+            Vertex3D::new(
+                Vec3::new(-1.0, -1.0, 0.0),
+                Vec3::UNIT_Z,
+                Vec2::new(f32::NAN, 0.0),
+            ),
+            "nan_uv",
+        ),
+    ] {
+        let nan_mesh = Mesh3D::new(
+            label,
+            vec![
+                bad_v,
+                Vertex3D::new(Vec3::new(1.0, -1.0, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
+                Vertex3D::new(Vec3::new(0.0, 1.0, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
+                // Second coexisting valid triangle covering top-right quadrant
+                Vertex3D::new(Vec3::new(0.1, 0.1, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
+                Vertex3D::new(Vec3::new(1.2, 0.1, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
+                Vertex3D::new(Vec3::new(0.1, 1.2, 0.0), Vec3::UNIT_Z, Vec2::ZERO),
+            ],
+            vec![0, 1, 2],
+        );
+        let mut nan_out = vec![0_u8; 64 * 64 * 4];
+        render_single_mesh_into(
+            &SingleMeshRenderParams {
+                mesh: &nan_mesh,
+                transform: Transform3D::default(),
+                material: Material3D::default(),
+                use_mesh_materials: false,
+                camera: &Camera3D::default(),
+                lighting: &LightingRig::default(),
+                dof: DepthOfFieldConfig::default(),
+                settings,
+                mesh_already_validated: true,
+                allow_internal_parallel: false,
+            },
+            &mut scratch,
+            &mut nan_out,
+        )
+        .expect("NaN vertex triangle with mesh_already_validated=true must not panic");
+        assert!(
+            nan_out.as_chunks::<4>().0.iter().all(|px| px[3] == 0),
+            "{label} triangle must be safely rejected (0 opaque pixels)"
+        );
+
+        let mixed_mesh = Mesh3D::new(label, nan_mesh.vertices, vec![0, 1, 2, 3, 4, 5]);
+        let mut mixed_out = vec![0_u8; 64 * 64 * 4];
+        render_single_mesh_into(
+            &SingleMeshRenderParams {
+                mesh: &mixed_mesh,
+                transform: Transform3D::default(),
+                material: Material3D::default(),
+                use_mesh_materials: false,
+                camera: &Camera3D::default(),
+                lighting: &LightingRig::default(),
+                dof: DepthOfFieldConfig::default(),
+                settings,
+                mesh_already_validated: true,
+                allow_internal_parallel: false,
+            },
+            &mut scratch,
+            &mut mixed_out,
+        )
+        .expect("mixed corrupt+valid mesh must not panic");
+        let valid_px = mixed_out
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 255)
+            .count();
+        assert!(
+            valid_px > 50,
+            "{label}: coexisting valid triangle must still render cleanly (got {valid_px})"
+        );
+    }
 
     // 3. Studio lighting & ground shadow NaN guards + positive controls.
     for r in [f32::NAN, -1.0, 2.5] {
@@ -1123,8 +1276,10 @@ fn s3_extreme_lighting_near_clip_studio_lighting_and_dof_stay_sound() {
             64,
             64,
         ) {
-            let a = sh.sample_shadow_alpha(f32::NAN, 32.0);
-            assert!(a.is_finite() && (0.0..=0.92).contains(&a));
+            let a_nan = sh.sample_shadow_alpha(f32::NAN, 32.0);
+            assert!(a_nan.is_finite() && (0.0..=0.92).contains(&a_nan));
+            let a_valid = sh.sample_shadow_alpha(32.0, 36.0);
+            assert!(a_valid.is_finite() && (0.0..=0.92).contains(&a_valid));
         }
     }
     let sh_ok = PreparedGroundShadow::build(
@@ -1154,6 +1309,7 @@ fn s3_extreme_lighting_near_clip_studio_lighting_and_dof_stay_sound() {
         (10.0, 5.0, f32::NAN, 6.0),
         (10.0, 5.0, 1.0, f32::NAN),
         (10.0, 5.0, 1.0, f32::INFINITY),
+        (-2e38, 2e38, 1.0, 8.0),
     ] {
         let coc = compute_coc_px(ld, fd, fr, br);
         assert!(
@@ -1182,9 +1338,11 @@ fn s3_extreme_lighting_near_clip_studio_lighting_and_dof_stay_sound() {
     let resolved_auto = dof_nan_auto.resolve_focus_distance(&cam_nan_pos);
     assert!(resolved_auto.is_finite() && (0.1..=500.0).contains(&resolved_auto));
 
-    // Build a 32x32 checkerboard at far depth (z_ndc = 0.99, linear_depth >> default 5.0)
+    // Build a 32x32 checkerboard: left half far out-of-focus (z_ndc=0.99),
+    // right half right at the default focal plane (linear_depth ≈ 5.0 for near=0.1, far=200.0).
     let w = 32_u32;
     let h = 32_u32;
+    let ndc_at_5 = (200.0 * (5.0 - 0.1) / (5.0 * (200.0 - 0.1))) as f32;
     let mut base_rgba = vec![0_u8; (w * h * 4) as usize];
     let mut ndc_depth = vec![0.99_f32; (w * h) as usize];
     for y in 0..h {
@@ -1193,12 +1351,16 @@ fn s3_extreme_lighting_near_clip_studio_lighting_and_dof_stay_sound() {
             let white = ((x / 2 + y / 2) % 2) == 0;
             let v = if white { 255 } else { 0 };
             base_rgba[idx..idx + 4].copy_from_slice(&[v, v, v, 255]);
+            if x >= w / 2 {
+                ndc_depth[(y * w + x) as usize] = ndc_at_5;
+            }
         }
     }
-    // Sprinkle one NaN depth pixel
+    // Sprinkle one NaN depth pixel in the out-of-focus half
     ndc_depth[5 * w as usize + 5] = f32::NAN;
 
-    // NaN focus_distance / focus_range must fall back to defaults (5.0 / 1.2) and visibly blur far pixels!
+    // NaN focus_distance / focus_range must fall back to defaults (5.0 / 1.2), visibly blur
+    // out-of-focus left pixels, AND keep right in-focus pixels bit-exact sharp!
     let mut blurred = base_rgba.clone();
     apply_depth_of_field_rgba(
         &mut blurred,
@@ -1211,16 +1373,21 @@ fn s3_extreme_lighting_near_clip_studio_lighting_and_dof_stay_sound() {
         AlphaMode::Straight,
         false,
     );
-    let diff_count = base_rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(blurred.as_chunks::<4>().0.iter())
-        .filter(|(a, b)| a[0] != b[0])
-        .count();
+    let mut far_diff = 0_usize;
+    let mut sharp_diff = 0_usize;
+    for y in 0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            if x < w / 2 && base_rgba[idx] != blurred[idx] {
+                far_diff += 1;
+            } else if x >= w / 2 && base_rgba[idx] != blurred[idx] {
+                sharp_diff += 1;
+            }
+        }
+    }
     assert!(
-        diff_count > 100,
-        "DoF with NaN focus_distance/focus_range must fall back to defaults and blur out-of-focus pixels, diff_count={diff_count}"
+        far_diff > 100 && sharp_diff == 0,
+        "DoF with NaN focus_distance/focus_range must blur far ({far_diff}) while keeping in-focus sharp ({sharp_diff})"
     );
 
     // Invalid camera near/far must early-return untouched (bit-identical)
@@ -1505,5 +1672,88 @@ fn s4_animation_handles_non_finite_times_extreme_spans_and_boundaries() {
     assert_eq!(
         evaluate_camera_at_time(&base_c, &hold_kfs, 1.0).position,
         Vec3::new(5.0, 0.0, 0.0)
+    );
+
+    // Duplicate timestamps contract: transform uses `<= b.time_sec` (first), camera uses `< b.time_sec` (second).
+    let dup_t_kfs = vec![
+        TransformKeyframe {
+            time_sec: 0.0,
+            transform: Transform3D {
+                position: Vec3::new(0.0, 0.0, 0.0),
+                ..Transform3D::default()
+            },
+            easing: EasingKind::Linear,
+        },
+        TransformKeyframe {
+            time_sec: 1.0,
+            transform: Transform3D {
+                position: Vec3::new(1.0, 0.0, 0.0),
+                ..Transform3D::default()
+            },
+            easing: EasingKind::Linear,
+        },
+        TransformKeyframe {
+            time_sec: 1.0,
+            transform: Transform3D {
+                position: Vec3::new(2.0, 0.0, 0.0),
+                ..Transform3D::default()
+            },
+            easing: EasingKind::Linear,
+        },
+        TransformKeyframe {
+            time_sec: 2.0,
+            transform: Transform3D {
+                position: Vec3::new(3.0, 0.0, 0.0),
+                ..Transform3D::default()
+            },
+            easing: EasingKind::Linear,
+        },
+    ];
+    assert_eq!(
+        evaluate_transform_at_time(&base_t, &dup_t_kfs, 1.0).position,
+        Vec3::new(1.0, 0.0, 0.0)
+    );
+
+    let dup_c_kfs = vec![
+        CameraKeyframe {
+            time_sec: 0.0,
+            position: Vec3::new(0.0, 0.0, 5.0),
+            target: Vec3::ZERO,
+            fov_y_deg: 45.0,
+            roll_deg: 0.0,
+            easing: EasingKind::Linear,
+            hold: false,
+        },
+        CameraKeyframe {
+            time_sec: 1.0,
+            position: Vec3::new(1.0, 0.0, 5.0),
+            target: Vec3::ZERO,
+            fov_y_deg: 45.0,
+            roll_deg: 0.0,
+            easing: EasingKind::Linear,
+            hold: false,
+        },
+        CameraKeyframe {
+            time_sec: 1.0,
+            position: Vec3::new(2.0, 0.0, 5.0),
+            target: Vec3::ZERO,
+            fov_y_deg: 45.0,
+            roll_deg: 0.0,
+            easing: EasingKind::Linear,
+            hold: false,
+        },
+        CameraKeyframe {
+            time_sec: 2.0,
+            position: Vec3::new(3.0, 0.0, 5.0),
+            target: Vec3::ZERO,
+            fov_y_deg: 45.0,
+            roll_deg: 0.0,
+            easing: EasingKind::Linear,
+            hold: false,
+        },
+    ];
+    assert_eq!(
+        evaluate_camera_at_time(&base_c, &dup_c_kfs, 1.0).position,
+        Vec3::new(2.0, 0.0, 5.0)
     );
 }

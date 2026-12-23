@@ -1268,12 +1268,14 @@ where
             (0..doc.nodes.len()).filter(|&i| !is_child[i]).collect()
         };
         let mut visited = vec![false; doc.nodes.len()];
+        let mut visits = 0_usize;
         for root_idx in root_nodes {
             collect_gltf_node_placements(
                 &doc.nodes,
                 root_idx,
                 Mat4::IDENTITY,
                 0,
+                &mut visits,
                 &mut visited,
                 &mut placements,
             )?;
@@ -1587,7 +1589,16 @@ where
 }
 
 fn decode_data_uri(uri: &str) -> Result<Vec<u8>, Scene3DError> {
-    let rest = uri
+    let trimmed = uri.trim();
+    if !trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
+        return Err(Scene3DError::ParseError(
+            "glTF embedded buffer URI must begin with 'data:'".to_string(),
+        ));
+    }
+    let rest = trimmed
         .get(5..)
         .ok_or_else(|| Scene3DError::ParseError("malformed glTF data URI".to_string()))?;
     let (meta, payload) = rest.split_once(',').ok_or_else(|| {
@@ -1705,6 +1716,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 const MAX_GLTF_NODE_DEPTH: usize = 128;
+const MAX_GLTF_NODE_VISITS: usize = 65_536;
 const MAX_GLTF_NODE_PLACEMENTS: usize = 65_536;
 
 fn collect_gltf_node_placements<'a>(
@@ -1712,6 +1724,7 @@ fn collect_gltf_node_placements<'a>(
     node_idx: usize,
     parent_mat: Mat4,
     depth: usize,
+    visits: &mut usize,
     visited: &mut [bool],
     out: &mut Vec<(usize, Mat4, Option<&'a str>)>,
 ) -> Result<(), Scene3DError> {
@@ -1720,6 +1733,12 @@ fn collect_gltf_node_placements<'a>(
             "glTF node hierarchy depth exceeds maximum ({MAX_GLTF_NODE_DEPTH})"
         )));
     }
+    if *visits >= MAX_GLTF_NODE_VISITS {
+        return Err(Scene3DError::ParseError(format!(
+            "glTF node hierarchy traversal exceeds maximum visits ({MAX_GLTF_NODE_VISITS})"
+        )));
+    }
+    *visits += 1;
     if node_idx >= nodes.len() {
         return Err(Scene3DError::ParseError(format!(
             "glTF scene references invalid node index {node_idx}"
@@ -1744,7 +1763,7 @@ fn collect_gltf_node_placements<'a>(
         out.push((mesh_idx, world, node.name.as_deref()));
     }
     for &child_idx in &node.children {
-        collect_gltf_node_placements(nodes, child_idx, world, depth + 1, visited, out)?;
+        collect_gltf_node_placements(nodes, child_idx, world, depth + 1, visits, visited, out)?;
     }
 
     visited[node_idx] = false;

@@ -170,15 +170,20 @@ pub fn compute_coc_px(
     {
         return 0.0;
     }
-    let half_range = (focus_range * 0.5).max(0.025);
-    let dist = (linear_depth - focus_distance).abs();
+    let half_range = (f64::from(focus_range) * 0.5).max(0.025);
+    let dist = (f64::from(linear_depth) - f64::from(focus_distance)).abs();
     if dist <= half_range {
         return 0.0;
     }
     let excess = dist - half_range;
-    let scale = focus_range.max(0.25);
-    let t = (excess / (scale + 0.35 * excess)).clamp(0.0, 1.0);
-    t * blur_radius
+    let scale = f64::from(focus_range).max(0.25);
+    let denom = scale + 0.35 * excess;
+    let t = if denom.is_finite() && denom > 0.0 {
+        (excess / denom).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    (t * f64::from(blur_radius)).max(0.0) as f32
 }
 
 #[inline]

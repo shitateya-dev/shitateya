@@ -792,7 +792,21 @@ impl Mat4 {
         let scale = if det.is_finite() && det.abs() > 1e-30 {
             1.0 / det
         } else {
-            1.0
+            let max_cof = n0
+                .iter()
+                .chain(n1.iter())
+                .chain(n2.iter())
+                .fold(0.0_f64, |acc, v| acc.max(v.abs()));
+            if max_cof.is_finite() && max_cof > 0.0 {
+                let sign = if det.is_finite() && det < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                sign / max_cof
+            } else {
+                return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            }
         };
         let out = [
             [
