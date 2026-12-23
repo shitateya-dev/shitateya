@@ -560,8 +560,8 @@ fn scenario_tools_list_exposes_138_tools_including_keyer_tracking() {
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        144,
-        "expected exact 144 MCP tools (141 catalog + 3 meta) in full mode"
+        146,
+        "expected exact 146 MCP tools (143 catalog + 3 meta) in full mode"
     );
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in [
