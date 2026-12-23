@@ -704,16 +704,18 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
         } => {
             let vx = *end_x - *start_x;
             let vy = *end_y - *start_y;
-            let len_sq = vx * vx + vy * vy;
-            let val = if len_sq <= 0.0 || !len_sq.is_finite() {
+            let len = vx.hypot(vy);
+            let val = if len <= 0.0 || !len.is_finite() {
                 1.0
             } else {
-                let proj = (nx64 - *start_x) * vx + (ny64 - *start_y) * vy;
-                let t_raw = proj / len_sq;
-                let t = if t_raw.is_finite() {
-                    t_raw.clamp(0.0, 1.0)
-                } else {
+                let ux = vx / len;
+                let uy = vy / len;
+                let proj = (nx64 - *start_x) * ux + (ny64 - *start_y) * uy;
+                let t_raw = proj / len;
+                let t = if t_raw.is_nan() {
                     0.0
+                } else {
+                    t_raw.clamp(0.0, 1.0)
                 };
                 (1.0 - t * t * (3.0 - 2.0 * t)) as f32
             };

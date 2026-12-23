@@ -193,6 +193,13 @@ impl VectorPlacement {
         )
     }
 
+    /// Returns `true` when the linear part has a finite, non-degenerate determinant.
+    #[inline]
+    fn is_invertible(&self) -> bool {
+        let det = self.a * self.d - self.b * self.c;
+        det.is_finite() && det.abs() > 1e-12
+    }
+
     /// Maps a continuous canvas point back into continuous layout coordinates.
     fn unmap(&self, x: f32, y: f32) -> (f32, f32) {
         let det = self.a * self.d - self.b * self.c;
@@ -216,6 +223,9 @@ impl VectorPlacement {
 
     /// Converts a layout-space distance measured along the unit normal `(nx, ny)` into canvas pixels.
     fn canvas_distance(&self, layout_distance: f32, nx: f32, ny: f32) -> f32 {
+        if !layout_distance.is_finite() {
+            return layout_distance;
+        }
         // For dst = A * src, a level-set distance scales by 1 / |A^-T n|.
         let det = self.a * self.d - self.b * self.c;
         if !det.is_finite() || det.abs() <= 1e-12 {
@@ -355,7 +365,10 @@ pub fn paint_text_layer(
         .filter(|_| spec.outline_width > 0.0)
         .map(parse_hex_rgba);
     let outline_coverage = match outline {
-        Some(_) => dilate_coverage(mask, spec.outline_width as f32 * placement.mean_scale()),
+        Some(_) => dilate_coverage(
+            mask,
+            (spec.outline_width * f64::from(placement.mean_scale())) as f32,
+        ),
         None => Vec::new(),
     };
 
@@ -378,6 +391,9 @@ pub fn render_shape_layer(
 ) -> Result<LinearCanvas, RenderError> {
     let (canvas_w, canvas_h) = placement.canvas_size();
     let mut canvas = LinearCanvas::solid(canvas_w, canvas_h, LinearRgba::TRANSPARENT)?;
+    if !placement.is_invertible() {
+        return Ok(canvas);
+    }
     let geometry = ShapeGeometry::new(spec, placement.layout_size());
     let paint = ShapePaint::new(spec);
     if paint.is_empty() {
@@ -400,11 +416,16 @@ pub fn render_shape_layer(
             let to_canvas =
                 |layout_distance: f32| placement.canvas_distance(layout_distance, nx, ny);
 
-            let fill_alpha = paint
-                .fill
-                .map_or(0.0, |_| (0.5 - to_canvas(distance)).clamp(0.0, 1.0));
+            let coverage = |canvas_dist: f32| {
+                if !canvas_dist.is_finite() {
+                    0.0
+                } else {
+                    (0.5 - canvas_dist).clamp(0.0, 1.0)
+                }
+            };
+            let fill_alpha = paint.fill.map_or(0.0, |_| coverage(to_canvas(distance)));
             let stroke_alpha = paint.stroke.map_or(0.0, |_| {
-                (0.5 - to_canvas(distance.abs() - paint.stroke_half_width)).clamp(0.0, 1.0)
+                coverage(to_canvas(distance.abs() - paint.stroke_half_width))
             });
             if fill_alpha <= 0.0 && stroke_alpha <= 0.0 {
                 continue;
@@ -595,7 +616,9 @@ fn ellipse_distance(px: f32, py: f32, rx: f32, ry: f32) -> f32 {
     let gx = 2.0 * px / (rx * rx);
     let gy = 2.0 * py / (ry * ry);
     let grad = (gx * gx + gy * gy).sqrt();
-    if grad <= 1e-9 {
+    if !k.is_finite() || !grad.is_finite() {
+        f32::INFINITY
+    } else if grad <= 1e-9 {
         -rx.min(ry)
     } else {
         (k - 1.0) / grad
@@ -608,16 +631,17 @@ fn dilate_coverage(mask: &TextCoverageMask, radius: f32) -> Vec<f32> {
     let width = mask.width as usize;
     let height = mask.height as usize;
     let mut out = vec![0.0_f32; mask.coverage.len()];
+    if radius.is_nan() || radius <= 0.0 {
+        return out;
+    }
     let Some((gx0, gy0, gx1, gy1)) = coverage_bounds(mask) else {
         return out;
     };
     let max_span = width.max(height);
-    let pad = if !radius.is_finite() || radius >= max_span as f32 {
+    let pad = if radius.is_infinite() || radius >= max_span as f32 {
         max_span
     } else {
-        (radius.max(0.0).ceil() as usize)
-            .saturating_add(2)
-            .min(max_span)
+        (radius.ceil() as usize).saturating_add(2).min(max_span)
     };
     let x0 = gx0.saturating_sub(pad);
     let y0 = gy0.saturating_sub(pad);

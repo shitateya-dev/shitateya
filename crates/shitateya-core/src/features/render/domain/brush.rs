@@ -634,9 +634,9 @@ fn interpolate_stamps_clipped(
         let start_dist = t_enter * seg_len;
         let end_dist = t_exit * seg_len;
 
-        // Jump straight to the first stamp position at or past `start_dist` in O(1),
-        // preserving exact phase alignment with unclipped in-canvas segments.
-        let mut pos = if start_dist <= 0.0 {
+        // Step locally over `0.0..=(end_dist - start_dist)` so extreme off-canvas `start_dist`
+        // values never lose precision when accumulating `step`.
+        let first_pos = if start_dist <= 0.0 {
             step - dist_since_last
         } else {
             let k = ((start_dist + dist_since_last) / step).ceil();
@@ -651,7 +651,7 @@ fn interpolate_stamps_clipped(
         let pr0 = f64::from(p0.pressure);
         let dpr = f64::from(p1.pressure) - pr0;
 
-        if t_enter > 0.0 && pos > start_dist + 0.5 {
+        if t_enter > 0.0 && first_pos > start_dist + 0.5 {
             stamps.push(BrushPoint {
                 x: (x0 + dx * t_enter) as f32,
                 y: (y0 + dy * t_enter) as f32,
@@ -659,21 +659,23 @@ fn interpolate_stamps_clipped(
             });
         }
 
-        while pos <= end_dist {
-            let t = (pos / seg_len).clamp(0.0, 1.0);
+        let clipped_span = (end_dist - start_dist).max(0.0);
+        let mut local_pos = (first_pos - start_dist).max(0.0);
+        while local_pos <= clipped_span {
+            let t = ((start_dist + local_pos) / seg_len).clamp(0.0, 1.0);
             stamps.push(BrushPoint {
                 x: (x0 + dx * t) as f32,
                 y: (y0 + dy * t) as f32,
                 pressure: (pr0 + dpr * t) as f32,
             });
-            let next_pos = pos + step;
-            if next_pos <= pos {
+            let next_local = local_pos + step;
+            if next_local <= local_pos {
                 break;
             }
-            pos = next_pos;
+            local_pos = next_local;
         }
 
-        let last_emitted_dist = pos - step;
+        let last_emitted_dist = start_dist + (local_pos - step);
         if t_exit < 1.0 && end_dist - last_emitted_dist > 0.5 {
             stamps.push(BrushPoint {
                 x: (x0 + dx * t_exit) as f32,

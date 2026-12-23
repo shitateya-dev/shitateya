@@ -234,16 +234,9 @@ fn verify_psd_binary_strict(
 }
 
 fn assert_all_finite_canvas(canvas: &LinearCanvas, label: &str) {
-    let hist = canvas.histogram();
     assert!(
-        hist.mean_luminance.is_finite(),
-        "{label}: mean_luminance must be finite, got {}",
-        hist.mean_luminance
-    );
-    assert_eq!(
-        hist.pixel_count,
-        u64::from(canvas.width()) * u64::from(canvas.height()),
-        "{label}: pixel_count mismatch"
+        canvas.all_pixels_finite(),
+        "{label}: canvas contains non-finite (NaN/Inf) LinearRgba pixel(s)"
     );
 }
 
@@ -621,6 +614,7 @@ fn s3_large_coord_alpha_masks_preserve_f64_precision_and_alpha_bounds() {
         },
     )
     .expect("case B linear gradient invert");
+    assert_all_finite_canvas(&cb, "s3_case_b");
     assert_eq!(cb.sample_srgb_pixel(0, 32).expect("px")[3], 0);
     for x in 1..64 {
         assert_eq!(cb.sample_srgb_pixel(x, 32).expect("px")[3], 0);
@@ -639,6 +633,7 @@ fn s3_large_coord_alpha_masks_preserve_f64_precision_and_alpha_bounds() {
         },
     )
     .expect("case C linear gradient");
+    assert_all_finite_canvas(&cc, "s3_case_c");
     assert_eq!(cc.sample_srgb_pixel(0, 32).expect("px")[3], 0);
     assert!(cc.sample_srgb_pixel(1, 32).expect("px")[3] >= 245);
     let mid_a = cc.sample_srgb_pixel(32, 32).expect("px")[3];
@@ -660,6 +655,7 @@ fn s3_large_coord_alpha_masks_preserve_f64_precision_and_alpha_bounds() {
             },
         )
         .expect("case D rect");
+        assert_all_finite_canvas(&cr, "s3_case_d_rect");
         assert_eq!(cr.sample_srgb_pixel(0, 32).expect("px")[3], 0);
         assert_eq!(cr.sample_srgb_pixel(32, 32).expect("px")[3], expected_a);
     }
@@ -676,6 +672,7 @@ fn s3_large_coord_alpha_masks_preserve_f64_precision_and_alpha_bounds() {
             },
         )
         .expect("case D vignette");
+        assert_all_finite_canvas(&cv, "s3_case_d_vignette");
         assert_eq!(cv.sample_srgb_pixel(0, 32).expect("px")[3], 0);
         assert_eq!(cv.sample_srgb_pixel(32, 32).expect("px")[3], expected_a);
     }
@@ -760,7 +757,7 @@ fn s4_min_scale_rejected_and_rounded_mask_aa_is_canvas_uniform() {
     let ok_canvas = transform_layer_to_canvas(&src, 16, 16, &min_ok).expect("min scale ok");
     assert_all_finite_canvas(&ok_canvas, "s4_min_ok");
 
-    // VectorPlacement 直接極小倍率でも NaN・パニックなし
+    // VectorPlacement 直接極小倍率でも NaN・パニックなし（RoundedRect / Ellipse 両方）
     let degenerate_vp = VectorPlacement::new(
         16,
         16,
@@ -772,20 +769,22 @@ fn s4_min_scale_rejected_and_rounded_mask_aa_is_canvas_uniform() {
             ..Default::default()
         },
     );
-    let shape_out = render_shape_layer(
-        &ShapeRenderSpec {
-            kind: ShapeKindSpec::RoundedRect,
-            fill_hex: Some("#ffffff".to_string()),
-            stroke_hex: None,
-            stroke_width: 0.0,
-            corner_radius: 4.0,
-            width_px: None,
-            height_px: None,
-        },
-        &degenerate_vp,
-    )
-    .expect("degenerate vector placement should not panic");
-    assert_all_finite_canvas(&shape_out, "s4_degenerate_vp");
+    for kind in [ShapeKindSpec::RoundedRect, ShapeKindSpec::Ellipse] {
+        let shape_out = render_shape_layer(
+            &ShapeRenderSpec {
+                kind,
+                fill_hex: Some("#ffffff".to_string()),
+                stroke_hex: None,
+                stroke_width: 0.0,
+                corner_radius: 4.0,
+                width_px: None,
+                height_px: None,
+            },
+            &degenerate_vp,
+        )
+        .expect("degenerate vector placement should not panic");
+        assert_all_finite_canvas(&shape_out, "s4_degenerate_vp");
+    }
 
     // 角丸切り抜き（RoundedMask）の画面基準 AA 遷移幅確認
     let white = LinearRgba::from_srgb_u8(255, 255, 255, 255);
@@ -858,6 +857,7 @@ fn s4_min_scale_rejected_and_rounded_mask_aa_is_canvas_uniform() {
 
     // 4. 回転 30°
     let rot = run_rounded(80, 80, 1.5, 1.5, 0.0, 0.0, 30.0, 12.0);
+    assert_all_finite_canvas(&rot, "s4_rot");
     let rot_rgba = rot.to_rgba8();
     let (rot_px, rot_zero, rot_full) = transition_width_row(&rot_rgba, 200, 100, 0, 100);
     assert!(
@@ -946,6 +946,35 @@ fn s5_huge_text_outline_width_and_mismatched_coverage_length() {
             "outline_width={huge} 中央は本文白であるべき: {center:?}"
         );
     }
+
+    // 過大 outline_width + 退化 VectorPlacement (scale = 1e-40 -> mean_scale = 0.0) でも NaN なし
+    let degenerate_vp = VectorPlacement::new(
+        w,
+        h,
+        w,
+        h,
+        &LayerTransformSpec {
+            scale_x: 1e-40,
+            scale_y: 1e-40,
+            ..Default::default()
+        },
+    );
+    let degenerate_text = paint_text_layer(
+        &mask,
+        &TextRenderSpec {
+            text: "A".to_string(),
+            font_family: "sans-serif".to_string(),
+            font_size: 24.0,
+            color_hex: "#ffffff".to_string(),
+            align: TextAlignSpec::Center,
+            line_height: 1.2,
+            outline_color_hex: Some("#ff0000".to_string()),
+            outline_width: f64::MAX,
+        },
+        &degenerate_vp,
+    )
+    .expect("degenerate text outline should not panic or NaN");
+    assert_all_finite_canvas(&degenerate_text, "s5_degenerate_text_outline");
 
     // 通常 outline_width = 12.0: 10px 先は赤、15px 先・四隅は透明
     let normal = paint_with_width(12.0).expect("normal outline");
@@ -1100,7 +1129,7 @@ fn s6_all_18_blend_modes_and_psd_roundtrip_extremes() {
         "blend_separable_channel(Normal) must clamp to [0.0, 1.0] like all other separable modes"
     );
 
-    // 非退化確認: Normal 以外の 17 種が代表色ペアで Normal と明確に異なる
+    // 非退化確認: Normal 以外の 17 種が代表色ペアで Normal と明確に異なり、対向モード同士も異なる
     let rep_dst = [0.25_f32, 0.65, 0.4];
     let rep_src = [0.85_f32, 0.2, 0.75];
     let normal_out = blend_linear_rgb(RenderBlendMode::Normal, rep_dst, rep_src);
@@ -1113,6 +1142,21 @@ fn s6_all_18_blend_modes_and_psd_roundtrip_extremes() {
             diff >= 0.05,
             "モード {mode:?} が Normal とほぼ同一です（誤フォールバック疑い）: out={out:?}, normal={normal_out:?}"
         );
+    }
+    for (a, b) in [
+        (RenderBlendMode::Multiply, RenderBlendMode::Screen),
+        (RenderBlendMode::Darken, RenderBlendMode::Lighten),
+        (RenderBlendMode::ColorDodge, RenderBlendMode::ColorBurn),
+        (RenderBlendMode::LinearDodge, RenderBlendMode::LinearBurn),
+        (RenderBlendMode::Hue, RenderBlendMode::Saturation),
+        (RenderBlendMode::Color, RenderBlendMode::Luminosity),
+    ] {
+        let out_a = blend_linear_rgb(a, rep_dst, rep_src);
+        let out_b = blend_linear_rgb(b, rep_dst, rep_src);
+        let diff = (0..3)
+            .map(|c| (out_a[c] - out_b[c]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(diff >= 0.05, "対向モード {a:?} と {b:?} が区別できません");
     }
 
     // 2. PSD 極限寸法 (1x1, 17x13)・0 レイヤー・全非表示
@@ -1261,6 +1305,8 @@ fn s6_all_18_blend_modes_and_psd_roundtrip_extremes() {
             *psd_blend_mode_key(modes[idx].0),
             "4CC blend key idx={idx}"
         );
+        let expected_opacity = ((idx * 14) as u8).max(1);
+        assert_eq!(meta.opacity, expected_opacity, "opacity idx={idx}");
         let expected_hidden = if idx % 3 != 0 { 0x00 } else { 0x02 };
         assert_eq!(meta.flags & 0x02, expected_hidden, "flag idx={idx}");
     }
@@ -1297,8 +1343,14 @@ fn s6_all_18_blend_modes_and_psd_roundtrip_extremes() {
         .zip(modes.iter())
         .enumerate()
     {
+        let expected_opacity = f64::from(((idx * 14) as u8).max(1)) / 255.0;
         assert_eq!(layer.blend_mode, exp_mode, "blend mode idx={idx}");
         assert_eq!(layer.visible, idx % 3 != 0, "visible idx={idx}");
+        assert!(
+            (layer.opacity - expected_opacity).abs() < 1e-6,
+            "reimported opacity idx={idx}: expected={expected_opacity}, actual={}",
+            layer.opacity
+        );
         if idx == 0 {
             assert_eq!(layer.name, "all_18_modes Layer 1");
         } else {
