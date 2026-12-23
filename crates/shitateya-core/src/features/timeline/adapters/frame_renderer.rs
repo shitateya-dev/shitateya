@@ -19,7 +19,7 @@ use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_o
 use super::styled_transition_renderer::apply_styled_transition;
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba_at_ms};
 use super::track_matte_renderer::apply_track_matte_rgba;
-use super::trim_path_renderer::composite_trim_paths_onto_canvas;
+use super::trim_path_renderer::composite_trim_paths_onto_canvas_rational;
 use crate::features::timeline::application::ports::{
     TimelineFrameRendererPort, TimelineModel3dRendererPort,
 };
@@ -303,11 +303,11 @@ impl RealTimelineFrameRenderer {
             preview_scale,
         )?;
 
-        composite_trim_paths_onto_canvas(
+        composite_trim_paths_onto_canvas_rational(
             &mut canvas,
             &spec.trim_paths,
             spec.frame_index,
-            spec.fps,
+            spec.rational_fps(),
             preview_scale,
         )?;
 

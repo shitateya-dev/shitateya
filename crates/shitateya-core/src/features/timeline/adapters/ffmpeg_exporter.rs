@@ -32,10 +32,10 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     format_missing_media_error, format_unreadable_media_error, ms_to_frames,
-    particles_active_frame_span, subtitle_overlay_duration_sec, trim_paths_active_frame_span,
-    AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec, ParticleLayerDepth, ReferencedMediaAsset,
-    ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, VideoExportOutcome,
-    VideoExportProgress, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE,
+    particles_active_frame_span, subtitle_overlay_duration_sec,
+    trim_paths_active_frame_span_rational, AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec,
+    ParticleLayerDepth, ReferencedMediaAsset, ResolvedVideoEncoding, TimelineError,
+    TimelineRenderPlan, VideoExportOutcome, VideoExportProgress, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE,
 };
 use crate::media_binaries::{is_media_binary_available, resolve_media_binary, MediaBinary};
 
@@ -207,7 +207,8 @@ impl FfmpegVideoExporter {
                 let pcm_path = write_mixed_pcm_temp(&plan.project_id, pcm_slice)?;
                 mixed_audio_scratch.pcm_path = Some(pcm_path.clone());
                 let has_trim_path_stream = cfg!(unix)
-                    && trim_paths_active_frame_span(&plan.trim_paths, plan.fps).is_some();
+                    && trim_paths_active_frame_span_rational(&plan.trim_paths, plan.rational_fps())
+                        .is_some();
                 let has_particles_behind = cfg!(unix)
                     && !plan.composites_behind_particles_in_depth_stage()
                     && particles_active_frame_span(
@@ -1051,7 +1052,7 @@ fn run_export_ffmpeg(
                 &plan.trim_paths,
                 plan.width,
                 plan.height,
-                plan.fps,
+                plan.rational_fps(),
                 plan.trim_path_scale,
             )?
         } else {

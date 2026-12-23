@@ -21,7 +21,9 @@ use super::transitions::{
     resolve_incoming_transition, styled_motion_blur_sigma, styled_transition_fade_duration_sec,
     whip_zoom_amount, IncomingTransition, TrackClipTransitionInput,
 };
-use super::trim_path::{trim_paths_active_frame_span, TrimPathMarkerKind, TrimPathOverlay};
+use super::trim_path::{
+    trim_paths_active_frame_span_rational, TrimPathMarkerKind, TrimPathOverlay,
+};
 use super::visibility::{
     collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_track_renderable,
     visual_clip_visible_end_ms,
@@ -1060,7 +1062,7 @@ impl TimelineRenderPlan {
 
         if let (Some(trim_idx), Some((min_start_frame, max_end_frame))) = (
             trim_path_input_idx,
-            trim_paths_active_frame_span(&self.trim_paths, self.fps),
+            trim_paths_active_frame_span_rational(&self.trim_paths, self.rational_fps()),
         ) {
             append_rgba_fifo_overlay_filter(
                 &mut graph,

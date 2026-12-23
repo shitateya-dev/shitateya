@@ -1121,6 +1121,8 @@ fn scenario_c_track_matte_preserved_across_transitions_and_rational_fps() {
             time_ms: 1_200,
             frame_index: 24,
             fps: 20,
+            fps_num: None,
+            fps_den: None,
             width: w,
             height: h,
             preview_scale: 1.0,

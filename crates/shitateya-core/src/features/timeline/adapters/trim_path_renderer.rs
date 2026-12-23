@@ -20,29 +20,29 @@ use resvg::tiny_skia::{
 };
 
 use crate::features::timeline::domain::{
-    evaluate_trim_path_at_frame, parse_trim_path_hex_rgba, trim_paths_active_frame_span,
-    EvaluatedTrimPath, TimelineError, TrimPathLineCap, TrimPathLineJoin, TrimPathMarkerKind,
-    TrimPathMarkerSpec, TrimPathOverlay,
+    evaluate_trim_path_at_frame_rational, parse_trim_path_hex_rgba,
+    trim_paths_active_frame_span_rational, EvaluatedTrimPath, RationalFps, TimelineError,
+    TrimPathLineCap, TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec, TrimPathOverlay,
 };
 
 static TRIM_PATH_FIFO_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// 確認再生用キャンバスへ、指定フレームで有効なトリミングパスと先端印を直接合成する。
-pub fn composite_trim_paths_onto_canvas(
+/// 確認再生用キャンバスへ、指定フレームで有効なトリミングパスと先端印を直接合成する（有理数 fps 基準）。
+pub fn composite_trim_paths_onto_canvas_rational(
     canvas: &mut RgbaImage,
     overlays: &[TrimPathOverlay],
     frame_index: u64,
-    fps: u32,
+    rate: RationalFps,
     scale: f64,
 ) -> Result<(), TimelineError> {
     if overlays.is_empty() {
         return Ok(());
     }
     let mut image_cache = HashMap::new();
-    let Some(rendered) = render_trim_paths_frame_rgba(
+    let Some(rendered) = render_trim_paths_frame_rgba_rational(
         overlays,
         frame_index,
-        fps,
+        rate,
         canvas.width(),
         canvas.height(),
         scale,
@@ -55,13 +55,13 @@ pub fn composite_trim_paths_onto_canvas(
     Ok(())
 }
 
-/// 指定フレームの全有効トリミングパス＆先端印を透過フルキャンバス直アルファ RGBA 画像として描画する。
+/// 指定フレームの全有効トリミングパス＆先端印を透過フルキャンバス直アルファ RGBA 画像として描画する（有理数 fps 基準）。
 ///
 /// 該当フレームに表示されるパスが 1 件も無い場合は `Ok(None)` を返す。
-pub fn render_trim_paths_frame_rgba(
+pub fn render_trim_paths_frame_rgba_rational(
     overlays: &[TrimPathOverlay],
     frame_index: u64,
-    fps: u32,
+    rate: RationalFps,
     width: u32,
     height: u32,
     scale: f64,
@@ -74,7 +74,9 @@ pub fn render_trim_paths_frame_rgba(
     let safe_scale = scale.clamp(1e-3, 16.0);
     let mut evaluated_items: Vec<(&TrimPathOverlay, EvaluatedTrimPath)> = Vec::new();
     for overlay in overlays {
-        if let Some(eval) = evaluate_trim_path_at_frame(overlay, frame_index, fps, width, height) {
+        if let Some(eval) =
+            evaluate_trim_path_at_frame_rational(overlay, frame_index, rate, width, height)
+        {
             evaluated_items.push((overlay, eval));
         }
     }
@@ -446,7 +448,7 @@ pub(crate) struct TrimPathFifoSession {
     end_frame: u64,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     scale: f64,
     cancel: Arc<AtomicBool>,
     handle: Option<JoinHandle<Result<(), String>>>,
@@ -458,10 +460,11 @@ impl TrimPathFifoSession {
         overlays: &[TrimPathOverlay],
         width: u32,
         height: u32,
-        fps: u32,
+        rate: RationalFps,
         scale: f64,
     ) -> Result<Option<Self>, TimelineError> {
-        let Some((start_frame, end_frame)) = trim_paths_active_frame_span(overlays, fps) else {
+        let Some((start_frame, end_frame)) = trim_paths_active_frame_span_rational(overlays, rate)
+        else {
             return Ok(None);
         };
 
@@ -512,7 +515,7 @@ impl TrimPathFifoSession {
             end_frame,
             width,
             height,
-            fps: fps.max(1),
+            rate,
             scale,
             cancel: Arc::new(AtomicBool::new(false)),
             handle: None,
@@ -531,7 +534,7 @@ impl TrimPathFifoSession {
         let end_frame = self.end_frame;
         let width = self.width;
         let height = self.height;
-        let fps = self.fps;
+        let rate = self.rate;
         let scale = self.scale;
         let cancel = Arc::clone(&self.cancel);
         let handle = thread::spawn(move || {
@@ -543,7 +546,7 @@ impl TrimPathFifoSession {
                 end_frame,
                 width,
                 height,
-                fps,
+                rate,
                 scale,
                 &cancel,
             )
@@ -621,7 +624,7 @@ fn feed_trim_paths_to_fifo(
     end_frame: u64,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     scale: f64,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -640,10 +643,10 @@ fn feed_trim_paths_to_fifo(
         if cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let write_result = match render_trim_paths_frame_rgba(
+        let write_result = match render_trim_paths_frame_rgba_rational(
             overlays,
             frame_idx,
-            fps,
+            rate,
             width,
             height,
             scale,
