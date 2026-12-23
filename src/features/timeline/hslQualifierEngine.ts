@@ -307,6 +307,165 @@ export function cloneHslQualifierConfig(config: HslQualifierConfig): HslQualifie
   };
 }
 
+export interface HslQualifierCompareOptions {
+  readonly ignoreMatteOverlay?: boolean;
+}
+
+export function diffHslQualifierFields(
+  a: HslQualifierConfig,
+  b: HslQualifierConfig,
+  options: HslQualifierCompareOptions = {},
+): string[] {
+  const diffs: string[] = [];
+  if (a.enabled !== b.enabled) diffs.push("enabled");
+  if (circularHueDistanceDeg(a.hueCenterDeg, b.hueCenterDeg) >= 0.5) diffs.push("hueCenterDeg");
+  if (Math.abs(a.hueWidthDeg - b.hueWidthDeg) >= 0.5) diffs.push("hueWidthDeg");
+  if (Math.abs(a.hueSoftnessDeg - b.hueSoftnessDeg) >= 0.5) diffs.push("hueSoftnessDeg");
+  if (Math.abs(a.satMin - b.satMin) >= 0.001) diffs.push("satMin");
+  if (Math.abs(a.satMax - b.satMax) >= 0.001) diffs.push("satMax");
+  if (Math.abs(a.satSoftness - b.satSoftness) >= 0.001) diffs.push("satSoftness");
+  if (Math.abs(a.lumMin - b.lumMin) >= 0.001) diffs.push("lumMin");
+  if (Math.abs(a.lumMax - b.lumMax) >= 0.001) diffs.push("lumMax");
+  if (Math.abs(a.lumSoftness - b.lumSoftness) >= 0.001) diffs.push("lumSoftness");
+  if (a.invert !== b.invert) diffs.push("invert");
+  if (!options.ignoreMatteOverlay && a.showMatteOverlay !== b.showMatteOverlay) {
+    diffs.push("showMatteOverlay");
+  }
+  if (Math.abs(a.grade.hueShiftDeg - b.grade.hueShiftDeg) >= 0.5) diffs.push("grade.hueShiftDeg");
+  if (Math.abs(a.grade.saturation - b.grade.saturation) >= 0.001) diffs.push("grade.saturation");
+  if (Math.abs(a.grade.exposure - b.grade.exposure) >= 0.001) diffs.push("grade.exposure");
+  if (Math.abs(a.grade.temperature - b.grade.temperature) >= 0.001) diffs.push("grade.temperature");
+  return diffs;
+}
+
+export function areHslQualifierConfigsEqual(
+  a: HslQualifierConfig,
+  b: HslQualifierConfig,
+  options: HslQualifierCompareOptions = {},
+): boolean {
+  return diffHslQualifierFields(a, b, options).length === 0;
+}
+
+export function matchHslQualifierPresetId(config: HslQualifierConfig): HslQualifierPresetId | null {
+  for (const preset of HSL_QUALIFIER_PRESETS) {
+    if (areHslQualifierConfigsEqual(config, preset.config, { ignoreMatteOverlay: true })) {
+      return preset.id;
+    }
+  }
+  return null;
+}
+
+export interface SanitizedHslQualifierResult {
+  readonly config: HslQualifierConfig;
+  readonly clampedCount: number;
+}
+
+export function sanitizeHslQualifierConfigWithStats(raw: unknown): SanitizedHslQualifierResult {
+  const defaults = createDefaultHslQualifierConfig();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { config: defaults, clampedCount: 1 };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawGrade =
+    obj.grade && typeof obj.grade === "object" && !Array.isArray(obj.grade)
+      ? (obj.grade as Record<string, unknown>)
+      : {};
+  let clampedCount = 0;
+
+  const takeNum = (
+    value: unknown,
+    min: number,
+    max: number,
+    fallback: number,
+    roundDigits?: number,
+  ): number => {
+    if (value === undefined) return fallback;
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      clampedCount += 1;
+      return fallback;
+    }
+    let next = value;
+    if (next < min) {
+      next = min;
+      clampedCount += 1;
+    } else if (next > max) {
+      next = max;
+      clampedCount += 1;
+    }
+    return roundDigits !== undefined ? roundTo(next, roundDigits) : Math.round(next);
+  };
+
+  let hueCenterDeg = defaults.hueCenterDeg;
+  if (obj.hueCenterDeg !== undefined) {
+    if (typeof obj.hueCenterDeg !== "number" || !Number.isFinite(obj.hueCenterDeg)) {
+      clampedCount += 1;
+    } else {
+      const normalized = Math.round(normalizeHueDeg(obj.hueCenterDeg)) % 360;
+      if (obj.hueCenterDeg < 0 || obj.hueCenterDeg >= 360) {
+        clampedCount += 1;
+      }
+      hueCenterDeg = normalized;
+    }
+  }
+
+  let satMin = takeNum(obj.satMin, MIN_HSL_UNIT, MAX_HSL_UNIT, defaults.satMin, 3);
+  let satMax = takeNum(obj.satMax, MIN_HSL_UNIT, MAX_HSL_UNIT, defaults.satMax, 3);
+  if (satMin > satMax) {
+    const tmp = satMin;
+    satMin = satMax;
+    satMax = tmp;
+    clampedCount += 1;
+  }
+
+  let lumMin = takeNum(obj.lumMin, MIN_HSL_UNIT, MAX_HSL_UNIT, defaults.lumMin, 3);
+  let lumMax = takeNum(obj.lumMax, MIN_HSL_UNIT, MAX_HSL_UNIT, defaults.lumMax, 3);
+  if (lumMin > lumMax) {
+    const tmp = lumMin;
+    lumMin = lumMax;
+    lumMax = tmp;
+    clampedCount += 1;
+  }
+
+  return {
+    config: {
+      enabled: typeof obj.enabled === "boolean" ? obj.enabled : defaults.enabled,
+      hueCenterDeg,
+      hueWidthDeg: takeNum(
+        obj.hueWidthDeg,
+        MIN_HSL_HUE_WIDTH_DEG,
+        MAX_HSL_HUE_WIDTH_DEG,
+        defaults.hueWidthDeg,
+      ),
+      hueSoftnessDeg: takeNum(
+        obj.hueSoftnessDeg,
+        MIN_HSL_HUE_SOFTNESS_DEG,
+        MAX_HSL_HUE_SOFTNESS_DEG,
+        defaults.hueSoftnessDeg,
+      ),
+      satMin,
+      satMax,
+      satSoftness: takeNum(obj.satSoftness, MIN_HSL_UNIT, MAX_HSL_UNIT, defaults.satSoftness, 3),
+      lumMin,
+      lumMax,
+      lumSoftness: takeNum(obj.lumSoftness, MIN_HSL_UNIT, MAX_HSL_UNIT, defaults.lumSoftness, 3),
+      invert: typeof obj.invert === "boolean" ? obj.invert : defaults.invert,
+      showMatteOverlay: false,
+      grade: {
+        hueShiftDeg: takeNum(
+          rawGrade.hueShiftDeg,
+          MIN_HSL_GRADE_HUE_SHIFT_DEG,
+          MAX_HSL_GRADE_HUE_SHIFT_DEG,
+          0,
+        ),
+        saturation: takeNum(rawGrade.saturation, -1, 1, 0, 3),
+        exposure: takeNum(rawGrade.exposure, MIN_HSL_GRADE_EXPOSURE, MAX_HSL_GRADE_EXPOSURE, 0, 3),
+        temperature: takeNum(rawGrade.temperature, -1, 1, 0, 3),
+      },
+    },
+    clampedCount,
+  };
+}
+
 export function normalizeHslQualifierConfig(raw: unknown): HslQualifierConfig {
   const defaults = createDefaultHslQualifierConfig();
   if (!raw || typeof raw !== "object") {
