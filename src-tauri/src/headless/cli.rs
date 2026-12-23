@@ -33,7 +33,7 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "list-ops",
-        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 143 catalog operations without consuming MCP tokens",
+        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 144 catalog operations without consuming MCP tokens",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -85,6 +85,11 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
         name: "export-video",
         usage: "Usage: shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix|music_only|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high|balanced|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project|match_source|blend] [--loudness off|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]",
         positional_args: &[(0, "<project.sht>"), (1, "<output.mp4>")],
+    },
+    CliSubcommandSpec {
+        name: "export-audio-stems",
+        usage: "Usage: shitateya [cli] export-audio-stems --project <project.sht> --output-dir <dir> [--preset broadcast|program|web|me_international] [--stems dialogue,bgm,sfx,ambience,full_mix,me_mix] [--bit-depth 16|24] [--sample-rate <hz>] [--solo-policy ignore|respect] [--ducking-mode post|pre] [--target-lufs <db>] [--ceiling-dbtp <db>] [--no-normalize] [--no-limiter] [--role-override <track_id=role>] [--filename-template <tpl>] [--checksheet-base-name <name>] [--json]",
+        positional_args: &[],
     },
     CliSubcommandSpec {
         name: "bundle-projects",
@@ -182,7 +187,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "bundle-projects", "extract-bundle-project"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -204,6 +209,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
         "export-video" => run_cli_export_video(&executor, sub_args),
+        "export-audio-stems" => run_cli_export_audio_stems(&executor, sub_args, spec.usage),
         "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
         "extract-bundle-project" => run_cli_extract_bundle_project(&executor, sub_args, spec.usage),
         _ => unreachable!("subcommand validated against CLI_SUBCOMMANDS"),
@@ -788,6 +794,411 @@ fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
         }
     }
     execute_cli_tool(executor, "export_video", Value::Object(payload))
+}
+
+fn run_cli_export_audio_stems(
+    executor: &ShitateyaMcpExecutor<'_>,
+    args: &[String],
+    usage: &str,
+) -> i32 {
+    let mut project_path: Option<String> = None;
+    let mut output_dir: Option<String> = None;
+    let mut preset: Option<String> = None;
+    let mut stems_csv: Option<String> = None;
+    let mut bit_depth: Option<u64> = None;
+    let mut sample_rate: Option<u64> = None;
+    let mut solo_policy: Option<String> = None;
+    let mut ducking_mode: Option<String> = None;
+    let mut target_lufs: Option<f64> = None;
+    let mut ceiling_dbtp: Option<f64> = None;
+    let mut no_normalize = false;
+    let mut no_limiter = false;
+    let mut filename_template: Option<String> = None;
+    let mut checksheet_base_name: Option<String> = None;
+    let mut role_overrides = Map::new();
+    let mut json_output = false;
+
+    let parse_flag_value = |idx: &mut usize,
+                            raw_arg: &str,
+                            flag: &str,
+                            allow_negative_num: bool|
+     -> Result<String, String> {
+        if let Some((_, val)) = raw_arg.split_once('=') {
+            *idx += 1;
+            if val.trim().is_empty() {
+                return Err(format!("{flag} requires a non-empty value"));
+            }
+            return Ok(val.to_string());
+        }
+        let Some(next) = args.get(*idx + 1) else {
+            return Err(format!("{flag} requires a value"));
+        };
+        if next.starts_with('-') && !(allow_negative_num && next.parse::<f64>().is_ok()) {
+            return Err(format!("{flag} requires a value (got option '{next}')"));
+        }
+        *idx += 2;
+        Ok(next.clone())
+    };
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        let (flag, _) = arg.split_once('=').unwrap_or((arg, ""));
+        match flag {
+            "--project" => {
+                if project_path.is_some() {
+                    eprintln!("Error: duplicate --project option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--project", false) {
+                    Ok(v) => project_path = Some(v),
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--output-dir" => {
+                if output_dir.is_some() {
+                    eprintln!("Error: duplicate --output-dir option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--output-dir", false) {
+                    Ok(v) => output_dir = Some(v),
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--preset" => {
+                if preset.is_some() {
+                    eprintln!("Error: duplicate --preset option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--preset", false) {
+                    Ok(v) => preset = Some(v),
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--stems" => {
+                if stems_csv.is_some() {
+                    eprintln!("Error: duplicate --stems option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--stems", false) {
+                    Ok(v) => stems_csv = Some(v),
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--bit-depth" => {
+                if bit_depth.is_some() {
+                    eprintln!("Error: duplicate --bit-depth option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--bit-depth", false) {
+                    Ok(v) => {
+                        match v.parse::<u64>() {
+                            Ok(n) => bit_depth = Some(n),
+                            Err(_) => {
+                                eprintln!("Error: invalid --bit-depth '{v}' (expected 16 or 24).\n{usage}");
+                                return 2;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--sample-rate" => {
+                if sample_rate.is_some() {
+                    eprintln!("Error: duplicate --sample-rate option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--sample-rate", false) {
+                    Ok(v) => match v.parse::<u64>() {
+                        Ok(n) => sample_rate = Some(n),
+                        Err(_) => {
+                            eprintln!("Error: invalid --sample-rate '{v}'.\n{usage}");
+                            return 2;
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--solo-policy" => {
+                if solo_policy.is_some() {
+                    eprintln!("Error: duplicate --solo-policy option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--solo-policy", false) {
+                    Ok(v) => solo_policy = Some(v),
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--ducking-mode" => {
+                if ducking_mode.is_some() {
+                    eprintln!("Error: duplicate --ducking-mode option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--ducking-mode", false) {
+                    Ok(v) => ducking_mode = Some(v),
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--target-lufs" => {
+                if target_lufs.is_some() {
+                    eprintln!("Error: duplicate --target-lufs option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--target-lufs", true) {
+                    Ok(v) => match v.parse::<f64>() {
+                        Ok(n) if n.is_finite() => target_lufs = Some(n),
+                        _ => {
+                            eprintln!("Error: invalid --target-lufs '{v}' (expected finite number).\n{usage}");
+                            return 2;
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--ceiling-dbtp" => {
+                if ceiling_dbtp.is_some() {
+                    eprintln!("Error: duplicate --ceiling-dbtp option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--ceiling-dbtp", true) {
+                    Ok(v) => match v.parse::<f64>() {
+                        Ok(n) if n.is_finite() => ceiling_dbtp = Some(n),
+                        _ => {
+                            eprintln!("Error: invalid --ceiling-dbtp '{v}' (expected finite number).\n{usage}");
+                            return 2;
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--no-normalize" => {
+                if arg.contains('=') {
+                    eprintln!("Error: --no-normalize does not take a value.\n{usage}");
+                    return 2;
+                }
+                if no_normalize {
+                    eprintln!("Error: duplicate --no-normalize option.\n{usage}");
+                    return 2;
+                }
+                no_normalize = true;
+                idx += 1;
+            }
+            "--no-limiter" => {
+                if arg.contains('=') {
+                    eprintln!("Error: --no-limiter does not take a value.\n{usage}");
+                    return 2;
+                }
+                if no_limiter {
+                    eprintln!("Error: duplicate --no-limiter option.\n{usage}");
+                    return 2;
+                }
+                no_limiter = true;
+                idx += 1;
+            }
+            "--role-override" => match parse_flag_value(&mut idx, arg, "--role-override", false) {
+                Ok(v) => {
+                    let Some((tid, role)) = v.split_once('=') else {
+                        eprintln!(
+                            "Error: --role-override expects <track_id=role>, got '{v}'.\n{usage}"
+                        );
+                        return 2;
+                    };
+                    let tid = tid.trim();
+                    let role = role.trim();
+                    if tid.is_empty() || role.is_empty() {
+                        eprintln!("Error: --role-override expects non-empty <track_id=role>, got '{v}'.\n{usage}");
+                        return 2;
+                    }
+                    if role_overrides.contains_key(tid) {
+                        eprintln!("Error: duplicate --role-override for track '{tid}'.\n{usage}");
+                        return 2;
+                    }
+                    role_overrides.insert(tid.to_string(), Value::String(role.to_string()));
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}.\n{usage}");
+                    return 2;
+                }
+            },
+            "--filename-template" => {
+                if filename_template.is_some() {
+                    eprintln!("Error: duplicate --filename-template option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--filename-template", false) {
+                    Ok(v) => filename_template = Some(v),
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--checksheet-base-name" => {
+                if checksheet_base_name.is_some() {
+                    eprintln!("Error: duplicate --checksheet-base-name option.\n{usage}");
+                    return 2;
+                }
+                match parse_flag_value(&mut idx, arg, "--checksheet-base-name", false) {
+                    Ok(v) => checksheet_base_name = Some(v),
+                    Err(e) => {
+                        eprintln!("Error: {e}.\n{usage}");
+                        return 2;
+                    }
+                }
+            }
+            "--json" => {
+                if arg.contains('=') {
+                    eprintln!("Error: --json does not take a value.\n{usage}");
+                    return 2;
+                }
+                json_output = true;
+                idx += 1;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("Error: unrecognized option '{other}' for export-audio-stems.\n{usage}");
+                return 2;
+            }
+            extra => {
+                eprintln!("Error: unexpected positional argument '{extra}' for export-audio-stems.\n{usage}");
+                return 2;
+            }
+        }
+    }
+
+    let Some(project_path) = project_path else {
+        eprintln!("Error: missing required --project <project.sht>.\n{usage}");
+        return 2;
+    };
+    let Some(output_dir) = output_dir else {
+        eprintln!("Error: missing required --output-dir <dir>.\n{usage}");
+        return 2;
+    };
+
+    let mut payload = Map::new();
+    payload.insert("project_path".to_string(), json!(project_path));
+    payload.insert("output_dir".to_string(), json!(output_dir));
+    if let Some(p) = preset {
+        payload.insert("preset".to_string(), json!(p));
+    }
+    if let Some(csv) = stems_csv {
+        let items: Vec<String> = csv.split(',').map(|s| s.trim().to_string()).collect();
+        if items.iter().any(String::is_empty) {
+            eprintln!("Error: --stems contains an empty role entry.\n{usage}");
+            return 2;
+        }
+        payload.insert("stems".to_string(), json!(items));
+    }
+    if let Some(b) = bit_depth {
+        payload.insert("bit_depth".to_string(), json!(b));
+    }
+    if let Some(sr) = sample_rate {
+        payload.insert("sample_rate_hz".to_string(), json!(sr));
+    }
+    if let Some(sp) = solo_policy {
+        payload.insert("solo_policy".to_string(), json!(sp));
+    }
+    if let Some(dm) = ducking_mode {
+        payload.insert("ducking_mode".to_string(), json!(dm));
+    }
+    if let Some(lufs) = target_lufs {
+        payload.insert("target_lufs".to_string(), json!(lufs));
+    }
+    if let Some(dbtp) = ceiling_dbtp {
+        payload.insert("ceiling_dbtp".to_string(), json!(dbtp));
+    }
+    if no_normalize {
+        payload.insert("normalize_enabled".to_string(), json!(false));
+    }
+    if no_limiter {
+        payload.insert("limiter_enabled".to_string(), json!(false));
+    }
+    if let Some(tpl) = filename_template {
+        payload.insert("filename_template".to_string(), json!(tpl));
+    }
+    if let Some(base) = checksheet_base_name {
+        payload.insert("checksheet_base_name".to_string(), json!(base));
+    }
+    if !role_overrides.is_empty() {
+        payload.insert("role_overrides".to_string(), Value::Object(role_overrides));
+    }
+
+    match executor.execute_tool("export_audio_stems", &Value::Object(payload)) {
+        Ok(value) => {
+            if json_output {
+                print_pretty_json(&value)
+            } else {
+                let count = value["rendered_wav_count"].as_u64().unwrap_or(0);
+                let pass = value["checksheet"]["overall_pass"]
+                    .as_bool()
+                    .unwrap_or(false);
+                let sr = value["checksheet"]["sample_rate_hz"].as_u64().unwrap_or(0);
+                let bits = value["checksheet"]["bit_depth"].as_u64().unwrap_or(0);
+                println!(
+                    "Exported {count} WAV stem(s) ({sr} Hz / {bits}-bit) — overall_pass={pass}"
+                );
+                if let Some(stems) = value["checksheet"]["stems"].as_array() {
+                    for s in stems {
+                        let role = s["role"].as_str().unwrap_or("?");
+                        let file_name = s["file_name"].as_str().unwrap_or("?");
+                        let stem_pass = s["pass"].as_bool().unwrap_or(false);
+                        let lufs = s["post_quant_lufs"]
+                            .as_f64()
+                            .map(|v| format!("{v:.2} LUFS"))
+                            .unwrap_or_else(|| "n/a".to_string());
+                        let dbtp = s["post_quant_true_peak_dbtp"]
+                            .as_f64()
+                            .map(|v| format!("{v:.2} dBTP"))
+                            .unwrap_or_else(|| "n/a".to_string());
+                        println!("  - {role}: {file_name} [{lufs} / {dbtp}] pass={stem_pass}");
+                    }
+                }
+                if let Some(sheets) = value["written_checksheet_paths"].as_array() {
+                    for p in sheets {
+                        if let Some(s) = p.as_str() {
+                            if let Some(name) = Path::new(s).file_name().and_then(|n| n.to_str()) {
+                                println!("  checksheet: {name}");
+                            }
+                        }
+                    }
+                }
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            1
+        }
+    }
 }
 
 fn run_cli_bundle_projects(

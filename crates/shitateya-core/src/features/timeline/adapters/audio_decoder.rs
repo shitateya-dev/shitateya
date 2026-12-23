@@ -346,6 +346,24 @@ const SUPPORTED_AUDIO_DECODE_EXTENSIONS: &[&str] = &[
 /// Rejects missing files, unsupported extensions, unreadable containers, and files
 /// with no audio stream.
 pub fn decode_audio_file_pcm(source_path: &str) -> Result<DecodedClipAudio, TimelineError> {
+    decode_audio_file_pcm_inner(source_path, false)?.ok_or_else(|| {
+        TimelineError::Export("音声ストリームが空か、音声データを含まないファイルです".to_string())
+    })
+}
+
+/// Decodes a standalone media/audio file into 48 kHz stereo `f32` PCM, returning
+/// `Ok(None)` when `source_path` is a valid media container without an audio stream
+/// (e.g. a silent video clip), while still rejecting missing/corrupted/unsupported files.
+pub fn decode_audio_file_pcm_optional(
+    source_path: &str,
+) -> Result<Option<DecodedClipAudio>, TimelineError> {
+    decode_audio_file_pcm_inner(source_path, true)
+}
+
+fn decode_audio_file_pcm_inner(
+    source_path: &str,
+    allow_no_audio_stream: bool,
+) -> Result<Option<DecodedClipAudio>, TimelineError> {
     let path = Path::new(source_path);
     if !path.is_file() {
         return Err(TimelineError::NotFound(format!(
@@ -369,6 +387,7 @@ pub fn decode_audio_file_pcm(source_path: &str) -> Result<DecodedClipAudio, Time
     let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
         .map_err(|err| TimelineError::Export(err.to_string()))?;
 
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let output = Command::new(&ffmpeg.path)
         .args([
             "-hide_banner",
@@ -394,6 +413,9 @@ pub fn decode_audio_file_pcm(source_path: &str) -> Result<DecodedClipAudio, Time
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if allow_no_audio_stream && is_valid_media_without_audio_stream(source_path, &stderr) {
+            return Ok(None);
+        }
         return Err(TimelineError::Export(format!(
             "音声ファイルのデコードに失敗しました: {}",
             if stderr.is_empty() {
@@ -405,6 +427,9 @@ pub fn decode_audio_file_pcm(source_path: &str) -> Result<DecodedClipAudio, Time
     }
 
     if output.stdout.len() < 8 {
+        if allow_no_audio_stream && is_valid_media_without_audio_stream(source_path, "") {
+            return Ok(None);
+        }
         return Err(TimelineError::Export(
             "音声ストリームが空か、音声データを含まないファイルです".to_string(),
         ));
@@ -418,5 +443,5 @@ pub fn decode_audio_file_pcm(source_path: &str) -> Result<DecodedClipAudio, Time
         .map(|&b| f32::from_le_bytes(b))
         .collect();
 
-    Ok(DecodedClipAudio::from_interleaved(samples))
+    Ok(Some(DecodedClipAudio::from_interleaved(samples)))
 }

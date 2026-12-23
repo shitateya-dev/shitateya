@@ -1,19 +1,32 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
+use shitateya_core::app::{
+    parse_checksheet_format_strict, parse_individual_stem_role_strict,
+    parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
+    parse_stem_solo_policy_strict, ProjectStemExportOptions,
+};
 use shitateya_core::features::audio_dsp::adapters::FfmpegAudioProcessor;
 use shitateya_core::features::audio_dsp::application::flows::{
-    AudioDspFlows, AudioProcessOutcome, SpectrumAnalysisOutcome,
+    AudioDspFlows, AudioProcessOutcome, SpectrumAnalysisOutcome, StemBatchExportOutcome,
 };
 use shitateya_core::features::audio_dsp::application::ports::{
     AudioAnalysisReport, AudioAnalysisWindow,
 };
 use shitateya_core::features::audio_dsp::domain::{
     builtin_audio_dsp_presets, AudioDspChain, AudioDspError, AudioDspPresetId,
-    FrequencyResponsePoint, SpectrumBandMeasurement,
+    FrequencyResponsePoint, SpectrumBandMeasurement, StemBitDepth, StemDuckingMode, StemSoloPolicy,
 };
 use specta::Type;
+use tauri::State;
 
-use crate::commands::run_blocking;
-use crate::contracts::AppError;
+use crate::commands::{run_blocking, AppState};
+use crate::contracts::{
+    AppError, ExportAudioStemsInput, ExportAudioStemsResultDto, StemCheckSheetDto,
+    StemRenderReportDto, StemTrackClassificationDto,
+};
 
 const DEFAULT_CURVE_POINTS: u32 = 64;
 const MIN_CURVE_POINTS: u32 = 2;
@@ -322,5 +335,219 @@ fn to_process_result_dto(outcome: AudioProcessOutcome) -> ProcessAudioDspFileRes
             .unwrap_or(u32::MAX),
         filter_chain: outcome.filter_plan.filter_chain,
         metrics: to_report_dto(outcome.metrics, None),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn export_audio_stems(
+    state: State<'_, AppState>,
+    input: ExportAudioStemsInput,
+) -> Result<ExportAudioStemsResultDto, AppError> {
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let output_dir = input.output_dir.trim();
+        if output_dir.is_empty() {
+            return Err(AppError::InvalidInput(
+                "outputDir must not be empty".to_string(),
+            ));
+        }
+        let project_id = input.project_id.trim();
+        if project_id.is_empty() {
+            return Err(AppError::InvalidInput(
+                "projectId must not be empty".to_string(),
+            ));
+        }
+        let preset = input
+            .preset
+            .as_deref()
+            .map(parse_stem_preset_strict)
+            .transpose()
+            .map_err(map_audio_dsp_error)?;
+        let roles = match input.stems {
+            Some(items) => {
+                if items.is_empty() {
+                    return Err(AppError::InvalidInput(
+                        "stems must not be empty".to_string(),
+                    ));
+                }
+                let mut parsed = Vec::with_capacity(items.len());
+                for item in items {
+                    let role = parse_stem_role_strict(&item).map_err(map_audio_dsp_error)?;
+                    if parsed.contains(&role) {
+                        return Err(AppError::InvalidInput(format!(
+                            "duplicate stem role '{}'",
+                            role.slug()
+                        )));
+                    }
+                    parsed.push(role);
+                }
+                Some(parsed)
+            }
+            None => None,
+        };
+        let bit_depth = input
+            .bit_depth
+            .map(|b| {
+                u16::try_from(b)
+                    .map_err(|_| AppError::InvalidInput(format!("invalid bitDepth: {b}")))
+                    .and_then(|bits| StemBitDepth::from_bits(bits).map_err(map_audio_dsp_error))
+            })
+            .transpose()?;
+        let solo_policy = input
+            .solo_policy
+            .as_deref()
+            .map(parse_stem_solo_policy_strict)
+            .transpose()
+            .map_err(map_audio_dsp_error)?;
+        let ducking_mode = input
+            .ducking_mode
+            .as_deref()
+            .map(parse_stem_ducking_mode_strict)
+            .transpose()
+            .map_err(map_audio_dsp_error)?;
+        let checksheet_formats = match input.checksheet_formats {
+            Some(items) => {
+                let mut parsed = Vec::with_capacity(items.len());
+                for item in items {
+                    let fmt = parse_checksheet_format_strict(&item).map_err(map_audio_dsp_error)?;
+                    if parsed.contains(&fmt) {
+                        return Err(AppError::InvalidInput(format!(
+                            "duplicate checksheet format '{}'",
+                            fmt.extension()
+                        )));
+                    }
+                    parsed.push(fmt);
+                }
+                Some(parsed)
+            }
+            None => None,
+        };
+        let mut role_overrides = BTreeMap::new();
+        if let Some(map) = input.role_overrides {
+            for (track_id, role_raw) in map {
+                let role =
+                    parse_individual_stem_role_strict(&role_raw).map_err(map_audio_dsp_error)?;
+                role_overrides.insert(track_id, role);
+            }
+        }
+
+        let options = ProjectStemExportOptions {
+            output_dir: PathBuf::from(output_dir),
+            preset,
+            roles,
+            bit_depth,
+            sample_rate_hz: input.sample_rate_hz,
+            solo_policy,
+            ducking_mode,
+            keep_ducking_when_dialogue_excluded: input.keep_ducking_when_dialogue_excluded,
+            normalize_enabled: input.normalize_enabled,
+            target_lufs: input.target_lufs,
+            lufs_tolerance_db: input.lufs_tolerance_db,
+            limiter_enabled: input.limiter_enabled,
+            ceiling_dbtp: input.ceiling_dbtp,
+            filename_template: input.filename_template,
+            checksheet_base_name: input.checksheet_base_name,
+            checksheet_formats,
+            role_overrides,
+        };
+
+        let outcome = core
+            .export_audio_stems(project_id, &options)
+            .map_err(AppError::from)?;
+
+        Ok(to_export_stems_dto(project_id, output_dir, outcome))
+    })
+    .await
+}
+
+fn to_export_stems_dto(
+    project_id: &str,
+    output_dir: &str,
+    outcome: StemBatchExportOutcome,
+) -> ExportAudioStemsResultDto {
+    let sheet = outcome.checksheet;
+    let solo_policy = match sheet.solo_policy {
+        StemSoloPolicy::IgnoreSolo => "ignore_solo",
+        StemSoloPolicy::RespectSolo => "respect_solo",
+    };
+    let ducking_mode = match sheet.ducking_mode {
+        StemDuckingMode::PostDucking => "post_ducking",
+        StemDuckingMode::PreDucking => "pre_ducking",
+    };
+    ExportAudioStemsResultDto {
+        project_id: project_id.to_string(),
+        output_dir: output_dir.to_string(),
+        rendered_wav_count: u32::try_from(outcome.rendered_wav_count).unwrap_or(u32::MAX),
+        written_wav_paths: outcome
+            .written_wav_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        written_checksheet_paths: outcome
+            .written_checksheet_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        checksheet: StemCheckSheetDto {
+            schema_version: sheet.schema_version,
+            project_name: sheet.project_name,
+            preset_id: sheet.preset_id.map(|id| id.slug().to_string()),
+            sample_rate_hz: sheet.sample_rate_hz,
+            bit_depth: sheet.bit_depth,
+            solo_policy: solo_policy.to_string(),
+            ducking_mode: ducking_mode.to_string(),
+            total_frames: sheet.total_frames as f64,
+            duration_sec: sheet.duration_sec,
+            me_mix_linear_sum_diff: sheet.me_mix_linear_sum_diff,
+            full_mix_linear_sum_diff: sheet.full_mix_linear_sum_diff,
+            global_warnings: sheet.global_warnings,
+            classifications: sheet
+                .classifications
+                .into_iter()
+                .map(|c| StemTrackClassificationDto {
+                    track_id: c.track_id,
+                    track_name: c.track_name,
+                    role: c.role.slug().to_string(),
+                    manual_override: c.manual_override,
+                    ambiguous_match: c.ambiguous_match,
+                    fallback_unclassified: c.fallback_unclassified,
+                    warnings: c.warnings,
+                })
+                .collect(),
+            stems: sheet
+                .stems
+                .into_iter()
+                .map(|s| StemRenderReportDto {
+                    role: s.role.slug().to_string(),
+                    role_label_ja: s.role_label_ja,
+                    file_name: s.file_name,
+                    bit_depth: s.bit_depth,
+                    sample_rate_hz: s.sample_rate_hz,
+                    frames: s.frames as f64,
+                    duration_sec: s.duration_sec,
+                    active_track_count: u32::try_from(s.active_track_count).unwrap_or(u32::MAX),
+                    applied_gain_db: s.applied_gain_db,
+                    pre_quant_lufs: s.pre_quant_lufs,
+                    pre_quant_true_peak_dbtp: s.pre_quant_true_peak_dbtp,
+                    post_quant_lufs: s.post_quant_lufs,
+                    post_quant_ungated_k_rms_db: s.post_quant_ungated_k_rms_db,
+                    post_quant_sample_peak_dbfs: s.post_quant_sample_peak_dbfs,
+                    post_quant_true_peak_dbtp: s.post_quant_true_peak_dbtp,
+                    target_lufs: s.target_lufs,
+                    lufs_delta_db: s.lufs_delta_db,
+                    lufs_pass: s.lufs_pass,
+                    ceiling_dbtp: s.ceiling_dbtp,
+                    ceiling_pass: s.ceiling_pass,
+                    leakage_max_abs: s.leakage_max_abs,
+                    is_silent: s.is_silent,
+                    is_short_ungated: s.is_short_ungated,
+                    warnings: s.warnings,
+                    failure_reasons: s.failure_reasons,
+                    pass: s.pass,
+                })
+                .collect(),
+            overall_pass: sheet.overall_pass,
+        },
     }
 }

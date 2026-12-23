@@ -832,6 +832,34 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "export_audio_stems",
+            "Batch-export separated stereo WAV audio stems (dialogue, bgm, sfx, ambience, full_mix, me_mix) and QC check sheets (JSON/Markdown/CSV) directly from a .sht project timeline without mutating the project",
+            json!({
+                "type": "object",
+                "required": ["project_path", "output_dir"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "output_dir": { "type": "string" },
+                    "preset": { "type": "string", "enum": ["broadcast", "broadcast_cm", "program", "web", "web_streaming", "me_international"] },
+                    "stems": { "type": "array", "items": { "type": "string", "enum": ["dialogue", "bgm", "sfx", "ambience", "full_mix", "me_mix"] } },
+                    "bit_depth": { "type": "integer", "enum": [16, 24] },
+                    "sample_rate_hz": { "type": "integer", "minimum": 8000, "maximum": 192000 },
+                    "solo_policy": { "type": "string", "enum": ["ignore", "ignore_solo", "respect", "respect_solo"] },
+                    "ducking_mode": { "type": "string", "enum": ["post", "post_ducking", "pre", "pre_ducking"] },
+                    "keep_ducking_when_dialogue_excluded": { "type": "boolean" },
+                    "normalize_enabled": { "type": "boolean" },
+                    "target_lufs": { "type": "number" },
+                    "lufs_tolerance_db": { "type": "number" },
+                    "limiter_enabled": { "type": "boolean" },
+                    "ceiling_dbtp": { "type": "number" },
+                    "filename_template": { "type": "string" },
+                    "checksheet_base_name": { "type": "string" },
+                    "checksheet_formats": { "type": "array", "items": { "type": "string", "enum": ["json", "markdown", "csv"] } },
+                    "role_overrides": { "type": "object", "additionalProperties": { "type": "string", "enum": ["dialogue", "bgm", "sfx", "ambience"] } }
+                }
+            }),
+        ),
+        tool(
             "upsert_subtitle_cue",
             "Create or update a timed subtitle cue with full styling and animation on a subtitle track",
             json!({

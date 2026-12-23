@@ -28,7 +28,9 @@ use crate::features::timeline::domain::{
     VideoExportProgress,
 };
 
-pub use audio_decoder::{decode_audio_file_pcm, FfmpegAudioClipDecoder};
+pub use audio_decoder::{
+    decode_audio_file_pcm, decode_audio_file_pcm_optional, FfmpegAudioClipDecoder,
+};
 pub use beat_detector::BeatDetectionAdapter;
 pub use cel_timesheet_renderer::{
     composite_cel_timesheet_frame_rgba, export_cel_timesheet_mp4_with_speed,

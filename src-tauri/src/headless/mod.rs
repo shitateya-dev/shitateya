@@ -42,6 +42,7 @@ use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorP
 use shitateya_core::features::agent_bridge::domain::{
     format_missing_id_hint, AgentBridgeError, FileFingerprint, McpToolExposureConfig,
 };
+use shitateya_core::features::audio_dsp::domain::AudioDspError;
 use shitateya_core::features::project::application::flows::ProjectSnapshot;
 use shitateya_core::features::project::domain::hub::{
     is_bare_project_filename, join_dir_and_filename,
@@ -63,10 +64,11 @@ Usage:\n\
   shitateya --version | -V                         Print version and exit\n\
   shitateya --help | -h                            Show this help message\n\
   shitateya cli <subcommand> [args...]             Run headless CLI against shitateya-core\n\
+  shitateya export-audio-stems --project <p.sht> --output-dir <dir> [options]  Export separated WAV stems & QC check sheets\n\
   shitateya mcp [options]                          Run headless stdio MCP server (JSON-RPC 2.0, default: compact 10 tools)\n\
 \n\
 MCP options:\n\
-  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 146 tools\n\
+  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 147 tools\n\
   --toolset <csv>                                  Expose 3 discovery meta-tools + selected domain toolset(s)\n\
                                                    (core, video, project, photo, timeline, color, audio, subtitles,\n\
                                                     mograph, scene3d, keying_tracking, presets, library, timesheet,\n\
@@ -76,7 +78,7 @@ MCP options:\n\
 CLI subcommands:\n\
   shitateya cli info                               Print engine capabilities as JSON\n\
   shitateya cli tools                              List available MCP tool descriptors as JSON\n\
-  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 143 operations (0 MCP tokens)\n\
+  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 144 operations (0 MCP tokens)\n\
   shitateya cli describe-op <name> [--json]        Show inputSchema & accepted keys for one operation\n\
   shitateya cli create [name_or_file] [options]    Create a .sht project in the default projects folder
   shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file at a path\n\
@@ -87,6 +89,7 @@ CLI subcommands:\n\
   shitateya cli compare-export-candidates <project.sht> [options]  Compare export candidates\n\
   shitateya cli export-psd <project.sht> <out.psd> Export Photoshop multi-layer .psd document\n\
   shitateya cli export-video <project.sht> <out>   Export timeline video via FFmpeg (mp4)\n\
+  shitateya cli export-audio-stems --project <p.sht> --output-dir <dir> [options]\n\
   shitateya cli bundle-projects --output <dir> --projects <a.sht> [...] [--exclude-non-redistributable <p> ...]\n\
   shitateya cli extract-bundle-project --project <bundled.sht> --output <dir>\n"
 }
@@ -379,6 +382,9 @@ impl<'a> ShitateyaMcpExecutor<'a> {
                     3,
                 ))
             }
+            CoreError::AudioDsp(
+                AudioDspError::InvalidConfig(msg) | AudioDspError::PresetNotFound(msg),
+            ) => AgentBridgeError::InvalidRequest(msg),
             other => AgentBridgeError::SyncFailure(other.to_string()),
         }
     }
@@ -510,7 +516,7 @@ pub fn mcp_usage_text() -> &'static str {
     "Usage: shitateya mcp [--tool-exposure compact|full] [--toolset <csv>]\n\
 \n\
 Options:\n\
-  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (146 tools)\n\
+  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (147 tools)\n\
   --toolset <csv>                 Expose 3 discovery meta-tools + selected toolset(s)\n\
                                   Valid: core, video, project, photo, timeline, color, audio,\n\
                                   subtitles, mograph, scene3d, keying_tracking, presets,\n\

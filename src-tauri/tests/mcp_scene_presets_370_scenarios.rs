@@ -107,7 +107,7 @@ fn scenario_mcp_five_scene_preset_tools_end_to_end() {
     let app = ShitateyaApp::with_preset_dir(&presets_dir);
     let mcp = McpClient::new(&app);
 
-    // 1. Verify full-exposure tools/list exposes 146 tools (143 catalog + 3 discovery meta-tools)
+    // 1. Verify full-exposure tools/list exposes 147 tools (144 catalog + 3 discovery meta-tools)
     let full_session = McpSession::with_exposure(
         &app,
         shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
@@ -118,8 +118,8 @@ fn scenario_mcp_five_scene_preset_tools_end_to_end() {
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        146,
-        "expected exact 146 MCP tools (143 catalog + 3 meta) in full mode"
+        147,
+        "expected exact 147 MCP tools (144 catalog + 3 meta) in full mode"
     );
     for expected in [
         "list_scene_composition_presets",
