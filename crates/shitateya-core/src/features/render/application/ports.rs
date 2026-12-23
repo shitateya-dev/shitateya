@@ -1,5 +1,5 @@
 use crate::features::render::domain::{
-    DecodedLayerImage, ImageExportFormat, Model3dLayerRenderSpec, RenderError,
+    DecodedLayerImage, ImageExportFormat, LayerTransformSpec, Model3dLayerRenderSpec, RenderError,
     RetouchRenderRequest, TextCoverageMask, TextRenderSpec, VectorPlacement,
 };
 
@@ -52,7 +52,23 @@ pub trait ImageRendererPort: Send + Sync {
             }))
     }
 
-    /// Decodes in-memory encoded image bytes (PNG, JPEG, WebP, AVIF) into sRGB RGBA8 pixels.
+    /// Rasterizes a non-destructive SVG vector layer directly onto a `canvas_width x canvas_height`
+    /// grid through `transform` with zero intermediate bilinear scaling.
+    ///
+    /// Returns `Ok(None)` when `source_path` does not exist on disk, or
+    /// `Ok(Some((canvas_rgba, intrinsic_width, intrinsic_height)))` on success.
+    fn load_svg_layer_placed(
+        &self,
+        source_path: &str,
+        canvas_width: u32,
+        canvas_height: u32,
+        transform: &LayerTransformSpec,
+    ) -> Result<Option<(DecodedLayerImage, u32, u32)>, RenderError> {
+        let _ = (source_path, canvas_width, canvas_height, transform);
+        Ok(None)
+    }
+
+    /// Decodes in-memory encoded image bytes (PNG, JPEG, WebP, AVIF, SVG) into sRGB RGBA8 pixels.
     fn decode_image_bytes(&self, bytes: &[u8]) -> Result<DecodedLayerImage, RenderError>;
 
     /// Encodes sRGB RGBA8 pixels into PNG, JPEG, WebP, or AVIF bytes.

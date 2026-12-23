@@ -10,6 +10,7 @@ pub mod levels_hsl;
 pub mod presets;
 pub mod psd_writer;
 pub mod selection;
+pub mod svg_vector;
 pub mod transform;
 pub mod vector_layer;
 
@@ -56,6 +57,12 @@ pub use selection::{
     apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
     blend_canvas_with_selection, build_selection_mask, SelectionMask, SelectionShape,
     SelectionSpec,
+};
+pub use svg_vector::{
+    compute_svg_content_hash, is_svg_path, is_svgz_bytes, looks_like_svg_bytes, probe_svg_bytes,
+    rasterize_svg_fit_rgba, rasterize_svg_intrinsic_rgba, rasterize_svg_placement_rgba,
+    rasterize_svg_rgba, strict_svg_resolvers, validate_and_sanitize_svg, MAX_SVG_BYTES,
+    MAX_SVG_DIMENSION_PX, MAX_SVG_PIXELS,
 };
 pub use transform::{transform_layer_to_canvas, LayerTransformSpec};
 pub use vector_layer::{

@@ -12,6 +12,11 @@ use std::path::Path;
 use image::codecs::avif::AvifEncoder;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageReader, RgbaImage};
 
+use crate::features::render::domain::svg_vector::{
+    is_svg_path as domain_is_svg_path, is_svgz_bytes, looks_like_svg_bytes, probe_svg_bytes,
+    rasterize_svg_fit_rgba, rasterize_svg_intrinsic_rgba, MAX_SVG_BYTES,
+};
+
 /// Maximum input image bytes eagerly decoded during dimension+alpha probing
 /// for non-AVIF formats (larger files fall back to header metadata).
 const MAX_FULL_PROBE_BYTES: u64 = 32 * 1024 * 1024;
@@ -123,10 +128,144 @@ pub fn encode_avif_rgba8(
     Ok(out.into_inner())
 }
 
-/// Decodes in-memory image bytes (AVIF via Pure-Rust `zenavif`, other formats via `image`).
+/// Returns `true` when `path` carries an `.svg` extension (ASCII case-insensitive).
+pub fn is_svg_path(path: &Path) -> bool {
+    domain_is_svg_path(path)
+}
+
+/// Decodes and rasterizes an SVG file from disk preserving aspect ratio to fit within `max_w x max_h`.
+pub fn decode_svg_fit_image_file(
+    path: &Path,
+    max_w: u32,
+    max_h: u32,
+) -> Result<DynamicImage, String> {
+    let bytes = read_svg_file_bounded(path)?;
+    let decoded = rasterize_svg_fit_rgba(&bytes, max_w, max_h).map_err(|err| err.to_string())?;
+    RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba8)
+        .map(DynamicImage::ImageRgba8)
+        .ok_or_else(|| "SVG 描画バッファの寸法が一致しません".to_string())
+}
+
+/// Reads an SVG file from disk with a strict `MAX_SVG_BYTES` cap (TOCTOU-safe `take()` limit).
+pub fn read_svg_file_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|err| format!("SVG ファイル（{}）を参照できません: {err}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "SVG パスが通常ファイルではありません: {}",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_SVG_BYTES as u64 {
+        return Err(format!(
+            "SVG ファイル（{}）のサイズ（{} バイト）が上限（{MAX_SVG_BYTES} バイト / 4 MiB）を超えています",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let file = File::open(path).map_err(|err| {
+        format!(
+            "SVG ファイル（{}）を開けませんでした: {err}",
+            path.display()
+        )
+    })?;
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(MAX_SVG_BYTES));
+    file.take(MAX_SVG_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|err| {
+            format!(
+                "SVG ファイル（{}）を読み込めませんでした: {err}",
+                path.display()
+            )
+        })?;
+    if buf.len() > MAX_SVG_BYTES {
+        return Err(format!(
+            "SVG ファイル（{}）のサイズが上限（{MAX_SVG_BYTES} バイト / 4 MiB）を超えています",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn decode_svg_bytes_to_image(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let decoded = rasterize_svg_intrinsic_rgba(bytes).map_err(|err| err.to_string())?;
+    RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba8)
+        .map(DynamicImage::ImageRgba8)
+        .ok_or_else(|| "SVG 描画バッファの寸法が一致しません".to_string())
+}
+
+/// Returns `true` when `header` starts with UTF-8 BOM / whitespace followed by an XML comment
+/// or processing instruction that might hide an `<svg` root beyond the initial prefix read.
+fn starts_with_ambiguous_xml_prolog(header: &[u8]) -> bool {
+    let slice = header.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(header);
+    let mut i = 0usize;
+    while i < slice.len() && slice[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let rest = &slice[i..];
+    rest.starts_with(b"<!--") || rest.starts_with(b"<?xml") || rest.starts_with(b"<!")
+}
+
+/// Resolves SVG file bytes for `path`, validating extension/content consistency without
+/// truncating legitimate SVGs that open with long XML comments.
+fn try_read_validated_svg_file(path: &Path, header: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    if is_svg_path(path) {
+        let bytes = read_svg_file_bounded(path)?;
+        if is_svgz_bytes(&bytes) {
+            return Err(format!(
+                "SVG ファイル（{}）は圧縮形式（SVGZ / gzip）のため非対応です",
+                path.display()
+            ));
+        }
+        if !looks_like_svg_bytes(&bytes) {
+            return Err(format!(
+                "画像ファイル（{}）は拡張子が .svg ですが SVG 形式として認識できません",
+                path.display()
+            ));
+        }
+        return Ok(Some(bytes));
+    }
+
+    if looks_like_svg_bytes(header) {
+        return Err(format!(
+            "画像ファイル（{}）は中身が SVG 形式ですが拡張子が .svg ではありません",
+            path.display()
+        ));
+    }
+    if starts_with_ambiguous_xml_prolog(header) {
+        // Long leading XML comment/prolog may push `<svg` past the initial 1024-byte header.
+        if let Ok(full_bytes) = read_svg_file_bounded(path) {
+            if looks_like_svg_bytes(&full_bytes) {
+                return Err(format!(
+                    "画像ファイル（{}）は中身が SVG 形式ですが拡張子が .svg ではありません",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Rejects non-`.svg` image files whose bytes are disguised SVG markup (including long XML prologs).
+pub fn reject_disguised_svg_file(path: &Path) -> Result<(), String> {
+    let header = read_header_prefix(path, 1024)?;
+    let _ = try_read_validated_svg_file(path, &header)?;
+    Ok(())
+}
+
+/// Decodes in-memory image bytes (AVIF via Pure-Rust `heifer`, SVG via `resvg`, other formats via `image`).
 pub fn decode_image_bytes(bytes: &[u8]) -> Result<DynamicImage, String> {
     if is_avif_bytes(bytes) {
         return decode_avif_bytes(bytes).map(DynamicImage::ImageRgba8);
+    }
+    if is_svgz_bytes(bytes) {
+        return Err(
+            "圧縮形式の SVGZ（gzip）は非対応です。非圧縮の .svg ファイルを使用してください"
+                .to_string(),
+        );
+    }
+    if looks_like_svg_bytes(bytes) {
+        return decode_svg_bytes_to_image(bytes);
     }
     panic::catch_unwind(AssertUnwindSafe(|| {
         image::load_from_memory(bytes).map_err(|err| err.to_string())
@@ -134,12 +273,16 @@ pub fn decode_image_bytes(bytes: &[u8]) -> Result<DynamicImage, String> {
     .map_err(|_| "image decoder panicked".to_string())?
 }
 
-/// Decodes an image file from disk (AVIF via Pure-Rust `zenavif`, other formats via `image`).
+/// Decodes an image file from disk (AVIF via Pure-Rust `heifer`, SVG via `resvg`, other formats via `image`).
 ///
-/// Files carrying `.avif` extension whose contents do not match the AVIF container signature
-/// fail explicitly rather than falling back to another decoder.
+/// Files carrying `.avif` or `.svg` extension whose contents do not match the declared format,
+/// as well as non-`.svg` files carrying SVG markup payloads, fail explicitly rather than falling
+/// back to another decoder.
 pub fn decode_image_file(path: &Path) -> Result<DynamicImage, String> {
-    let header = read_header_prefix(path, 64)?;
+    let header = read_header_prefix(path, 1024)?;
+    if let Some(svg_bytes) = try_read_validated_svg_file(path, &header)? {
+        return decode_svg_bytes_to_image(&svg_bytes);
+    }
     let path_claims_avif = is_avif_path(path);
     let content_is_avif = is_avif_bytes(&header);
 
@@ -171,7 +314,10 @@ pub fn decode_image_file(path: &Path) -> Result<DynamicImage, String> {
 
 /// Inspects `(width, height, has_alpha)` for an image file on disk.
 pub fn inspect_image_file_metadata(path: &Path) -> Result<(u32, u32, bool), String> {
-    let header = read_header_prefix(path, 64)?;
+    let header = read_header_prefix(path, 1024)?;
+    if let Some(svg_bytes) = try_read_validated_svg_file(path, &header)? {
+        return probe_svg_bytes(&svg_bytes).map_err(|err| err.to_string());
+    }
     if is_avif_path(path) || is_avif_bytes(&header) {
         let decoded = decode_image_file(path)?;
         let rgba = decoded.to_rgba8();

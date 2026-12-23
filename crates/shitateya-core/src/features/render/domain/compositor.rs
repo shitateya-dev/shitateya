@@ -723,6 +723,14 @@ pub enum RetouchLayerSource<'a> {
     Empty,
     /// Decoded raster image placed through the layer's free transform.
     Raster(&'a DecodedLayerImage),
+    /// Vector SVG already rasterized directly into the canvas grid through the layer's transform,
+    /// paired with its intrinsic SVG dimensions so transform-aware effects (e.g. `RoundedMask`)
+    /// stay exact without intermediate bilinear scaling.
+    PretransformedSvg {
+        image: &'a DecodedLayerImage,
+        intrinsic_width: u32,
+        intrinsic_height: u32,
+    },
     /// Glyph coverage already laid out through the layer's placement on the canvas grid.
     Text(&'a TextCoverageMask),
 }
@@ -817,6 +825,30 @@ pub(crate) fn render_retouch_layer(
                 spec.selection.as_ref(),
             )?;
             (placed, (vector.layout_width, vector.layout_height))
+        }
+        (
+            _,
+            RetouchLayerSource::PretransformedSvg {
+                image,
+                intrinsic_width,
+                intrinsic_height,
+            },
+        ) => {
+            if image.width != canvas_width || image.height != canvas_height {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Pretransformed SVG layer size {}x{} does not match canvas {}x{}",
+                    image.width, image.height, canvas_width, canvas_height
+                )));
+            }
+            let mut placed = LinearCanvas::from_decoded(image)?;
+            apply_grade_and_curve(
+                &mut placed,
+                base.color_preset,
+                &base.adjustment,
+                spec.tone_curve.as_ref(),
+                spec.selection.as_ref(),
+            )?;
+            (placed, (intrinsic_width, intrinsic_height))
         }
         _ => place_raster_content(canvas_width, canvas_height, spec, source, index)?,
     };

@@ -1,7 +1,9 @@
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -12,10 +14,13 @@ mod system_fonts;
 
 use crate::features::render::application::ports::{ImageRendererPort, LoadedPreviewLayer};
 
-use crate::features::render::domain::{DecodedLayerImage, ImageExportFormat, RenderError};
+use crate::features::render::domain::{
+    compute_svg_content_hash, rasterize_svg_placement_rgba, DecodedLayerImage, ImageExportFormat,
+    LayerTransformSpec, RenderError,
+};
 use crate::shared::image_io::{
     decode_image_bytes as decode_shared_image_bytes, decode_image_file as decode_shared_image_file,
-    encode_avif_rgba8, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED,
+    encode_avif_rgba8, read_svg_file_bounded, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED,
 };
 pub use composite_cache::InMemoryCompositeFrameCache;
 pub use system_fonts::{resolve_photo_text_font, SystemFontTextRasterizer};
@@ -81,8 +86,69 @@ fn reserve_temp_render_path(target: &Path) -> Result<(TempOutputFileGuard, fs::F
     )))
 }
 
-/// Real raster I/O and encoding adapter backed by `image` and Pure-Rust `heifer`
-/// (PNG / JPEG / WebP / AVIF / GIF / BMP / TIFF).
+const SVG_CACHE_MAX_ENTRIES: usize = 16;
+const SVG_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq)]
+struct SvgPlacementCacheKey {
+    content_hash: [u64; 2],
+    svg_len: usize,
+    canvas_width: u32,
+    canvas_height: u32,
+    transform_bits: [u64; 5],
+    flips: u8,
+}
+
+struct CachedSvgPlacement {
+    key: SvgPlacementCacheKey,
+    svg_bytes: Vec<u8>,
+    image: DecodedLayerImage,
+    intrinsic_width: u32,
+    intrinsic_height: u32,
+}
+
+#[derive(Default)]
+struct SvgPlacementCacheStore {
+    entries: VecDeque<CachedSvgPlacement>,
+    total_bytes: usize,
+}
+
+fn shared_svg_cache() -> &'static Mutex<SvgPlacementCacheStore> {
+    static CACHE: OnceLock<Mutex<SvgPlacementCacheStore>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SvgPlacementCacheStore::default()))
+}
+
+fn build_svg_cache_key(
+    svg_bytes: &[u8],
+    canvas_width: u32,
+    canvas_height: u32,
+    transform: &LayerTransformSpec,
+) -> SvgPlacementCacheKey {
+    let norm = |v: f64| {
+        if v == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            v.to_bits()
+        }
+    };
+    SvgPlacementCacheKey {
+        content_hash: compute_svg_content_hash(svg_bytes),
+        svg_len: svg_bytes.len(),
+        canvas_width,
+        canvas_height,
+        transform_bits: [
+            norm(transform.offset_x),
+            norm(transform.offset_y),
+            norm(transform.scale_x),
+            norm(transform.scale_y),
+            norm(transform.rotation_deg),
+        ],
+        flips: u8::from(transform.flip_x) | (u8::from(transform.flip_y) << 1),
+    }
+}
+
+/// Real raster I/O and encoding adapter backed by `image`, Pure-Rust `heifer`, and `resvg`
+/// (PNG / JPEG / WebP / AVIF / SVG / GIF / BMP / TIFF).
 #[derive(Default)]
 pub struct LinearF32ImageRenderer;
 
@@ -157,6 +223,82 @@ impl ImageRendererPort for LinearF32ImageRenderer {
             original_width: orig_w,
             original_height: orig_h,
         }))
+    }
+
+    fn load_svg_layer_placed(
+        &self,
+        source_path: &str,
+        canvas_width: u32,
+        canvas_height: u32,
+        transform: &LayerTransformSpec,
+    ) -> Result<Option<(DecodedLayerImage, u32, u32)>, RenderError> {
+        let path = Path::new(source_path);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let svg_bytes = read_svg_file_bounded(path).map_err(RenderError::InvalidRequest)?;
+        let key = build_svg_cache_key(&svg_bytes, canvas_width, canvas_height, transform);
+
+        if let Ok(mut store) = shared_svg_cache().lock() {
+            if let Some(hit_idx) = store
+                .entries
+                .iter()
+                .position(|entry| entry.key == key && entry.svg_bytes == svg_bytes)
+            {
+                if hit_idx > 0 {
+                    if let Some(entry) = store.entries.remove(hit_idx) {
+                        store.entries.push_front(entry);
+                    }
+                }
+                if let Some(front) = store.entries.front() {
+                    return Ok(Some((
+                        front.image.clone(),
+                        front.intrinsic_width,
+                        front.intrinsic_height,
+                    )));
+                }
+            }
+        }
+
+        let (image, intrinsic_width, intrinsic_height) =
+            rasterize_svg_placement_rgba(&svg_bytes, canvas_width, canvas_height, transform)?;
+
+        if let Ok(mut store) = shared_svg_cache().lock() {
+            let entry_bytes = svg_bytes.len().saturating_add(image.rgba8.len());
+            if entry_bytes <= SVG_CACHE_MAX_BYTES {
+                if let Some(dup_idx) = store
+                    .entries
+                    .iter()
+                    .position(|entry| entry.key == key && entry.svg_bytes == svg_bytes)
+                {
+                    if let Some(removed) = store.entries.remove(dup_idx) {
+                        store.total_bytes = store
+                            .total_bytes
+                            .saturating_sub(removed.svg_bytes.len() + removed.image.rgba8.len());
+                    }
+                }
+                store.total_bytes = store.total_bytes.saturating_add(entry_bytes);
+                store.entries.push_front(CachedSvgPlacement {
+                    key,
+                    svg_bytes,
+                    image: image.clone(),
+                    intrinsic_width,
+                    intrinsic_height,
+                });
+                while store.entries.len() > SVG_CACHE_MAX_ENTRIES
+                    || (store.entries.len() > 1 && store.total_bytes > SVG_CACHE_MAX_BYTES)
+                {
+                    let Some(evicted) = store.entries.pop_back() else {
+                        break;
+                    };
+                    store.total_bytes = store
+                        .total_bytes
+                        .saturating_sub(evicted.svg_bytes.len() + evicted.image.rgba8.len());
+                }
+            }
+        }
+
+        Ok(Some((image, intrinsic_width, intrinsic_height)))
     }
 
     fn decode_image_bytes(&self, bytes: &[u8]) -> Result<DecodedLayerImage, RenderError> {
