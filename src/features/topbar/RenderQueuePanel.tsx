@@ -2,9 +2,15 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Check,
   CheckCircle2,
+  ClipboardCopy,
   Clock,
   Copy,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
   Film,
   Image as ImageIcon,
   Layers,
@@ -12,13 +18,18 @@ import {
   Music,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
+  Search,
   Square,
   Trash2,
+  Undo2,
+  Upload,
   Wand2,
+  X,
   XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ChangeEvent, useMemo, useRef, useState } from "react";
 import { formatByteSize } from "./exportEstimator";
 import {
   type ApplyBulkNamingResult,
@@ -46,6 +57,21 @@ import {
   updateRenderJobOutputPath,
   updateRenderJobPreset,
 } from "./renderQueueEngine";
+import {
+  batchDuplicateJobs,
+  batchRemoveJobs,
+  batchUpdateJobsFormat,
+  batchUpdateJobsPreset,
+  computeStatusFilterCounts,
+  exportRenderQueueManifestCsv,
+  exportRenderQueueManifestMarkdown,
+  exportRenderQueueTemplateJson,
+  filterRenderQueueJobs,
+  parseAndApplyQueueTemplateImport,
+  type QueueImportDuplicateMode,
+  type RenderQueueStatusFilter,
+  restoreQueueSnapshotPreservingRunning,
+} from "./renderQueueExchangeEngine";
 
 const INLINE_RENDER_FORMATS: readonly RenderQueueFormat[] = [
   "mp4_h264",
@@ -248,6 +274,71 @@ export function RenderQueuePanel({
     tone: "ok" | "warn";
     message: string;
   } | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<RenderQueueStatusFilter>("all");
+  const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
+  const [bulkPresetId, setBulkPresetId] = useState<DeliverPresetId>("youtube_1080p");
+  const [bulkFormat, setBulkFormat] = useState<RenderQueueFormat>("mp4_h264");
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [exchangeTab, setExchangeTab] = useState<"export" | "import">("export");
+  const [exportFormat, setExportFormat] = useState<"markdown" | "csv" | "json">("markdown");
+  const [exportScope, setExportScope] = useState<"visible" | "all">("all");
+  const [importMode, setImportMode] = useState<QueueImportDuplicateMode>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [copiedExchange, setCopiedExchange] = useState(false);
+  const [historyPast, setHistoryPast] = useState<RenderQueueJob[][]>([]);
+  const [historyFuture, setHistoryFuture] = useState<RenderQueueJob[][]>([]);
+  const templateFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const statusCounts = useMemo(() => computeStatusFilterCounts(jobs), [jobs]);
+  const visibleJobs = useMemo(
+    () => filterRenderQueueJobs(jobs, statusFilter, searchQuery),
+    [jobs, statusFilter, searchQuery],
+  );
+  const validJobIdSet = useMemo(() => new Set(jobs.map((j) => j.id)), [jobs]);
+  const activeSelectedIds = useMemo(
+    () => selectedJobIds.filter((id) => validJobIdSet.has(id)),
+    [selectedJobIds, validJobIdSet],
+  );
+  const activeSelectedIdSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds]);
+
+  const exportTargetJobs = exportScope === "visible" ? visibleJobs : jobs;
+  const exchangePreviewText = useMemo(() => {
+    if (exportFormat === "markdown") return exportRenderQueueManifestMarkdown(exportTargetJobs);
+    if (exportFormat === "csv") {
+      return exportRenderQueueManifestCsv(exportTargetJobs, { includeBom: false });
+    }
+    return exportRenderQueueTemplateJson(exportTargetJobs);
+  }, [exportFormat, exportTargetJobs]);
+
+  const commitWithHistory = (nextJobs: RenderQueueJob[]) => {
+    const snapshot = jobs.map((j) => ({ ...j }));
+    setHistoryPast((prev) => [...prev.slice(-29), snapshot]);
+    setHistoryFuture([]);
+    onChangeJobs(nextJobs);
+  };
+
+  const handleUndo = () => {
+    if (historyPast.length === 0) return;
+    const prevSnapshot = historyPast[historyPast.length - 1];
+    const currentSnapshot = jobs.map((j) => ({ ...j }));
+    const restored = restoreQueueSnapshotPreservingRunning(jobs, prevSnapshot);
+    setHistoryPast((prev) => prev.slice(0, -1));
+    setHistoryFuture((prev) => [currentSnapshot, ...prev]);
+    onChangeJobs(restored);
+    setNamingNotice({ tone: "ok", message: "待機一覧を直前の状態へ戻しました" });
+  };
+
+  const handleRedo = () => {
+    if (historyFuture.length === 0) return;
+    const nextSnapshot = historyFuture[0];
+    const currentSnapshot = jobs.map((j) => ({ ...j }));
+    const restored = restoreQueueSnapshotPreservingRunning(jobs, nextSnapshot);
+    setHistoryFuture((prev) => prev.slice(1));
+    setHistoryPast((prev) => [...prev.slice(-29), currentSnapshot]);
+    onChangeJobs(restored);
+    setNamingNotice({ tone: "ok", message: "待機一覧の操作をやり直しました" });
+  };
 
   const duplicateWarnings = useMemo(() => detectDuplicateOutputPaths(jobs), [jobs]);
   const duplicateJobIds = useMemo(() => {
@@ -270,10 +361,141 @@ export function RenderQueuePanel({
         baseFileName,
         durationMs,
         layerCount,
-        onChangeJobs,
+        onChangeJobs: (nextJobs) => {
+          const snapshot = jobs.map((j) => ({ ...j }));
+          setHistoryPast((prev) => [...prev.slice(-29), snapshot]);
+          setHistoryFuture([]);
+          onChangeJobs(nextJobs);
+        },
       }),
     [baseFileName, durationMs, jobs, layerCount, onChangeJobs, projectId],
   );
+
+  const toggleSelectJob = (jobId: string) => {
+    setSelectedJobIds((prev) => {
+      const cleaned = prev.filter((id) => validJobIdSet.has(id));
+      return cleaned.includes(jobId) ? cleaned.filter((id) => id !== jobId) : [...cleaned, jobId];
+    });
+  };
+
+  const handleSelectAllVisible = () => {
+    setSelectedJobIds(visibleJobs.map((j) => j.id));
+  };
+
+  const handleBulkPresetApply = () => {
+    if (activeSelectedIds.length === 0) return;
+    const res = batchUpdateJobsPreset(jobs, activeSelectedIds, bulkPresetId, layerCount);
+    if (res.affectedCount > 0) commitWithHistory(res.jobs);
+    setNamingNotice({
+      tone: res.affectedCount > 0 ? "ok" : "warn",
+      message: `プリセット一括変更: 更新 ${res.affectedCount} 件${res.protectedCount > 0 ? `（実行中・非待機 ${res.protectedCount} 件を保護）` : ""}`,
+    });
+  };
+
+  const handleBulkFormatApply = () => {
+    if (activeSelectedIds.length === 0) return;
+    const res = batchUpdateJobsFormat(jobs, activeSelectedIds, bulkFormat, layerCount);
+    if (res.affectedCount > 0) commitWithHistory(res.jobs);
+    setNamingNotice({
+      tone: res.affectedCount > 0 ? "ok" : "warn",
+      message: `形式一括変更: 更新 ${res.affectedCount} 件${res.protectedCount > 0 ? `（実行中・非待機 ${res.protectedCount} 件を保護）` : ""}`,
+    });
+  };
+
+  const handleBulkDuplicate = () => {
+    if (activeSelectedIds.length === 0) return;
+    const res = batchDuplicateJobs(jobs, activeSelectedIds);
+    if (res.affectedCount > 0) commitWithHistory(res.jobs);
+    setNamingNotice({ tone: "ok", message: `選択ジョブを ${res.affectedCount} 件複製しました` });
+  };
+
+  const handleBulkRemove = () => {
+    if (activeSelectedIds.length === 0) return;
+    const res = batchRemoveJobs(jobs, activeSelectedIds);
+    if (res.affectedCount > 0) commitWithHistory(res.jobs);
+    setSelectedJobIds([]);
+    setNamingNotice({
+      tone: res.affectedCount > 0 ? "ok" : "warn",
+      message: `選択ジョブを削除: ${res.affectedCount} 件${res.protectedCount > 0 ? `（実行中 ${res.protectedCount} 件を保護）` : ""}（「元に戻す」で復帰可能）`,
+    });
+  };
+
+  const handleCopyExchange = async () => {
+    try {
+      await navigator.clipboard.writeText(exchangePreviewText);
+      setCopiedExchange(true);
+      setNamingNotice({ tone: "ok", message: "出力内容をクリップボードへコピーしました" });
+      window.setTimeout(() => setCopiedExchange(false), 1800);
+    } catch {
+      setNamingNotice({ tone: "warn", message: "クリップボードへのコピーに失敗しました" });
+    }
+  };
+
+  const handleDownloadExchange = () => {
+    const filename =
+      exportFormat === "markdown"
+        ? "delivery-manifest.md"
+        : exportFormat === "csv"
+          ? "delivery-manifest.csv"
+          : "render-queue-template.json";
+    const mime =
+      exportFormat === "markdown"
+        ? "text/markdown;charset=utf-8"
+        : exportFormat === "csv"
+          ? "text/csv;charset=utf-8"
+          : "application/json;charset=utf-8";
+    const content =
+      exportFormat === "csv"
+        ? exportRenderQueueManifestCsv(exportTargetJobs, { includeBom: true })
+        : exchangePreviewText;
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setNamingNotice({ tone: "ok", message: `${filename} を保存しました` });
+  };
+
+  const handleTemplateFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      setNamingNotice({ tone: "ok", message: `「${file.name}」を読み込みました` });
+    } catch {
+      setNamingNotice({ tone: "warn", message: "ファイルの読み込みに失敗しました" });
+    }
+  };
+
+  const handleImportTemplateJson = () => {
+    const res = parseAndApplyQueueTemplateImport(importJsonText, jobs, {
+      duplicateMode: importMode,
+      projectId,
+      durationMs,
+      layerCount,
+    });
+    if (!res.ok) {
+      setNamingNotice({
+        tone: "warn",
+        message: res.errorMessage ?? "構成テンプレートの取り込みに失敗しました",
+      });
+      return;
+    }
+    if (res.summary.added > 0 || res.summary.updated > 0) {
+      commitWithHistory(res.jobs);
+    }
+    const { added, updated, skipped, invalid, protectedCount } = res.summary;
+    setNamingNotice({
+      tone: added > 0 || updated > 0 ? "ok" : "warn",
+      message: `構成取込完了: 追加 ${added} 件 / 更新 ${updated} 件 / スキップ ${skipped} 件 / 無効 ${invalid} 件${protectedCount > 0 ? `（保護 ${protectedCount} 件）` : ""}`,
+    });
+  };
 
   const handleRetryFailedClick = () => {
     if (onRetryFailed) {
@@ -430,6 +652,387 @@ export function RenderQueuePanel({
         </div>
       )}
 
+      {/* Search, Status Filter, Undo/Redo & Manifest/Template Exchange Bar */}
+      <div
+        data-testid="render-queue-filter-bar"
+        className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative min-w-[160px] flex-1">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="search"
+              data-testid="render-queue-search-input"
+              aria-label="書き出し予定を検索"
+              placeholder="出力名・プリセット・形式で検索"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-6 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                ["all", `すべて ${statusCounts.all}`],
+                ["queued", `待機中 ${statusCounts.queued}`],
+                ["completed", `完了 ${statusCounts.completed}`],
+                ["failed", `失敗 ${statusCounts.failed}`],
+              ] as const
+            ).map(([key, label]) => {
+              const active = statusFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  data-testid={`render-queue-status-filter-${key}`}
+                  aria-pressed={active}
+                  onClick={() => setStatusFilter(key)}
+                  className={`h-[24px] whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium tabular-nums transition-colors ${
+                    active
+                      ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1">
+            {visibleJobs.length > 0 && (
+              <button
+                type="button"
+                data-testid="render-queue-select-all-btn"
+                onClick={handleSelectAllVisible}
+                className="h-[24px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                表示中を全選択
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="render-queue-undo-btn"
+              disabled={historyPast.length === 0}
+              onClick={handleUndo}
+              aria-label="待機一覧を元に戻す"
+              title="待機一覧を元に戻す"
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              data-testid="render-queue-redo-btn"
+              disabled={historyFuture.length === 0}
+              onClick={handleRedo}
+              aria-label="待機一覧をやり直す"
+              title="待機一覧をやり直す"
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              data-testid="render-queue-exchange-toggle-btn"
+              aria-pressed={exchangeOpen}
+              onClick={() => setExchangeOpen((v) => !v)}
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                exchangeOpen
+                  ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <FileSpreadsheet className="h-3 w-3" />
+              <span>納品表・構成交換</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Delivery Manifest & Template JSON Exchange Panel */}
+        {exchangeOpen && (
+          <div
+            data-testid="render-queue-exchange-panel"
+            className="space-y-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="render-queue-exchange-tab-export"
+                  aria-pressed={exchangeTab === "export"}
+                  onClick={() => setExchangeTab("export")}
+                  className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
+                    exchangeTab === "export"
+                      ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  書き出し
+                </button>
+                <button
+                  type="button"
+                  data-testid="render-queue-exchange-tab-import"
+                  aria-pressed={exchangeTab === "import"}
+                  onClick={() => setExchangeTab("import")}
+                  className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
+                    exchangeTab === "import"
+                      ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  構成 JSON 取込
+                </button>
+
+                {exchangeTab === "export" && (
+                  <>
+                    <span className="mx-0.5 h-3.5 w-[1px] bg-[var(--border-default)]" />
+                    <button
+                      type="button"
+                      data-testid="render-queue-export-format-markdown"
+                      aria-pressed={exportFormat === "markdown"}
+                      onClick={() => setExportFormat("markdown")}
+                      className={`inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] ${
+                        exportFormat === "markdown"
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <FileText className="h-3 w-3" />
+                      <span>Markdown</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="render-queue-export-format-csv"
+                      aria-pressed={exportFormat === "csv"}
+                      onClick={() => setExportFormat("csv")}
+                      className={`inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] ${
+                        exportFormat === "csv"
+                          ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <FileSpreadsheet className="h-3 w-3" />
+                      <span>CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="render-queue-export-format-json"
+                      aria-pressed={exportFormat === "json"}
+                      onClick={() => setExportFormat("json")}
+                      className={`inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] ${
+                        exportFormat === "json"
+                          ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <FileJson className="h-3 w-3" />
+                      <span>構成 JSON</span>
+                    </button>
+                    <select
+                      aria-label="書き出し範囲"
+                      data-testid="render-queue-export-scope"
+                      value={exportScope}
+                      onChange={(e) => setExportScope(e.target.value as "visible" | "all")}
+                      className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)]"
+                    >
+                      <option value="all">全件 ({jobs.length})</option>
+                      <option value="visible">表示中 ({visibleJobs.length})</option>
+                    </select>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1">
+                {exchangeTab === "export" && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="render-queue-exchange-copy-btn"
+                      onClick={() => void handleCopyExchange()}
+                      className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      {copiedExchange ? (
+                        <Check className="h-3 w-3 text-[var(--status-ok)]" />
+                      ) : (
+                        <ClipboardCopy className="h-3 w-3 text-[var(--accent-focus)]" />
+                      )}
+                      <span>{copiedExchange ? "コピー済み" : "コピー"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="render-queue-exchange-download-btn"
+                      onClick={handleDownloadExchange}
+                      className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Download className="h-3 w-3 text-[var(--accent-focus)]" />
+                      <span>保存</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  aria-label="納品表・構成交換パネルを閉じる"
+                  onClick={() => setExchangeOpen(false)}
+                  className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {exchangeTab === "export" ? (
+              <pre
+                data-testid="render-queue-exchange-preview"
+                className="max-h-[110px] w-full overflow-auto rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-snug text-[var(--text-primary)]"
+              >
+                {exchangePreviewText}
+              </pre>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      aria-label="重複出力名の扱い"
+                      data-testid="render-queue-import-mode"
+                      value={importMode}
+                      onChange={(e) => setImportMode(e.target.value as QueueImportDuplicateMode)}
+                      className="h-[24px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[10px] text-[var(--select-fg)]"
+                    >
+                      <option value="skip">重複: スキップ（既存保持）</option>
+                      <option value="overwrite">重複: 上書き（待機中のみ）</option>
+                      <option value="rename">重複: 連番リネーム追加</option>
+                    </select>
+                    <input
+                      ref={templateFileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={(e) => void handleTemplateFileChange(e)}
+                      className="sr-only"
+                    />
+                    <button
+                      type="button"
+                      data-testid="render-queue-import-file-btn"
+                      onClick={() => templateFileInputRef.current?.click()}
+                      className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <FileJson className="h-3 w-3 text-[var(--accent-focus)]" />
+                      <span>JSON ファイル選択</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="render-queue-import-submit-btn"
+                    disabled={importJsonText.trim().length === 0}
+                    onClick={handleImportTemplateJson}
+                    className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  >
+                    <Upload className="h-3 w-3 text-[var(--accent-focus)]" />
+                    <span>構成を取り込む</span>
+                  </button>
+                </div>
+                <textarea
+                  data-testid="render-queue-import-textarea"
+                  value={importJsonText}
+                  onChange={(e) => setImportJsonText(e.target.value)}
+                  placeholder="書き出した構成テンプレート JSON を貼り付けるか、「JSON ファイル選択」から読み込んでください"
+                  className="h-[68px] w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Multi-Selection Bulk Action Bar */}
+        {activeSelectedIds.length > 0 && (
+          <div
+            data-testid="render-queue-bulk-bar"
+            className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1.5"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                data-testid="render-queue-selected-count"
+                className="text-[10px] font-semibold tabular-nums text-[var(--text-primary)]"
+              >
+                {activeSelectedIds.length} 件選択中
+              </span>
+              <select
+                aria-label="一括適用プリセット"
+                data-testid="render-queue-bulk-preset-select"
+                value={bulkPresetId}
+                onChange={(e) => setBulkPresetId(e.target.value as DeliverPresetId)}
+                className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)]"
+              >
+                {DELIVER_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.shortLabel}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                data-testid="render-queue-bulk-preset-apply-btn"
+                onClick={handleBulkPresetApply}
+                className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                プリセット変更
+              </button>
+              <select
+                aria-label="一括適用形式"
+                data-testid="render-queue-bulk-format-select"
+                value={bulkFormat}
+                onChange={(e) => setBulkFormat(e.target.value as RenderQueueFormat)}
+                className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)]"
+              >
+                {INLINE_RENDER_FORMATS.map((fmt) => (
+                  <option key={fmt} value={fmt}>
+                    {renderFormatLabel(fmt)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                data-testid="render-queue-bulk-format-apply-btn"
+                onClick={handleBulkFormatApply}
+                className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                形式変更
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="render-queue-bulk-duplicate-btn"
+                onClick={handleBulkDuplicate}
+                className="inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Copy className="h-3 w-3" />
+                <span>一括複製</span>
+              </button>
+              <button
+                type="button"
+                data-testid="render-queue-bulk-delete-btn"
+                onClick={handleBulkRemove}
+                className="inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>一括削除</span>
+              </button>
+              <button
+                type="button"
+                data-testid="render-queue-clear-selection-btn"
+                onClick={() => setSelectedJobIds([])}
+                className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              >
+                解除
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Queue job list */}
       <div className="space-y-1.5" data-testid="render-queue-list">
         {jobs.length === 0 ? (
@@ -444,10 +1047,18 @@ export function RenderQueuePanel({
               上の納品プリセット、または「静止画」「動画」タブの「キューへ追加」から複数形式を登録して一括書き出しできます。
             </p>
           </div>
+        ) : visibleJobs.length === 0 ? (
+          <div
+            data-testid="render-queue-filter-empty"
+            className="rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)]/70 px-3 py-4 text-center text-[11px] text-[var(--text-secondary)]"
+          >
+            検索条件または状態フィルターに一致する書き出し予定はありません。
+          </div>
         ) : (
-          jobs.map((job, idx) => {
+          visibleJobs.map((job, idx) => {
             const badge = statusBadgeMeta(job.status);
             const isDuplicate = duplicateJobIds.has(job.id);
+            const isSelected = activeSelectedIdSet.has(job.id);
             const isJobRunning = job.status === "running";
             const estSeconds = estimateJobRenderSeconds(job);
             const resolutionChip =
@@ -464,18 +1075,28 @@ export function RenderQueuePanel({
                 data-job-preset={job.presetId}
                 data-job-status={job.status}
                 className={`space-y-1.5 rounded-[3px] border p-2 ${
-                  isDuplicate
-                    ? "border-[var(--status-warn)]/70 bg-[var(--bg-surface)]"
-                    : job.status === "failed"
-                      ? "border-[var(--status-danger)]/60 bg-[var(--bg-surface)]"
-                      : job.status === "running"
-                        ? "border-[var(--accent-focus)]/70 bg-[var(--bg-surface)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-surface)]"
+                  isSelected
+                    ? "border-[var(--accent-focus)] bg-[var(--bg-surface)]"
+                    : isDuplicate
+                      ? "border-[var(--status-warn)]/70 bg-[var(--bg-surface)]"
+                      : job.status === "failed"
+                        ? "border-[var(--status-danger)]/60 bg-[var(--bg-surface)]"
+                        : job.status === "running"
+                          ? "border-[var(--accent-focus)]/70 bg-[var(--bg-surface)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)]"
                 }`}
               >
-                {/* Row 1: status badge + title + reorder/delete actions */}
+                {/* Row 1: checkbox + status badge + title + reorder/delete actions */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`${job.label} を選択`}
+                      data-testid={`render-queue-select-${job.id}`}
+                      checked={isSelected}
+                      onChange={() => toggleSelectJob(job.id)}
+                      className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)]"
+                    />
                     <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
                       #{idx + 1}
                     </span>
