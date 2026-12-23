@@ -56,10 +56,15 @@ ALLOWED_PORT_ENV_VARS: dict[int, str] = {
 ENV_PORT_RE = re.compile(r"^\$\{([A-Z0-9_]+):-(\d+)\}$")
 FORBIDDEN_IMAGE_SUBSTRINGS = ("otel-lgtm", "all-in-one")
 DUMMY_HEALTHCHECK_PATTERNS = (
-    re.compile(r"^(?:CMD-SHELL|CMD)\s+(?:/bin/(?:sh|bash)\s+-c\s+)?(?:exit\s+0|true|echo\s+\S+)\s*$", re.IGNORECASE),
-    re.compile(r"^\s*(?:exit\s+0|true|echo\s+\S+)\s*$", re.IGNORECASE),
+    re.compile(
+        r"^(?:CMD-SHELL|CMD)\s+(?:/(?:usr/)?bin/(?:sh|bash)\s+-c\s+)?(?:/(?:usr/)?bin/)?(?:exit\s+0|true|:|echo\s+\S+)\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\s*(?:/(?:usr/)?bin/)?(?:exit\s+0|true|:|echo\s+\S+)\s*$", re.IGNORECASE),
     re.compile(r"(?:^|[;&|]\s*)exit\s+0\s*$"),
+    re.compile(r"\|\|\s*(?:/(?:usr/)?bin/)?(?:true|:)\s*(?:$|[;&])"),
 )
+OVERBROAD_LABEL_REGEXES = {"", ".*", ".+", "^.*$", "^.+$", "^(.+)$", "(.+)"}
 
 REQUIRED_DATASOURCES = {
     "mimir": "prometheus",
@@ -223,9 +228,9 @@ def parse_yaml_subset(path: pathlib.Path) -> Any:
 
     pos = 0
 
-    def parse_multiline_array() -> list[Any]:
+    def parse_multiline_array(first_token: str = "") -> list[Any]:
         nonlocal pos
-        buf: list[str] = []
+        buf: list[str] = [first_token] if first_token else []
         while pos < len(tokens):
             buf.append(tokens[pos][1])
             pos += 1
@@ -279,7 +284,7 @@ def parse_yaml_subset(path: pathlib.Path) -> Any:
                 if val_raw == "":
                     entry[key_str] = parse_node(seq_indent + 1)
                 elif val_raw.startswith("[") and val_raw.count("[") > val_raw.count("]"):
-                    entry[key_str] = parse_multiline_array()
+                    entry[key_str] = parse_multiline_array(val_raw)
                 else:
                     entry[key_str] = parse_scalar(val_raw)
                 # Parse subsequent mapping keys belonging to the same sequence item
@@ -296,7 +301,7 @@ def parse_yaml_subset(path: pathlib.Path) -> Any:
                         if sv == "":
                             entry[sk_str] = parse_node(extra_indent + 1)
                         elif sv.startswith("[") and sv.count("[") > sv.count("]"):
-                            entry[sk_str] = parse_multiline_array()
+                            entry[sk_str] = parse_multiline_array(sv)
                         else:
                             entry[sk_str] = parse_scalar(sv)
                 items.append(entry)
@@ -331,7 +336,7 @@ def parse_yaml_subset(path: pathlib.Path) -> Any:
                 else:
                     mapping[key_str] = None
             elif val_raw.startswith("[") and val_raw.count("[") > val_raw.count("]"):
-                mapping[key_str] = parse_multiline_array()
+                mapping[key_str] = parse_multiline_array(val_raw)
             else:
                 mapping[key_str] = parse_scalar(val_raw)
         return mapping
@@ -405,6 +410,29 @@ def check_compose(obs_dir: pathlib.Path, errors: list[str]) -> None:
         if not allowed_ports and ports:
             errors.append(f"Service '{svc_name}' must not publish host ports, found: {ports}")
 
+        def parse_host_port_expr(raw_expr: Any, label: str) -> int | None:
+            raw_str = str(raw_expr).strip() if raw_expr is not None else ""
+            if raw_str.isdigit():
+                return int(raw_str)
+            m_env = ENV_PORT_RE.fullmatch(raw_str)
+            if not m_env:
+                errors.append(
+                    f"Service '{svc_name}' {label} has invalid host port expression '{raw_str}' "
+                    "(use integer or ${SHITATEYA_OBS_*_PORT:-<default>})"
+                )
+                return None
+            env_name, default_str = m_env.group(1), m_env.group(2)
+            port_val = int(default_str)
+            expected_env = ALLOWED_PORT_ENV_VARS.get(port_val)
+            if expected_env != env_name:
+                errors.append(
+                    f"Service '{svc_name}' {label} uses unexpected env var '{env_name}' "
+                    f"for default port {port_val} (expected '{expected_env}')"
+                )
+                return None
+            return port_val
+
+        seen_ports: set[int] = set()
         for entry in ports:
             if isinstance(entry, str):
                 # Split on colons outside `${...}` so `${VAR:-3000}` stays intact.
@@ -432,42 +460,37 @@ def check_compose(obs_dir: pathlib.Path, errors: list[str]) -> None:
                     errors.append(
                         f"Service '{svc_name}' port '{entry}' must bind strictly to 127.0.0.1, got '{host_ip}'"
                     )
-                if host_port_raw.isdigit():
-                    host_port = int(host_port_raw)
-                else:
-                    m_env = ENV_PORT_RE.fullmatch(host_port_raw)
-                    if not m_env:
-                        errors.append(
-                            f"Service '{svc_name}' port '{entry}' has invalid host port expression '{host_port_raw}' "
-                            "(use integer or ${SHITATEYA_OBS_*_PORT:-<default>})"
-                        )
-                        continue
-                    env_name, default_str = m_env.group(1), m_env.group(2)
-                    host_port = int(default_str)
-                    expected_env = ALLOWED_PORT_ENV_VARS.get(host_port)
-                    if expected_env != env_name:
-                        errors.append(
-                            f"Service '{svc_name}' port '{entry}' uses unexpected env var '{env_name}' "
-                            f"for default port {host_port} (expected '{expected_env}')"
-                        )
-                        continue
+                host_port = parse_host_port_expr(host_port_raw, f"port '{entry}'")
+                if host_port is None:
+                    continue
                 if host_port not in allowed_ports:
                     errors.append(
                         f"Service '{svc_name}' publishes unexpected host port {host_port} (allowed: {sorted(allowed_ports)})"
                     )
+                seen_ports.add(host_port)
             elif isinstance(entry, dict):
                 host_ip = entry.get("host_ip")
-                published = entry.get("published")
                 if host_ip != "127.0.0.1":
                     errors.append(
                         f"Service '{svc_name}' long-syntax port must set host_ip: '127.0.0.1', got {host_ip!r}"
                     )
-                if published is None or int(published) not in allowed_ports:
+                host_port = parse_host_port_expr(entry.get("published"), f"long-syntax port {entry!r}")
+                if host_port is None:
+                    continue
+                if host_port not in allowed_ports:
                     errors.append(
-                        f"Service '{svc_name}' publishes unexpected host port {published!r} (allowed: {sorted(allowed_ports)})"
+                        f"Service '{svc_name}' publishes unexpected host port {host_port} (allowed: {sorted(allowed_ports)})"
                     )
+                seen_ports.add(host_port)
             else:
                 errors.append(f"Service '{svc_name}' has unsupported port entry: {entry!r}")
+
+        if seen_ports != allowed_ports:
+            missing_ports = sorted(allowed_ports - seen_ports)
+            if missing_ports:
+                errors.append(
+                    f"Service '{svc_name}' is missing required loopback host port(s): {missing_ports}"
+                )
 
         healthcheck = svc.get("healthcheck")
         if isinstance(healthcheck, dict):
@@ -505,6 +528,24 @@ def check_backend_configs(obs_dir: pathlib.Path, errors: list[str]) -> None:
             parsed = parse_yaml_subset(cfg)
             if not isinstance(parsed, dict) or not parsed:
                 errors.append(f"Config file must be a non-empty mapping: {cfg}")
+            elif cfg.name == "pyroscope.yaml":
+                pdb = parsed.get("pyroscopedb")
+                if isinstance(pdb, dict):
+                    if "data-path" in pdb:
+                        errors.append(
+                            f"{cfg}: pyroscopedb uses 'data_path' (underscore), not 'data-path' in Pyroscope 1.19.x"
+                        )
+                    if "retention" in pdb:
+                        errors.append(
+                            f"{cfg}: pyroscopedb does not support 'retention' in Pyroscope 1.19.x; use limits.compactor_blocks_retention_period"
+                        )
+                    if not pdb.get("data_path"):
+                        errors.append(f"{cfg}: pyroscopedb.data_path must be configured")
+                limits = parsed.get("limits")
+                if not isinstance(limits, dict) or not limits.get("compactor_blocks_retention_period"):
+                    errors.append(
+                        f"{cfg}: limits.compactor_blocks_retention_period must be configured"
+                    )
         except ValueError as exc:
             errors.append(f"YAML parse error in {cfg}: {exc}")
 
@@ -578,6 +619,13 @@ def check_datasources(obs_dir: pathlib.Path, errors: list[str]) -> dict[str, str
     derived = loki_json.get("derivedFields") or []
     if not any(isinstance(f, dict) and f.get("datasourceUid") == "tempo" for f in derived):
         errors.append("Loki datasource must configure derivedFields linking to datasourceUid 'tempo'")
+    for field in derived:
+        if isinstance(field, dict) and field.get("matcherType") == "label":
+            regex = str(field.get("matcherRegex") or "").strip()
+            if regex in OVERBROAD_LABEL_REGEXES or "trace_id" not in regex:
+                errors.append(
+                    f"Loki derivedFields label matcherRegex '{regex}' must specifically match label key 'trace_id' (e.g. '^trace_id$')"
+                )
 
     tempo = by_uid.get("tempo", {})
     tempo_json = tempo.get("jsonData") if isinstance(tempo.get("jsonData"), dict) else {}
@@ -635,8 +683,10 @@ def check_dashboard(obs_dir: pathlib.Path, uid_to_type: dict[str, str], errors: 
         errors.append("Dashboard must define panels")
         return
 
-    def validate_ds_ref(ds_ref: Any, context: str) -> None:
+    def validate_ds_ref(ds_ref: Any, context: str, allow_none: bool = False) -> None:
         if ds_ref is None:
+            if not allow_none:
+                errors.append(f"{context}: datasource must not be null")
             return
         if not isinstance(ds_ref, dict):
             errors.append(f"{context}: invalid datasource reference {ds_ref!r}")

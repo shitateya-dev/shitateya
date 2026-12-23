@@ -24,7 +24,7 @@ datasources:
       derivedFields:
         - datasourceUid: tempo
           matcherType: label
-          matcherRegex: ^(.+)$
+          matcherRegex: ^trace_id$
           name: trace_id
           url: "$${__value.raw}"
           urlDisplayLabel: View trace in Tempo

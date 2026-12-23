@@ -215,9 +215,9 @@
             "properties": [{ "id": "unit", "value": "percent" }]
           },
           {
-            "matcher": { "id": "byName", "options": "RSS MiB" },
+            "matcher": { "id": "byName", "options": "RSS" },
             "properties": [
-              { "id": "unit", "value": "decmbytes" },
+              { "id": "unit", "value": "bytes" },
               { "id": "custom.axisPlacement", "value": "right" }
             ]
           }
@@ -238,8 +238,8 @@
         },
         {
           "datasource": { "type": "prometheus", "uid": "mimir" },
-          "expr": "max(shitateya_process_memory_rss_bytes{job=~\"$service\"}) / 1048576",
-          "legendFormat": "RSS MiB",
+          "expr": "max(shitateya_process_memory_rss_bytes{job=~\"$service\"})",
+          "legendFormat": "RSS",
           "refId": "B"
         }
       ],

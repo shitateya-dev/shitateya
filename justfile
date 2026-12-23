@@ -1,11 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 OBS_COMPOSE := "ops/observability/docker-compose.yml"
-OBS_GRAFANA_PORT := env("SHITATEYA_OBS_GRAFANA_PORT", "3000")
-OBS_PYROSCOPE_PORT := env("SHITATEYA_OBS_PYROSCOPE_PORT", "4040")
-OBS_OTLP_GRPC_PORT := env("SHITATEYA_OBS_OTLP_GRPC_PORT", "4317")
-OBS_OTLP_HTTP_PORT := env("SHITATEYA_OBS_OTLP_HTTP_PORT", "4318")
-OBS_ALLOY_UI_PORT := env("SHITATEYA_OBS_ALLOY_UI_PORT", "12345")
 
 # デフォルト: レシピ一覧
 default:
@@ -37,21 +32,20 @@ obs-up:
     docker compose -f {{OBS_COMPOSE}} up -d
     @echo "各サービスの readiness 応答を待機しています..."
     @just _obs-wait-ready
-    @echo ""
-    @echo "=== Shitateya 開発用監視基盤 (127.0.0.1 限定・外部非公開) ==="
-    @echo "  Grafana UI (匿名 Admin) : http://127.0.0.1:{{OBS_GRAFANA_PORT}}"
-    @echo "  Dashboard               : http://127.0.0.1:{{OBS_GRAFANA_PORT}}/d/shitateya-studio-perf"
-    @echo "  Datasources             : http://127.0.0.1:{{OBS_GRAFANA_PORT}}/connections/datasources"
-    @echo "  Pyroscope UI            : http://127.0.0.1:{{OBS_PYROSCOPE_PORT}}"
-    @echo "  Alloy UI                : http://127.0.0.1:{{OBS_ALLOY_UI_PORT}}"
-    @echo "  OTLP gRPC               : 127.0.0.1:{{OBS_OTLP_GRPC_PORT}}"
-    @echo "  OTLP HTTP               : http://127.0.0.1:{{OBS_OTLP_HTTP_PORT}}"
+    @printf '\n=== Shitateya 開発用監視基盤 (127.0.0.1 限定・外部非公開) ===\n'
+    @printf '  Grafana UI (匿名 Admin) : http://127.0.0.1:%s\n' "${SHITATEYA_OBS_GRAFANA_PORT:-3000}"
+    @printf '  Dashboard               : http://127.0.0.1:%s/d/shitateya-studio-perf\n' "${SHITATEYA_OBS_GRAFANA_PORT:-3000}"
+    @printf '  Datasources             : http://127.0.0.1:%s/connections/datasources\n' "${SHITATEYA_OBS_GRAFANA_PORT:-3000}"
+    @printf '  Pyroscope UI            : http://127.0.0.1:%s\n' "${SHITATEYA_OBS_PYROSCOPE_PORT:-4040}"
+    @printf '  Alloy UI                : http://127.0.0.1:%s\n' "${SHITATEYA_OBS_ALLOY_UI_PORT:-12345}"
+    @printf '  OTLP gRPC               : 127.0.0.1:%s\n' "${SHITATEYA_OBS_OTLP_GRPC_PORT:-4317}"
+    @printf '  OTLP HTTP               : http://127.0.0.1:%s\n' "${SHITATEYA_OBS_OTLP_HTTP_PORT:-4318}"
 
 # 開発用監視基盤の稼働状態と全 6 サービスの実エンドポイントヘルスを確認
 obs-status:
     @command -v docker >/dev/null 2>&1 || { echo "エラー: docker コマンドが見つかりません。" >&2; exit 1; }
     @docker compose -f {{OBS_COMPOSE}} ps
-    @failed=0; \
+    @failed=0; grafana_running=0; \
     for svc in mimir loki tempo pyroscope alloy grafana; do \
         cid="$(docker compose -f {{OBS_COMPOSE}} ps -q "$svc" || true)"; \
         if [ -z "$cid" ]; then \
@@ -65,8 +59,13 @@ obs-status:
             echo "ERROR: $svc health=$health" >&2; failed=1; \
         else \
             echo "OK: $svc state=$state health=$health"; \
+            if [ "$svc" = "grafana" ]; then grafana_running=1; fi; \
         fi; \
     done; \
+    if [ "$grafana_running" -eq 0 ]; then \
+        echo "SKIP: internal readiness probes skipped because grafana container is not ready" >&2; \
+        exit 1; \
+    fi; \
     probe_internal() { \
         name="$1"; url="$2"; \
         if docker compose -f {{OBS_COMPOSE}} exec -T grafana curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then \
