@@ -211,6 +211,7 @@ export interface WorldBibleEntry {
   readonly summary: string;
   readonly rules: readonly string[];
   readonly details: string;
+  readonly tags?: readonly string[];
   readonly linkedSamples: readonly LinkedSampleRef[];
   readonly createdAtIso: string;
   readonly updatedAtIso: string;
@@ -236,6 +237,7 @@ export interface WorldBibleFilterOptions {
   readonly context?: WorldBibleContext | null;
   readonly scopeFilter?: WorldBibleScopeFilter;
   readonly kindFilter?: WorldBibleKindFilter;
+  readonly tagFilter?: string | null;
   readonly searchText?: string;
   readonly onlyWithMissingSamples?: boolean;
   readonly libraryEntries?: readonly AssetLibraryEntryDto_Serialize[];
@@ -253,6 +255,7 @@ export interface CreateWorldBibleEntryInput {
   readonly summary?: string;
   readonly rules?: readonly string[];
   readonly details?: string;
+  readonly tags?: readonly string[];
   readonly linkedSamples?: readonly LinkedSampleRef[];
   readonly nowIso?: string;
 }
@@ -268,6 +271,7 @@ export interface UpdateWorldBibleEntryPatch {
   readonly summary?: string;
   readonly rules?: readonly string[];
   readonly details?: string;
+  readonly tags?: readonly string[];
 }
 
 export interface LinkSampleInput {
@@ -330,6 +334,41 @@ function normalizeRules(rules?: readonly string[] | null): string[] {
   return rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0);
 }
 
+export function normalizeWorldBibleTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim().slice(0, 24);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 24) break;
+  }
+  return cleaned;
+}
+
+export function collectWorldBibleTags(
+  entries: readonly WorldBibleEntry[],
+): { readonly tag: string; readonly count: number }[] {
+  const counts = new Map<string, { tag: string; count: number }>();
+  for (const entry of entries) {
+    for (const tag of normalizeWorldBibleTags(entry.tags)) {
+      const key = tag.toLowerCase();
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, { tag, count: 1 });
+      }
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "ja"));
+}
+
 function isValidEntryKind(raw: unknown): raw is WorldBibleEntryKind {
   return typeof raw === "string" && WORLD_BIBLE_KIND_ORDER.includes(raw as WorldBibleEntryKind);
 }
@@ -342,6 +381,7 @@ export function cloneWorldBibleEntry(entry: WorldBibleEntry): WorldBibleEntry {
   return {
     ...entry,
     rules: [...entry.rules],
+    tags: normalizeWorldBibleTags(entry.tags),
     linkedSamples: entry.linkedSamples.map(cloneLinkedSampleRef),
   };
 }
@@ -399,6 +439,7 @@ export function createWorldBibleEntry(input: CreateWorldBibleEntryInput): WorldB
     summary: (input.summary ?? "").trim(),
     rules: normalizeRules(input.rules),
     details: (input.details ?? "").trim(),
+    tags: normalizeWorldBibleTags(input.tags),
     linkedSamples: (input.linkedSamples ?? []).map(cloneLinkedSampleRef),
     createdAtIso: nowIso,
     updatedAtIso: nowIso,
@@ -444,6 +485,10 @@ export function updateWorldBibleEntry(
       summary: patch.summary !== undefined ? patch.summary : entry.summary,
       rules: patch.rules !== undefined ? [...patch.rules] : entry.rules,
       details: patch.details !== undefined ? patch.details : entry.details,
+      tags:
+        patch.tags !== undefined
+          ? normalizeWorldBibleTags(patch.tags)
+          : normalizeWorldBibleTags(entry.tags),
       updatedAtIso: nowIso,
     };
   });
@@ -719,6 +764,13 @@ export function filterWorldBibleEntries(
     if (kindFilter !== "all" && entry.kind !== kindFilter) {
       return false;
     }
+    if (options.tagFilter?.trim()) {
+      const targetTagKey = options.tagFilter.trim().toLowerCase();
+      const entryTags = normalizeWorldBibleTags(entry.tags);
+      if (!entryTags.some((t) => t.toLowerCase() === targetTagKey)) {
+        return false;
+      }
+    }
     if (options.onlyWithMissingSamples && libraryById) {
       const hasMissing = entry.linkedSamples.some((ref) => !libraryById.has(ref.assetId));
       if (!hasMissing) return false;
@@ -737,6 +789,7 @@ export function filterWorldBibleEntries(
         getWorldBibleScopeLabel(entry.scope),
         entry.summary,
         ...entry.rules,
+        ...normalizeWorldBibleTags(entry.tags),
         entry.details,
         ...linkedTexts,
       ]
@@ -857,6 +910,7 @@ export function normalizeWorldBibleDocument(raw: unknown): WorldBibleDocumentSna
         ? obj.rules.filter((rule): rule is string => typeof rule === "string")
         : [],
       details: typeof obj.details === "string" ? obj.details : "",
+      tags: normalizeWorldBibleTags(obj.tags),
       linkedSamples,
       createdAtIso:
         typeof obj.createdAtIso === "string" ? obj.createdAtIso : new Date().toISOString(),

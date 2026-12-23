@@ -20,8 +20,18 @@ import {
   type WorldBibleDocumentSnapshot,
   type WorldBibleEntry,
   type WorldBibleKindFilter,
+  type WorldBibleScope,
   type WorldBibleScopeFilter,
 } from "./worldBibleEngine";
+import {
+  type BibleImportConflictPolicy,
+  type BibleImportResult,
+  bulkDuplicateWorldBibleEntries,
+  bulkRemoveWorldBibleEntries,
+  bulkSetScopeWorldBibleEntries,
+  bulkUpdateTagsWorldBibleEntries,
+  importWorldBibleFromJson,
+} from "./worldBibleExchangeEngine";
 
 export const WORLD_BIBLE_STORAGE_KEY = "shitateya.world_bible.v1";
 
@@ -37,8 +47,10 @@ export interface WorldBibleStoreState {
   readonly context: WorldBibleContext;
   readonly entries: WorldBibleEntry[];
   readonly selectedEntryId: string | null;
+  readonly selectedEntryIds: readonly string[];
   readonly scopeFilter: WorldBibleScopeFilter;
   readonly kindFilter: WorldBibleKindFilter;
+  readonly tagFilter: string | null;
   readonly searchText: string;
   readonly onlyWithMissingSamples: boolean;
   readonly statusMessage: string;
@@ -67,8 +79,10 @@ function createInitialState(): WorldBibleStoreState {
     context: createEmptyContext(),
     entries: [],
     selectedEntryId: null,
+    selectedEntryIds: [],
     scopeFilter: "all",
     kindFilter: "all",
+    tagFilter: null,
     searchText: "",
     onlyWithMissingSamples: false,
     statusMessage: "設定資料の準備ができました",
@@ -305,6 +319,13 @@ export const worldBibleActions = {
     emit();
   },
 
+  setTagFilter(tagFilter: string | null): void {
+    const normalized = tagFilter?.trim() || null;
+    if (state.tagFilter === normalized) return;
+    state = { ...state, tagFilter: normalized };
+    emit();
+  },
+
   setSearchText(searchText: string): void {
     if (state.searchText === searchText) return;
     state = { ...state, searchText };
@@ -322,10 +343,144 @@ export const worldBibleActions = {
       ...state,
       scopeFilter: "all",
       kindFilter: "all",
+      tagFilter: null,
       searchText: "",
       onlyWithMissingSamples: false,
     };
     emit();
+  },
+
+  toggleEntrySelection(entryId: string): void {
+    if (!entryId) return;
+    const exists = state.selectedEntryIds.includes(entryId);
+    const nextIds = exists
+      ? state.selectedEntryIds.filter((id) => id !== entryId)
+      : [...state.selectedEntryIds, entryId];
+    state = { ...state, selectedEntryIds: nextIds };
+    emit();
+  },
+
+  selectAllEntries(entryIds: readonly string[]): void {
+    const unique = [...new Set(entryIds.filter((id) => id.trim().length > 0))];
+    state = { ...state, selectedEntryIds: unique };
+    emit();
+  },
+
+  clearEntrySelection(): void {
+    if (state.selectedEntryIds.length === 0) return;
+    state = { ...state, selectedEntryIds: [] };
+    emit();
+  },
+
+  bulkSetScope(entryIds: readonly string[], scope: WorldBibleScope): number {
+    const targetIds = new Set(entryIds);
+    if (targetIds.size === 0) return 0;
+    const { entries: nextEntries, changedCount } = bulkSetScopeWorldBibleEntries(
+      state.entries,
+      targetIds,
+      scope,
+      state.context,
+    );
+    if (changedCount === 0) return 0;
+    const scopeLabel = scope === "series" ? "シリーズ共通" : "この作品のみ";
+    commitMutation(
+      `${changedCount} 件の適用範囲を「${scopeLabel}」へ変更`,
+      nextEntries,
+      state.selectedEntryId,
+      `${changedCount} 件の適用範囲を「${scopeLabel}」へ変更しました`,
+    );
+    return changedCount;
+  },
+
+  bulkAddTag(entryIds: readonly string[], rawTag: string): number {
+    const tag = rawTag.trim().slice(0, 24);
+    const targetIds = new Set(entryIds);
+    if (!tag || targetIds.size === 0) return 0;
+    const { entries: nextEntries, changedCount } = bulkUpdateTagsWorldBibleEntries(
+      state.entries,
+      targetIds,
+      tag,
+      "add",
+    );
+    if (changedCount === 0) return 0;
+    commitMutation(
+      `${changedCount} 件へタグ「${tag}」を付与`,
+      nextEntries,
+      state.selectedEntryId,
+      `${changedCount} 件へタグ「${tag}」を付与しました`,
+    );
+    return changedCount;
+  },
+
+  bulkRemoveTag(entryIds: readonly string[], rawTag: string): number {
+    const tag = rawTag.trim().slice(0, 24);
+    const targetIds = new Set(entryIds);
+    if (!tag || targetIds.size === 0) return 0;
+    const { entries: nextEntries, changedCount } = bulkUpdateTagsWorldBibleEntries(
+      state.entries,
+      targetIds,
+      tag,
+      "remove",
+    );
+    if (changedCount === 0) return 0;
+    commitMutation(
+      `${changedCount} 件からタグ「${tag}」を削除`,
+      nextEntries,
+      state.selectedEntryId,
+      `${changedCount} 件からタグ「${tag}」を削除しました`,
+    );
+    return changedCount;
+  },
+
+  bulkDuplicateEntries(entryIds: readonly string[]): WorldBibleEntry[] {
+    const targetIds = new Set(entryIds);
+    if (targetIds.size === 0) return [];
+    const { entries: nextEntries, created } = bulkDuplicateWorldBibleEntries(
+      state.entries,
+      targetIds,
+    );
+    if (created.length === 0) return [];
+    commitMutation(
+      `${created.length} 件の設定を複製`,
+      nextEntries,
+      created[0]?.entryId ?? state.selectedEntryId,
+      `${created.length} 件の設定を複製しました`,
+    );
+    return created;
+  },
+
+  bulkRemoveEntries(entryIds: readonly string[]): number {
+    const targetIds = new Set(entryIds);
+    if (targetIds.size === 0) return 0;
+    const { entries: nextEntries, removedCount } = bulkRemoveWorldBibleEntries(
+      state.entries,
+      targetIds,
+    );
+    if (removedCount === 0) return 0;
+    state = { ...state, selectedEntryIds: [] };
+    commitMutation(
+      `${removedCount} 件の設定を削除`,
+      nextEntries,
+      state.selectedEntryId && targetIds.has(state.selectedEntryId) ? null : state.selectedEntryId,
+      `${removedCount} 件の設定を削除しました`,
+    );
+    return removedCount;
+  },
+
+  importEntriesFromJson(rawJson: string, policy: BibleImportConflictPolicy): BibleImportResult {
+    const result = importWorldBibleFromJson(rawJson, state.entries, state.context, policy);
+    if (!result.ok) {
+      return result;
+    }
+    if (result.addedCount > 0 || result.updatedCount > 0) {
+      commitMutation(
+        `設定資料を取込（追加 ${result.addedCount} / 更新 ${result.updatedCount}）`,
+        result.entries,
+        state.selectedEntryId ?? result.entries[0]?.entryId ?? null,
+        `追加 ${result.addedCount} 件 / 更新 ${result.updatedCount} 件 / スキップ ${result.skippedCount} 件 / 無効 ${result.invalidCount} 件`,
+      );
+    }
+    return result;
   },
 
   addEntry(
@@ -482,6 +637,7 @@ export const worldBibleActions = {
       entries: state.entries.map(cloneWorldBibleEntry),
       selectedEntryId: state.selectedEntryId,
     };
+    const restoredIds = new Set(previous.entries.map((e) => e.entryId));
     state = {
       ...state,
       entries: previous.entries.map(cloneWorldBibleEntry),
@@ -490,6 +646,7 @@ export const worldBibleActions = {
         previous.selectedEntryId,
         state.context,
       ),
+      selectedEntryIds: state.selectedEntryIds.filter((id) => restoredIds.has(id)),
       past: state.past.slice(0, -1),
       future: [currentStep, ...state.future].slice(0, MAX_HISTORY_DEPTH),
       statusMessage: `元に戻しました: ${previous.label}`,
@@ -508,6 +665,7 @@ export const worldBibleActions = {
       entries: state.entries.map(cloneWorldBibleEntry),
       selectedEntryId: state.selectedEntryId,
     };
+    const restoredIds = new Set(next.entries.map((e) => e.entryId));
     state = {
       ...state,
       entries: next.entries.map(cloneWorldBibleEntry),
@@ -516,6 +674,7 @@ export const worldBibleActions = {
         next.selectedEntryId,
         state.context,
       ),
+      selectedEntryIds: state.selectedEntryIds.filter((id) => restoredIds.has(id)),
       past: [...state.past, currentStep].slice(-MAX_HISTORY_DEPTH),
       future: state.future.slice(1),
       statusMessage: `やり直しました: ${next.label}`,

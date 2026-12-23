@@ -15,6 +15,7 @@ import {
   Plus,
   Search,
   ShieldAlert,
+  Tag,
   Trash2,
   Unlink,
   X,
@@ -30,6 +31,7 @@ import { WorldBibleKindIcon } from "./WorldBibleSidebar";
 import {
   canUseSeriesScope,
   getWorldBibleScopeLabel,
+  normalizeWorldBibleTags,
   resolveEntryLinkedSamples,
   type UpdateWorldBibleEntryPatch,
   WORLD_BIBLE_KIND_META,
@@ -130,6 +132,7 @@ export function WorldBibleEditor({
   onOpenTimelineTab,
 }: WorldBibleEditorProps) {
   const [newRuleText, setNewRuleText] = useState("");
+  const [newTagDraft, setNewTagDraft] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerSearch, setPickerSearch] = useState("");
   const [pickerKind, setPickerKind] = useState<AssetLibraryKindFilter>("all");
@@ -477,6 +480,92 @@ export function WorldBibleEditor({
                   className="h-[32px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                 />
               </label>
+            </div>
+
+            {/* Custom Tags Editor (#688) */}
+            <div
+              data-testid="world-bible-tags-editor"
+              className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10.5px]"
+            >
+              <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
+                <Tag className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>タグ</span>
+              </span>
+              {normalizeWorldBibleTags(entry.tags).map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]"
+                >
+                  <span>{tag}</span>
+                  <button
+                    type="button"
+                    aria-label={`タグ「${tag}」を削除`}
+                    data-testid={`world-bible-tag-remove-${tag}`}
+                    onClick={() =>
+                      onUpdateEntry(
+                        entry.entryId,
+                        {
+                          tags: normalizeWorldBibleTags(entry.tags).filter(
+                            (t) => t.toLowerCase() !== tag.toLowerCase(),
+                          ),
+                        },
+                        `タグ「${tag}」を削除`,
+                      )
+                    }
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              ))}
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  data-testid="world-bible-tag-input"
+                  aria-label="追加するタグ名"
+                  value={newTagDraft}
+                  onChange={(e) => setNewTagDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newTagDraft.trim()) {
+                      e.preventDefault();
+                      const nextTags = normalizeWorldBibleTags([
+                        ...normalizeWorldBibleTags(entry.tags),
+                        newTagDraft,
+                      ]);
+                      onUpdateEntry(
+                        entry.entryId,
+                        { tags: nextTags },
+                        `タグ「${newTagDraft.trim()}」を追加`,
+                      );
+                      setNewTagDraft("");
+                    }
+                  }}
+                  placeholder="例: 第1章・重要"
+                  maxLength={24}
+                  className="h-[22px] w-[120px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="world-bible-tag-add-btn"
+                  onClick={() => {
+                    if (!newTagDraft.trim()) return;
+                    const nextTags = normalizeWorldBibleTags([
+                      ...normalizeWorldBibleTags(entry.tags),
+                      newTagDraft,
+                    ]);
+                    onUpdateEntry(
+                      entry.entryId,
+                      { tags: nextTags },
+                      `タグ「${newTagDraft.trim()}」を追加`,
+                    );
+                    setNewTagDraft("");
+                  }}
+                  className="inline-flex h-[22px] items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Plus className="h-2.5 w-2.5" />
+                  <span>追加</span>
+                </button>
+              </div>
             </div>
 
             {/* Version Stack Quick Status Bar (#509) */}
