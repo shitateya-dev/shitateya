@@ -1706,18 +1706,6 @@ pub(crate) fn build_video_cfr_retime_filter_frames_rational(
     }
 }
 
-pub(crate) fn build_video_cfr_retime_filter_frames(
-    fps: u32,
-    speed: f64,
-    frame_count: u64,
-) -> String {
-    build_video_cfr_retime_filter_frames_rational(
-        RationalFps::from_integer(fps),
-        speed,
-        frame_count,
-    )
-}
-
 pub(crate) fn build_video_cfr_retime_filter_rational(
     rate: RationalFps,
     speed: f64,

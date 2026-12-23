@@ -176,7 +176,6 @@ pub use rational_time::{
     AvSyncCueAudit, AvSyncCueSample, MixedFpsClipAudit, RationalFps, SequenceTimebaseAudit,
     TimecodeDisplayMode, MAX_RATIONAL_FPS,
 };
-pub(crate) use render_plan::build_video_cfr_retime_filter;
 pub use render_plan::{
     audio_clip_source_duration_ms, build_clip_audio_decode_filter, format_missing_media_error,
     format_unreadable_media_error, should_composite_behind_particles_in_depth_stage,
