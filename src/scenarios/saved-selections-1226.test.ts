@@ -1,11 +1,21 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createElement } from "react";
+import { act, createElement, StrictMode } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
+import {
+  hasActiveModalEscapeHandler,
+  invokeTopModalEscapeHandler,
+} from "../app/useStudioShortcuts";
 import type { StudioStateController } from "../app/useStudioState";
 import { PHOTO_INSPECTOR_CATEGORIES, PhotoInspector } from "../features/inspector/PhotoInspector";
+import { createDefaultToneCurve } from "../features/inspector/toneCurveMath";
+import {
+  captureMagicWandPreviewSample,
+  renderPhotoProToCanvas,
+} from "../features/photo/photoProRenderer";
 import { getPhotoProState, photoProActions } from "../features/photo/photoProStore";
 import {
   getSelectionInverted,
@@ -24,11 +34,14 @@ import {
   evaluateChannelOperation,
   exportSavedSelectionsPackJson,
   featherAlphaMask,
+  generateUniqueSavedSelectionName,
+  importSavedSelectionsPackJson,
   inspectSavedSelectionJsonStrict,
   invertAlphaMask,
   morphAlphaMask,
   rasterizeSelectionRegionToAlpha,
   renderAlphaThumbnailData,
+  SAVED_SELECTION_MAX_CHANNELS,
   SAVED_SELECTION_NAME_MAX_LEN,
   SAVED_SELECTION_PACK_FORMAT,
   SAVED_SELECTION_PACK_MAX_BYTES,
@@ -782,5 +795,694 @@ describe("Issue #1226: 名前付き保存済み選択範囲・アルファチャ
     const panelSrc = readFileSync(resolve("src/features/photo/SavedSelectionsPanel.tsx"), "utf-8");
     expect(panelSrc).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(panelSrc).not.toMatch(/text-\[[0-9](?:\.\d+)?px\]/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Regression tests for post-implementation audit findings (Blockers 1-5 & Minors)
+// ---------------------------------------------------------------------------
+interface SimpleListener {
+  fn: (ev: unknown) => void;
+  capture: boolean;
+}
+
+class DomNode {
+  nodeType: number;
+  nodeName: string;
+  ownerDocument: DomDoc | null;
+  parentNode: DomNode | null = null;
+  childNodes: DomNode[] = [];
+  private listeners = new Map<string, SimpleListener[]>();
+
+  constructor(nodeType: number, nodeName: string, doc: DomDoc | null) {
+    this.nodeType = nodeType;
+    this.nodeName = nodeName;
+    this.ownerDocument = doc;
+  }
+  get firstChild(): DomNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get nextSibling(): DomNode | null {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => c.textContent).join("");
+  }
+  set textContent(v: string) {
+    this.childNodes = [];
+    if (v.length > 0) this.appendChild(new DomText(v, this.ownerDocument));
+  }
+  appendChild<T extends DomNode>(child: T): T {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  insertBefore<T extends DomNode>(child: T, ref: DomNode | null): T {
+    if (!ref) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const idx = this.childNodes.indexOf(ref);
+    if (idx < 0) return this.appendChild(child);
+    child.parentNode = this;
+    this.childNodes.splice(idx, 0, child);
+    return child;
+  }
+  removeChild<T extends DomNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  addEventListener(
+    type: string,
+    fn: (ev: unknown) => void,
+    opts?: boolean | { capture?: boolean },
+  ) {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+    const list = this.listeners.get(type) ?? [];
+    list.push({ fn, capture });
+    this.listeners.set(type, list);
+  }
+  removeEventListener(
+    type: string,
+    fn: (ev: unknown) => void,
+    opts?: boolean | { capture?: boolean },
+  ) {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+    const list = this.listeners.get(type);
+    if (!list) return;
+    this.listeners.set(
+      type,
+      list.filter((e) => !(e.fn === fn && e.capture === capture)),
+    );
+  }
+  dispatchEvent(ev: Record<string, unknown>): boolean {
+    const type = String(ev.type ?? "");
+    const list = this.listeners.get(type) ?? [];
+    for (const entry of [...list]) entry.fn(ev);
+    return !ev.defaultPrevented;
+  }
+}
+
+class DomText extends DomNode {
+  nodeValue: string;
+  constructor(text: string, doc: DomDoc | null) {
+    super(3, "#text", doc);
+    this.nodeValue = text;
+  }
+  override get textContent(): string {
+    return this.nodeValue;
+  }
+  override set textContent(v: string) {
+    this.nodeValue = v;
+  }
+}
+
+function getReactProps(el: DomElement): Record<string, unknown> {
+  const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"));
+  return key ? ((el as unknown as Record<string, Record<string, unknown>>)[key] ?? {}) : {};
+}
+
+class DomElement extends DomNode {
+  tagName: string;
+  namespaceURI: string | null;
+  attributes = new Map<string, string>();
+  style: Record<string, string> = {};
+  value = "";
+  checked = false;
+  disabled = false;
+  href = "";
+  download = "";
+  type = "";
+  clickCount = 0;
+
+  constructor(tag: string, doc: DomDoc | null, ns: string | null = null) {
+    super(1, tag.toUpperCase(), doc);
+    this.tagName = tag.toUpperCase();
+    this.namespaceURI = ns;
+  }
+  setAttribute(name: string, val: string) {
+    const s = String(val);
+    this.attributes.set(name, s);
+    if (name === "value") this.value = s;
+    if (name === "type") this.type = s;
+    if (name === "disabled") this.disabled = true;
+    if (name === "checked") this.checked = true;
+  }
+  setAttributeNS(_ns: string | null, name: string, val: string) {
+    this.setAttribute(name, val);
+  }
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name);
+  }
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+    if (name === "disabled") this.disabled = false;
+    if (name === "checked") this.checked = false;
+  }
+  click() {
+    this.clickCount += 1;
+    if (this.disabled) return;
+    const props = getReactProps(this);
+    if (typeof props.onClick === "function") {
+      props.onClick({
+        target: this,
+        currentTarget: this,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      });
+    }
+  }
+  focus() {
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+  }
+  blur() {}
+  getContext() {
+    return null;
+  }
+  queryAll(pred: (el: DomElement) => boolean, acc: DomElement[] = []): DomElement[] {
+    for (const c of this.childNodes) {
+      if (c instanceof DomElement) {
+        if (pred(c)) acc.push(c);
+        c.queryAll(pred, acc);
+      }
+    }
+    return acc;
+  }
+  findByTestId(tid: string): DomElement | null {
+    return this.queryAll((el) => el.getAttribute("data-testid") === tid)[0] ?? null;
+  }
+}
+
+class DomDoc extends DomNode {
+  activeElement: DomElement | null = null;
+  body: DomElement;
+  documentElement: DomElement;
+  constructor() {
+    super(9, "#document", null);
+    this.ownerDocument = this;
+    this.documentElement = new DomElement("html", this);
+    this.body = new DomElement("body", this);
+    this.appendChild(this.documentElement);
+    this.documentElement.appendChild(this.body);
+  }
+  createElement(tag: string): DomElement {
+    return new DomElement(tag, this);
+  }
+  createElementNS(ns: string, tag: string): DomElement {
+    return new DomElement(tag, this, ns);
+  }
+  createTextNode(text: string): DomText {
+    return new DomText(text, this);
+  }
+}
+
+function setInputValue(el: DomElement, val: string) {
+  el.value = val;
+  const props = getReactProps(el);
+  if (typeof props.onChange === "function") {
+    props.onChange({ target: el, currentTarget: el });
+  }
+}
+
+function fireKeyDown(
+  el: DomElement,
+  key: string,
+  opts?: { isComposing?: boolean; keyCode?: number; repeat?: boolean },
+) {
+  const props = getReactProps(el);
+  if (typeof props.onKeyDown === "function") {
+    props.onKeyDown({
+      key,
+      keyCode: opts?.keyCode ?? 0,
+      repeat: Boolean(opts?.repeat),
+      isComposing: Boolean(opts?.isComposing),
+      nativeEvent: { isComposing: Boolean(opts?.isComposing), keyCode: opts?.keyCode ?? 0 },
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    });
+  }
+}
+
+async function withDomHarness<T>(
+  fn: (doc: DomDoc, host: DomElement) => Promise<T> | T,
+): Promise<T> {
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLElement: globalThis.HTMLElement,
+    HTMLIFrameElement: globalThis.HTMLIFrameElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+  };
+  const doc = new DomDoc();
+  const win = {
+    document: doc,
+    addEventListener: doc.addEventListener.bind(doc),
+    removeEventListener: doc.removeEventListener.bind(doc),
+    navigator: globalThis.navigator,
+    HTMLIFrameElement: DomElement,
+  };
+  (doc as unknown as Record<string, unknown>).defaultView = win;
+  const host = doc.createElement("div");
+  doc.body.appendChild(host);
+  Object.assign(globalThis, {
+    document: doc,
+    window: win,
+    HTMLElement: DomElement,
+    HTMLIFrameElement: DomElement,
+    Element: DomElement,
+    Node: DomNode,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  try {
+    return await fn(doc, host);
+  } finally {
+    Object.assign(globalThis, prev);
+  }
+}
+
+describe("Issue #1226: 監査ブロッカー・軽微指摘の回帰検証", () => {
+  beforeEach(() => {
+    photoProActions.resetPhotoProState();
+    setSelectionInverted(false);
+    savedSelectionActions.resetInMemoryStateForTest();
+  });
+
+  afterEach(() => {
+    photoProActions.resetPhotoProState();
+    setSelectionInverted(false);
+    savedSelectionActions.resetInMemoryStateForTest();
+  });
+
+  it("ブロッカー1: 既にぼかし済みの pathSelectionMask を保存・集合演算しても二重ぼかしされない", () => {
+    const W = 40;
+    const H = 40;
+    const preFeathered = featherAlphaMask(
+      rasterizeSelectionRegionToAlpha(
+        { shape: "rect", x: 10, y: 10, width: 20, height: 20, featherPx: 0 },
+        W,
+        H,
+        false,
+      ),
+      W,
+      H,
+      4,
+    );
+    const pathMask = {
+      source: "pen" as const,
+      width: W,
+      height: H,
+      featherPx: 4,
+      fillRule: "evenodd" as const,
+      alphaMask: preFeathered,
+      svgPathD: "M10 10H30V30H10Z",
+      bounds: { x: 10, y: 10, width: 20, height: 20 },
+    };
+
+    const created = createSavedSelectionFromActive({
+      name: "パスマスク",
+      existingNames: [],
+      selection: null,
+      pathSelectionMask: pathMask,
+      inverted: false,
+      canvasWidth: W,
+      canvasHeight: H,
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.channel.featherPx).toBe(0);
+    expect(computeEffectiveChannelAlpha(created.channel)).toEqual(preFeathered);
+
+    // 集合演算（加算・交差）でも二重ぼかしなし（同一マスク同士の加算/交差は元と完全一致）
+    const addRes = evaluateChannelOperation(null, pathMask, false, created.channel, "add", W, H);
+    expect(addRes?.effectiveAlpha).toEqual(preFeathered);
+  });
+
+  it("ブロッカー2: 同一ストレージ再指定と失敗 override 切替で Undo/Redo 履歴が失われない", () => {
+    const mainStorage = createMemoryStorage();
+    savedSelectionActions.reloadFromStorage(mainStorage);
+    const sel1 = { shape: "rect" as const, x: 4, y: 4, width: 10, height: 10, featherPx: 0 };
+    const sel2 = { shape: "rect" as const, x: 10, y: 10, width: 10, height: 10, featherPx: 0 };
+    const first = savedSelectionActions.saveActiveSelection({
+      projectId: "proj-hist",
+      name: "項目1",
+      selection: sel1,
+      pathSelectionMask: null,
+      inverted: false,
+      canvasWidth: 32,
+      canvasHeight: 32,
+      storage: mainStorage,
+    });
+    savedSelectionActions.saveActiveSelection({
+      projectId: "proj-hist",
+      name: "項目2",
+      selection: sel2,
+      pathSelectionMask: null,
+      inverted: false,
+      canvasWidth: 32,
+      canvasHeight: 32,
+      storage: mainStorage,
+    });
+    expect(getSavedSelectionBucket("proj-hist").past.length).toBe(2);
+
+    // 同一インスタンスの syncStorageIfChanged は履歴を消さない
+    savedSelectionActions.syncStorageIfChanged(mainStorage);
+    expect(getSavedSelectionBucket("proj-hist").past.length).toBe(2);
+
+    // 別インスタンス（書き込み失敗）を渡した削除でも past/channels は完全ロールバック
+    const failingOverride = createMemoryStorage({ throwOnSet: true });
+    const raw = mainStorage.rawMap.get(PHOTO_SAVED_SELECTIONS_STORAGE_KEY);
+    if (raw) failingOverride.rawMap.set(PHOTO_SAVED_SELECTIONS_STORAGE_KEY, raw);
+    const failRes = savedSelectionActions.deleteChannel(
+      "proj-hist",
+      first.channel?.id ?? "",
+      failingOverride,
+    );
+    expect(failRes.ok).toBe(false);
+    expect(getSavedSelectionBucket("proj-hist").channels.length).toBe(2);
+    expect(getSavedSelectionBucket("proj-hist").past.length).toBe(2);
+  });
+
+  it("ブロッカー3: renderPhotoProToCanvas はフォールバックで layerSelectionMasks を反映し、bypassAdjustment / MagicWand 採取では除外する", async () => {
+    const client = createBrowserStudioClient();
+    const base = await client.createProject({
+      name: "RenderMask_1226",
+      canvas: { width: 16, height: 16, fps: 30, backgroundHex: "#000000" },
+    });
+    const project = await client.addLayer({
+      projectId: base.id,
+      name: "全面シェイプ",
+      kind: "solid_fill",
+    });
+    const layerId = project.layers[0].id;
+    project.layers[0].shapeSpec = {
+      kind: "rectangle",
+      fillHex: "#ff0000",
+      strokeHex: "#ff0000",
+      strokeWidth: 0,
+      cornerRadius: 0,
+    };
+    const alphaMask = new Uint8Array(16 * 16);
+    for (let y = 0; y < 16; y += 1) {
+      for (let x = 0; x < 8; x += 1) {
+        alphaMask[y * 16 + x] = 255;
+      }
+    }
+    photoProActions.setLayerSelectionMask(layerId, {
+      width: 16,
+      height: 16,
+      alphaMask,
+    });
+
+    const makeMockCanvas = (w: number, h: number) => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      const fillState = { color: "#000000" };
+      const parseHex = (hex: string): [number, number, number] => {
+        const clean = hex.replace("#", "");
+        if (clean.length === 6) {
+          return [
+            Number.parseInt(clean.slice(0, 2), 16),
+            Number.parseInt(clean.slice(2, 4), 16),
+            Number.parseInt(clean.slice(4, 6), 16),
+          ];
+        }
+        return [0, 0, 0];
+      };
+      const ctx = {
+        fillStyle: "#000000",
+        strokeStyle: "#000000",
+        lineWidth: 1,
+        globalAlpha: 1,
+        globalCompositeOperation: "source-over",
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        rotate() {},
+        beginPath() {},
+        rect() {},
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        closePath() {},
+        clip() {},
+        stroke() {},
+        drawImage(src: { __buf?: Uint8ClampedArray }) {
+          if (src.__buf) {
+            for (let i = 0; i < Math.min(buf.length, src.__buf.length); i += 4) {
+              const sa = src.__buf[i + 3] / 255;
+              if (sa <= 0) continue;
+              const inv = 1 - sa;
+              buf[i] = Math.round(src.__buf[i] * sa + buf[i] * inv);
+              buf[i + 1] = Math.round(src.__buf[i + 1] * sa + buf[i + 1] * inv);
+              buf[i + 2] = Math.round(src.__buf[i + 2] * sa + buf[i + 2] * inv);
+              buf[i + 3] = Math.round(255 * (sa + (buf[i + 3] / 255) * inv));
+            }
+          }
+        },
+        fillRect(x: number, y: number, rw: number, rh: number) {
+          fillState.color = String(ctx.fillStyle);
+          const [r, g, b] = parseHex(fillState.color);
+          for (let yy = Math.max(0, y); yy < Math.min(h, y + rh); yy += 1) {
+            for (let xx = Math.max(0, x); xx < Math.min(w, x + rw); xx += 1) {
+              const idx = (yy * w + xx) * 4;
+              buf[idx] = r;
+              buf[idx + 1] = g;
+              buf[idx + 2] = b;
+              buf[idx + 3] = 255;
+            }
+          }
+        },
+        fill() {
+          ctx.fillRect(0, 0, w, h);
+        },
+        clearRect() {
+          buf.fill(0);
+        },
+        getImageData: () => ({ data: new Uint8ClampedArray(buf), width: w, height: h }),
+        putImageData: (img: { data: Uint8ClampedArray }) => {
+          buf.set(img.data);
+        },
+      };
+      return {
+        width: w,
+        height: h,
+        __buf: buf,
+        getContext: () => ctx,
+      } as unknown as HTMLCanvasElement & { __buf: Uint8ClampedArray };
+    };
+
+    const out = makeMockCanvas(16, 16);
+    renderPhotoProToCanvas(out, project, new Map(), {
+      bypassAdjustment: false,
+      toneCurve: createDefaultToneCurve(),
+      strokes: [],
+      createOffscreenCanvas: (w, h) => makeMockCanvas(w, h),
+    });
+    // 左半分（x=2）はマスク内 -> 赤、右半分（x=12）はマスク外 -> 背景黒
+    expect(out.__buf[(8 * 16 + 2) * 4]).toBe(255);
+    expect(out.__buf[(8 * 16 + 12) * 4]).toBe(0);
+
+    // bypassAdjustment: true ではマスクが効かない
+    const bypassed = makeMockCanvas(16, 16);
+    renderPhotoProToCanvas(bypassed, project, new Map(), {
+      bypassAdjustment: true,
+      toneCurve: createDefaultToneCurve(),
+      strokes: [],
+      createOffscreenCanvas: (w, h) => makeMockCanvas(w, h),
+    });
+    expect(bypassed.__buf[(8 * 16 + 12) * 4]).toBe(255);
+
+    // captureMagicWandPreviewSample では生画素採取のためマスクを除外
+    const sample = captureMagicWandPreviewSample(project, new Map(), {
+      maxDimension: 16,
+      createCanvas: (w, h) => makeMockCanvas(w, h),
+    });
+    expect(sample).not.toBeNull();
+    expect(sample?.rgba[(8 * 16 + 12) * 4]).toBe(255);
+  });
+
+  it("ブロッカー4・5: 実 DOM + StrictMode 下の保存・IME/repeat・単一 alert・LIFO Escape・URL.revokeObjectURL・プロジェクト切替を検証する", async () => {
+    const storage = createMemoryStorage();
+    savedSelectionActions.reloadFromStorage(storage);
+    photoProActions.setSelection({
+      shape: "rect",
+      x: 4,
+      y: 4,
+      width: 20,
+      height: 20,
+      featherPx: 0,
+    });
+
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    let revokeCount = 0;
+    URL.createObjectURL = () => "blob:test-saved-selections";
+    URL.revokeObjectURL = () => {
+      revokeCount += 1;
+    };
+
+    try {
+      await withDomHarness(async (_doc, host) => {
+        const root: Root = createRoot(host as unknown as Element);
+        const renderPanel = (props: { projectId: string | null; disabled?: boolean }) =>
+          act(() => {
+            root.render(
+              createElement(
+                StrictMode,
+                null,
+                createElement(SavedSelectionsPanel, {
+                  projectId: props.projectId,
+                  canvasWidth: 40,
+                  canvasHeight: 40,
+                  selectedLayerId: "layer-1",
+                  selectedLayerName: "商品",
+                  disabled: props.disabled ?? false,
+                  storage,
+                }),
+              ),
+            );
+          });
+
+        await renderPanel({ projectId: "proj-dom" });
+
+        // IME 変換中 Enter・keyCode=229・e.repeat では保存されない
+        const saveInput = host.findByTestId("saved-selection-save-input");
+        expect(saveInput).not.toBeNull();
+        if (!saveInput) return;
+        await act(() => setInputValue(saveInput, "テスト選択"));
+        await act(() => fireKeyDown(saveInput, "Enter", { isComposing: true }));
+        await act(() => fireKeyDown(saveInput, "Enter", { keyCode: 229 }));
+        await act(() => fireKeyDown(saveInput, "Enter", { repeat: true }));
+        expect(storage.setCount).toBe(0);
+
+        // 空名保存 -> aria-invalid + 単一 role="alert"
+        await act(() => setInputValue(saveInput, "   "));
+        await act(() => host.findByTestId("saved-selection-save-btn")?.click());
+        expect(saveInput.getAttribute("aria-invalid")).toBe("true");
+        expect(host.queryAll((el) => el.getAttribute("role") === "alert").length).toBe(1);
+
+        // 正常保存（StrictMode 下でも 1 操作 = 1 永続化書き込み）
+        await act(() => setInputValue(saveInput, "商品輪郭"));
+        await act(() => host.findByTestId("saved-selection-save-btn")?.click());
+        expect(storage.setCount).toBe(1);
+        const ch = getSavedSelectionBucket("proj-dom").channels[0];
+        expect(ch?.name).toBe("商品輪郭");
+
+        // LIFO Escape: JSON 共有 -> 削除確認 -> リネーム
+        await act(() => host.findByTestId("saved-selection-share-toggle")?.click());
+        expect(hasActiveModalEscapeHandler()).toBe(true);
+        await act(() => host.findByTestId(`saved-selection-delete-btn-${ch.id}`)?.click());
+        await act(() => host.findByTestId(`saved-selection-rename-btn-${ch.id}`)?.click());
+        expect(host.findByTestId(`saved-selection-rename-input-${ch.id}`)).not.toBeNull();
+
+        // Escape 1 回目: リネーム閉じる（JSON 共有はまだ開いている）
+        await act(() => {
+          invokeTopModalEscapeHandler();
+        });
+        expect(host.findByTestId(`saved-selection-rename-input-${ch.id}`)).toBeNull();
+        expect(host.findByTestId("saved-selection-export-btn")).not.toBeNull();
+
+        // Escape 2 回目: JSON 共有閉じる -> 孤立ハンドラなし
+        await act(() => {
+          invokeTopModalEscapeHandler();
+        });
+        expect(host.findByTestId("saved-selection-export-btn")).toBeNull();
+        expect(hasActiveModalEscapeHandler()).toBe(false);
+
+        // JSON ダウンロードで URL.revokeObjectURL が呼ばれる
+        await act(() => host.findByTestId("saved-selection-share-toggle")?.click());
+        await act(() => host.findByTestId("saved-selection-download-btn")?.click());
+        expect(revokeCount).toBe(1);
+
+        // プロジェクト切替 -> 下書きクリア & ハンドラ非混線
+        await renderPanel({ projectId: "proj-dom-2" });
+        expect(host.findByTestId("saved-selection-save-input")?.value).toBe("");
+
+        // disabled 遷移 -> 共有ドロワー閉鎖 & 孤立 Escape ハンドラゼロ
+        await renderPanel({ projectId: "proj-dom-2", disabled: true });
+        expect(hasActiveModalEscapeHandler()).toBe(false);
+
+        await act(() => root.unmount());
+        expect(hasActiveModalEscapeHandler()).toBe(false);
+      });
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it("軽微指摘: 末尾カンマ拒否・危険 projectId 隔離・128 件上限全件拒否・サロゲートペア名・O(N) morph を検証する", () => {
+    expect(inspectSavedSelectionJsonStrict('{"a":1,}').ok).toBe(false);
+    expect(inspectSavedSelectionJsonStrict("[1,]").ok).toBe(false);
+
+    // localStorage 内の危険キー projectId は無視され通常作品に影響しない
+    const storage = createMemoryStorage();
+    const valid = createSavedSelectionFromActive({
+      name: "正常",
+      existingNames: [],
+      selection: { shape: "rect", x: 1, y: 1, width: 4, height: 4, featherPx: 0 },
+      pathSelectionMask: null,
+      inverted: false,
+      canvasWidth: 8,
+      canvasHeight: 8,
+    });
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    storage.rawMap.set(
+      PHOTO_SAVED_SELECTIONS_STORAGE_KEY,
+      '{"version":1,"byProject":{"__proto__":[{"name":"pollute"}],"okProj":[' +
+        JSON.stringify(valid.channel) +
+        "]}}",
+    );
+    savedSelectionActions.resetInMemoryStateForTest();
+    savedSelectionActions.reloadFromStorage(storage);
+    expect(getSavedSelectionBucket("okProj").channels.length).toBe(1);
+
+    // 128 件上限到達で全件拒否時は ok: false
+    const full = Array.from({ length: SAVED_SELECTION_MAX_CHANNELS }, (_, idx) => ({
+      ...valid.channel,
+      id: `id_${idx}`,
+      name: `c_${idx}`,
+    }));
+    const pack = exportSavedSelectionsPackJson([{ ...valid.channel, id: "new", name: "超過分" }]);
+    const overRes = importSavedSelectionsPackJson(pack.json ?? "", full, "skip");
+    expect(overRes.ok).toBe(false);
+    expect(overRes.rejected).toBe(1);
+
+    // サロゲートペア絵文字を含む名前でも文字分断しない
+    const emojiName = `🎨${"あ".repeat(47)}`;
+    const unique = generateUniqueSavedSelectionName(emojiName, [emojiName]);
+    expect(unique.startsWith("🎨")).toBe(true);
+    expect(unique).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+
+    // O(N) morph の正しさ（単調デックが膨張/収縮で正しく境界拡大/縮小する）
+    const mask = rasterizeSelectionRegionToAlpha(
+      { shape: "rect", x: 10, y: 10, width: 10, height: 10, featherPx: 0 },
+      30,
+      30,
+      false,
+    );
+    expect(computeAlphaMaskBounds(morphAlphaMask(mask, 30, 30, 2), 30, 30)).toEqual({
+      x: 8,
+      y: 8,
+      width: 14,
+      height: 14,
+    });
+    expect(computeAlphaMaskBounds(morphAlphaMask(mask, 30, 30, -2), 30, 30)).toEqual({
+      x: 12,
+      y: 12,
+      width: 6,
+      height: 6,
+    });
   });
 });

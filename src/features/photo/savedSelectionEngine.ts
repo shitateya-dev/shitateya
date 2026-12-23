@@ -362,7 +362,52 @@ export function featherAlphaMask(
   return out;
 }
 
-/** 分離 1D モルフォロジー膨張（+px）・収縮（-px）。端はクランプして非有限値や異常縮小を防ぐ。 */
+/** 1D 単調デックによる O(N) 水平／垂直モルフォロジー膨張（+px）・収縮（-px）。 */
+function morph1DMonotonicDeque(
+  src: Uint8Array,
+  dst: Uint8Array,
+  offset: number,
+  stride: number,
+  length: number,
+  radius: number,
+  isExpand: boolean,
+  deque: Int32Array,
+): void {
+  let head = 0;
+  let tail = 0;
+  const pushIdx = (idx: number) => {
+    const val = src[offset + idx * stride];
+    if (isExpand) {
+      while (tail > head && src[offset + deque[tail - 1] * stride] <= val) {
+        tail -= 1;
+      }
+    } else {
+      while (tail > head && src[offset + deque[tail - 1] * stride] >= val) {
+        tail -= 1;
+      }
+    }
+    deque[tail] = idx;
+    tail += 1;
+  };
+
+  const initEnd = Math.min(length - 1, radius);
+  for (let i = 0; i <= initEnd; i += 1) {
+    pushIdx(i);
+  }
+  for (let i = 0; i < length; i += 1) {
+    const addIdx = i + radius;
+    if (i > 0 && addIdx < length) {
+      pushIdx(addIdx);
+    }
+    const minIdx = i - radius;
+    while (head < tail && deque[head] < minIdx) {
+      head += 1;
+    }
+    dst[offset + i * stride] = src[offset + deque[head] * stride];
+  }
+}
+
+/** 分離 1D モルフォロジー膨張（+px）・収縮（-px）。O(W×H) 単調デックで 4K 解像度でも高速。 */
 export function morphAlphaMask(
   mask: Uint8Array,
   width: number,
@@ -377,36 +422,14 @@ export function morphAlphaMask(
   const isExpand = clamped > 0;
   const temp = new Uint8Array(mask.length);
   const out = new Uint8Array(mask.length);
+  const deque = new Int32Array(Math.max(width, height));
 
-  // Horizontal pass
   for (let y = 0; y < height; y += 1) {
-    const row = y * width;
-    for (let x = 0; x < width; x += 1) {
-      const x0 = Math.max(0, x - radius);
-      const x1 = Math.min(width - 1, x + radius);
-      let acc = isExpand ? 0 : 255;
-      for (let kx = x0; kx <= x1; kx += 1) {
-        const v = mask[row + kx];
-        acc = isExpand ? (v > acc ? v : acc) : v < acc ? v : acc;
-      }
-      temp[row + x] = acc;
-    }
+    morph1DMonotonicDeque(mask, temp, y * width, 1, width, radius, isExpand, deque);
   }
-
-  // Vertical pass
   for (let x = 0; x < width; x += 1) {
-    for (let y = 0; y < height; y += 1) {
-      const y0 = Math.max(0, y - radius);
-      const y1 = Math.min(height - 1, y + radius);
-      let acc = isExpand ? 0 : 255;
-      for (let ky = y0; ky <= y1; ky += 1) {
-        const v = temp[ky * width + x];
-        acc = isExpand ? (v > acc ? v : acc) : v < acc ? v : acc;
-      }
-      out[y * width + x] = acc;
-    }
+    morph1DMonotonicDeque(temp, out, x, width, height, radius, isExpand, deque);
   }
-
   return out;
 }
 
@@ -668,12 +691,9 @@ export function createSavedSelectionFromActive(input: {
     if (input.pathSelectionMask.alphaMask.length !== width * height) {
       return { ok: false, error: "選択マスクのデータ長が寸法と一致しません。" };
     }
+    // PathSelectionMaskState.alphaMask is already feathered by rasterizePathSelectionMask.
     baseAlpha = new Uint8Array(input.pathSelectionMask.alphaMask);
-    featherPx = clampSavedSelectionFeatherPx(input.pathSelectionMask.featherPx);
-    if (featherPx > 0) {
-      baseAlpha = featherAlphaMask(baseAlpha, width, height, featherPx);
-      featherPx = 0;
-    }
+    featherPx = 0;
   } else if (input.selection) {
     baseAlpha = rasterizeSelectionRegionToAlpha(input.selection, width, height, false);
     featherPx = 0;
@@ -774,6 +794,13 @@ export function evaluateChannelOperation(
   if (mode === "replace") {
     baseEffective = new Uint8Array(canvasWidth * canvasHeight);
   } else if (currentPathMask) {
+    if (
+      !isValidMaskDimensions(currentPathMask.width, currentPathMask.height) ||
+      currentPathMask.alphaMask.length !== currentPathMask.width * currentPathMask.height
+    ) {
+      return null;
+    }
+    // PathSelectionMaskState.alphaMask already contains its feather; avoid double-feathering.
     const raw =
       currentPathMask.width === canvasWidth && currentPathMask.height === canvasHeight
         ? new Uint8Array(currentPathMask.alphaMask)
@@ -784,11 +811,7 @@ export function evaluateChannelOperation(
             canvasWidth,
             canvasHeight,
           );
-    const feathered =
-      currentPathMask.featherPx > 0
-        ? featherAlphaMask(raw, canvasWidth, canvasHeight, currentPathMask.featherPx)
-        : raw;
-    baseEffective = currentInverted ? invertAlphaMask(feathered) : feathered;
+    baseEffective = currentInverted ? invertAlphaMask(raw) : raw;
   } else if (currentSelection) {
     baseEffective = rasterizeSelectionRegionToAlpha(
       currentSelection,
@@ -1040,6 +1063,10 @@ export function inspectSavedSelectionJsonStrict(
         if (top.expect === "comma_or_end") {
           if (rawJson[i] === ",") {
             i += 1;
+            skipWs();
+            if (rawJson[i] === "}") {
+              return { ok: false, error: "JSON 構文エラー: 末尾カンマは許可されていません。" };
+            }
             top.expect = "key_or_end";
             continue;
           }
@@ -1064,6 +1091,10 @@ export function inspectSavedSelectionJsonStrict(
         } else if (top.expect === "comma_or_end") {
           if (rawJson[i] === ",") {
             i += 1;
+            skipWs();
+            if (rawJson[i] === "]") {
+              return { ok: false, error: "JSON 構文エラー: 末尾カンマは許可されていません。" };
+            }
             top.expect = "value";
             continue;
           }
@@ -1260,7 +1291,8 @@ export function generateUniqueSavedSelectionName(
   existingNames: readonly string[],
 ): string {
   const keys = new Set(existingNames.map(normalizeSavedSelectionNameKey));
-  const cleanBase = baseName.trim().slice(0, Math.max(1, SAVED_SELECTION_NAME_MAX_LEN - 6));
+  const codePoints = Array.from(baseName.trim());
+  const cleanBase = codePoints.slice(0, Math.max(1, SAVED_SELECTION_NAME_MAX_LEN - 6)).join("");
   for (let n = 2; n <= 999; n += 1) {
     const candidate = `${cleanBase}_${n}`;
     if (
@@ -1270,7 +1302,7 @@ export function generateUniqueSavedSelectionName(
       return candidate;
     }
   }
-  return `${cleanBase.slice(0, 20)}_${Date.now().toString(36)}`;
+  return `${codePoints.slice(0, 20).join("")}_${Date.now().toString(36)}`;
 }
 
 export function exportSavedSelectionsPackJson(
@@ -1403,6 +1435,15 @@ export function importSavedSelectionsPackJson(
       });
       renamed += 1;
     }
+  }
+
+  if (added === 0 && overwritten === 0 && renamed === 0 && skipped === 0 && rejected > 0) {
+    return {
+      ...emptyFail(
+        `保存上限（${SAVED_SELECTION_MAX_CHANNELS} 件）または不正データにより全件拒否されました。`,
+      ),
+      rejected,
+    };
   }
 
   return {

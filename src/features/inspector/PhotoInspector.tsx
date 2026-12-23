@@ -3135,7 +3135,7 @@ export function PhotoInspector({
             canvasHeight={project?.canvas.height ?? 1080}
             selectedLayerId={selectedLayer?.id ?? null}
             selectedLayerName={selectedLayer?.name ?? null}
-            disabled={!project}
+            disabled={!project || !savedSelectionsVisible || !savedSelectionsOpen}
           />
         </details>
 

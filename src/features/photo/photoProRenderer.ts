@@ -1814,6 +1814,10 @@ export function renderPhotoProToCanvas(
       : null;
   const effectiveLayerStyles: Readonly<Record<string, LayerStyleConfig>> =
     options.layerStyles !== undefined ? (options.layerStyles ?? {}) : proState.layerStyles;
+  const effectiveLayerSelectionMasks: Readonly<Record<string, LayerSelectionMaskOverlay>> =
+    options.layerSelectionMasks !== undefined
+      ? (options.layerSelectionMasks ?? {})
+      : proState.layerSelectionMasks;
   const effectiveLayerLiquify: Readonly<Record<string, LiquifyConfig>> =
     options.layerLiquify !== undefined
       ? (options.layerLiquify ?? {})
@@ -2253,7 +2257,7 @@ export function renderPhotoProToCanvas(
         )
       : [];
     const layerSelectionMask = !options.bypassAdjustment
-      ? (options.layerSelectionMasks?.[layer.id] ?? null)
+      ? (effectiveLayerSelectionMasks[layer.id] ?? null)
       : null;
     const layerHasActiveSelectionMask = Boolean(layerSelectionMask) && !layerMaskOption.disabled;
     const layerHasActiveLayerMask = layerMaskStrokes.length > 0 && !layerMaskOption.disabled;
@@ -2772,6 +2776,7 @@ export function captureMagicWandPreviewSample(
     hslMixer: null,
     magicWand: null,
     layerStyles: null,
+    layerSelectionMasks: null,
     layerLiquify: null,
     layerPerspectiveWarp: null,
     layerPenCutout: null,

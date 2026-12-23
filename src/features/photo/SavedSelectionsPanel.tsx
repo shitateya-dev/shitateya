@@ -166,9 +166,23 @@ export function SavedSelectionsPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const opLockRef = useRef(false);
   const prevProjectIdRef = useRef<string | null>(projectId);
+  const mountedRef = useRef(true);
+  const fileReadGenRef = useRef(0);
+  const projectIdRef = useRef<string | null>(projectId);
+  const panelDisabledRef = useRef(false);
 
   const hasActiveSelection = Boolean(proState.selection || proState.pathSelectionMask);
   const panelDisabled = disabled || !projectId;
+  projectIdRef.current = projectId;
+  panelDisabledRef.current = panelDisabled;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      fileReadGenRef.current += 1;
+    };
+  }, []);
   const activeChannel = useMemo(
     () => channels.find((ch) => ch.id === selectedChannelId) ?? channels[0] ?? null,
     [channels, selectedChannelId],
@@ -177,10 +191,10 @@ export function SavedSelectionsPanel({
     selectedLayerId && proState.layerSelectionMasks[selectedLayerId],
   );
 
-  // Sync storage override when provided by tests/hosts.
+  // Sync storage override only when the actual Storage reference changes (preserves Undo/Redo under StrictMode).
   useEffect(() => {
     if (storage !== undefined) {
-      savedSelectionActions.reloadFromStorage(storage);
+      savedSelectionActions.syncStorageIfChanged(storage);
     }
   }, [storage]);
 
@@ -198,13 +212,15 @@ export function SavedSelectionsPanel({
     }
   }, [projectId]);
 
-  // Clear orphaned rename/delete UI state if disabled or target channel disappears.
+  // Clear orphaned rename/delete UI state and feedback if disabled or target channel disappears.
   useEffect(() => {
     if (panelDisabled) {
+      fileReadGenRef.current += 1;
       setRenamingId(null);
       setRenameDraft("");
       setConfirmDeleteId(null);
       setShareOpen(false);
+      setFeedback(null);
       return;
     }
     if (renamingId && !channels.some((c) => c.id === renamingId)) {
@@ -216,42 +232,46 @@ export function SavedSelectionsPanel({
     }
   }, [panelDisabled, channels, renamingId, confirmDeleteId]);
 
-  // LIFO Escape handler: rename draft > delete confirm > JSON share drawer.
+  const closeTopTransientLayer = (): boolean => {
+    if (renamingId !== null) {
+      setRenamingId(null);
+      setRenameDraft("");
+      setFeedback((prev) => (prev?.source === "rename" ? null : prev));
+      return true;
+    }
+    if (confirmDeleteId !== null) {
+      setConfirmDeleteId(null);
+      return true;
+    }
+    if (shareOpen) {
+      setShareOpen(false);
+      return true;
+    }
+    return false;
+  };
+
+  // LIFO Escape handler integrated cleanly with global studio modal stack.
   useEffect(() => {
     if (panelDisabled) return;
     if (renamingId === null && confirmDeleteId === null && !shareOpen) return;
 
-    const closeTopLayer = (): boolean => {
+    const unregisterModal = registerModalEscapeHandler(() => {
       if (renamingId !== null) {
         setRenamingId(null);
         setRenameDraft("");
         setFeedback((prev) => (prev?.source === "rename" ? null : prev));
-        return true;
+        return;
       }
       if (confirmDeleteId !== null) {
         setConfirmDeleteId(null);
-        return true;
+        return;
       }
       if (shareOpen) {
         setShareOpen(false);
-        return true;
       }
-      return false;
-    };
-
-    const unregisterModal = registerModalEscapeHandler(closeTopLayer);
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.repeat) return;
-      if (isImeComposingKeyEvent(event)) return;
-      if (closeTopLayer()) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
+    });
     return () => {
       unregisterModal();
-      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [panelDisabled, renamingId, confirmDeleteId, shareOpen]);
 
@@ -676,13 +696,27 @@ export function SavedSelectionsPanel({
       });
       return;
     }
+    const gen = fileReadGenRef.current + 1;
+    fileReadGenRef.current = gen;
+    const targetProjectId = projectId;
     const reader = new FileReader();
     reader.onload = () => {
+      if (
+        !mountedRef.current ||
+        fileReadGenRef.current !== gen ||
+        panelDisabledRef.current ||
+        projectIdRef.current !== targetProjectId
+      ) {
+        return;
+      }
       const text = typeof reader.result === "string" ? reader.result : "";
       setJsonText(text);
       handleImportJson(text);
     };
     reader.onerror = () => {
+      if (!mountedRef.current || fileReadGenRef.current !== gen || panelDisabledRef.current) {
+        return;
+      }
       setFeedback({
         tone: "error",
         source: "share",
@@ -719,9 +753,20 @@ export function SavedSelectionsPanel({
   const isRenameInvalid = feedback?.tone === "error" && feedback.source === "rename";
   const isShareInvalid = feedback?.tone === "error" && feedback.source === "share";
 
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (panelDisabled || event.key !== "Escape" || event.repeat) return;
+    if (event.defaultPrevented || isImeComposingKeyEvent(event)) return;
+    if (closeTopTransientLayer()) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
   return (
-    <div
+    <section
+      aria-label="保存済み選択範囲"
       data-testid="saved-selections-panel"
+      onKeyDown={handlePanelKeyDown}
       className="space-y-2.5 bg-[var(--bg-panel)] p-2.5 text-[var(--text-primary)]"
     >
       {/* Active selection readout & Undo/Redo */}
@@ -971,7 +1016,9 @@ export function SavedSelectionsPanel({
                     </button>
                     <button
                       type="button"
-                      disabled={panelDisabled || idx === 0}
+                      disabled={
+                        panelDisabled || idx === 0 || channels[idx - 1]?.favorite !== ch.favorite
+                      }
                       data-testid={`saved-selection-up-btn-${ch.id}`}
                       aria-label="上へ移動"
                       title="上へ移動"
@@ -982,7 +1029,11 @@ export function SavedSelectionsPanel({
                     </button>
                     <button
                       type="button"
-                      disabled={panelDisabled || idx === channels.length - 1}
+                      disabled={
+                        panelDisabled ||
+                        idx === channels.length - 1 ||
+                        channels[idx + 1]?.favorite !== ch.favorite
+                      }
                       data-testid={`saved-selection-down-btn-${ch.id}`}
                       aria-label="下へ移動"
                       title="下へ移動"
@@ -1302,6 +1353,6 @@ export function SavedSelectionsPanel({
           </div>
         )}
       </div>
-    </div>
+    </section>
   );
 }

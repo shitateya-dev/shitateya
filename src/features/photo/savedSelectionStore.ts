@@ -46,10 +46,37 @@ const EMPTY_BUCKET: ProjectSavedSelectionBucket = Object.freeze({
   future: [],
 });
 
-let bucketsByProject: Record<string, ProjectSavedSelectionBucket> = {};
+const DANGEROUS_PROJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+let bucketsByProject: Record<string, ProjectSavedSelectionBucket> = Object.create(null);
 let initializedFromStorage = false;
 const listeners = new Set<() => void>();
 let lastKnownStorageOverride: Storage | null | undefined;
+let lastResolvedStorage: Storage | null | undefined;
+let activeRollbackSnap: StoreSnapshot | null = null;
+
+interface StoreSnapshot {
+  readonly buckets: Record<string, ProjectSavedSelectionBucket>;
+  readonly initialized: boolean;
+  readonly storageOverride: Storage | null | undefined;
+  readonly resolvedStorage: Storage | null | undefined;
+}
+
+function captureSnapshot(): StoreSnapshot {
+  return {
+    buckets: bucketsByProject,
+    initialized: initializedFromStorage,
+    storageOverride: lastKnownStorageOverride,
+    resolvedStorage: lastResolvedStorage,
+  };
+}
+
+function restoreSnapshot(snap: StoreSnapshot): void {
+  bucketsByProject = snap.buckets;
+  initializedFromStorage = snap.initialized;
+  lastKnownStorageOverride = snap.storageOverride;
+  lastResolvedStorage = snap.resolvedStorage;
+}
 
 function emit(): void {
   for (const listener of listeners) {
@@ -78,7 +105,7 @@ function cloneChannels(channels: readonly SavedSelectionChannel[]): SavedSelecti
 function loadAllProjectsFromStorage(
   storage: Storage | null,
 ): Record<string, ProjectSavedSelectionBucket> {
-  const result: Record<string, ProjectSavedSelectionBucket> = {};
+  const result: Record<string, ProjectSavedSelectionBucket> = Object.create(null);
   if (!storage) return result;
   let raw: string | null = null;
   try {
@@ -102,9 +129,9 @@ function loadAllProjectsFromStorage(
     return result;
   }
 
-  // Isolate corruption per projectId so a broken project never affects other projects.
+  // Isolate corruption per projectId and reject prototype-pollution keys.
   for (const [projectId, rawList] of Object.entries(byProject as Record<string, unknown>)) {
-    if (!projectId || !Array.isArray(rawList)) continue;
+    if (!projectId || DANGEROUS_PROJECT_KEYS.has(projectId) || !Array.isArray(rawList)) continue;
     const valid: SavedSelectionChannel[] = [];
     let projectCorrupted = false;
     for (const item of rawList) {
@@ -129,36 +156,48 @@ function loadAllProjectsFromStorage(
 }
 
 function ensureInitialized(storageOverride?: Storage | null): void {
-  const storageChanged =
-    storageOverride !== undefined && storageOverride !== lastKnownStorageOverride;
-  if (initializedFromStorage && !storageChanged) return;
+  const resolved = resolveStorage(storageOverride);
+  // Skip reload when the underlying Storage instance is unchanged so Undo/Redo history stays intact.
+  if (initializedFromStorage && resolved === lastResolvedStorage) {
+    activeRollbackSnap = captureSnapshot();
+    return;
+  }
+  activeRollbackSnap = captureSnapshot();
   if (storageOverride !== undefined) {
     lastKnownStorageOverride = storageOverride;
   }
-  const storage = resolveStorage(storageOverride);
-  bucketsByProject = loadAllProjectsFromStorage(storage);
+  lastResolvedStorage = resolved;
+  bucketsByProject = loadAllProjectsFromStorage(resolved);
   initializedFromStorage = true;
 }
 
 function serializePersistedBuckets(map: Record<string, ProjectSavedSelectionBucket>): string {
-  const byProject: Record<string, readonly SavedSelectionChannel[]> = {};
+  const byProject: Record<string, readonly SavedSelectionChannel[]> = Object.create(null);
   for (const [projectId, bucket] of Object.entries(map)) {
-    byProject[projectId] = bucket.channels;
+    if (!DANGEROUS_PROJECT_KEYS.has(projectId)) {
+      byProject[projectId] = bucket.channels;
+    }
   }
   return JSON.stringify({ version: 1, byProject });
 }
 
 /**
  * 永続化書き込み後に読み戻し完全一致を検証し、失敗時はメモリ上の履歴込み状態を
- * 直前スナップショットへロールバックして `ok: false` を返す。
+ * 直前スナップショット（storageOverride 切替前含む）へ完全ロールバックして `ok: false` を返す。
  */
 function commitBucketWithVerification(
   projectId: string,
   nextBucket: ProjectSavedSelectionBucket,
   storageOverride?: Storage | null,
 ): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  const rollbackSnap = activeRollbackSnap ?? captureSnapshot();
+  activeRollbackSnap = null;
   const prevMap = bucketsByProject;
-  const nextMap = { ...bucketsByProject, [projectId]: nextBucket };
+  const nextMap: Record<string, ProjectSavedSelectionBucket> = Object.assign(
+    Object.create(null),
+    bucketsByProject,
+    { [projectId]: nextBucket },
+  );
   const storage = resolveStorage(storageOverride);
 
   if (storage) {
@@ -166,8 +205,7 @@ function commitBucketWithVerification(
     try {
       storage.setItem(PHOTO_SAVED_SELECTIONS_STORAGE_KEY, serialized);
     } catch {
-      // Roll back in memory (nothing committed yet)
-      bucketsByProject = prevMap;
+      restoreSnapshot(rollbackSnap);
       return {
         ok: false,
         error: "保存領域への書き込みに失敗しました。変更は元に戻されました。",
@@ -180,13 +218,12 @@ function commitBucketWithVerification(
       readBack = null;
     }
     if (readBack !== serialized) {
-      // Restore previous persisted value and roll back in-memory state + history.
       try {
         storage.setItem(PHOTO_SAVED_SELECTIONS_STORAGE_KEY, serializePersistedBuckets(prevMap));
       } catch {
         // Ignore rollback write failure
       }
-      bucketsByProject = prevMap;
+      restoreSnapshot(rollbackSnap);
       return {
         ok: false,
         error: "保存結果の読み戻し検証に失敗しました。変更は元に戻されました。",
@@ -246,9 +283,11 @@ export function getSavedSelectionBucket(
 export const savedSelectionActions = {
   /** テスト用: メモリ状態とキャッシュを完全破棄し、次回読み込みで `localStorage` のみから復元させる。 */
   resetInMemoryStateForTest(): void {
-    bucketsByProject = {};
+    bucketsByProject = Object.create(null);
     initializedFromStorage = false;
     lastKnownStorageOverride = undefined;
+    lastResolvedStorage = undefined;
+    activeRollbackSnap = null;
     emit();
   },
   reloadFromStorage(storageOverride?: Storage | null): void {
@@ -256,9 +295,18 @@ export const savedSelectionActions = {
       lastKnownStorageOverride = storageOverride;
     }
     const storage = resolveStorage(storageOverride);
+    lastResolvedStorage = storage;
     bucketsByProject = loadAllProjectsFromStorage(storage);
     initializedFromStorage = true;
+    activeRollbackSnap = null;
     emit();
+  },
+  syncStorageIfChanged(storageOverride?: Storage | null): void {
+    const resolved = resolveStorage(storageOverride);
+    if (initializedFromStorage && resolved === lastResolvedStorage) {
+      return;
+    }
+    this.reloadFromStorage(storageOverride);
   },
   saveActiveSelection(input: {
     projectId: string;
