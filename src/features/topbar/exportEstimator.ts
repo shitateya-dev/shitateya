@@ -1,6 +1,6 @@
 import type { ProjectAspectPresetId } from "../../app/studioTypes";
 
-export type ExportMediaFormat = "mp4_h264" | "webm_vp9" | "png" | "jpeg" | "webp" | "psd";
+export type ExportMediaFormat = "mp4_h264" | "webm_vp9" | "png" | "jpeg" | "webp" | "avif" | "psd";
 export type VideoExportFormat = "mp4_h264" | "webm_vp9";
 export type ExportQualityPresetId = "sns_standard" | "high" | "master" | "lightweight";
 export type AudioSampleRateHz = 44100 | 48000;
@@ -634,6 +634,11 @@ export function estimateExportSize(input: ExportEstimateInput): ExportEstimateRe
     case "webp": {
       const jpegBpp = 0.28 + 2.75 * (imageQuality / 100) ** 2.15;
       estimatedBytes = Math.round(((pixels * jpegBpp) / 8) * 0.72 + 1536);
+      break;
+    }
+    case "avif": {
+      const jpegBpp = 0.28 + 2.75 * (imageQuality / 100) ** 2.15;
+      estimatedBytes = Math.round(((pixels * jpegBpp) / 8) * 0.52 + 1024);
       break;
     }
     case "psd": {

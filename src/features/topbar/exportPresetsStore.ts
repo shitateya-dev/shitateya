@@ -25,6 +25,7 @@ export interface ExportSettingsSnapshot {
   readonly photoFormat: PhotoExportFormatOption;
   readonly photoScalePercent: number;
   readonly photoQuality: number;
+  readonly photoAvifSpeed?: number;
   readonly videoFormat: VideoExportFormat;
   readonly videoResolutionId: string;
   readonly videoFps: number;
@@ -58,7 +59,13 @@ export interface ExportSlotSnapshot {
 }
 
 const VALID_TARGETS = new Set(["photo", "video"]);
-const VALID_PHOTO_FORMATS = new Set<PhotoExportFormatOption>(["png", "jpeg", "webp", "psd"]);
+const VALID_PHOTO_FORMATS = new Set<PhotoExportFormatOption>([
+  "png",
+  "jpeg",
+  "webp",
+  "avif",
+  "psd",
+]);
 const VALID_VIDEO_FORMATS = new Set<VideoExportFormat>(["mp4_h264", "webm_vp9"]);
 const VALID_QUALITY_PRESETS = new Set<ExportQualityPresetId>(
   EXPORT_QUALITY_PRESETS.map((p) => p.id),
@@ -141,6 +148,7 @@ export function sanitizeExportSettings(raw: unknown): ExportSettingsSnapshot {
         : "png",
     photoScalePercent: clampFinite(obj.photoScalePercent, 100, 25, 400),
     photoQuality: clampFinite(obj.photoQuality, 90, 1, 100),
+    photoAvifSpeed: clampFinite(obj.photoAvifSpeed, 6, 1, 10),
     videoFormat:
       typeof obj.videoFormat === "string" &&
       VALID_VIDEO_FORMATS.has(obj.videoFormat as VideoExportFormat)
@@ -192,6 +200,7 @@ export function countExportSettingsDiff(
   if (a.photoFormat !== b.photoFormat) diff += 1;
   if (a.photoScalePercent !== b.photoScalePercent) diff += 1;
   if (a.photoQuality !== b.photoQuality) diff += 1;
+  if ((a.photoAvifSpeed ?? 6) !== (b.photoAvifSpeed ?? 6)) diff += 1;
   if (a.videoFormat !== b.videoFormat) diff += 1;
   if (a.videoResolutionId !== b.videoResolutionId) diff += 1;
   if (a.videoFps !== b.videoFps) diff += 1;
@@ -399,6 +408,12 @@ export function exportDeliverySpecMarkdown(input: DeliverySpecExportInput): stri
     "",
     `- 対象: ${c.target === "photo" ? "静止画" : "動画"}`,
     `- 形式: ${c.target === "photo" ? c.photoFormat.toUpperCase() : c.videoFormat === "webm_vp9" ? "WebM (VP9)" : "MP4 (H.264)"}`,
+    ...(c.target === "photo" && (c.photoFormat === "jpeg" || c.photoFormat === "avif")
+      ? [`- 画像品質: ${c.photoQuality}%`]
+      : []),
+    ...(c.target === "photo" && c.photoFormat === "avif"
+      ? [`- AVIF エンコード速度: ${c.photoAvifSpeed ?? 6} / 10`]
+      : []),
     `- 品質設定: ${c.qualityPreset}`,
     `- 推定容量: ${c.estimatedSize}`,
     `- 音声設定: ${c.audioSampleRateHz}Hz / ${c.mixPreset}`,
@@ -436,7 +451,11 @@ export function exportDeliverySpecCsv(input: DeliverySpecExportInput): string {
     p.current.target === "photo" ? "静止画" : "動画",
     p.current.target === "photo" ? p.current.photoFormat.toUpperCase() : p.current.videoFormat,
     p.current.target === "photo" ? `${p.current.photoScalePercent}%` : `${p.current.videoFps}fps`,
-    p.current.estimatedSize,
+    p.current.target === "photo" && p.current.photoFormat === "avif"
+      ? `q=${p.current.photoQuality} speed=${p.current.photoAvifSpeed ?? 6} (${p.current.estimatedSize})`
+      : p.current.target === "photo" && p.current.photoFormat === "jpeg"
+        ? `q=${p.current.photoQuality} (${p.current.estimatedSize})`
+        : p.current.estimatedSize,
     p.current.includeSubtitles ? "字幕あり" : "字幕なし",
   ]);
   for (const r of p.recipes) {
@@ -448,7 +467,11 @@ export function exportDeliverySpecCsv(input: DeliverySpecExportInput): string {
       r.settings.target === "photo"
         ? `${r.settings.photoScalePercent}%`
         : `${r.settings.videoFps}fps`,
-      r.settings.qualityPreset,
+      r.settings.target === "photo" && r.settings.photoFormat === "avif"
+        ? `${r.settings.qualityPreset} (q=${r.settings.photoQuality}, speed=${r.settings.photoAvifSpeed ?? 6})`
+        : r.settings.target === "photo" && r.settings.photoFormat === "jpeg"
+          ? `${r.settings.qualityPreset} (q=${r.settings.photoQuality})`
+          : r.settings.qualityPreset,
       r.memo,
     ]);
   }

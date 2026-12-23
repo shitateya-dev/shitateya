@@ -74,6 +74,7 @@ const VALID_FORMATS = new Set<RenderQueueFormat>([
   "png",
   "jpeg",
   "webp",
+  "avif",
   "audio_aac",
 ]);
 

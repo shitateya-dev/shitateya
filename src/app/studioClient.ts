@@ -61,6 +61,7 @@ import {
   type AssignProjectFileProductionInput_Deserialize,
   type AssignProjectProductionInput_Deserialize,
   type AudioMixPresetDto,
+  type BundleProjectsInput_Deserialize,
   type CancelPreviewCacheInput,
   type ClipAdvancedColorSpecDto_Serialize,
   type ClipKeyerSpecDto,
@@ -68,6 +69,7 @@ import {
   type ClipPlacementModeDto,
   type ClipSceneSettingRefsDto_Deserialize,
   type ClipSceneSettingRefsDto_Serialize,
+  type CompareImageExportCandidatesInput_Deserialize,
   type CompoundClipDefinitionDto_Serialize,
   type CompoundInstanceMetaDto_Deserialize,
   type CompoundInstanceMetaDto_Serialize,
@@ -85,6 +87,7 @@ import {
   type DiscoveredProjectFileDto_Serialize,
   type DuplicateCompoundClipIndependentInput_Deserialize,
   type DuplicateCompoundClipIndependentResultDto_Serialize,
+  type ExportComparisonResultDto_Serialize,
   type ExportedVideoVariantResultDto,
   type ExportImageInput_Deserialize,
   type ExportImageResultDto,
@@ -95,6 +98,8 @@ import {
   type ExportTimelineVideoVariantsInput_Deserialize,
   type ExportVideoInput_Deserialize,
   type ExportVideoResultDto,
+  type ExtractBundleProjectInput,
+  type ExtractedBundleProjectReportDto_Serialize,
   type GetDialogDirInput,
   type ImportPsdInput,
   type ImportSubtitlesSrtInput,
@@ -104,6 +109,7 @@ import {
   type MediaAssetDto_Serialize,
   type MediaAssetKindDto,
   type MoveTimelineClipInput,
+  type MultiProjectBundleReportDto_Serialize,
   type OpenProjectInput,
   type PlaceCompoundClipReferenceInput_Deserialize,
   type PlaceCompoundClipReferenceResultDto_Serialize,
@@ -328,6 +334,15 @@ export interface ExtendedStudioClient extends StudioClient {
   exportTimelineVideoVariants?: (
     input: ExportTimelineVideoVariantsInput_Deserialize,
   ) => Promise<ExportedVideoVariantResultDto[]>;
+  compareImageExportCandidates?: (
+    input: CompareImageExportCandidatesInput_Deserialize,
+  ) => Promise<ExportComparisonResultDto_Serialize>;
+  bundleProjects?: (
+    input: BundleProjectsInput_Deserialize,
+  ) => Promise<MultiProjectBundleReportDto_Serialize>;
+  extractBundleProject?: (
+    input: ExtractBundleProjectInput,
+  ) => Promise<ExtractedBundleProjectReportDto_Serialize>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -4660,6 +4675,9 @@ export function createTauriStudioClient(
     undoProject: (projectId) => tauriCommands.undoProject(projectId),
     redoProject: (projectId) => tauriCommands.redoProject(projectId),
     exportImage: (input) => tauriCommands.exportImage(input),
+    compareImageExportCandidates: (input) => tauriCommands.compareImageExportCandidates(input),
+    bundleProjects: (input) => tauriCommands.bundleProjects(input),
+    extractBundleProject: (input) => tauriCommands.extractBundleProject(input),
     exportPsd: (input) => tauriCommands.exportPsd(input),
     getTimeline: (projectId) => tauriCommands.getTimeline(projectId),
     addTimelineTrack: (input) => tauriCommands.addTimelineTrack(input),

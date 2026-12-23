@@ -79,6 +79,7 @@ const INLINE_RENDER_FORMATS: readonly RenderQueueFormat[] = [
   "png",
   "jpeg",
   "webp",
+  "avif",
   "audio_aac",
 ];
 

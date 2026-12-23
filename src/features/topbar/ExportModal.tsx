@@ -62,6 +62,12 @@ import {
   mapLegacySnsToDeliverPreset,
   resolveDeliverPresetForCanvas,
 } from "./deliverPresetsEngine";
+import { ExportCompareView } from "./ExportCompareView";
+import {
+  type AdoptedCandidatePatch,
+  DEFAULT_AVIF_QUALITY,
+  DEFAULT_AVIF_SPEED,
+} from "./exportCompareEngine";
 import {
   type AudioSampleRateHz,
   type ComplianceStatus,
@@ -103,6 +109,7 @@ import {
   toggleExportRecipeFavorite,
   undoExportHistory,
 } from "./exportPresetsStore";
+import { MultiProjectBundlePanel } from "./MultiProjectBundlePanel";
 import { RenderQueuePanel } from "./RenderQueuePanel";
 import {
   computeQueueTotals,
@@ -198,6 +205,7 @@ const PHOTO_SCALE_OPTIONS = [100, 75, 50, 200] as const;
 
 export interface PhotoExportActionOptions {
   quality?: number;
+  speed?: number;
   scale?: number;
   outputWidth?: number;
   outputHeight?: number;
@@ -213,8 +221,17 @@ export async function executePhotoExportAction(
     const exported = await studio.exportPhotoPsd?.(safeName);
     return Boolean(exported);
   }
-  const exported = options
-    ? await studio.exportPhotoImage(format, safeName, options)
+  const normalizedOptions = options
+    ? {
+        ...(options.quality != null ? { quality: options.quality } : {}),
+        ...(format === "avif" && options.speed != null ? { speed: options.speed } : {}),
+        ...(options.scale != null ? { scale: options.scale } : {}),
+        ...(options.outputWidth != null ? { outputWidth: options.outputWidth } : {}),
+        ...(options.outputHeight != null ? { outputHeight: options.outputHeight } : {}),
+      }
+    : undefined;
+  const exported = normalizedOptions
+    ? await studio.exportPhotoImage(format, safeName, normalizedOptions)
     : await studio.exportPhotoImage(format, safeName);
   return Boolean(exported);
 }
@@ -247,7 +264,9 @@ export async function executeRenderQueueJobWithStudio(
       job.format === "psd"
         ? undefined
         : {
-            quality: getExportQualityPreset(job.qualityPreset).defaultImageQuality,
+            quality:
+              job.imageQuality ?? getExportQualityPreset(job.qualityPreset).defaultImageQuality,
+            ...(job.format === "avif" ? { speed: job.avifSpeed ?? DEFAULT_AVIF_SPEED } : {}),
             ...(job.width > 0 ? { outputWidth: job.width } : {}),
             ...(job.height > 0 ? { outputHeight: job.height } : {}),
           };
@@ -372,9 +391,15 @@ export function ExportModal({
   );
   const [photoFormat, setPhotoFormat] = useState<PhotoExportFormatOption>(initialPhotoFormat);
   const [photoScalePercent, setPhotoScalePercent] = useState<number>(100);
-  const [photoQuality, setPhotoQuality] = useState<number>(
-    getExportQualityPreset(initialQualityPreset).defaultImageQuality,
+  const [photoQuality, setPhotoQuality] = useState<number>(() =>
+    initialPhotoFormat === "avif"
+      ? DEFAULT_AVIF_QUALITY
+      : getExportQualityPreset(initialQualityPreset).defaultImageQuality,
   );
+  const [photoAvifSpeed, setPhotoAvifSpeed] = useState<number>(DEFAULT_AVIF_SPEED);
+  const hasEditedPhotoQualityRef = useRef(false);
+  const [compareBusy, setCompareBusy] = useState(false);
+  const [bundleBusy, setBundleBusy] = useState(false);
 
   const [activeDeliverPresetId, setActiveDeliverPresetId] = useState<DeliverSocialPresetId | null>(
     resolvedInitialDeliverId,
@@ -467,6 +492,7 @@ export function ExportModal({
     photoFormat,
     photoScalePercent,
     photoQuality,
+    photoAvifSpeed,
     videoFormat,
     videoResolutionId,
     videoFps,
@@ -507,6 +533,7 @@ export function ExportModal({
       photoFormat,
       photoScalePercent,
       photoQuality,
+      photoAvifSpeed,
       videoFormat,
       videoResolutionId,
       videoFps,
@@ -756,6 +783,7 @@ export function ExportModal({
       photoFormat,
       photoScalePercent,
       photoQuality,
+      photoAvifSpeed,
       videoFormat,
       videoResolutionId,
       videoFps,
@@ -773,6 +801,7 @@ export function ExportModal({
       includeSubtitles,
       loudnessTarget,
       mixPreset,
+      photoAvifSpeed,
       photoFormat,
       photoQuality,
       photoScalePercent,
@@ -814,6 +843,7 @@ export function ExportModal({
     setPhotoFormat(snap.photoFormat);
     setPhotoScalePercent(snap.photoScalePercent);
     setPhotoQuality(snap.photoQuality);
+    setPhotoAvifSpeed(snap.photoAvifSpeed ?? DEFAULT_AVIF_SPEED);
     setVideoFormat(snap.videoFormat);
     setVideoResolutionId(snap.videoResolutionId);
     setVideoFps(snap.videoFps);
@@ -842,7 +872,8 @@ export function ExportModal({
     return countExportSettingsDiff(compareA, compareB);
   }, [abSlot, currentSettingsSnapshot, slotA, slotB]);
   const displayedProgress = exportProgress ?? localProgress;
-  const isExportRunning = busy || queueRunning || displayedProgress?.status === "running";
+  const isExportRunning =
+    busy || queueRunning || compareBusy || bundleBusy || displayedProgress?.status === "running";
 
   const modalRef = useRef<HTMLDivElement>(null);
   const isExportRunningRef = useRef(isExportRunning);
@@ -899,6 +930,7 @@ export function ExportModal({
         durationMs: 0,
         estimatedBytes: estimate.estimatedBytes,
         imageQuality: photoQuality,
+        ...(photoFormat === "avif" ? { avifSpeed: photoAvifSpeed } : {}),
         layerCount: studio.project.layers.length,
       });
       renderQueueActions.enqueue(staged);
@@ -1111,6 +1143,7 @@ export function ExportModal({
             ? undefined
             : {
                 quality: photoQuality,
+                ...(photoFormat === "avif" ? { speed: photoAvifSpeed } : {}),
                 scale: photoScalePercent / 100,
                 outputWidth: outputPhotoWidth,
                 outputHeight: outputPhotoHeight,
@@ -1867,28 +1900,33 @@ export function ExportModal({
 
               <div className="space-y-1.5">
                 <span className="text-[11px] text-[var(--text-secondary)]">画像フォーマット</span>
-                <div className="grid grid-cols-3 gap-1">
-                  {(["png", "jpeg", "webp"] as Exclude<ImageExportFormatDto, "avif">[]).map(
-                    (fmt) => (
-                      <button
-                        key={fmt}
-                        type="button"
-                        data-export-format={fmt}
-                        onClick={() => setPhotoFormat(fmt)}
-                        className={`rounded-[3px] border py-1 text-[11px] font-medium uppercase ${
-                          photoFormat === fmt
-                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                        }`}
-                      >
-                        {fmt}
-                      </button>
-                    ),
-                  )}
+                <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
+                  {(["png", "jpeg", "webp", "avif"] as ImageExportFormatDto[]).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      data-export-format={fmt}
+                      aria-pressed={photoFormat === fmt}
+                      onClick={() => {
+                        setPhotoFormat(fmt);
+                        if (fmt === "avif" && !hasEditedPhotoQualityRef.current) {
+                          setPhotoQuality(DEFAULT_AVIF_QUALITY);
+                        }
+                      }}
+                      className={`rounded-[3px] border py-1 text-[11px] font-medium uppercase ${
+                        photoFormat === fmt
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {fmt}
+                    </button>
+                  ))}
                 </div>
                 <button
                   type="button"
                   data-export-format="psd"
+                  aria-pressed={photoFormat === "psd"}
                   onClick={() => setPhotoFormat("psd")}
                   className={`flex w-full items-center justify-between rounded-[3px] border px-2.5 py-1.5 text-[11px] font-medium ${
                     photoFormat === "psd"
@@ -1910,26 +1948,76 @@ export function ExportModal({
                     として保持します。
                   </p>
                 )}
+                {photoFormat === "webp" && (
+                  <p
+                    data-testid="webp-lossless-note"
+                    className="text-[10px] leading-relaxed text-[var(--text-secondary)]"
+                  >
+                    現行の WebP
+                    出力は可逆エンコード専用です（品質スライダーは適用されません）。実ファイル容量は下の「画質
+                    × 容量の並列拡大比較」で確認できます。
+                  </p>
+                )}
               </div>
 
-              {(photoFormat === "jpeg" || photoFormat === "webp") && (
-                <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-[var(--text-secondary)]">圧縮画質</span>
-                    <span className="tabular-nums font-medium text-[var(--text-primary)]">
-                      {photoQuality}%
-                    </span>
+              {(photoFormat === "jpeg" || photoFormat === "avif") && (
+                <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--text-secondary)]">
+                        {photoFormat === "avif" ? "AVIF 品質" : "圧縮画質"}
+                      </span>
+                      <span
+                        data-testid="photo-quality-value"
+                        className="tabular-nums font-medium text-[var(--text-primary)]"
+                      >
+                        {photoQuality}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="photo-quality-slider"
+                      aria-label={photoFormat === "avif" ? "AVIF 品質" : "静止画圧縮画質"}
+                      min={photoFormat === "avif" ? 1 : 10}
+                      max={100}
+                      step={1}
+                      value={photoQuality}
+                      onChange={(e) => {
+                        hasEditedPhotoQualityRef.current = true;
+                        setPhotoQuality(Number(e.target.value));
+                      }}
+                      className="st-range w-full"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    aria-label="静止画圧縮画質"
-                    min={10}
-                    max={100}
-                    step={1}
-                    value={photoQuality}
-                    onChange={(e) => setPhotoQuality(Number(e.target.value))}
-                    className="st-range w-full"
-                  />
+                  {photoFormat === "avif" && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[var(--text-secondary)]">エンコード速度</span>
+                        <span
+                          data-testid="avif-speed-value"
+                          className="tabular-nums font-medium text-[var(--text-primary)]"
+                        >
+                          {photoAvifSpeed} / 10
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="avif-speed-slider"
+                        aria-label="AVIF エンコード速度"
+                        min={1}
+                        max={10}
+                        step={1}
+                        value={photoAvifSpeed}
+                        onChange={(e) => setPhotoAvifSpeed(Number(e.target.value))}
+                        className="st-range w-full"
+                      />
+                      <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
+                        <span>1: 高画質・低速</span>
+                        <span>6: 標準</span>
+                        <span>10: 高速・低圧縮</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1939,17 +2027,55 @@ export function ExportModal({
                   type="button"
                   data-testid="export-open-sns-batch-btn"
                   onClick={() => setSnsBatchOpen(true)}
-                  className="flex w-full items-center justify-between gap-2 rounded-[3px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] enabled:hover:brightness-110"
+                  className="flex w-full flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] enabled:hover:opacity-90"
                 >
                   <span className="flex items-center gap-1.5">
                     <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-                    <span>複数 SNS サイズへ一括書き出し...</span>
+                    <span>
+                      {photoFormat === "avif"
+                        ? "複数 SNS サイズへ一括書き出し（AVIF 非対応のため PNG で起動）"
+                        : "複数 SNS サイズへ一括書き出し..."}
+                    </span>
                   </span>
                   <span className="shrink-0 font-mono text-[10px] text-[var(--text-secondary)]">
                     16:9 / 4:5 / 9:16 / 1:1 / OGP
                   </span>
                 </button>
               </div>
+
+              {/* Quality vs size side-by-side zoomed comparison (Issue #973 Slice 3) */}
+              <ExportCompareView
+                projectId={studio.project.id}
+                projectRevision={studio.project.revision}
+                canvasWidth={basePhotoWidth}
+                canvasHeight={basePhotoHeight}
+                currentAvifSpeed={photoAvifSpeed}
+                disabled={busy || queueRunning || bundleBusy}
+                onCompare={studio.compareImageExportCandidates}
+                onBusyChange={setCompareBusy}
+                onAdoptCandidate={(patch: AdoptedCandidatePatch) => {
+                  setPhotoFormat(patch.format);
+                  if (patch.quality !== null) {
+                    hasEditedPhotoQualityRef.current = true;
+                    setPhotoQuality(patch.quality);
+                  }
+                  if (patch.speed !== null) {
+                    setPhotoAvifSpeed(patch.speed);
+                  }
+                }}
+              />
+
+              {/* Multi-project lossless asset deduplication bundle (Issue #973 Slice 3) */}
+              <MultiProjectBundlePanel
+                currentProjectFilePath={studio.projectFilePath}
+                isProjectDirty={studio.isDirty}
+                disabled={busy || queueRunning || compareBusy}
+                onPickProjectFiles={studio.pickMultipleProjectFiles}
+                onPickDirectory={studio.pickProjectDirectory}
+                onBundleProjects={studio.bundleProjects}
+                onExtractBundleProject={studio.extractBundleProject}
+                onBusyChange={setBundleBusy}
+              />
             </div>
           ) : (
             <div className="space-y-3 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5">
@@ -2846,7 +2972,7 @@ export function ExportModal({
       <SnsBatchExportModal
         open={snsBatchOpen}
         studio={studio}
-        initialFormat={photoFormat === "psd" ? "png" : photoFormat}
+        initialFormat={photoFormat === "psd" || photoFormat === "avif" ? "png" : photoFormat}
         initialQuality={photoQuality}
         onClose={() => setSnsBatchOpen(false)}
       />
