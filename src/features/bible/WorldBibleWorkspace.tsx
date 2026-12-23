@@ -214,13 +214,11 @@ export function WorldBibleWorkspace({
       contextGenRef.current += 1;
       setExchangeOpen(false);
       setWorkspaceAlert(null);
-      setDismissedLibraryError(null);
+      setDismissedLibraryError(getAssetLibraryState().error ?? null);
       if (activeLoadGenRef.current !== null && activeLoadGenRef.current !== contextGenRef.current) {
         staleLoadSuppressedRef.current = true;
         loadLockRef.current = false;
         setRetryingLibrary(false);
-      } else {
-        staleLoadSuppressedRef.current = false;
       }
     }
 
@@ -1063,10 +1061,10 @@ export function WorldBibleWorkspace({
               type="button"
               data-testid="world-bible-workspace-alert-close-btn"
               onClick={() => {
-                if (workspaceAlert) {
-                  setWorkspaceAlert(null);
-                } else if (libraryState.error) {
-                  setDismissedLibraryError(libraryState.error);
+                setWorkspaceAlert(null);
+                const currentLibErr = getAssetLibraryState().error ?? libraryState.error;
+                if (currentLibErr) {
+                  setDismissedLibraryError(currentLibErr);
                 }
               }}
               className="inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"

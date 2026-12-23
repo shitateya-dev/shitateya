@@ -335,9 +335,11 @@ export function WorldBibleEditor({
     }
   }, [entry, rebindingAssetId]);
 
-  // Register Escape handlers in LIFO order; active only when entry exists and overlay is open.
+  // Register Escape handlers in LIFO order; depend on `hasEntry` so routine entry updates
+  // never re-register handlers and break LIFO stacking with outer overlays (e.g. exchange modal).
+  const hasEntry = entry !== null;
   useEffect(() => {
-    if (!entry || !pickerOpen) return;
+    if (!hasEntry || !pickerOpen) return;
     return registerModalEscapeHandler(() => {
       if (
         typeof document !== "undefined" &&
@@ -351,21 +353,21 @@ export function WorldBibleEditor({
       }
       setPickerOpen(false);
     });
-  }, [clearFieldError, entry, pickerOpen]);
+  }, [clearFieldError, hasEntry, pickerOpen]);
 
   useEffect(() => {
-    if (!entry || !rebindingAssetId) return;
+    if (!hasEntry || !rebindingAssetId) return;
     return registerModalEscapeHandler(() => {
       setRebindingAssetId(null);
     });
-  }, [entry, rebindingAssetId]);
+  }, [hasEntry, rebindingAssetId]);
 
   useEffect(() => {
-    if (!entry || !confirmDelete) return;
+    if (!hasEntry || !confirmDelete) return;
     return registerModalEscapeHandler(() => {
       setConfirmDelete(false);
     });
-  }, [confirmDelete, entry]);
+  }, [confirmDelete, hasEntry]);
 
   const resolvedSamples = useMemo(
     () => (entry ? resolveEntryLinkedSamples(entry, libraryEntries) : []),
@@ -387,7 +389,7 @@ export function WorldBibleEditor({
     return next;
   }, [entry]);
 
-  // Drop stale rule/sample drafts if rows were removed externally (Undo/Redo/sync).
+  // Drop stale rule/sample drafts and field errors if rows were removed/unlinked (Undo/Redo/sync/unlink).
   useEffect(() => {
     if (!entry) return;
     const validRuleKeys = new Set(ruleRowKeys);
@@ -410,6 +412,31 @@ export function WorldBibleEditor({
       }
       return next;
     });
+
+    const currentErrors = fieldErrorsRef.current;
+    const errorKeys = Object.keys(currentErrors);
+    const staleKeys = errorKeys.filter((k) => {
+      if (k.startsWith("rule:")) return !validRuleKeys.has(k.slice("rule:".length));
+      if (k.startsWith("sampleRole:")) return !validAssetIds.has(k.slice("sampleRole:".length));
+      if (k.startsWith("sampleNote:")) return !validAssetIds.has(k.slice("sampleNote:".length));
+      return false;
+    });
+    if (staleKeys.length > 0) {
+      const nextErrors = { ...currentErrors };
+      for (const k of staleKeys) {
+        delete nextErrors[k];
+      }
+      fieldErrorsRef.current = nextErrors;
+      setFieldErrors(nextErrors);
+      const remainingMessages = Object.values(nextErrors);
+      setEditorFeedback((prev) => {
+        if (prev?.tone !== "error") return prev;
+        if (remainingMessages.length > 0) {
+          return { tone: "error", text: remainingMessages[0] ?? "" };
+        }
+        return null;
+      });
+    }
   }, [entry, ruleRowKeys]);
 
   const filteredPickerAssets = useMemo(() => {

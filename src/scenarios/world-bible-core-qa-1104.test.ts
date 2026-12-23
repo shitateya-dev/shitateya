@@ -381,8 +381,10 @@ class TestWindow {
   HTMLIFrameElement = class HTMLIFrameElement extends TestElement {};
   Node = TestNode;
   navigator: { clipboard?: { writeText: (text: string) => Promise<void> } } = {};
-  setTimeout = globalThis.setTimeout.bind(globalThis);
-  clearTimeout = globalThis.clearTimeout.bind(globalThis);
+  setTimeout = (...args: Parameters<typeof globalThis.setTimeout>) =>
+    globalThis.setTimeout(...args);
+  clearTimeout = (...args: Parameters<typeof globalThis.clearTimeout>) =>
+    globalThis.clearTimeout(...args);
 
   addEventListener(
     type: string,
@@ -1058,11 +1060,26 @@ describe("設定資料ワークスペース・項目編集画面 全面QA (Issue
       });
       expect(getShotCastingState().activeTab).toBe("sync");
       expect(getByTestId(container, "world-bible-tab-sync").getAttribute("tabindex")).toBe("0");
-      // Undo / Redo は sync / versions タブでは disabled かつ別タブの履歴を操作しない
-      const historyBefore = getWorldBibleState().past.length;
-      const undoBtn = getByTestId(container, "world-bible-undo-btn");
-      expect(undoBtn.disabled).toBe(true);
-      expect(getWorldBibleState().past.length).toBe(historyBefore);
+      // Undo / Redo は sync / versions タブでは disabled かつ、ハンドラ直接呼び出しでも別タブ履歴を操作しない
+      const historyBeforePast = getWorldBibleState().past.length;
+      const historyBeforeFuture = getWorldBibleState().future.length;
+      for (const tabId of ["sync", "versions"] as const) {
+        await act(async () => {
+          getByTestId(container, `world-bible-tab-${tabId}`).click();
+        });
+        const undoBtn = getByTestId(container, "world-bible-undo-btn");
+        const redoBtn = getByTestId(container, "world-bible-redo-btn");
+        expect(undoBtn.disabled).toBe(true);
+        expect(redoBtn.disabled).toBe(true);
+        await act(async () => {
+          const undoProps = getReactProps(undoBtn);
+          const redoProps = getReactProps(redoBtn);
+          if (typeof undoProps?.onClick === "function") undoProps.onClick({});
+          if (typeof redoProps?.onClick === "function") redoProps.onClick({});
+        });
+        expect(getWorldBibleState().past.length).toBe(historyBeforePast);
+        expect(getWorldBibleState().future.length).toBe(historyBeforeFuture);
+      }
 
       await act(async () => {
         root.render(
@@ -1070,6 +1087,27 @@ describe("設定資料ワークスペース・項目編集画面 全面QA (Issue
         );
       });
       expect(getShotCastingState().activeTab).toBe("articles");
+
+      // entry 参照更新後でも Escape LIFO 順（pickerOpen -> exchangeOpen）が崩れない
+      await act(async () => {
+        getByTestId(container, "world-bible-toggle-sample-picker-btn").click();
+      });
+      await act(async () => {
+        getByTestId(container, "world-bible-exchange-btn").click();
+      });
+      await act(async () => {
+        worldBibleActions.updateEntry(created.entryId, { summary: "LIFO維持確認" });
+      });
+      await act(async () => {
+        dispatchKeyDown(container, { key: "Escape" });
+      });
+      expect(container.querySelector('[data-testid="world-bible-exchange-modal"]')).toBeNull();
+      expect(container.querySelector('[data-testid="world-bible-sample-picker"]')).not.toBeNull();
+      await act(async () => {
+        dispatchKeyDown(container, { key: "Escape" });
+      });
+      expect(container.querySelector('[data-testid="world-bible-sample-picker"]')).toBeNull();
+      expect(hasActiveModalEscapeHandler()).toBe(false);
 
       // entry === null (全記事削除) になった直後に Escape ハンドラ残留ゼロ
       await act(async () => {
@@ -1122,7 +1160,7 @@ describe("設定資料ワークスペース・項目編集画面 全面QA (Issue
       );
     });
 
-    // 記事Aで削除確認とコピー開始（待機中）＋ピッカー開放
+    // 記事Aで削除確認とコピー開始（待機中）＋ピッカー開放＋多重クリック抑止
     await act(async () => {
       getByTestId(container, "world-bible-admin-info-toggle").click();
       getByTestId(container, "world-bible-delete-entry-btn").click();
@@ -1130,6 +1168,7 @@ describe("設定資料ワークスペース・項目編集画面 全面QA (Issue
       setReactInputValue(getByTestId(container, "world-bible-tag-input"), "A用タグ");
     });
     await act(async () => {
+      getByTestId(container, "world-bible-copy-admin-id-btn").click();
       getByTestId(container, "world-bible-copy-admin-id-btn").click();
     });
     expect(writeTextMock).toHaveBeenCalledTimes(1);
@@ -1171,29 +1210,111 @@ describe("設定資料ワークスペース・項目編集画面 全面QA (Issue
     expect(container.querySelector('[data-testid="world-bible-editor-feedback"]')).toBeNull();
     expect(copyBtnB.textContent).toBe("コピー");
 
-    // 記事Bで clipboard 未対応環境 -> role=alert（コピー済みと誤表示しない）
-    win.navigator.clipboard = undefined;
-    await act(async () => {
-      copyBtnB.click();
-    });
-    expect(getByTestId(container, "world-bible-editor-feedback").getAttribute("role")).toBe(
-      "alert",
-    );
-    expect(copyBtnB.textContent).toBe("コピー");
-
-    // 記事Bで writeText reject -> role=alert
+    // 記事Bでコピー待機中に記事Aへ戻り、旧記事Bの遅延 reject が起きても新記事を汚染しない
+    let rejectCopyB!: (err: Error) => void;
     win.navigator.clipboard = {
-      writeText: vi.fn(() => Promise.reject(new Error("denied"))),
+      writeText: vi.fn(
+        () =>
+          new Promise<void>((_, reject) => {
+            rejectCopyB = reject;
+          }),
+      ),
     };
     await act(async () => {
       copyBtnB.click();
     });
+    await act(async () => {
+      root.render(
+        createElement(WorldBibleEditor, {
+          entry: entryA,
+          context: CONTEXT_A,
+          isDuplicateTitle: false,
+          sameTitleEntries: [entryA],
+          libraryEntries: createSeedLibraryEntries(),
+          resolveAssetThumbUrl: () => "data:image/svg+xml,<svg/>",
+          onUpdateEntry: vi.fn(),
+          onRemoveEntry: vi.fn(),
+          onSelectEntry: vi.fn(),
+          onLinkSample: vi.fn(),
+          onUpdateSampleMeta: vi.fn(),
+          onUnlinkSample: vi.fn(),
+          onRebindSample: vi.fn(),
+          onOpenLibraryAsset: vi.fn(),
+          onCreateEntry: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      rejectCopyB(new Error("late reject"));
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="world-bible-editor-feedback"]')).toBeNull();
+
+    // 記事Aでコピー成功時は role="status" + 「コピー済み」を表示し、タイマーで解除・フィードバック閉じで aria-describedby 非ダングリング
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(win, "clearTimeout");
+      win.navigator.clipboard = { writeText: vi.fn(async () => {}) };
+      const copyBtnA = getByTestId(container, "world-bible-copy-admin-id-btn");
+      await act(async () => {
+        copyBtnA.click();
+        await Promise.resolve();
+      });
+      expect(getByTestId(container, "world-bible-editor-feedback").getAttribute("role")).toBe(
+        "status",
+      );
+      expect(copyBtnA.textContent).toBe("コピー済み");
+      await act(async () => {
+        copyBtnA.click();
+        await Promise.resolve();
+      });
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(1600);
+      });
+      expect(copyBtnA.textContent).toBe("コピー");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 記事Aで clipboard 未対応環境 -> role=alert（コピー済みと誤表示しない）
+    const copyBtn = getByTestId(container, "world-bible-copy-admin-id-btn");
+    win.navigator.clipboard = undefined;
+    await act(async () => {
+      copyBtn.click();
+    });
     expect(getByTestId(container, "world-bible-editor-feedback").getAttribute("role")).toBe(
       "alert",
     );
-    expect(copyBtnB.textContent).toBe("コピー");
-    // role="alert" と role="status" の同時表示ゼロ
+    expect(copyBtn.textContent).toBe("コピー");
+
+    // 記事Aで writeText reject -> role=alert & role="status" と同時表示ゼロ
+    win.navigator.clipboard = {
+      writeText: vi.fn(() => Promise.reject(new Error("denied"))),
+    };
+    await act(async () => {
+      copyBtn.click();
+    });
+    expect(getByTestId(container, "world-bible-editor-feedback").getAttribute("role")).toBe(
+      "alert",
+    );
+    expect(copyBtn.textContent).toBe("コピー");
     expect(container.querySelectorAll('[role="status"]').length).toBe(0);
+
+    // フィードバック「閉じる」後に aria-describedby がダングリングしない
+    await act(async () => {
+      setReactInputValue(getByTestId(container, "world-bible-title-input"), "   ");
+    });
+    expect(getByTestId(container, "world-bible-title-input").getAttribute("aria-describedby")).toBe(
+      "world-bible-editor-feedback",
+    );
+    await act(async () => {
+      getByTestId(container, "world-bible-editor-feedback-close-btn").click();
+    });
+    expect(container.querySelector('[data-testid="world-bible-editor-feedback"]')).toBeNull();
+    expect(
+      getByTestId(container, "world-bible-title-input").getAttribute("aria-describedby"),
+    ).toBeNull();
   });
 
   it("シナリオ 5-2 / 5-3: ライブラリー読込エラー（内部 catch + direct reject）・世代遮断・再試行ロック・通知排他", async () => {
@@ -1245,19 +1366,75 @@ describe("設定資料ワークスペース・項目編集画面 全面QA (Issue
     // role="alert" 表示中は role="status" を出さない（排他）
     expect(container.querySelectorAll('[role="status"]').length).toBe(0);
 
-    // 直接 reject した場合も握りつぶさない
-    const spy = vi
-      .spyOn(assetLibraryActions, "loadEntries")
-      .mockRejectedValueOnce(new Error("予期せぬ拒否"));
+    // 「閉じる」は 1 クリックで必ず閉じる
     await act(async () => {
-      getByTestId(container, "world-bible-retry-library-btn").click();
+      getByTestId(container, "world-bible-workspace-alert-close-btn").click();
+    });
+    expect(container.querySelector('[data-testid="world-bible-workspace-alert"]')).toBeNull();
+
+    // 確定済みエラーがある状態で A -> B -> C と切り替えても旧作品のエラーが復活しない
+    const contextC: WorldBibleContext = {
+      projectId: "proj_qa_c",
+      projectTitle: "QA作品C",
+      seriesId: "series_qa_3",
+      seriesTitle: "QAシリーズ3",
+      sharedScopeId: "scope_qa_3",
+    };
+    await act(async () => {
+      root.render(createElement(WorldBibleWorkspace, { context: CONTEXT_B }));
+    });
+    expect(container.querySelector('[data-testid="world-bible-workspace-alert"]')).toBeNull();
+    await act(async () => {
+      root.render(createElement(WorldBibleWorkspace, { context: contextC }));
+    });
+    expect(container.querySelector('[data-testid="world-bible-workspace-alert"]')).toBeNull();
+
+    // 直接 reject した場合も握りつぶさず、処理中ロックで多重起動しない
+    // まず確定エラー状態を作って「再読み込み」ボタンを表示させる
+    await act(async () => {
+      assetLibraryActions.resetStore(failingClient);
+      root.render(createElement(WorldBibleWorkspace, { context: CONTEXT_A }));
+    });
+    await act(async () => {
+      await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="world-bible-retry-library-btn"]')).not.toBeNull();
+
+    let rejectManualLoad!: (err: Error) => void;
+    const manualSpy = vi.spyOn(assetLibraryActions, "loadEntries").mockImplementation(
+      () =>
+        new Promise<AssetLibraryEntryDto_Serialize[]>((_, reject) => {
+          rejectManualLoad = reject;
+        }),
+    );
+    await act(async () => {
+      const retryBtn = getByTestId(container, "world-bible-retry-library-btn");
+      retryBtn.click();
+      retryBtn.click();
+    });
+    expect(manualSpy).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      rejectManualLoad(new Error("予期せぬ拒否"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(getByTestId(container, "world-bible-workspace-alert").textContent).toContain(
       "予期せぬ拒否",
     );
+
+    // runSafely による同期操作例外（設定追加）の捕捉と role="alert" 表示
+    vi.spyOn(worldBibleActions, "addEntry").mockImplementationOnce(() => {
+      throw new Error("保存容量上限");
+    });
+    await act(async () => {
+      getByTestId(container, "world-bible-toolbar-add-btn").click();
+    });
+    expect(getByTestId(container, "world-bible-workspace-alert").textContent).toContain(
+      "保存容量上限",
+    );
+    manualSpy.mockRestore();
   });
 
   it("シナリオ 5-4: 同一文言決まり [A, B, A] の先頭・中間削除で行キーと一時下書きがズレず重複 key 警告ゼロ", async () => {
@@ -1335,5 +1512,40 @@ describe("設定資料ワークスペース・項目編集画面 全面QA (Issue
     expect(row0After.value).toBe("B\x00不正");
     expect(row1After.getAttribute("data-row-key")).toBe(key2Before);
     expect(row1After.value).toBe("A");
+
+    // 紐づけ済み見本へ不正役割を入力 -> 解除 -> 警告消去 -> 同じ assetId を再紐づけしても aria-invalid が残らない
+    const sampleCard = getByTestId(container, `world-bible-sample-card-${first.id}`);
+    const roleInput = sampleCard.querySelector("input");
+    expect(roleInput).not.toBeNull();
+    await act(async () => {
+      if (roleInput) setReactInputValue(roleInput, "あ".repeat(81));
+    });
+    expect(roleInput?.getAttribute("aria-invalid")).toBe("true");
+    // 残存していた決まりエラーも外してから見本を解除する
+    await act(async () => {
+      setReactInputValue(getByTestId(container, "world-bible-rule-input-0"), "B");
+    });
+    currentEntry = { ...currentEntry, linkedSamples: [] };
+    await rerender();
+    expect(container.querySelector('[data-testid="world-bible-editor-feedback"]')).toBeNull();
+    currentEntry = {
+      ...currentEntry,
+      linkedSamples: [
+        {
+          assetId: first.id,
+          roleLabel: "正本復元",
+          capturedTitle: first.title,
+          capturedKind: first.kind,
+          note: "",
+          linkedAtIso: "2026-12-23T00:00:00.000Z",
+        },
+      ],
+    };
+    await rerender();
+    const relinkedRoleInput = getByTestId(
+      container,
+      `world-bible-sample-card-${first.id}`,
+    ).querySelector("input");
+    expect(relinkedRoleInput?.getAttribute("aria-invalid")).toBeNull();
   });
 });
