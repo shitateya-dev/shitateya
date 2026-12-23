@@ -265,6 +265,12 @@ class HarnessElement extends HarnessNode {
   hasAttribute(name: string): boolean {
     return this.attrs.has(name);
   }
+  getAttributeNames(): string[] {
+    return [...this.attrs.keys()];
+  }
+  get children(): HarnessElement[] {
+    return this.childNodes.filter((c): c is HarnessElement => c instanceof HarnessElement);
+  }
   removeAttribute(name: string): void {
     this.attrs.delete(name);
     if (name === "checked") this.checked = false;
@@ -770,7 +776,7 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
       });
       expect(env.container.findByTestId("sns-bundle-search-error")).toBeNull();
 
-      // Bundle name UTF-8 byte limit & no silent truncation
+      // Bundle name UTF-8 byte limit & no silent truncation + aria-invalid
       const bundleNameInput = mustGet(env.container, "sns-bundle-name-input");
       await act(async () => {
         env.setNativeValue(bundleNameInput, "あ".repeat(41));
@@ -779,7 +785,27 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
         mustGet(env.container, "sns-bundle-save-btn").click();
       });
       expect(mustGet(env.container, "sns-preset-feedback").getAttribute("role")).toBe("alert");
+      expect(bundleNameInput.getAttribute("aria-invalid")).toBe("true");
       expect(bundleNameInput.value).toBe("あ".repeat(41));
+      await act(async () => {
+        env.setNativeValue(bundleNameInput, "正常バンドル");
+      });
+      expect(bundleNameInput.getAttribute("aria-invalid")).toBeNull();
+
+      // Bundle memo control char sets aria-invalid on memo only (not name)
+      const bundleMemoInput = mustGet(env.container, "sns-bundle-memo-input");
+      await act(async () => {
+        env.setNativeValue(bundleMemoInput, "bad\u0007memo");
+      });
+      await act(async () => {
+        mustGet(env.container, "sns-bundle-save-btn").click();
+      });
+      expect(bundleMemoInput.getAttribute("aria-invalid")).toBe("true");
+      expect(bundleNameInput.getAttribute("aria-invalid")).toBeNull();
+      await act(async () => {
+        env.setNativeValue(bundleMemoInput, "正常メモ");
+      });
+      expect(bundleMemoInput.getAttribute("aria-invalid")).toBeNull();
 
       // Mutual exclusion: open compare closes bundles
       await act(async () => {
@@ -823,6 +849,18 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
         mustGet(env.container, "sns-share-import-btn").click();
       });
       expect(mustGet(env.container, "sns-preset-feedback").textContent).toContain("入れ子");
+
+      // Leading UTF-8 BOM (\ufeff) rejected keeping draft
+      const bomJson = `\ufeff${JSON.stringify({ schema: SNS_PACK_SCHEMA, version: SNS_PACK_VERSION, bundles: [] })}`;
+      await act(async () => {
+        env.setNativeValue(shareTextarea, bomJson);
+      });
+      await act(async () => {
+        mustGet(env.container, "sns-share-import-btn").click();
+      });
+      expect(mustGet(env.container, "sns-preset-feedback").getAttribute("role")).toBe("alert");
+      expect(mustGet(env.container, "sns-preset-feedback").textContent).toContain("BOM");
+      expect(shareTextarea.value).toBe(bomJson);
 
       // Valid pretty-printed JSON with 0 bundles keeps draft & shows alert
       const zeroPack = JSON.stringify(
@@ -881,10 +919,23 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
       expect(mustGet(env.container, "sns-preset-feedback").getAttribute("role")).toBe("status");
       expect(mustGet(env.container, "sns-preset-feedback").textContent).toContain("追加 1件");
 
-      // SNS custom numeric inputs: empty / full-width / pre-rounding out-of-range (63.6) / Escape restore without onBlur error
+      // SNS custom label aria-invalid & numeric Escape restore without erroneous onBlur
       await act(async () => {
         mustGet(env.container, "sns-add-custom-toggle").click();
       });
+      const customLabel = mustGet(env.container, "sns-custom-label-input");
+      await act(async () => {
+        env.setNativeValue(customLabel, "bad\u2029label");
+      });
+      await act(async () => {
+        mustGet(env.container, "sns-add-custom-submit").click();
+      });
+      expect(customLabel.getAttribute("aria-invalid")).toBe("true");
+      await act(async () => {
+        env.setNativeValue(customLabel, "全角バナー");
+      });
+      expect(customLabel.getAttribute("aria-invalid")).toBeNull();
+
       const customW = mustGet(env.container, "sns-custom-width-input");
       await act(async () => {
         env.setNativeValue(customW, "");
@@ -897,9 +948,18 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
         mustGet(env.container, "sns-add-custom-submit").click();
       });
       expect(mustGet(env.container, "sns-custom-error").textContent).toContain("64〜8192");
+      expect(customW.getAttribute("aria-invalid")).toBe("true");
+      // Escape restores committed customW ("1200"), clears error, suppresses erroneous onBlur
+      await act(async () => {
+        customW.focus();
+        expect(invokeTopModalEscapeHandler()).toBe(true);
+      });
+      expect(customW.value).toBe("1200");
+      expect(customW.getAttribute("aria-invalid")).toBeNull();
+      expect(env.container.findByTestId("sns-custom-error")).toBeNull();
+      // Full-width digits work
       await act(async () => {
         env.setNativeValue(customW, "１２００");
-        env.setNativeValue(mustGet(env.container, "sns-custom-label-input"), "全角バナー");
       });
       await act(async () => {
         mustGet(env.container, "sns-add-custom-submit").click();
@@ -963,17 +1023,35 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
       expect(env.container.findByTestId("canvas-size-dimension-error")).toBeNull();
       expect(mustGet(env.container, "canvas-size-width-input").value).toBe("1080");
 
-      // Spec drawer inline error visible inside drawer
+      // Spec drawer inline error visible inside drawer + aria-invalid on name/memo/custom-name
       await act(async () => {
         mustGet(env.container, "canvas-size-specs-toggle").click();
       });
+      const specNameInput = mustGet(env.container, "canvas-size-spec-name-input");
+      const specMemoInput = mustGet(env.container, "canvas-size-spec-memo-input");
+      const bottomCustomName = mustGet(env.container, "canvas-size-custom-name-input");
       await act(async () => {
-        env.setNativeValue(mustGet(env.container, "canvas-size-spec-name-input"), "bad\u0000spec");
+        env.setNativeValue(specNameInput, "bad\u0000spec");
       });
       await act(async () => {
         mustGet(env.container, "canvas-size-spec-save-btn").click();
       });
       expect(mustGet(env.container, "canvas-size-spec-error").getAttribute("role")).toBe("alert");
+      expect(specNameInput.getAttribute("aria-invalid")).toBe("true");
+      expect(bottomCustomName.getAttribute("aria-invalid")).toBe("true");
+      await act(async () => {
+        env.setNativeValue(specNameInput, "正常規格");
+        env.setNativeValue(specMemoInput, "bad\u0085memo");
+      });
+      expect(specNameInput.getAttribute("aria-invalid")).toBeNull();
+      await act(async () => {
+        mustGet(env.container, "canvas-size-spec-save-btn").click();
+      });
+      expect(specMemoInput.getAttribute("aria-invalid")).toBe("true");
+      await act(async () => {
+        env.setNativeValue(specMemoInput, "正常メモ");
+      });
+      expect(specMemoInput.getAttribute("aria-invalid")).toBeNull();
 
       // Partial rejection (rejected > 0) keeps Canvas importText draft & shows alert
       await act(async () => {
@@ -1104,10 +1182,26 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
       expect(mustGet(env.container, "canvas-size-share-notice").textContent).toContain("0バイト");
       expect(importInput.value).toBe("keep-my-draft");
 
-      // Race: slow file A aborted by fast file B -> delayed onabort from A must NOT overwrite B!
+      // Reject wrong MIME (.json with text/plain) & oversized (>512 KB) keeping draft
+      await act(async () => {
+        env.fireFileChange(fileInput, [new File(["{}"], "mime.json", { type: "text/plain" })]);
+      });
+      expect(mustGet(env.container, "canvas-size-share-notice").getAttribute("role")).toBe("alert");
+      expect(importInput.value).toBe("keep-my-draft");
+      expect(fileInput.value).toBe("");
+
       await act(async () => {
         env.fireFileChange(fileInput, [
-          new File(['{"a":1}'], "slow.json", { type: "application/json" }),
+          new File([new Uint8Array(512 * 1024 + 1)], "huge.json", { type: "application/json" }),
+        ]);
+      });
+      expect(mustGet(env.container, "canvas-size-share-notice").textContent).toContain("512 KB");
+      expect(importInput.value).toBe("keep-my-draft");
+
+      // Race: slow file A aborted by fast file B (parameterized MIME application/json;charset=utf-8 accepted!)
+      await act(async () => {
+        env.fireFileChange(fileInput, [
+          new File(['{"a":1}'], "slow.json", { type: "application/json;charset=utf-8" }),
         ]);
       });
       await act(async () => {
@@ -1138,6 +1232,18 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
       await act(async () => {
         readers[2].result = new ArrayBuffer(4);
         readers[2].onload?.();
+      });
+      expect(mustGet(env.container, "canvas-size-share-notice").getAttribute("role")).toBe("alert");
+      expect(importInput.value).toBe('{"b":2}');
+
+      // FileReader onerror shows alert & keeps draft
+      await act(async () => {
+        env.fireFileChange(fileInput, [
+          new File(['{"d":4}'], "err.json", { type: "application/json" }),
+        ]);
+      });
+      await act(async () => {
+        readers[3].onerror?.();
       });
       expect(mustGet(env.container, "canvas-size-share-notice").getAttribute("role")).toBe("alert");
       expect(importInput.value).toBe('{"b":2}');
@@ -1204,9 +1310,10 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
     }
   });
 
-  it("シナリオ 4: duplicate ID 一意キー・scope 切替リセット・busy 全ロック・repeat ラッチと keyup/blur/visibilitychange 解除・LIFO", async () => {
+  it("シナリオ 4: duplicate ID 一意キー・スライダー独立ドラッグ無リセット・scope切替・busy/exporting全ロック・repeatラッチ解除・実開閉LIFO・連打ロック・IME保護", async () => {
     const env = createHarnessEnv();
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const origToBlob = HarnessElement.prototype.toBlob;
     let root: Root | null = null;
     try {
       const client = createBrowserStudioClient();
@@ -1239,12 +1346,61 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
       });
       expect(errorSpy).not.toHaveBeenCalled();
 
-      // Open bundles drawer, enter draft, record A, switch project -> all reset!
+      // Blocker 1 regression: switch format to JPEG, drag quality + duplicate card focalX sliders -> MUST NOT reset modal!
+      await act(async () => {
+        mustGet(env.container, "sns-format-jpeg").click();
+      });
+      const qualitySlider = mustGet(env.container, "sns-quality-slider");
+      await act(async () => {
+        callProp(qualitySlider, "onPointerDown", {
+          pointerId: 1,
+          button: 0,
+          currentTarget: qualitySlider,
+        });
+        env.setNativeValue(qualitySlider, "75");
+      });
+      // Still JPEG (did NOT reset to PNG!), quality slider still mounted & shows draft 75
+      expect(mustGet(env.container, "sns-format-jpeg").getAttribute("aria-pressed")).toBe("true");
+      expect(mustGet(env.container, "sns-quality-slider").value).toBe("75");
+      await act(async () => {
+        callProp(qualitySlider, "onPointerUp", {
+          pointerId: 1,
+          button: 0,
+          currentTarget: qualitySlider,
+        });
+      });
+      expect(mustGet(env.container, "sns-quality-slider").value).toBe("75");
+
+      // Duplicate ID sliderScopeKey isolation: dragging card 1 focalX does NOT change card 2 focalX
+      const focalXSliders = env.container.findAll(
+        (el) => el.getAttribute("data-testid") === "sns-card-focal-x-dup_id",
+      );
+      expect(focalXSliders).toHaveLength(2);
+      await act(async () => {
+        callProp(focalXSliders[0], "onPointerDown", {
+          pointerId: 2,
+          button: 0,
+          currentTarget: focalXSliders[0],
+        });
+        env.setNativeValue(focalXSliders[0], "20");
+      });
+      expect(focalXSliders[0].value).toBe("20");
+      expect(focalXSliders[1].value).toBe("50");
+      await act(async () => {
+        callProp(focalXSliders[0], "onPointerUp", {
+          pointerId: 2,
+          button: 0,
+          currentTarget: focalXSliders[0],
+        });
+      });
+
+      // Open bundles drawer, enter draft, switch project -> all reset (including format/deliveryMode/drafts)!
       await act(async () => {
         mustGet(env.container, "sns-bundles-toggle-btn").click();
       });
       await act(async () => {
         env.setNativeValue(mustGet(env.container, "sns-bundle-name-input"), "持ち越し禁止名");
+        mustGet(env.container, "sns-delivery-individual").click();
       });
       await act(async () => {
         root?.render(
@@ -1258,10 +1414,55 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
         );
       });
       expect(env.container.findByTestId("sns-bundles-drawer")).toBeNull();
+      expect(mustGet(env.container, "sns-delivery-zip").getAttribute("aria-pressed")).toBe("true");
       await act(async () => {
         mustGet(env.container, "sns-bundles-toggle-btn").click();
       });
       expect(mustGet(env.container, "sns-bundle-name-input").value).toBe("");
+
+      // Sync microtask double-click lock + IME Enter ignored on bundle name
+      const bundleName = mustGet(env.container, "sns-bundle-name-input");
+      await act(async () => {
+        env.setNativeValue(bundleName, "変換中バンドル");
+      });
+      await act(async () => {
+        callProp(
+          bundleName,
+          "onKeyDown",
+          makeSyntheticKeyEvent(bundleName, "Enter", { isComposing: true, keyCode: 229 }),
+        );
+      });
+      expect(bundleName.value).toBe("変換中バンドル");
+      await act(async () => {
+        mustGet(env.container, "sns-bundle-save-btn").click();
+        mustGet(env.container, "sns-bundle-save-btn").click();
+      });
+      // Saved once, feedback visible, and close button active when idle
+      expect(mustGet(env.container, "sns-preset-feedback-close-btn").disabled).toBe(false);
+
+      // Exporting lock disables ALL controls including sns-preset-feedback-close-btn (Blocker 3!)
+      const exportDeferred = createDeferred<Blob | null>();
+      HarnessElement.prototype.toBlob = (cb: (b: Blob | null) => void) => {
+        void exportDeferred.promise.then(cb);
+      };
+      await act(async () => {
+        mustGet(env.container, "sns-batch-export-btn").click();
+      });
+      expect(mustGet(env.container, "sns-preset-feedback-close-btn").disabled).toBe(true);
+      expect(mustGet(env.container, "sns-batch-export-btn").disabled).toBe(true);
+      expect(mustGet(env.container, "sns-batch-close-btn").disabled).toBe(true);
+      await act(async () => {
+        exportDeferred.resolve(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      HarnessElement.prototype.toBlob = origToBlob;
+
+      // Open-order LIFO in SNS: bundles -> custom => 1st Esc closes custom, 2nd closes bundles
+      await act(async () => {
+        mustGet(env.container, "sns-add-custom-toggle").click();
+      });
+      expect(env.container.findByTestId("sns-bundles-drawer")).not.toBeNull();
+      expect(env.container.findByTestId("sns-custom-size-form")).not.toBeNull();
 
       // Modal-level Escape repeat latch suppressed until capture keyup / blur / visibilitychange(hidden)
       const modal = mustGet(env.container, "sns-batch-export-modal");
@@ -1273,10 +1474,26 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
         );
         invokeTopModalEscapeHandler();
       });
-      expect(onClose).not.toHaveBeenCalled();
+      expect(env.container.findByTestId("sns-custom-size-form")).not.toBeNull();
+
+      // Capture keyup (Escape) releases latch -> closes custom form first (LIFO)
+      await act(async () => {
+        env.dispatchWindowEvent("keyup", { key: "Escape" });
+        invokeTopModalEscapeHandler();
+      });
+      expect(env.container.findByTestId("sns-custom-size-form")).toBeNull();
       expect(env.container.findByTestId("sns-bundles-drawer")).not.toBeNull();
 
-      // visibilitychange(hidden) releases latch -> next Escape closes drawer first (LIFO), then modal
+      // visibilitychange(hidden) releases latch -> next Escape closes bundles drawer
+      await act(async () => {
+        callProp(
+          modal,
+          "onKeyDownCapture",
+          makeSyntheticKeyEvent(modal, "Escape", { repeat: true }),
+        );
+        invokeTopModalEscapeHandler();
+      });
+      expect(env.container.findByTestId("sns-bundles-drawer")).not.toBeNull();
       await act(async () => {
         env.document.visibilityState = "hidden";
         env.document.dispatchEvent({ type: "visibilitychange", bubbles: false });
@@ -1286,7 +1503,7 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
       expect(env.container.findByTestId("sns-bundles-drawer")).toBeNull();
       expect(onClose).not.toHaveBeenCalled();
 
-      // Second repeat latch released by window blur
+      // Window blur releases latch -> next Escape closes modal
       await act(async () => {
         callProp(
           modal,
@@ -1302,8 +1519,55 @@ describe("Issue #1178: SNS一括書き出し画面・キャンバスサイズ変
       });
       expect(onClose).toHaveBeenCalledTimes(1);
 
+      // --- CanvasSizeModal: busy full control lock + open-order LIFO (share -> specs vs specs -> share) ---
+      const applyDeferred = createDeferred<void>();
+      await act(async () => {
+        root?.render(
+          createElement(CanvasSizeModal, {
+            open: true,
+            studio: makeStudio(projA),
+            project: projA,
+            onClose: () => {},
+            onApply: () => applyDeferred.promise,
+          }),
+        );
+      });
+      await act(async () => {
+        mustGet(env.container, "canvas-size-share-toggle").click();
+        mustGet(env.container, "canvas-size-specs-toggle").click();
+      });
+      // Opened share -> specs: 1st Esc closes specs, 2nd closes share
+      await act(async () => {
+        invokeTopModalEscapeHandler();
+      });
+      expect(env.container.findByTestId("canvas-size-specs-drawer")).toBeNull();
+      expect(env.container.findByTestId("canvas-size-share-drawer")).not.toBeNull();
+      await act(async () => {
+        invokeTopModalEscapeHandler();
+      });
+      expect(env.container.findByTestId("canvas-size-share-drawer")).toBeNull();
+
+      // Re-open both in reverse order specs -> share, change width, start busy apply -> ALL controls disabled!
+      await act(async () => {
+        mustGet(env.container, "canvas-size-specs-toggle").click();
+        mustGet(env.container, "canvas-size-share-toggle").click();
+        env.setNativeValue(mustGet(env.container, "canvas-size-width-input"), "1600");
+      });
+      await act(async () => {
+        mustGet(env.container, "canvas-size-apply-button").click();
+      });
+      expect(mustGet(env.container, "canvas-size-import-file-input").disabled).toBe(true);
+      expect(mustGet(env.container, "canvas-size-conflict-policy").disabled).toBe(true);
+      expect(mustGet(env.container, "canvas-size-specs-search").disabled).toBe(true);
+      expect(mustGet(env.container, "canvas-size-import-input").disabled).toBe(true);
+      await act(async () => {
+        applyDeferred.resolve();
+        await Promise.resolve();
+      });
+
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
+      HarnessElement.prototype.toBlob = origToBlob;
       if (root) await act(async () => root?.unmount());
       env.cleanup();
     }

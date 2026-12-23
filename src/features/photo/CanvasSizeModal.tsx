@@ -361,7 +361,7 @@ function isAllowedJsonFile(file: File): { ok: true } | { ok: false; error: strin
   if (!lowerName.endsWith(".json")) {
     return { ok: false, error: "拡張子が .json のファイルを選択してください。" };
   }
-  const mime = (file.type || "").trim().toLowerCase();
+  const mime = (file.type || "").split(";")[0].trim().toLowerCase();
   if (
     mime.length > 0 &&
     mime !== "application/json" &&
@@ -540,6 +540,8 @@ export function CanvasSizeModal({
   const [customPresetName, setCustomPresetName] = useState<string>("");
   const [customPresetMemo, setCustomPresetMemo] = useState<string>("");
   const [customPresetError, setCustomPresetError] = useState<string | null>(null);
+  const [customPresetNameInvalid, setCustomPresetNameInvalid] = useState<boolean>(false);
+  const [customPresetMemoInvalid, setCustomPresetMemoInvalid] = useState<boolean>(false);
   const [specsDrawerOpen, setSpecsDrawerOpen] = useState<boolean>(false);
   const [specsQuery, setSpecsQuery] = useState<string>("");
   const [specsQueryError, setSpecsQueryError] = useState<string | null>(null);
@@ -599,13 +601,6 @@ export function CanvasSizeModal({
       });
     }
   };
-
-  useEffect(() => {
-    drawerStackRef.current.syncOpen("specs", specsDrawerOpen);
-  }, [specsDrawerOpen]);
-  useEffect(() => {
-    drawerStackRef.current.syncOpen("share", shareDrawerOpen);
-  }, [shareDrawerOpen]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -671,6 +666,8 @@ export function CanvasSizeModal({
     setCustomPresetName("");
     setCustomPresetMemo("");
     setCustomPresetError(null);
+    setCustomPresetNameInvalid(false);
+    setCustomPresetMemoInvalid(false);
     setSpecsDrawerOpen(false);
     setSpecsQuery("");
     setSpecsQueryError(null);
@@ -734,6 +731,8 @@ export function CanvasSizeModal({
     setCustomPresetName("");
     setCustomPresetMemo("");
     setCustomPresetError(null);
+    setCustomPresetNameInvalid(false);
+    setCustomPresetMemoInvalid(false);
   }, [
     open,
     project?.id,
@@ -1066,9 +1065,11 @@ export function CanvasSizeModal({
     runWithSyncLock("save-spec", () => {
       const nameCheck = validateSingleLineText(customPresetName, "規格名", MAX_CANVAS_LABEL_BYTES);
       if (!nameCheck.ok) {
+        setCustomPresetNameInvalid(true);
         setCustomPresetError(nameCheck.error);
         return;
       }
+      setCustomPresetNameInvalid(false);
       const memoCheck = validateSingleLineText(
         customPresetMemo,
         "用途メモ",
@@ -1078,9 +1079,11 @@ export function CanvasSizeModal({
         },
       );
       if (!memoCheck.ok) {
+        setCustomPresetMemoInvalid(true);
         setCustomPresetError(memoCheck.error);
         return;
       }
+      setCustomPresetMemoInvalid(false);
       const result = createCanvasSizeSpec(
         {
           label: nameCheck.value,
@@ -1094,6 +1097,7 @@ export function CanvasSizeModal({
         customPresets,
       );
       if (!result.ok) {
+        setCustomPresetNameInvalid(true);
         setCustomPresetError(result.error);
         return;
       }
@@ -1101,6 +1105,8 @@ export function CanvasSizeModal({
       saveCanvasSizeSpecs(result.nextSpecs);
       setCustomPresetName("");
       setCustomPresetMemo("");
+      setCustomPresetNameInvalid(false);
+      setCustomPresetMemoInvalid(false);
       setCustomPresetError(null);
     });
   };
@@ -1686,7 +1692,12 @@ export function CanvasSizeModal({
               data-testid="canvas-size-specs-toggle"
               aria-expanded={specsDrawerOpen}
               disabled={busy}
-              onClick={() => setSpecsDrawerOpen((prev) => !prev)}
+              onClick={() => {
+                if (busyRef.current) return;
+                const next = !specsDrawerOpen;
+                drawerStackRef.current.syncOpen("specs", next);
+                setSpecsDrawerOpen(next);
+              }}
               className={`inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 specsDrawerOpen
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1701,7 +1712,12 @@ export function CanvasSizeModal({
               data-testid="canvas-size-share-toggle"
               aria-expanded={shareDrawerOpen}
               disabled={busy}
-              onClick={() => setShareDrawerOpen((prev) => !prev)}
+              onClick={() => {
+                if (busyRef.current) return;
+                const next = !shareDrawerOpen;
+                drawerStackRef.current.syncOpen("share", next);
+                setShareDrawerOpen(next);
+              }}
               className={`inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 shareDrawerOpen
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1797,6 +1813,7 @@ export function CanvasSizeModal({
                   type="text"
                   disabled={busy}
                   aria-label="独自規格名（詳細）"
+                  aria-invalid={customPresetNameInvalid ? "true" : undefined}
                   data-testid="canvas-size-spec-name-input"
                   value={customPresetName}
                   onKeyDown={(e) => {
@@ -1808,6 +1825,7 @@ export function CanvasSizeModal({
                   }}
                   onChange={(e) => {
                     setCustomPresetName(e.target.value);
+                    if (customPresetNameInvalid) setCustomPresetNameInvalid(false);
                     if (customPresetError) setCustomPresetError(null);
                   }}
                   placeholder="規格名（例: LPメインバナー）"
@@ -1817,10 +1835,12 @@ export function CanvasSizeModal({
                   type="text"
                   disabled={busy}
                   aria-label="独自規格メモ"
+                  aria-invalid={customPresetMemoInvalid ? "true" : undefined}
                   data-testid="canvas-size-spec-memo-input"
                   value={customPresetMemo}
                   onChange={(e) => {
                     setCustomPresetMemo(e.target.value);
+                    if (customPresetMemoInvalid) setCustomPresetMemoInvalid(false);
                     if (customPresetError) setCustomPresetError(null);
                   }}
                   onKeyDown={(e) => {
@@ -2152,10 +2172,12 @@ export function CanvasSizeModal({
                     type="text"
                     disabled={busy}
                     aria-label="カスタムプリセット名"
+                    aria-invalid={customPresetNameInvalid ? "true" : undefined}
                     data-testid="canvas-size-custom-name-input"
                     value={customPresetName}
                     onChange={(e) => {
                       setCustomPresetName(e.target.value);
+                      if (customPresetNameInvalid) setCustomPresetNameInvalid(false);
                       if (customPresetError) setCustomPresetError(null);
                     }}
                     onKeyDown={(e) => {

@@ -751,6 +751,9 @@ export function SnsBatchExportModal({
   const [customWidthText, setCustomWidthText] = useState<string>("1200");
   const [customHeightText, setCustomHeightText] = useState<string>("628");
   const [customError, setCustomError] = useState<string | null>(null);
+  const [customLabelInvalid, setCustomLabelInvalid] = useState<boolean>(false);
+  const [customWidthInvalid, setCustomWidthInvalid] = useState<boolean>(false);
+  const [customHeightInvalid, setCustomHeightInvalid] = useState<boolean>(false);
   const committedCustomWidthRef = useRef<string>("1200");
   const committedCustomHeightRef = useRef<string>("628");
   const suppressCustomBlurRef = useRef<boolean>(false);
@@ -762,6 +765,8 @@ export function SnsBatchExportModal({
   const [shareOpen, setShareOpen] = useState(false);
   const [bundleName, setBundleName] = useState("");
   const [bundleMemo, setBundleMemo] = useState("");
+  const [bundleNameInvalid, setBundleNameInvalid] = useState<boolean>(false);
+  const [bundleMemoInvalid, setBundleMemoInvalid] = useState<boolean>(false);
   const [bundleSearch, setBundleSearch] = useState("");
   const [bundleSearchError, setBundleSearchError] = useState<string | null>(null);
   const [effectiveBundleSearch, setEffectiveBundleSearch] = useState("");
@@ -834,6 +839,7 @@ export function SnsBatchExportModal({
   const [lastResult, setLastResult] = useState<SnsBatchExportResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const sliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSliderDrafts } = sliderDrafts;
 
   const clearCopyResetTimer = useCallback(() => {
     if (copyResetTimerRef.current !== null) {
@@ -911,11 +917,16 @@ export function SnsBatchExportModal({
     committedCustomHeightRef.current = "628";
     suppressCustomBlurRef.current = false;
     setCustomError(null);
+    setCustomLabelInvalid(false);
+    setCustomWidthInvalid(false);
+    setCustomHeightInvalid(false);
     setBundlesOpen(false);
     setCompareOpen(false);
     setShareOpen(false);
     setBundleName("");
     setBundleMemo("");
+    setBundleNameInvalid(false);
+    setBundleMemoInvalid(false);
     setBundleSearch("");
     setBundleSearchError(null);
     setEffectiveBundleSearch("");
@@ -924,10 +935,12 @@ export function SnsBatchExportModal({
     setShareText("");
     setPresetFeedback(null);
     backdropGuardRef.current.reset();
-    sliderDrafts.cancelActive();
+    cancelSliderDrafts();
     if (!open) return;
+    skipNextHistoryPushRef.current = true;
     setFormat(initialFormat);
     setQuality(initialQuality);
+    setDeliveryMode("zip");
     setBaseFileName(studio.project?.name || "shitateya_sns");
     setHistory(
       createSnsHistory(
@@ -943,19 +956,19 @@ export function SnsBatchExportModal({
     );
   }, [
     activeScopeKey,
+    cancelSliderDrafts,
     clearCopyResetTimer,
     initialFormat,
     initialQuality,
     open,
     studio.project?.name,
-    sliderDrafts,
   ]);
 
   useEffect(() => {
     if (exporting) {
-      sliderDrafts.cancelActive();
+      cancelSliderDrafts();
     }
-  }, [exporting, sliderDrafts]);
+  }, [exporting, cancelSliderDrafts]);
 
   useEffect(() => {
     if (!open) return;
@@ -1028,6 +1041,8 @@ export function SnsBatchExportModal({
         suppressCustomBlurRef.current = true;
         setCustomWidthText(committedCustomWidthRef.current);
         setCustomHeightText(committedCustomHeightRef.current);
+        setCustomWidthInvalid(false);
+        setCustomHeightInvalid(false);
         setCustomError(null);
       }
       if (blurFocusedTextEntryInModal(dialogRef.current)) return;
@@ -1106,19 +1121,25 @@ export function SnsBatchExportModal({
         MAX_SNS_LABEL_BYTES,
       );
       if (!labelCheck.ok) {
+        setCustomLabelInvalid(true);
         setCustomError(labelCheck.error);
         return;
       }
+      setCustomLabelInvalid(false);
       const widthCheck = parseStrictBoundedInteger(customWidthText, "カスタム幅", 64, 8192);
       if (!widthCheck.ok) {
+        setCustomWidthInvalid(true);
         setCustomError(widthCheck.error);
         return;
       }
+      setCustomWidthInvalid(false);
       const heightCheck = parseStrictBoundedInteger(customHeightText, "カスタム高さ", 64, 8192);
       if (!heightCheck.ok) {
+        setCustomHeightInvalid(true);
         setCustomError(heightCheck.error);
         return;
       }
+      setCustomHeightInvalid(false);
       committedCustomWidthRef.current = String(widthCheck.value);
       committedCustomHeightRef.current = String(heightCheck.value);
       const result = validateAndCreateCustomSnsVariant(
@@ -1129,6 +1150,7 @@ export function SnsBatchExportModal({
         { backgroundColor: bulkSolidColor },
       );
       if (!result.ok) {
+        setCustomLabelInvalid(true);
         setCustomError(result.error);
         return;
       }
@@ -1142,6 +1164,9 @@ export function SnsBatchExportModal({
       setCustomHeightText("628");
       committedCustomWidthRef.current = "1200";
       committedCustomHeightRef.current = "628";
+      setCustomLabelInvalid(false);
+      setCustomWidthInvalid(false);
+      setCustomHeightInvalid(false);
       setCustomError(null);
       setCustomFormOpen(false);
     });
@@ -1253,22 +1278,27 @@ export function SnsBatchExportModal({
     runWithSyncLock("save-bundle", () => {
       const nameCheck = validateSingleLineText(bundleName, "バンドル名", MAX_SNS_NAME_LEN * 3);
       if (!nameCheck.ok) {
+        setBundleNameInvalid(true);
         pushPresetFeedback("error", nameCheck.error);
         return;
       }
+      setBundleNameInvalid(false);
       const memoCheck = validateSingleLineText(bundleMemo, "用途メモ", MAX_SNS_MEMO_BYTES, {
         allowEmpty: true,
       });
       if (!memoCheck.ok) {
+        setBundleMemoInvalid(true);
         pushPresetFeedback("error", memoCheck.error);
         return;
       }
+      setBundleMemoInvalid(false);
       const res = addSnsBundle(bundles, {
         name: nameCheck.value,
         memo: memoCheck.value,
         payload: currentBundlePayload,
       });
       if (!res.ok) {
+        setBundleNameInvalid(true);
         pushPresetFeedback("error", res.message);
         return;
       }
@@ -1276,6 +1306,8 @@ export function SnsBatchExportModal({
       saveSnsBundles(res.presets);
       setBundleName("");
       setBundleMemo("");
+      setBundleNameInvalid(false);
+      setBundleMemoInvalid(false);
       pushPresetFeedback("ok", res.message);
     });
   };
@@ -1866,8 +1898,12 @@ export function SnsBatchExportModal({
             <span className="min-w-0 flex-1 break-words">{presetFeedback.text}</span>
             <button
               type="button"
-              onClick={() => setPresetFeedback(null)}
-              className="shrink-0 whitespace-nowrap rounded-[2px] px-1 text-[10px] hover:underline"
+              disabled={exporting}
+              data-testid="sns-preset-feedback-close-btn"
+              onClick={() => {
+                if (!exportingRef.current) setPresetFeedback(null);
+              }}
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-transparent px-1 text-[10px] hover:underline disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               閉じる
             </button>
@@ -1957,6 +1993,7 @@ export function SnsBatchExportModal({
                   disabled={exporting}
                   data-testid="sns-bundle-name-input"
                   aria-label="新しい展開バンドル名"
+                  aria-invalid={bundleNameInvalid ? "true" : undefined}
                   value={bundleName}
                   onKeyDown={(e) => {
                     if (isImeComposingKeyEvent(e)) return;
@@ -1965,7 +2002,10 @@ export function SnsBatchExportModal({
                       if (!exporting) handleSaveBundle();
                     }
                   }}
-                  onChange={(e) => setBundleName(e.target.value)}
+                  onChange={(e) => {
+                    setBundleName(e.target.value);
+                    if (bundleNameInvalid) setBundleNameInvalid(false);
+                  }}
                   placeholder="バンドル名（例: 春セール展開）"
                   className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 sm:w-56"
                 />
@@ -1974,6 +2014,7 @@ export function SnsBatchExportModal({
                   disabled={exporting}
                   data-testid="sns-bundle-memo-input"
                   aria-label="展開バンドルのメモ"
+                  aria-invalid={bundleMemoInvalid ? "true" : undefined}
                   value={bundleMemo}
                   onKeyDown={(e) => {
                     if (isImeComposingKeyEvent(e)) return;
@@ -1982,7 +2023,10 @@ export function SnsBatchExportModal({
                       if (!exporting) handleSaveBundle();
                     }
                   }}
-                  onChange={(e) => setBundleMemo(e.target.value)}
+                  onChange={(e) => {
+                    setBundleMemo(e.target.value);
+                    if (bundleMemoInvalid) setBundleMemoInvalid(false);
+                  }}
                   placeholder="用途メモ（任意・キャンペーン名や納品先など）"
                   className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 sm:min-w-[180px] sm:flex-1"
                 />
@@ -2506,6 +2550,7 @@ export function SnsBatchExportModal({
                       type="text"
                       disabled={exporting}
                       aria-label="カスタムサイズ名称"
+                      aria-invalid={customLabelInvalid ? "true" : undefined}
                       data-testid="sns-custom-label-input"
                       placeholder="例: 広告バナー横長"
                       value={customLabel}
@@ -2518,6 +2563,7 @@ export function SnsBatchExportModal({
                       }}
                       onChange={(e) => {
                         setCustomLabel(e.target.value);
+                        if (customLabelInvalid) setCustomLabelInvalid(false);
                         if (customError) setCustomError(null);
                       }}
                       className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -2530,7 +2576,7 @@ export function SnsBatchExportModal({
                           inputMode="numeric"
                           disabled={exporting}
                           aria-label="カスタム幅"
-                          aria-invalid={customError ? "true" : undefined}
+                          aria-invalid={customWidthInvalid ? "true" : undefined}
                           data-testid="sns-custom-width-input"
                           value={customWidthText}
                           onKeyDown={(e) => {
@@ -2555,12 +2601,15 @@ export function SnsBatchExportModal({
                               const normalized = String(check.value);
                               committedCustomWidthRef.current = normalized;
                               setCustomWidthText(normalized);
+                              setCustomWidthInvalid(false);
                             } else {
+                              setCustomWidthInvalid(true);
                               setCustomError(check.error);
                             }
                           }}
                           onChange={(e) => {
                             setCustomWidthText(e.target.value);
+                            if (customWidthInvalid) setCustomWidthInvalid(false);
                             if (customError) setCustomError(null);
                           }}
                           className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -2573,7 +2622,7 @@ export function SnsBatchExportModal({
                           inputMode="numeric"
                           disabled={exporting}
                           aria-label="カスタム高さ"
-                          aria-invalid={customError ? "true" : undefined}
+                          aria-invalid={customHeightInvalid ? "true" : undefined}
                           data-testid="sns-custom-height-input"
                           value={customHeightText}
                           onKeyDown={(e) => {
@@ -2598,12 +2647,15 @@ export function SnsBatchExportModal({
                               const normalized = String(check.value);
                               committedCustomHeightRef.current = normalized;
                               setCustomHeightText(normalized);
+                              setCustomHeightInvalid(false);
                             } else {
+                              setCustomHeightInvalid(true);
                               setCustomError(check.error);
                             }
                           }}
                           onChange={(e) => {
                             setCustomHeightText(e.target.value);
+                            if (customHeightInvalid) setCustomHeightInvalid(false);
                             if (customError) setCustomError(null);
                           }}
                           className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -2627,6 +2679,9 @@ export function SnsBatchExportModal({
                         onClick={() => {
                           if (exportingRef.current) return;
                           setCustomError(null);
+                          setCustomLabelInvalid(false);
+                          setCustomWidthInvalid(false);
+                          setCustomHeightInvalid(false);
                           setCustomFormOpen(false);
                         }}
                         className="rounded-[2px] border border-[var(--border-default)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
