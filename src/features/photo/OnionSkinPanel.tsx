@@ -1,9 +1,13 @@
 import {
   ArrowLeft,
   ArrowRight,
+  Bookmark,
+  Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardCopy,
   Copy,
+  Download,
   Eraser,
   Eye,
   EyeOff,
@@ -14,16 +18,19 @@ import {
   Plus,
   Redo2,
   Repeat,
+  Search,
+  Share2,
   ShieldCheck,
   Sparkles,
+  Star,
   Trash2,
   Undo2,
+  Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { InbetweenEvalPanel } from "./InbetweenEvalPanel";
 import {
-  isHoldFrameAtIndex,
   ONION_SKIN_COUNT_MAX,
   ONION_SKIN_COUNT_MIN,
   ONION_SKIN_PEN_WIDTH_MAX,
@@ -35,7 +42,31 @@ import {
   resolveOnionSkinNeighbors,
 } from "./onionSkinEngine";
 import {
+  buildOnionSkinExportPayload,
+  countOnionSkinPresetDiffs,
+  deleteCustomOnionSkinRecipe,
+  exportOnionSkinByFormat,
+  extractOnionSkinPresetParams,
+  filterOnionSkinFrames,
+  filterOnionSkinRecipes,
+  formatOnionSkinParamsSummary,
+  importOnionSkinJson,
+  listAllOnionSkinRecipes,
+  loadCustomOnionSkinRecipes,
+  ONION_SKIN_FRAME_FILTER_OPTIONS,
+  ONION_SKIN_HISTORY_LIMIT,
+  type OnionSkinDuplicatePolicy,
+  type OnionSkinExportFormat,
+  type OnionSkinFrameFilter,
+  type OnionSkinPresetParams,
+  type OnionSkinPresetRecipe,
+  saveCustomOnionSkinRecipes,
+  toggleFavoriteOnionSkinRecipe,
+  upsertCustomOnionSkinRecipe,
+} from "./onionSkinPresetStore";
+import {
   getOnionSkinState,
+  normalizeOnionSkinProjectScope,
   onionSkinActions,
   resolveProjectOnionSkin,
   resolveProjectOnionSkinHistory,
@@ -102,6 +133,7 @@ export function OnionSkinPanel({
   const [activeTab, setActiveTab] = useState<OnionSkinPanelTab>(initialTab);
   const storeState = useOnionSkinState();
   const projectState = resolveProjectOnionSkin(storeState, projectId);
+  const projectScope = normalizeOnionSkinProjectScope(projectId);
   const history = resolveProjectOnionSkinHistory(storeState, projectId);
   const currentSlot = resolveCurrentFrameSlot(projectState);
   const currentDrawing = resolveCurrentDrawing(projectState);
@@ -109,6 +141,53 @@ export function OnionSkinPanel({
   const { cancelActive: cancelSliderDrag } = sliderDrafts;
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
+
+  // Custom onion-skin preset recipes (persisted with safe recovery) & built-in 3 protection
+  const [recipeLoadState] = useState(() => loadCustomOnionSkinRecipes());
+  const [customRecipes, setCustomRecipes] = useState<readonly OnionSkinPresetRecipe[]>(
+    recipeLoadState.recipes,
+  );
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
+  const [recipeNameDraft, setRecipeNameDraft] = useState("");
+  const [recipeNoteDraft, setRecipeNoteDraft] = useState("");
+  const [recipeFeedback, setRecipeFeedback] = useState<{
+    readonly tone: "success" | "warning" | "danger";
+    readonly message: string;
+  } | null>(() =>
+    recipeLoadState.recovered
+      ? {
+          tone: "warning",
+          message: "破損した保存設定を安全な初期状態へ復旧しました。",
+        }
+      : null,
+  );
+
+  // Project-isolated 2-slot A/B preset comparison (independent of original comparison)
+  const [abByProject, setAbByProject] = useState<
+    Record<
+      string,
+      {
+        readonly activeSlot: "A" | "B";
+        readonly slotA: OnionSkinPresetParams;
+        readonly slotB: OnionSkinPresetParams;
+      }
+    >
+  >({});
+
+  // Frame strip search & type filter
+  const [frameQuery, setFrameQuery] = useState("");
+  const [frameFilter, setFrameFilter] = useState<OnionSkinFrameFilter>("all");
+
+  // 3-format Share / Export / Safe JSON Import drawer
+  const [shareOpen, setShareOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<OnionSkinExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<OnionSkinDuplicatePolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [shareFeedback, setShareFeedback] = useState<{
+    readonly tone: "success" | "warning" | "danger";
+    readonly message: string;
+  } | null>(null);
 
   const displayBeforeCount = sliderDrafts.getValue(
     "onion.beforeCount",
@@ -205,6 +284,192 @@ export function OnionSkinPanel({
   const strokeCount = currentDrawing?.strokes.length ?? 0;
   const baseStrokeCount = currentDrawing?.baseStrokes.length ?? 0;
 
+  const currentPresetParams = useMemo(
+    () => extractOnionSkinPresetParams(projectState.config, projectState.pen),
+    [projectState.config, projectState.pen],
+  );
+  const activeAb = abByProject[projectScope] ?? {
+    activeSlot: "A" as const,
+    slotA: currentPresetParams,
+    slotB: currentPresetParams,
+  };
+  const abDiffCount = useMemo(
+    () => countOnionSkinPresetDiffs(activeAb.slotA, activeAb.slotB),
+    [activeAb.slotA, activeAb.slotB],
+  );
+
+  const allRecipes = useMemo(() => listAllOnionSkinRecipes(customRecipes), [customRecipes]);
+  const filteredRecipes = useMemo(
+    () => filterOnionSkinRecipes(allRecipes, recipeSearchQuery),
+    [allRecipes, recipeSearchQuery],
+  );
+  const filteredFrameEntries = useMemo(
+    () =>
+      filterOnionSkinFrames(projectState.frames, projectState.drawings, frameQuery, frameFilter),
+    [projectState.frames, projectState.drawings, frameQuery, frameFilter],
+  );
+  const hasFrameFilter = frameQuery.trim().length > 0 || frameFilter !== "all";
+
+  const applyPresetParamsToStore = (params: OnionSkinPresetParams, slotOverride?: "A" | "B") => {
+    onionSkinActions.updateConfig(
+      {
+        beforeCount: params.beforeCount,
+        afterCount: params.afterCount,
+        startOpacity: params.startOpacity,
+        beforeColor: params.beforeColor,
+        afterColor: params.afterColor,
+        skipHoldFrames: params.skipHoldFrames,
+      },
+      projectId,
+    );
+    onionSkinActions.updatePenSettings(
+      {
+        baseWidthPx: params.baseWidthPx,
+        stabilization: params.stabilization,
+      },
+      projectId,
+    );
+    setAbByProject((prev) => {
+      const curr = prev[projectScope] ?? {
+        activeSlot: "A" as const,
+        slotA: currentPresetParams,
+        slotB: currentPresetParams,
+      };
+      if (slotOverride) {
+        return { ...prev, [projectScope]: { ...curr, activeSlot: slotOverride } };
+      }
+      return {
+        ...prev,
+        [projectScope]:
+          curr.activeSlot === "A" ? { ...curr, slotA: params } : { ...curr, slotB: params },
+      };
+    });
+  };
+
+  const handleSwitchAbSlot = (targetSlot: "A" | "B") => {
+    if (disabled || activeAb.activeSlot === targetSlot) return;
+    const savedCurr = {
+      ...activeAb,
+      [activeAb.activeSlot === "A" ? "slotA" : "slotB"]: currentPresetParams,
+    };
+    const nextParams = targetSlot === "A" ? savedCurr.slotA : savedCurr.slotB;
+    setAbByProject((prev) => ({
+      ...prev,
+      [projectScope]: { ...savedCurr, activeSlot: targetSlot },
+    }));
+    applyPresetParamsToStore(nextParams, targetSlot);
+  };
+
+  const handleSaveRecipe = () => {
+    const res = upsertCustomOnionSkinRecipe(customRecipes, {
+      name: recipeNameDraft,
+      note: recipeNoteDraft,
+      params: currentPresetParams,
+    });
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomOnionSkinRecipes(res.recipes);
+    setRecipeNameDraft("");
+    setRecipeNoteDraft("");
+    setRecipeFeedback({
+      tone: res.adjustedCount > 0 ? "warning" : "success",
+      message: res.messageJa,
+    });
+  };
+
+  const handleToggleFavorite = (name: string) => {
+    const res = toggleFavoriteOnionSkinRecipe(customRecipes, name);
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomOnionSkinRecipes(res.recipes);
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
+  const handleDeleteRecipe = (name: string) => {
+    const res = deleteCustomOnionSkinRecipe(customRecipes, name);
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomOnionSkinRecipes(res.recipes);
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
+  const handleGenerateExport = (fmt: OnionSkinExportFormat) => {
+    const payload = buildOnionSkinExportPayload({
+      enabled: projectState.config.enabled,
+      config: projectState.config,
+      pen: projectState.pen,
+      activeSlotLabel: activeAb.activeSlot === "A" ? "案A" : "案B",
+      frames: projectState.frames,
+      drawings: projectState.drawings,
+      customRecipes,
+    });
+    const text = exportOnionSkinByFormat(payload, fmt);
+    setShareText(text);
+    const label = fmt === "csv" ? "CSV（BOM付）" : fmt === "json" ? "JSON" : "Markdown";
+    setShareFeedback({
+      tone: "success",
+      message: `${label} 形式で書き出しました（${projectState.frames.length}コマ・内部ID非露出）。`,
+    });
+  };
+
+  const handleCopyShareText = async () => {
+    if (!shareText.trim()) {
+      setShareFeedback({ tone: "warning", message: "先に「書き出し」を実行してください。" });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+      }
+      setShareFeedback({ tone: "success", message: "出力内容をコピーしました。" });
+    } catch {
+      setShareFeedback({
+        tone: "warning",
+        message: "自動コピー不可のため、欄から選択してコピーしてください。",
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    const res = importOnionSkinJson(shareText, customRecipes, importPolicy);
+    if (!res.ok) {
+      setShareFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomOnionSkinRecipes(res.recipes);
+    setShareFeedback({
+      tone: res.adjustedCount > 0 || res.protectedCount > 0 ? "warning" : "success",
+      message: res.messageJa,
+    });
+  };
+
+  // Keep active A/B slot synchronized when user adjusts individual sliders/colors
+  const syncActiveAbFromPatch = (patch: Partial<OnionSkinPresetParams>) => {
+    const nextParams: OnionSkinPresetParams = { ...currentPresetParams, ...patch };
+    setAbByProject((prev) => {
+      const curr = prev[projectScope] ?? {
+        activeSlot: "A" as const,
+        slotA: currentPresetParams,
+        slotB: currentPresetParams,
+      };
+      return {
+        ...prev,
+        [projectScope]:
+          curr.activeSlot === "A" ? { ...curr, slotA: nextParams } : { ...curr, slotB: nextParams },
+      };
+    });
+  };
+
   return (
     <div
       data-testid="onion-skin-panel"
@@ -300,6 +565,375 @@ export function OnionSkinPanel({
             </div>
           </div>
 
+          {/* 2案A/B比較・透過設定レシピ・進行表3形式共有バー */}
+          <div
+            data-testid="onion-skin-ops-bar"
+            className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <fieldset
+                aria-label="透過設定の二案比較"
+                className="m-0 flex shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="onion-skin-ab-slot-a-btn"
+                  disabled={disabled}
+                  onClick={() => handleSwitchAbSlot("A")}
+                  className={`h-[18px] whitespace-nowrap rounded-[2px] px-2 font-semibold transition-colors disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                    activeAb.activeSlot === "A"
+                      ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  案A
+                </button>
+                <button
+                  type="button"
+                  data-testid="onion-skin-ab-slot-b-btn"
+                  disabled={disabled}
+                  onClick={() => handleSwitchAbSlot("B")}
+                  className={`h-[18px] whitespace-nowrap rounded-[2px] px-2 font-semibold transition-colors disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                    activeAb.activeSlot === "B"
+                      ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  案B
+                </button>
+              </fieldset>
+              <span
+                data-testid="onion-skin-ab-diff-badge"
+                className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 font-mono font-semibold ${
+                  abDiffCount > 0
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                }`}
+              >
+                差分 {abDiffCount}項目
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                data-testid="onion-skin-recipes-toggle-btn"
+                aria-expanded={recipesOpen}
+                onClick={() => setRecipesOpen((prev) => !prev)}
+                className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 py-1 font-semibold ${
+                  recipesOpen
+                    ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Bookmark className="h-3 w-3 shrink-0" />
+                <span className="truncate">透過設定 ({allRecipes.length})</span>
+              </button>
+              <button
+                type="button"
+                data-testid="onion-skin-share-toggle-btn"
+                aria-expanded={shareOpen}
+                onClick={() => setShareOpen((prev) => !prev)}
+                className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 py-1 font-semibold ${
+                  shareOpen
+                    ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Share2 className="h-3 w-3 shrink-0" />
+                <span className="truncate">進行表共有</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 開閉式：自作透過レシピ管理（既定3種保護） */}
+          {recipesOpen && (
+            <div
+              data-testid="onion-skin-recipes-drawer"
+              className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  自作透過設定（既定3種保護）
+                </span>
+                <span
+                  data-testid="onion-skin-recipe-match-count"
+                  className="font-mono text-[var(--text-secondary)]"
+                >
+                  表示 {filteredRecipes.length}/{allRecipes.length}
+                </span>
+              </div>
+
+              <div className="flex min-w-0 flex-col gap-1">
+                <input
+                  type="text"
+                  data-testid="onion-skin-recipe-name-input"
+                  aria-label="保存する透過設定名"
+                  value={recipeNameDraft}
+                  onChange={(e) => setRecipeNameDraft(e.target.value)}
+                  placeholder="設定名（例: 動画ラフ用）"
+                  className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <div className="flex min-w-0 items-center gap-1">
+                  <input
+                    type="text"
+                    data-testid="onion-skin-recipe-note-input"
+                    aria-label="透過設定のメモ"
+                    value={recipeNoteDraft}
+                    onChange={(e) => setRecipeNoteDraft(e.target.value)}
+                    placeholder="用途メモ（任意）"
+                    className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-testid="onion-skin-recipe-save-btn"
+                    onClick={handleSaveRecipe}
+                    className="flex h-[24px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-2 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Bookmark className="h-3 w-3 shrink-0" />
+                    <span>保存</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex min-w-0 items-center gap-1">
+                <div className="relative flex min-w-0 flex-1 items-center">
+                  <Search className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-secondary)]" />
+                  <input
+                    type="text"
+                    data-testid="onion-skin-recipe-search-input"
+                    aria-label="透過設定名・メモで検索"
+                    value={recipeSearchQuery}
+                    onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                    placeholder="設定名・メモ検索"
+                    className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                </div>
+                {recipeSearchQuery && (
+                  <button
+                    type="button"
+                    data-testid="onion-skin-recipe-search-clear-btn"
+                    onClick={() => setRecipeSearchQuery("")}
+                    className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    解除
+                  </button>
+                )}
+              </div>
+
+              {recipeFeedback && (
+                <div
+                  data-testid="onion-skin-recipe-feedback"
+                  className={`rounded-[2px] border px-1.5 py-1 font-medium ${
+                    recipeFeedback.tone === "success"
+                      ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                      : recipeFeedback.tone === "warning"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  }`}
+                >
+                  {recipeFeedback.message}
+                </div>
+              )}
+
+              {filteredRecipes.length === 0 ? (
+                <div
+                  data-testid="onion-skin-recipe-empty"
+                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[var(--text-secondary)]"
+                >
+                  一致する設定がありません。「解除」で戻れます。
+                </div>
+              ) : (
+                <div className="flex max-h-[168px] flex-col gap-1 overflow-y-auto">
+                  {filteredRecipes.map((recipe) => (
+                    <div
+                      key={recipe.name}
+                      data-testid={`onion-skin-recipe-card-${recipe.builtIn ? "builtin" : "custom"}`}
+                      className="flex min-w-0 flex-col gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-1">
+                        {recipe.favorite && (
+                          <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0 font-semibold text-[var(--tone-amber-fg)]">
+                            ★ 固定
+                          </span>
+                        )}
+                        <span className="min-w-0 truncate font-semibold text-[var(--text-primary)]">
+                          {recipe.name}
+                        </span>
+                        {recipe.builtIn && (
+                          <span className="shrink-0 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1 py-0 font-semibold text-[var(--tone-blue-fg)]">
+                            既定
+                          </span>
+                        )}
+                      </div>
+                      {recipe.note && (
+                        <div className="truncate text-[var(--text-secondary)]">{recipe.note}</div>
+                      )}
+                      <div className="font-mono text-[10px] text-[var(--text-secondary)]">
+                        {formatOnionSkinParamsSummary(recipe.params)}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        {!recipe.builtIn && (
+                          <button
+                            type="button"
+                            data-testid="onion-skin-recipe-fav-btn"
+                            aria-label={`${recipe.name}のお気に入りを切替`}
+                            onClick={() => handleToggleFavorite(recipe.name)}
+                            className={`inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 font-medium ${
+                              recipe.favorite
+                                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <Star className="h-2.5 w-2.5 shrink-0" />
+                            <span>{recipe.favorite ? "解除" : "★固定"}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="onion-skin-recipe-apply-btn"
+                          disabled={disabled}
+                          onClick={() => {
+                            applyPresetParamsToStore(recipe.params);
+                            setRecipeFeedback({
+                              tone: "success",
+                              message: `「${recipe.name}」を適用しました。`,
+                            });
+                          }}
+                          className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1.5 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        >
+                          <Check className="h-2.5 w-2.5 shrink-0" />
+                          <span>適用</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="onion-skin-recipe-delete-btn"
+                          disabled={recipe.builtIn}
+                          title={recipe.builtIn ? "既定設定は削除できません" : "この設定を削除"}
+                          onClick={() => handleDeleteRecipe(recipe.name)}
+                          className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        >
+                          <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                          <span>{recipe.builtIn ? "保護" : "削除"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 開閉式：進行表・透過設定集 3 形式共有 */}
+          {shareOpen && (
+            <div
+              data-testid="onion-skin-share-drawer"
+              className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]"
+            >
+              <div className="font-semibold text-[var(--text-primary)]">
+                進行表・透過設定の共有（内部ID非露出）
+              </div>
+              <div
+                role="tablist"
+                aria-label="書き出し形式"
+                className="grid grid-cols-3 gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+              >
+                {(
+                  [
+                    { id: "markdown", label: "Markdown" },
+                    { id: "csv", label: "CSV" },
+                    { id: "json", label: "JSON" },
+                  ] as const
+                ).map((fmt) => (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={exportFormat === fmt.id}
+                    data-testid={`onion-skin-export-format-${fmt.id}`}
+                    onClick={() => setExportFormat(fmt.id)}
+                    className={`h-[18px] whitespace-nowrap rounded-[2px] px-1 font-semibold ${
+                      exportFormat === fmt.id
+                        ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {fmt.label}
+                  </button>
+                ))}
+              </div>
+
+              <label className="flex min-w-0 items-center justify-between gap-1.5 text-[var(--text-secondary)]">
+                <span className="shrink-0 whitespace-nowrap">重複時の扱い</span>
+                <select
+                  data-testid="onion-skin-import-policy-select"
+                  value={importPolicy}
+                  onChange={(e) => setImportPolicy(e.target.value as OnionSkinDuplicatePolicy)}
+                  className="h-[22px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)]"
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名追加</option>
+                </select>
+              </label>
+
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  data-testid="onion-skin-export-generate-btn"
+                  onClick={() => handleGenerateExport(exportFormat)}
+                  className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="onion-skin-export-copy-btn"
+                  onClick={() => void handleCopyShareText()}
+                  className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
+                  <span>コピー</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="onion-skin-import-json-btn"
+                  onClick={handleImportJson}
+                  className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Upload className="h-2.5 w-2.5 shrink-0" />
+                  <span>読込</span>
+                </button>
+              </div>
+
+              <textarea
+                data-testid="onion-skin-share-textarea"
+                aria-label="進行表と透過設定の入出力内容"
+                rows={4}
+                value={shareText}
+                onChange={(e) => setShareText(e.target.value)}
+                placeholder="「書出」で生成。JSONを貼って「読込」で安全取込。"
+                className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+
+              {shareFeedback && (
+                <div
+                  data-testid="onion-skin-share-feedback"
+                  className={`rounded-[2px] border px-1.5 py-1 font-medium ${
+                    shareFeedback.tone === "success"
+                      ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                      : shareFeedback.tone === "warning"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  }`}
+                >
+                  {shareFeedback.message}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 連番コマ列＆クイック絵めくり */}
           <div className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1">
@@ -387,51 +1021,119 @@ export function OnionSkinPanel({
               </button>
             </div>
 
-            {/* コマセル一覧 */}
-            <div data-testid="onion-skin-frame-strip" className="grid grid-cols-3 gap-1 pt-0.5">
-              {projectState.frames.map((frame, idx) => {
-                const isCurrent = idx === projectState.currentFrameIndex;
-                const isHold = isHoldFrameAtIndex(projectState.frames, idx);
-                const neighbor = neighborByFrameIndex.get(idx);
-                const drawing = projectState.drawings[frame.drawingId];
-                return (
+            {/* コマ列検索＆種別絞り込み */}
+            <div
+              data-testid="onion-skin-frame-filter-bar"
+              className="flex min-w-0 flex-col gap-1 pt-0.5 text-[10px]"
+            >
+              <div className="flex min-w-0 items-center gap-1">
+                <div className="relative flex min-w-0 flex-1 items-center">
+                  <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-secondary)]" />
+                  <input
+                    type="text"
+                    data-testid="onion-skin-frame-search-input"
+                    aria-label="コマの絵名・番号で検索"
+                    value={frameQuery}
+                    onChange={(e) => setFrameQuery(e.target.value)}
+                    placeholder="絵名・F番号検索"
+                    className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                </div>
+                <span
+                  data-testid="onion-skin-frame-filter-count"
+                  className="shrink-0 whitespace-nowrap font-mono text-[10px] text-[var(--text-secondary)]"
+                >
+                  表示 {filteredFrameEntries.length}/{projectState.frames.length}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {ONION_SKIN_FRAME_FILTER_OPTIONS.map((opt) => {
+                  const active = frameFilter === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`onion-skin-frame-filter-${opt.value}`}
+                      aria-pressed={active}
+                      onClick={() => setFrameFilter(opt.value)}
+                      className={`h-[20px] whitespace-nowrap rounded-[2px] border px-1.5 font-medium transition-colors ${
+                        active
+                          ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] font-semibold text-[var(--tone-blue-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {opt.labelJa}
+                    </button>
+                  );
+                })}
+                {hasFrameFilter && (
                   <button
-                    key={frame.frameId}
                     type="button"
-                    data-testid={`onion-skin-frame-btn-${idx}`}
-                    disabled={disabled}
+                    data-testid="onion-skin-frame-filter-clear-btn"
                     onClick={() => {
-                      if (disabled || idx === projectState.currentFrameIndex) return;
-                      onionSkinActions.setCurrentFrameIndex(idx, projectId);
+                      setFrameQuery("");
+                      setFrameFilter("all");
                     }}
-                    className={`flex min-w-0 items-center justify-between gap-1 rounded-[3px] border px-1.5 py-1 text-left text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
-                      isCurrent
-                        ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] font-semibold text-[var(--tone-blue-fg)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
+                    className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
-                    <span className="truncate font-mono text-[10px]">
-                      F{idx + 1} {(drawing?.label ?? frame.drawingId).replace(/\s+/g, "")}
-                      {isHold ? "止" : ""}
-                    </span>
-                    {neighbor && (
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{
-                          backgroundColor: neighbor.tintHex,
-                          opacity: Math.max(0.35, neighbor.opacity),
-                        }}
-                        title={
-                          neighbor.direction === "before"
-                            ? `前 ${neighbor.distance} 枚目`
-                            : `次 ${neighbor.distance} 枚目`
-                        }
-                      />
-                    )}
+                    解除
                   </button>
-                );
-              })}
+                )}
+              </div>
             </div>
+
+            {/* コマセル一覧 */}
+            {filteredFrameEntries.length === 0 ? (
+              <div
+                data-testid="onion-skin-frame-empty"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[10px] text-[var(--text-secondary)]"
+              >
+                一致するコマがありません。「解除」で戻れます。
+              </div>
+            ) : (
+              <div data-testid="onion-skin-frame-strip" className="grid grid-cols-3 gap-1 pt-0.5">
+                {filteredFrameEntries.map(({ frame, index: idx, isHold, drawingLabelJa }) => {
+                  const isCurrent = idx === projectState.currentFrameIndex;
+                  const neighbor = neighborByFrameIndex.get(idx);
+                  return (
+                    <button
+                      key={frame.frameId}
+                      type="button"
+                      data-testid={`onion-skin-frame-btn-${idx}`}
+                      disabled={disabled}
+                      onClick={() => {
+                        if (disabled || idx === projectState.currentFrameIndex) return;
+                        onionSkinActions.setCurrentFrameIndex(idx, projectId);
+                      }}
+                      className={`flex min-w-0 items-center justify-between gap-1 rounded-[3px] border px-1.5 py-1 text-left text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                        isCurrent
+                          ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] font-semibold text-[var(--tone-blue-fg)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <span className="truncate font-mono text-[10px]">
+                        F{idx + 1} {drawingLabelJa.replace(/\s+/g, "")}
+                        {isHold ? "止" : ""}
+                      </span>
+                      {neighbor && (
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: neighbor.tintHex,
+                            opacity: Math.max(0.35, neighbor.opacity),
+                          }}
+                          title={
+                            neighbor.direction === "before"
+                              ? `前 ${neighbor.distance} 枚目`
+                              : `次 ${neighbor.distance} 枚目`
+                          }
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* コマ追加操作 */}
             <div className="grid grid-cols-2 gap-1 pt-0.5">
@@ -521,9 +1223,10 @@ export function OnionSkinPanel({
                 data-testid="onion-skin-skip-holds-toggle"
                 checked={projectState.config.skipHoldFrames}
                 disabled={disabled}
-                onChange={(e) =>
-                  onionSkinActions.updateConfig({ skipHoldFrames: e.target.checked }, projectId)
-                }
+                onChange={(e) => {
+                  onionSkinActions.updateConfig({ skipHoldFrames: e.target.checked }, projectId);
+                  syncActiveAbFromPatch({ skipHoldFrames: e.target.checked });
+                }}
                 className="accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
@@ -549,6 +1252,7 @@ export function OnionSkinPanel({
                     (val) => {
                       if (disabledRef.current) return;
                       onionSkinActions.updateConfig({ beforeCount: val }, projectId);
+                      syncActiveAbFromPatch({ beforeCount: val });
                     },
                   )}
                   className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
@@ -574,6 +1278,7 @@ export function OnionSkinPanel({
                     (val) => {
                       if (disabledRef.current) return;
                       onionSkinActions.updateConfig({ afterCount: val }, projectId);
+                      syncActiveAbFromPatch({ afterCount: val });
                     },
                   )}
                   className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
@@ -601,6 +1306,7 @@ export function OnionSkinPanel({
                   (val) => {
                     if (disabledRef.current) return;
                     onionSkinActions.updateConfig({ startOpacity: val / 100 }, projectId);
+                    syncActiveAbFromPatch({ startOpacity: val / 100 });
                   },
                 )}
                 className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
@@ -626,6 +1332,7 @@ export function OnionSkinPanel({
                           return;
                         }
                         onionSkinActions.updateConfig({ beforeColor: preset.hex }, projectId);
+                        syncActiveAbFromPatch({ beforeColor: preset.hex });
                       }}
                       className={`h-4 w-4 rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100 ${
                         projectState.config.beforeColor.toLowerCase() === preset.hex.toLowerCase()
@@ -649,6 +1356,7 @@ export function OnionSkinPanel({
                         return;
                       }
                       onionSkinActions.updateConfig({ beforeColor: e.target.value }, projectId);
+                      syncActiveAbFromPatch({ beforeColor: e.target.value });
                     }}
                     className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
                   />
@@ -671,6 +1379,7 @@ export function OnionSkinPanel({
                           return;
                         }
                         onionSkinActions.updateConfig({ afterColor: preset.hex }, projectId);
+                        syncActiveAbFromPatch({ afterColor: preset.hex });
                       }}
                       className={`h-4 w-4 rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100 ${
                         projectState.config.afterColor.toLowerCase() === preset.hex.toLowerCase()
@@ -694,6 +1403,7 @@ export function OnionSkinPanel({
                         return;
                       }
                       onionSkinActions.updateConfig({ afterColor: e.target.value }, projectId);
+                      syncActiveAbFromPatch({ afterColor: e.target.value });
                     }}
                     className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
                   />
@@ -723,7 +1433,7 @@ export function OnionSkinPanel({
               </span>
             </button>
 
-            <div className="text-[10px] text-[var(--text-muted)]">
+            <div className="text-[10px] text-[var(--text-secondary)]">
               描き込み先:{" "}
               <strong className="text-[var(--text-secondary)]">
                 {currentDrawing?.label ?? "—"}
@@ -821,6 +1531,7 @@ export function OnionSkinPanel({
                   (val) => {
                     if (disabledRef.current) return;
                     onionSkinActions.updatePenSettings({ baseWidthPx: val }, projectId);
+                    syncActiveAbFromPatch({ baseWidthPx: val });
                   },
                 )}
                 className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
@@ -847,6 +1558,7 @@ export function OnionSkinPanel({
                   (val) => {
                     if (disabledRef.current) return;
                     onionSkinActions.updatePenSettings({ stabilization: val }, projectId);
+                    syncActiveAbFromPatch({ stabilization: val });
                   },
                 )}
                 className="w-full accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
@@ -893,7 +1605,13 @@ export function OnionSkinPanel({
             </button>
 
             {/* Undo / Redo / クリア */}
-            <div className="grid grid-cols-3 gap-1 pt-0.5">
+            <div className="flex items-center justify-between pt-0.5 text-[10px] text-[var(--text-secondary)]">
+              <span>専用履歴</span>
+              <span data-testid="onion-skin-history-count" className="font-mono tabular-nums">
+                履歴 {history.past.length}/{ONION_SKIN_HISTORY_LIMIT}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
               <button
                 type="button"
                 data-testid="onion-skin-undo-btn"
