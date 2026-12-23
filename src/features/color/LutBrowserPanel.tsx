@@ -1,11 +1,20 @@
 import {
   AlertTriangle,
   Check,
+  ClipboardCopy,
+  Copy,
   Download,
   Eye,
   EyeOff,
+  FileJson,
   Palette,
+  Pencil,
+  Redo2,
   RotateCcw,
+  Search,
+  Star,
+  Trash2,
+  Undo2,
   Upload,
   X,
 } from "lucide-react";
@@ -19,10 +28,19 @@ import {
   type LutCategory,
   type ParsedLut,
   parseCubeLut,
-  resolveActiveLut,
   STUDIO_LUT_CATALOG,
   serializeCubeLut,
 } from "./lutCubeEngine";
+import {
+  exportLutCollectionToJson,
+  filterAndSortLuts,
+  isBuiltinLutId,
+  type LutCollectionDuplicateMode,
+  type LutSortMode,
+  lutPresetActions,
+  mergeParentAndStoreCustomLuts,
+  useLutPresetState,
+} from "./lutPresetStore";
 
 export type LutCategoryFilter = "all" | LutCategory;
 
@@ -177,23 +195,86 @@ export function LutBrowserPanel({
   importError: externalImportError = null,
   onDismissImportError,
 }: LutBrowserPanelProps) {
+  const presetState = useLutPresetState();
   const [categoryFilter, setCategoryFilter] = useState<LutCategoryFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<LutSortMode>("default");
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [collectionOpen, setCollectionOpen] = useState(false);
+  const [collectionTab, setCollectionTab] = useState<"export" | "import">("export");
+  const [duplicateMode, setDuplicateMode] = useState<LutCollectionDuplicateMode>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [copiedCollection, setCopiedCollection] = useState(false);
   const [localImportError, setLocalImportError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const importError = localImportError ?? externalImportError ?? null;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const collectionFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    lutPresetActions.ensureInitialized();
+  }, []);
 
   const normalizedIntensity = clampLutIntensity(intensity);
   const studioPack = useMemo(() => getStudioLutPack(), []);
-  const allLuts = useMemo(() => [...customLuts, ...studioPack], [customLuts, studioPack]);
-  const visibleLuts = useMemo(
-    () => filterLutCatalog(allLuts, categoryFilter),
-    [allLuts, categoryFilter],
+  const mergedCustomLuts = useMemo(
+    () => mergeParentAndStoreCustomLuts(customLuts, presetState),
+    [customLuts, presetState],
   );
-  const activeLut = useMemo(
-    () => resolveActiveLut(selectedLutId, customLuts),
-    [selectedLutId, customLuts],
+  const allLuts = useMemo(
+    () => [...mergedCustomLuts, ...studioPack],
+    [mergedCustomLuts, studioPack],
+  );
+  const validLutIdSet = useMemo(() => new Set(allLuts.map((lut) => lut.id)), [allLuts]);
+  const favoriteIdSet = useMemo(
+    () => new Set(presetState.favoriteIds.filter((id) => validLutIdSet.has(id))),
+    [presetState.favoriteIds, validLutIdSet],
+  );
+  const visibleLuts = useMemo(
+    () =>
+      filterAndSortLuts(allLuts, {
+        category: categoryFilter,
+        searchQuery,
+        sortBy,
+        onlyFavorites,
+        favoriteIdSet,
+        recentUsedAt: presetState.recentUsedAt,
+        usageNotes: presetState.usageNotes,
+      }),
+    [
+      allLuts,
+      categoryFilter,
+      searchQuery,
+      sortBy,
+      onlyFavorites,
+      favoriteIdSet,
+      presetState.recentUsedAt,
+      presetState.usageNotes,
+    ],
+  );
+  const activeLut = useMemo(() => {
+    if (!selectedLutId) return null;
+    return allLuts.find((lut) => lut.id === selectedLutId) ?? null;
+  }, [selectedLutId, allLuts]);
+
+  useEffect(() => {
+    setNoteDraft(activeLut ? (presetState.usageNotes[activeLut.id] ?? "") : "");
+    setRenameDraft(activeLut ? activeLut.title : "");
+    setRenaming(false);
+  }, [activeLut, presetState.usageNotes]);
+
+  const collectionJsonPreview = useMemo(
+    () =>
+      exportLutCollectionToJson({
+        customLuts: mergedCustomLuts,
+        favoriteIds: Array.from(favoriteIdSet),
+        usageNotes: presetState.usageNotes,
+      }),
+    [mergedCustomLuts, favoriteIdSet, presetState.usageNotes],
   );
 
   const defaultPlate = useMemo(() => buildStudioLutTestPlate(192, 76), []);
@@ -257,6 +338,7 @@ export function LutBrowserPanel({
       emitChange({ selectedLutId: null, bypassed: false });
       return;
     }
+    lutPresetActions.recordUsed(lutId);
     emitChange({ selectedLutId: lutId, bypassed: false });
   };
 
@@ -306,6 +388,8 @@ export function LutBrowserPanel({
       setLocalImportError(null);
       onDismissImportError?.();
       setExportNotice(null);
+      lutPresetActions.registerImportedCustomLut(outcome.importedLut);
+      lutPresetActions.recordUsed(outcome.importedLut.id);
       onImportLut?.(outcome.importedLut);
       onChange(outcome.nextState);
     } catch {
@@ -334,6 +418,105 @@ export function LutBrowserPanel({
       }
     }
     setExportNotice(`${activeLut.title}.cube を書き出しました`);
+  };
+
+  const handleSaveNote = () => {
+    if (!activeLut || disabled) return;
+    lutPresetActions.setUsageNote(activeLut.id, noteDraft);
+    setExportNotice("用途メモを保存しました");
+    setLocalImportError(null);
+  };
+
+  const handleCommitRename = () => {
+    if (!activeLut || disabled) return;
+    const outcome = lutPresetActions.renameCustomLut(activeLut.id, renameDraft, mergedCustomLuts);
+    if (!outcome.ok) {
+      setLocalImportError(outcome.message);
+      return;
+    }
+    setLocalImportError(null);
+    setExportNotice(outcome.message);
+    setRenaming(false);
+  };
+
+  const handleDuplicateActive = () => {
+    if (!activeLut || disabled) return;
+    const outcome = lutPresetActions.duplicateCustomLut(activeLut, mergedCustomLuts);
+    if (!outcome.ok || !outcome.lut) {
+      setLocalImportError(outcome.message);
+      return;
+    }
+    setLocalImportError(null);
+    setExportNotice(outcome.message);
+    onImportLut?.(outcome.lut);
+    emitChange({ selectedLutId: outcome.lut.id, bypassed: false });
+  };
+
+  const handleDeleteActive = () => {
+    if (!activeLut || disabled) return;
+    const outcome = lutPresetActions.deleteCustomLut(activeLut.id, mergedCustomLuts);
+    if (!outcome.ok) {
+      setLocalImportError(outcome.message);
+      return;
+    }
+    setLocalImportError(null);
+    setExportNotice(outcome.message);
+    onClear?.();
+    emitChange({ selectedLutId: null, bypassed: false });
+  };
+
+  const handleCopyCollection = async () => {
+    try {
+      await navigator.clipboard.writeText(collectionJsonPreview);
+      setCopiedCollection(true);
+      setExportNotice("LUT コレクション JSON をコピーしました");
+      window.setTimeout(() => setCopiedCollection(false), 1800);
+    } catch {
+      setLocalImportError("クリップボードへのコピーに失敗しました。");
+    }
+  };
+
+  const handleDownloadCollection = () => {
+    try {
+      const blob = new Blob([collectionJsonPreview], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "shitateya-lut-collection.json";
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setExportNotice("LUT コレクション JSON を書き出しました");
+    } catch {
+      setLocalImportError("JSON ファイルの保存に失敗しました。");
+    }
+  };
+
+  const handleCollectionFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      setExportNotice(`「${file.name}」を読み込みました`);
+    } catch {
+      setLocalImportError("JSON ファイルの読み取りに失敗しました。");
+    }
+  };
+
+  const handleImportCollection = () => {
+    if (disabled) return;
+    const outcome = lutPresetActions.importCollectionPack(
+      importJsonText,
+      duplicateMode,
+      mergedCustomLuts,
+    );
+    if (!outcome.ok) {
+      setLocalImportError(outcome.message);
+      return;
+    }
+    setLocalImportError(null);
+    setExportNotice(outcome.message);
   };
 
   const intensityPercent = Math.round(normalizedIntensity * 100);
@@ -539,6 +722,333 @@ export function LutBrowserPanel({
         </div>
       )}
 
+      {/* Active LUT Usage Note & Custom LUT Organize Controls */}
+      {activeLut && (
+        <div
+          data-testid="lut-active-meta-panel"
+          className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+              用途メモ・整理
+            </span>
+            {isBuiltinLutId(activeLut.id) ? (
+              <div className="flex items-center gap-1">
+                <span
+                  data-testid="lut-builtin-protected-badge"
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                >
+                  標準保護
+                </span>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="lut-duplicate-btn"
+                  onClick={handleDuplicateActive}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <Copy className="h-2.5 w-2.5" />
+                  <span>複製</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="lut-rename-toggle-btn"
+                  onClick={() => {
+                    setRenameDraft(activeLut.title);
+                    setRenaming((v) => !v);
+                  }}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <Pencil className="h-2.5 w-2.5" />
+                  <span>改名</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="lut-duplicate-btn"
+                  onClick={handleDuplicateActive}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <Copy className="h-2.5 w-2.5" />
+                  <span>複製</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="lut-delete-btn"
+                  onClick={handleDeleteActive}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <Trash2 className="h-2.5 w-2.5" />
+                  <span>削除</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {renaming && !isBuiltinLutId(activeLut.id) && (
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="lut-rename-input"
+                aria-label="新しいルック名"
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="lut-rename-save-btn"
+                onClick={handleCommitRename}
+                className="h-[24px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                変更
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              data-testid="lut-note-input"
+              aria-label="用途メモ"
+              placeholder="撮影素材・案件名などの用途メモ"
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="lut-note-save-btn"
+              onClick={handleSaveNote}
+              className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              保存
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Search, Sort, Favorites Filter & Collection Share Bar */}
+      <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+        <div className="flex items-center gap-1">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
+              strokeWidth={1.75}
+            />
+            <input
+              type="search"
+              data-testid="lut-search-input"
+              aria-label="ルック名や用途メモを検索"
+              placeholder="名称・用途メモ検索"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+          <select
+            aria-label="ルック並び替え"
+            data-testid="lut-sort-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as LutSortMode)}
+            className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          >
+            <option value="default">既定順</option>
+            <option value="name_asc">名前順</option>
+            <option value="recent_desc">最近使った順</option>
+            <option value="favorite_first">お気に入り優先</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              aria-pressed={onlyFavorites}
+              data-testid="lut-filter-favorites-btn"
+              onClick={() => setOnlyFavorites((v) => !v)}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                onlyFavorites
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Star className={`h-2.5 w-2.5 ${onlyFavorites ? "fill-current" : ""}`} />
+              <span>お気に入り ({favoriteIdSet.size})</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={collectionOpen}
+              data-testid="lut-collection-toggle-btn"
+              onClick={() => setCollectionOpen((v) => !v)}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                collectionOpen
+                  ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <FileJson className="h-2.5 w-2.5" />
+              <span>共有</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              data-testid="lut-undo-btn"
+              disabled={disabled || presetState.historyPast.length === 0}
+              onClick={() => {
+                if (lutPresetActions.undo()) {
+                  setExportNotice("直前の LUT 操作を元に戻しました");
+                }
+              }}
+              aria-label="LUT 操作を元に戻す"
+              title="LUT 操作を元に戻す"
+              className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              data-testid="lut-redo-btn"
+              disabled={disabled || presetState.historyFuture.length === 0}
+              onClick={() => {
+                if (lutPresetActions.redo()) {
+                  setExportNotice("LUT 操作をやり直しました");
+                }
+              }}
+              aria-label="LUT 操作をやり直す"
+              title="LUT 操作をやり直す"
+              className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        {collectionOpen && (
+          <div
+            data-testid="lut-collection-panel"
+            className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="lut-collection-tab-export"
+                  aria-pressed={collectionTab === "export"}
+                  onClick={() => setCollectionTab("export")}
+                  className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                    collectionTab === "export"
+                      ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  JSON 書出
+                </button>
+                <button
+                  type="button"
+                  data-testid="lut-collection-tab-import"
+                  aria-pressed={collectionTab === "import"}
+                  onClick={() => setCollectionTab("import")}
+                  className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                    collectionTab === "import"
+                      ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  JSON 取込
+                </button>
+              </div>
+              {collectionTab === "export" && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="lut-collection-copy-btn"
+                    onClick={() => void handleCopyCollection()}
+                    className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ClipboardCopy className="h-2.5 w-2.5" />
+                    <span>{copiedCollection ? "済" : "コピー"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="lut-collection-download-btn"
+                    onClick={handleDownloadCollection}
+                    className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-2.5 w-2.5" />
+                    <span>保存</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {collectionTab === "export" ? (
+              <pre
+                data-testid="lut-collection-preview"
+                className="max-h-[84px] w-full overflow-auto rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)]"
+              >
+                {collectionJsonPreview}
+              </pre>
+            ) : (
+              <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-1">
+                  <select
+                    aria-label="重複ルックの扱い"
+                    data-testid="lut-collection-duplicate-mode"
+                    value={duplicateMode}
+                    onChange={(e) => setDuplicateMode(e.target.value as LutCollectionDuplicateMode)}
+                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                  >
+                    <option value="skip">重複: スキップ</option>
+                    <option value="overwrite">重複: 上書き</option>
+                    <option value="duplicate">重複: 別名追加</option>
+                  </select>
+                  <input
+                    ref={collectionFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleCollectionFileChange(e)}
+                    className="sr-only"
+                  />
+                  <button
+                    type="button"
+                    data-testid="lut-collection-file-btn"
+                    onClick={() => collectionFileInputRef.current?.click()}
+                    className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    ファイル
+                  </button>
+                </div>
+                <textarea
+                  data-testid="lut-collection-import-textarea"
+                  value={importJsonText}
+                  onChange={(e) => setImportJsonText(e.target.value)}
+                  placeholder="コレクション JSON を貼り付け"
+                  className="h-[58px] w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={disabled || importJsonText.trim().length === 0}
+                  data-testid="lut-collection-import-submit"
+                  onClick={handleImportCollection}
+                  className="h-[24px] w-full rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  コレクションを取り込む
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Category Filter Tabs */}
       <div
         role="tablist"
@@ -595,49 +1105,85 @@ export function LutBrowserPanel({
 
         {visibleLuts.map((lut) => {
           const isSelected = activeLut?.id === lut.id;
+          const isFavorite = favoriteIdSet.has(lut.id);
+          const hasNote = Boolean(presetState.usageNotes[lut.id]?.trim());
           const swatches = computeLutPreviewSwatches(lut, 1);
           return (
-            <button
+            <div
               key={lut.id}
-              type="button"
-              disabled={disabled}
-              data-lut-card={lut.id}
-              aria-pressed={isSelected}
-              onClick={() => handleSelectLut(lut.id)}
-              title={lut.description ?? lut.title}
-              className={`flex flex-col gap-1.5 rounded-[3px] border p-1.5 text-left transition-colors ${
+              className={`group relative flex flex-col gap-1.5 rounded-[3px] border p-1.5 text-left transition-colors ${
                 isSelected
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
               }`}
             >
-              {/* 6-chip live graded studio color swatch strip */}
-              <div
-                data-lut-swatches={lut.id}
-                className="flex h-5 w-full overflow-hidden rounded-[2px] border border-[rgba(0,0,0,0.45)]"
+              <button
+                type="button"
+                disabled={disabled}
+                data-lut-card={lut.id}
+                aria-pressed={isSelected}
+                onClick={() => handleSelectLut(lut.id)}
+                title={presetState.usageNotes[lut.id] || lut.description || lut.title}
+                className="flex w-full flex-col gap-1.5 text-left"
               >
-                {swatches.map((swatch) => (
-                  <span
-                    key={swatch.label}
-                    className="h-full flex-1"
-                    style={{ backgroundColor: swatch.outputHex }}
-                    title={`${swatch.label}: ${swatch.outputHex}`}
-                  />
-                ))}
-              </div>
-
-              <div className="flex items-start justify-between gap-1">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
-                    {getLutDisplayLabel(lut)}
-                  </div>
-                  <div className="truncate text-[9px] text-[var(--text-muted)]">{lut.title}</div>
+                {/* 6-chip live graded studio color swatch strip */}
+                <div
+                  data-lut-swatches={lut.id}
+                  className="flex h-5 w-full overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+                >
+                  {swatches.map((swatch) => (
+                    <span
+                      key={swatch.label}
+                      className="h-full flex-1"
+                      style={{ backgroundColor: swatch.outputHex }}
+                      title={`${swatch.label}: ${swatch.outputHex}`}
+                    />
+                  ))}
                 </div>
-                <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.25 font-timecode text-[8px] text-[var(--text-secondary)]">
-                  {lut.source === "custom" ? "CUSTOM" : formatLutDimensionBadge(lut)}
-                </span>
-              </div>
-            </button>
+
+                <div className="flex items-start justify-between gap-1 pr-5">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                      {getLutDisplayLabel(lut)}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className="truncate text-[10px] text-[var(--text-muted)]">
+                        {lut.title}
+                      </span>
+                      {hasNote && (
+                        <span className="shrink-0 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1 text-[10px] text-[var(--tone-blue-fg)]">
+                          メモ
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={disabled}
+                aria-pressed={isFavorite}
+                aria-label={
+                  isFavorite
+                    ? `${getLutDisplayLabel(lut)}のお気に入り解除`
+                    : `${getLutDisplayLabel(lut)}をお気に入り固定`
+                }
+                title={isFavorite ? "お気に入り固定を解除" : "お気に入り固定"}
+                data-testid={`lut-fav-${lut.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  lutPresetActions.toggleFavorite(lut.id);
+                }}
+                className={`absolute bottom-1.5 right-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-[2px] border transition-colors ${
+                  isFavorite
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : "border-transparent bg-transparent text-[var(--text-muted)] hover:border-[var(--border-default)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Star className={`h-2.5 w-2.5 ${isFavorite ? "fill-current" : ""}`} />
+              </button>
+            </div>
           );
         })}
 
