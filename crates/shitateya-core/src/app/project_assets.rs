@@ -172,11 +172,17 @@ impl ShitateyaApp {
             &explicit_excluded,
         )?;
 
+        let excluded_path_set: BTreeSet<String> = outcome
+            .excluded_non_redistributable
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
         let mut used_lower_names = BTreeSet::new();
         let mut bundled_entries = Vec::with_capacity(loaded_projects.len());
         for (idx, (source_path, mut bundle)) in loaded_projects.into_iter().enumerate() {
             let remap = &outcome.project_remaps[idx];
             remap_bundle(&mut bundle, remap);
+            mark_excluded_media_assets(&mut bundle.document, &excluded_path_set);
             convert_paths_under_root_to_relative(&mut bundle, &staging_dir_str);
 
             let file_name = Path::new(&source_path)
@@ -764,6 +770,17 @@ fn collect_non_redistributable_paths(document: &ProjectDocument) -> Vec<String> 
         .filter(|asset| asset.redistributable == Some(false))
         .map(|asset| asset.path.clone())
         .collect()
+}
+
+fn mark_excluded_media_assets(document: &mut ProjectDocument, excluded_paths: &BTreeSet<String>) {
+    if excluded_paths.is_empty() {
+        return;
+    }
+    for asset in &mut document.media_pool {
+        if excluded_paths.contains(&asset.path) {
+            asset.redistributable = Some(false);
+        }
+    }
 }
 
 fn resolve_explicit_excluded_paths(

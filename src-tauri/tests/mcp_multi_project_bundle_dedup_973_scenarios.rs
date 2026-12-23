@@ -224,6 +224,16 @@ fn scenario_7_cli_and_mcp_bundle_extract_and_discovery() {
     );
     let ext_report: Value = serde_json::from_slice(&extract_out.stdout).unwrap();
     assert!(Path::new(ext_report["extracted_project_path"].as_str().unwrap()).is_file());
+    assert_eq!(
+        ext_report["excluded_non_redistributable"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "CLI --exclude-non-redistributable must persist onto bundled MediaAsset so extract-bundle-project also refuses to copy it"
+    );
+    let ext_assets_dir = Path::new(ext_report["assets_dir"].as_str().unwrap());
+    assert!(!ext_assets_dir.join("secret.png").exists());
 
     // 6. MCP 段階的発見（search_tools / describe_tool / call_tool）と直接呼び出し
     let mcp_app = ShitateyaApp::with_in_memory_presets();
