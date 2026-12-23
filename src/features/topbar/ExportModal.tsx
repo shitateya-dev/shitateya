@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -50,6 +51,7 @@ import {
 import { getPhotoProState, photoProActions, usePhotoProState } from "../photo/photoProStore";
 import { SnsBatchExportModal } from "../photo/SnsBatchExportModal";
 import { CustomDeliverPresetsSection } from "./CustomDeliverPresetsSection";
+import { DeliveryQcPanel } from "./DeliveryQcPanel";
 import {
   DELIVER_SOCIAL_PRESETS,
   type DeliverComplianceCheck,
@@ -62,6 +64,7 @@ import {
   mapLegacySnsToDeliverPreset,
   resolveDeliverPresetForCanvas,
 } from "./deliverPresetsEngine";
+import type { DeliveryQcReport } from "./deliveryQcEngine";
 import { ExportCompareView } from "./ExportCompareView";
 import {
   type AdoptedCandidatePatch,
@@ -127,7 +130,7 @@ import {
 } from "./renderQueueEngine";
 import { VideoMultiAspectSection } from "./VideoMultiAspectSection";
 
-export type ExportModalTab = "photo" | "video" | "queue";
+export type ExportModalTab = "photo" | "video" | "qc" | "queue";
 
 export interface ExportProgressState {
   status: "idle" | "running" | "completed" | "cancelled" | "error";
@@ -400,6 +403,9 @@ export function ExportModal({
   const hasEditedPhotoQualityRef = useRef(false);
   const [compareBusy, setCompareBusy] = useState(false);
   const [bundleBusy, setBundleBusy] = useState(false);
+  const [qcBusy, setQcBusy] = useState(false);
+  const [qcReport, setQcReport] = useState<DeliveryQcReport | null>(null);
+  const [qcRunSignal, setQcRunSignal] = useState(0);
 
   const [activeDeliverPresetId, setActiveDeliverPresetId] = useState<DeliverSocialPresetId | null>(
     resolvedInitialDeliverId,
@@ -567,6 +573,7 @@ export function ExportModal({
     setSnsBatchOpen(false);
     setCompareBusy(false);
     setBundleBusy(false);
+    setQcBusy(false);
     cancelRequestedRef.current = false;
     if (ioRangeMs?.inPointMs != null) {
       setInPointSec(Math.max(0, ioRangeMs.inPointMs / 1000));
@@ -875,7 +882,12 @@ export function ExportModal({
   }, [abSlot, currentSettingsSnapshot, slotA, slotB]);
   const displayedProgress = exportProgress ?? localProgress;
   const isExportRunning =
-    busy || queueRunning || compareBusy || bundleBusy || displayedProgress?.status === "running";
+    busy ||
+    queueRunning ||
+    compareBusy ||
+    bundleBusy ||
+    qcBusy ||
+    displayedProgress?.status === "running";
 
   const modalRef = useRef<HTMLDivElement>(null);
   const isExportRunningRef = useRef(isExportRunning);
@@ -1795,7 +1807,7 @@ export function ExportModal({
             </section>
           )}
           {/* Output target switch */}
-          <div className="grid grid-cols-3 gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
+          <div className="grid grid-cols-2 gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5 sm:grid-cols-4">
             <button
               type="button"
               data-export-tab="photo"
@@ -1828,6 +1840,22 @@ export function ExportModal({
             </button>
             <button
               type="button"
+              data-export-tab="qc"
+              data-testid="export-tab-qc"
+              disabled={isExportRunning}
+              aria-pressed={target === "qc"}
+              onClick={() => setTarget("qc")}
+              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-100 ${
+                target === "qc"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:text-[var(--select-fg-disabled)]"
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>納品前 QC</span>
+            </button>
+            <button
+              type="button"
               data-export-tab="queue"
               data-testid="export-tab-queue"
               disabled={isExportRunning}
@@ -1844,7 +1872,7 @@ export function ExportModal({
             </button>
           </div>
 
-          {target !== "queue" && (
+          {target !== "queue" && target !== "qc" && (
             <label className="block space-y-1">
               <span className="text-[11px] text-[var(--text-secondary)]">出力ファイル名</span>
               <input
@@ -1856,7 +1884,18 @@ export function ExportModal({
             </label>
           )}
 
-          {target === "queue" ? (
+          {target === "qc" ? (
+            <DeliveryQcPanel
+              studio={studio}
+              targetWidth={selectedResolution.width}
+              targetHeight={selectedResolution.height}
+              targetFps={videoFps === projectVideoFps ? undefined : videoFps}
+              disabled={busy || queueRunning || compareBusy || bundleBusy}
+              onBusyChange={setQcBusy}
+              onReportChange={setQcReport}
+              runSignal={qcRunSignal}
+            />
+          ) : target === "queue" ? (
             <RenderQueuePanel
               jobs={queueJobs}
               projectId={studio.project.id}
@@ -2697,7 +2736,7 @@ export function ExportModal({
           )}
 
           {/* Actionable Photo Export Diagnostic Card */}
-          {activeExportDiagnostic && (
+          {activeExportDiagnostic && target !== "qc" && (
             <div
               role="alert"
               data-testid="export-error-diagnostic"
@@ -2742,7 +2781,7 @@ export function ExportModal({
             </div>
           )}
 
-          {stagedNotice && target !== "queue" && (
+          {stagedNotice && target !== "queue" && target !== "qc" && (
             <div
               data-testid="export-staged-notice"
               className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--status-ok)]/50 bg-[var(--status-ok)]/10 px-2.5 py-1.5 text-[11px] text-[var(--status-ok)]"
@@ -2770,7 +2809,35 @@ export function ExportModal({
           data-testid="export-estimate-summary"
           className="shrink-0 space-y-1.5 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2"
         >
-          {target === "queue" ? (
+          {target === "qc" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                  納品前 QC 判定
+                </span>
+                <span
+                  data-testid="export-qc-summary-badge"
+                  className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                    !qcReport || qcReport.overallStatus === "fail"
+                      ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                      : qcReport.overallStatus === "warn"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                  }`}
+                >
+                  {qcReport
+                    ? `${qcReport.overallStatus === "pass" ? "合格" : qcReport.overallStatus === "warn" ? "要確認" : "不合格"} ${qcReport.passRatePct}%`
+                    : "未検査"}
+                </span>
+              </div>
+              {qcReport && (
+                <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
+                  ブロッカー {qcReport.blockerCount} / 警告 {qcReport.warningCount} / 通過{" "}
+                  {qcReport.passedCount}
+                </span>
+              )}
+            </div>
+          ) : target === "queue" ? (
             <>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[11px] font-medium text-[var(--text-secondary)]">
@@ -2877,7 +2944,41 @@ export function ExportModal({
           data-testid="export-modal-footer"
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2"
         >
-          {target === "queue" ? (
+          {target === "qc" ? (
+            <>
+              <button
+                type="button"
+                data-testid="export-qc-footer-rerun-btn"
+                disabled={isExportRunning}
+                onClick={() => setQcRunSignal((n) => n + 1)}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+                <span>再検査</span>
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isExportRunning}
+                  onClick={() => {
+                    if (!isExportRunningRef.current) studio.setExportModalOpen(false);
+                  }}
+                  className="whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  閉じる
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-qc-footer-video-btn"
+                  disabled={isExportRunning}
+                  onClick={() => setTarget("video")}
+                  className="border border-transparent whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  動画設定へ
+                </button>
+              </div>
+            </>
+          ) : target === "queue" ? (
             <>
               <div className="flex flex-wrap items-center gap-1.5">
                 {queueTotals.failedCount > 0 && (
