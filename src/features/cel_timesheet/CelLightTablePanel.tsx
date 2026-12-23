@@ -1016,10 +1016,12 @@ export function CelLightTablePanel({
                 data-testid="cel-lt-share-toggle"
                 onKeyDown={guardButtonKeyDown}
                 onClick={() => {
-                  setShareOpen((prev) => {
-                    if (prev) abortActiveImport();
-                    return !prev;
-                  });
+                  if (shareOpen) {
+                    abortActiveImport();
+                    setShareOpen(false);
+                  } else {
+                    setShareOpen(true);
+                  }
                 }}
                 className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >

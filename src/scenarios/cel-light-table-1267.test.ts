@@ -1155,6 +1155,18 @@ describe("Issue #1267: 2Dアニメ・ライトテーブル＆多段オニオン�
     expect(getCelLightTableSnapshot("bad").undoCount).toBe(0);
     expect(getCelLightTableSnapshot("good").pins.length).toBe(2);
 
+    // Fast-path schema-corrupted project must also be preserved verbatim when a clean sibling writes!
+    celLightTableActions.resetForTest();
+    const schemaBadSlice = `{"settings":{"enabled":"broken"},"pins":[]}`;
+    const fastPathIsolatedRaw = `{"schema":"${CEL_LIGHTTABLE_STORE_SCHEMA}","version":1,"projects":{"bad":${schemaBadSlice},"good":${validSlice}}}`;
+    storage.setItem(CEL_LIGHTTABLE_STORAGE_KEY, fastPathIsolatedRaw);
+    expect(getCelLightTableSnapshot("bad").loadCorrupted).toBe(true);
+    expect(
+      celLightTableActions.addPin("good", { sourceFrame: 8, label: "追加C", totalFrames: 120 }).ok,
+    ).toBe(true);
+    expect(getCelLightTableSnapshot("bad").loadCorrupted).toBe(true);
+    expect(storage.getItem(CEL_LIGHTTABLE_STORAGE_KEY) ?? "").toContain(`"bad":${schemaBadSlice}`);
+
     // No-op updateSettings / updatePin must NOT push empty Undo or clear Redo!
     const preNoopUndo = getCelLightTableSnapshot("good").undoCount;
     celLightTableActions.updateSettings("good", {

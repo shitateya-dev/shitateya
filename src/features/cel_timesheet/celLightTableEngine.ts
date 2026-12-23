@@ -1113,7 +1113,7 @@ export function scanStorageEnvelopeSafety(raw: string): StorageEnvelopeScanResul
         });
       } else {
         projects.set(key, {
-          rawSlice: "",
+          rawSlice: JSON.stringify(projMap[key]),
           valid: false,
           error: val.error,
         });
