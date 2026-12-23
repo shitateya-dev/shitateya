@@ -334,10 +334,10 @@ export function PresetsBrowserPanel({
     <section
       data-testid="presets-browser-panel"
       aria-label="プリセットブラウザ"
-      className={`flex min-h-0 flex-col bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
+      className={`flex w-full min-w-0 max-w-full flex-col overflow-hidden bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2 py-2">
         <div className="flex items-center gap-1.5">
           <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           <h2 className="text-[11px] font-semibold tracking-[0.02em] text-[var(--text-primary)]">
@@ -451,15 +451,15 @@ export function PresetsBrowserPanel({
           {/* Favorites Filter, Sort, Match Count & 1-Click Reset */}
           <div
             data-testid="presets-controls-bar"
-            className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10px]"
+            className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]"
           >
-            <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
               <button
                 type="button"
                 data-testid="presets-favorites-only-btn"
                 aria-pressed={favoritesOnly}
                 onClick={() => setFavoritesOnly((prev) => !prev)}
-                className={`inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                className={`inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
                   favoritesOnly
                     ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -473,7 +473,7 @@ export function PresetsBrowserPanel({
                 aria-label="プリセット並び替え"
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as PresetSortMode)}
-                className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)]"
+                className="h-[22px] min-w-0 max-w-full rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
               >
                 {PRESET_SORT_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
@@ -482,10 +482,10 @@ export function PresetsBrowserPanel({
                 ))}
               </select>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
               <span
                 data-testid="presets-match-count"
-                className="font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
+                className="whitespace-nowrap font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
               >
                 表示 {filteredPresets.length} / {allPresets.length} 件
               </span>
@@ -494,7 +494,7 @@ export function PresetsBrowserPanel({
                   type="button"
                   data-testid="presets-filter-clear-btn"
                   onClick={handleClearFilters}
-                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   解除
                 </button>
@@ -528,7 +528,7 @@ export function PresetsBrowserPanel({
           )}
 
           {/* Preset List */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          <div className="min-h-0 min-w-0 max-w-full flex-1 overflow-x-hidden overflow-y-auto p-2">
             {filteredPresets.length === 0 ? (
               <div
                 data-testid="presets-empty-state"
@@ -539,7 +539,7 @@ export function PresetsBrowserPanel({
                   : "条件に一致するプリセットが見つかりませんでした。"}
               </div>
             ) : (
-              <ul className="space-y-1.5" aria-label="プリセット一覧">
+              <ul className="min-w-0 max-w-full space-y-1.5" aria-label="プリセット一覧">
                 {filteredPresets.map((preset) => {
                   const selected = storeState.selectedPresetId === preset.id;
                   const paramCount = Object.keys(preset.parameters).length;
@@ -556,7 +556,7 @@ export function PresetsBrowserPanel({
                       title="タイムラインのクリップへドラッグ＆ドロップで直接適用"
                       onDragStart={(e) => handlePresetDragStart(e, preset)}
                       onDragEnd={handlePresetDragEnd}
-                      className={`cursor-grab rounded-[2px] border p-2 transition-colors active:cursor-grabbing ${
+                      className={`min-w-0 max-w-full cursor-grab overflow-hidden rounded-[2px] border p-2 transition-colors active:cursor-grabbing ${
                         isDraggingThis
                           ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] opacity-75"
                           : selected
@@ -674,15 +674,15 @@ export function PresetsBrowserPanel({
             open={shareOpen || undefined}
             onToggle={(e) => setShareOpen((e.currentTarget as HTMLDetailsElement).open)}
             data-testid="presets-share-drawer"
-            className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+            className="min-w-0 max-w-full shrink-0 overflow-hidden border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]"
           >
-            <summary className="flex cursor-pointer list-none items-center justify-between px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
-              <span>カタログ書出・共有（{savedPacks.length}件）</span>
-              <span className="font-normal text-[var(--text-muted)]">開閉</span>
+            <summary className="flex min-w-0 cursor-pointer list-none items-center justify-between gap-2 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+              <span className="truncate">カタログ書出・共有（{savedPacks.length}件）</span>
+              <span className="shrink-0 font-normal text-[var(--text-muted)]">開閉</span>
             </summary>
-            <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-2">
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <div className="flex items-center gap-1">
+            <div className="min-w-0 max-w-full space-y-1.5 overflow-hidden border-t border-[var(--border-subtle)] p-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
                   {(
                     [
                       { id: "markdown", label: "Markdown" },
@@ -696,7 +696,7 @@ export function PresetsBrowserPanel({
                       data-testid={`presets-export-format-${fmt.id}`}
                       aria-pressed={exportFormat === fmt.id}
                       onClick={() => setExportFormat(fmt.id)}
-                      className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
+                      className={`h-[22px] shrink-0 rounded-[2px] border px-1.5 text-[10px] font-medium ${
                         exportFormat === fmt.id
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -706,12 +706,12 @@ export function PresetsBrowserPanel({
                     </button>
                   ))}
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
                   <button
                     type="button"
                     data-testid="presets-export-copy-btn"
                     onClick={() => void handleCopyExport()}
-                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     <Copy className="h-2.5 w-2.5" />
                     <span>{copiedExport ? "コピー済" : "コピー"}</span>
@@ -720,7 +720,7 @@ export function PresetsBrowserPanel({
                     type="button"
                     data-testid="presets-export-download-btn"
                     onClick={handleDownloadExport}
-                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     <Download className="h-2.5 w-2.5" />
                     <span>保存</span>
@@ -729,25 +729,25 @@ export function PresetsBrowserPanel({
               </div>
               <pre
                 data-testid="presets-export-preview"
-                className="m-0 max-h-[88px] overflow-auto rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
+                className="m-0 max-h-[88px] w-full min-w-0 max-w-full overflow-auto break-all rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
               >
                 {exportText}
               </pre>
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <label className="inline-flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-                  <span>重複時</span>
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+                <label className="inline-flex min-w-0 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                  <span className="shrink-0">重複時</span>
                   <select
                     data-testid="presets-import-policy"
                     value={importPolicy}
                     onChange={(e) => setImportPolicy(e.target.value as PresetImportConflictPolicy)}
-                    className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
+                    className="h-[22px] min-w-0 max-w-full rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
                   >
                     <option value="skip">スキップ</option>
                     <option value="overwrite">上書き</option>
                     <option value="rename">別名追加</option>
                   </select>
                 </label>
-                <div className="flex items-center gap-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -759,7 +759,7 @@ export function PresetsBrowserPanel({
                     type="button"
                     data-testid="presets-import-file-btn"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     <Upload className="h-2.5 w-2.5" />
                     <span>ファイル</span>
@@ -768,7 +768,7 @@ export function PresetsBrowserPanel({
                     type="button"
                     data-testid="presets-import-apply-btn"
                     onClick={() => applyImportText(importJsonText)}
-                    className="inline-flex h-[22px] items-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="inline-flex h-[22px] shrink-0 items-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     読込
                   </button>
@@ -781,7 +781,7 @@ export function PresetsBrowserPanel({
                 value={importJsonText}
                 onChange={(e) => setImportJsonText(e.target.value)}
                 placeholder="shitateya-preset-catalog-pack v1 の JSON…"
-                className="w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="w-full min-w-0 max-w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
               {savedPacks.length > 0 && (
                 <div data-testid="presets-saved-packs-list" className="space-y-1">
