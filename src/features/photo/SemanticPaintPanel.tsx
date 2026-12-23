@@ -91,6 +91,8 @@ export function SemanticPaintPanel({
   const history = resolveProjectSemanticHistory(storeState, projectId);
   const layerMap = layerId ? resolvedProjectState.layers[layerId] : undefined;
   const activeSwatch = resolveActiveSwatch(resolvedProjectState);
+  const activeCutOverride =
+    activeSwatch && layerMap ? (layerMap.cutColorOverrides[activeSwatch.colorId] ?? null) : null;
 
   const sliderDrafts = useStudioRangeSliderDrafts<undefined>();
   const [selectedGroup, setSelectedGroup] = useState<string>("すべて");
@@ -103,12 +105,17 @@ export function SemanticPaintPanel({
   const [settingRevDraft, setSettingRevDraft] = useState(
     resolvedProjectState.palette.settingRevision ?? "採用版 v1",
   );
-  const [cutOverrideLabelDraft, setCutOverrideLabelDraft] = useState("回想用");
-  const [cutOverrideHexDraft, setCutOverrideHexDraft] = useState("#9A7B56");
+  const [cutOverrideLabelDraft, setCutOverrideLabelDraft] = useState(
+    activeCutOverride?.label ?? "回想用",
+  );
+  const [cutOverrideHexDraft, setCutOverrideHexDraft] = useState(
+    activeCutOverride?.hex ?? "#9A7B56",
+  );
   const [statusNotice, setStatusNotice] = useState<{
     readonly text: string;
     readonly tone: "status" | "alert";
   } | null>(null);
+  const preserveNoticeOnNextColorIdRef = useRef<string | null>(null);
 
   const showStatus = (text: string) => setStatusNotice({ text, tone: "status" });
   const showAlert = (text: string) => setStatusNotice({ text, tone: "alert" });
@@ -150,8 +157,6 @@ export function SemanticPaintPanel({
       : null;
 
   const isApproved = layerMap?.approvalStatus === "approved";
-  const activeCutOverride =
-    activeSwatch && layerMap ? (layerMap.cutColorOverrides[activeSwatch.colorId] ?? null) : null;
   const layerRegionCount = layerMap?.regions.length ?? 0;
   const excludedRegions = layerMap?.excludedRegions ?? [];
 
@@ -244,6 +249,18 @@ export function SemanticPaintPanel({
   const cutOverrideSyncKey = `${scopeKey}::${layerId ?? ""}::${activeColorId ?? ""}::${activeCutOverrideHex ?? ""}::${activeCutOverrideLabel ?? ""}`;
   const prevCutOverrideSyncKeyRef = useRef(cutOverrideSyncKey);
 
+  const prevColorIdRef = useRef(activeColorId);
+  useEffect(() => {
+    if (prevColorIdRef.current === activeColorId) return;
+    prevColorIdRef.current = activeColorId;
+    if (preserveNoticeOnNextColorIdRef.current === activeColorId) {
+      preserveNoticeOnNextColorIdRef.current = null;
+      return;
+    }
+    preserveNoticeOnNextColorIdRef.current = null;
+    setStatusNotice(null);
+  }, [activeColorId]);
+
   useEffect(() => {
     if (prevCutOverrideSyncKeyRef.current === cutOverrideSyncKey) return;
     prevCutOverrideSyncKeyRef.current = cutOverrideSyncKey;
@@ -286,6 +303,7 @@ export function SemanticPaintPanel({
       projectId,
     );
     setNewPartDraft("");
+    preserveNoticeOnNextColorIdRef.current = created.colorId;
     showStatus(`「${created.group}・${created.part}」(${created.hex}) を追加しました`);
   };
 
@@ -374,6 +392,7 @@ export function SemanticPaintPanel({
             data-testid="semantic-paint-undo-btn"
             disabled={disabled || history.past.length === 0}
             onClick={() => {
+              sliderDrafts.cancelActive(undefined, false);
               semanticPaintActions.undo(projectId);
               showStatus("直前の色指定・塗り操作を元に戻しました");
             }}
@@ -388,6 +407,7 @@ export function SemanticPaintPanel({
             data-testid="semantic-paint-redo-btn"
             disabled={disabled || history.future.length === 0}
             onClick={() => {
+              sliderDrafts.cancelActive(undefined, false);
               semanticPaintActions.redo(projectId);
               showStatus("やり直しました");
             }}
@@ -426,7 +446,10 @@ export function SemanticPaintPanel({
           data-testid="semantic-paint-bucket-toggle"
           aria-pressed={storeState.bucketPaintActive}
           disabled={disabled || !layerId}
-          onClick={() => semanticPaintActions.toggleBucketPaintActive()}
+          onClick={() => {
+            if (disabled || !layerId) return;
+            semanticPaintActions.toggleBucketPaintActive();
+          }}
           className={`flex w-full items-center justify-center gap-1.5 rounded-[2px] border px-2 py-1 text-[10.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             storeState.bucketPaintActive
               ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
@@ -435,7 +458,7 @@ export function SemanticPaintPanel({
         >
           <PaintBucket className="h-3 w-3 shrink-0" />
           <span className="truncate">
-            {storeState.bucketPaintActive
+            {storeState.bucketPaintActive && !disabled && layerId
               ? "隙間閉じ塗り中（キャンバスをクリック）"
               : "選択中の部位色でキャンバスを塗る"}
           </span>
@@ -626,6 +649,8 @@ export function SemanticPaintPanel({
                   disabled={disabled}
                   onClick={() => {
                     if (disabled || isSelected) return;
+                    preserveNoticeOnNextColorIdRef.current = null;
+                    setStatusNotice(null);
                     semanticPaintActions.setActiveColorId(swatch.colorId, projectId);
                   }}
                   className="flex min-w-0 flex-1 flex-col text-left disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1023,7 +1048,10 @@ export function SemanticPaintPanel({
                 aria-label="設定資料名"
                 disabled={disabled}
                 value={settingDocDraft}
-                onChange={(e) => setSettingDocDraft(e.target.value)}
+                onChange={(e) => {
+                  setSettingDocDraft(e.target.value);
+                  setStatusNotice((prev) => (prev?.tone === "alert" ? null : prev));
+                }}
                 onKeyDown={handleTextInputKeyDown}
                 className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
@@ -1051,10 +1079,14 @@ export function SemanticPaintPanel({
                     return;
                   }
                   const nextRev = settingRevDraft.trim() || "採用版 v1";
+                  if (settingRevDraft !== nextRev) {
+                    setSettingRevDraft(nextRev);
+                  }
                   if (
                     nextDoc === resolvedProjectState.palette.settingDocTitle &&
                     nextRev === (resolvedProjectState.palette.settingRevision ?? "採用版 v1")
                   ) {
+                    setStatusNotice((prev) => (prev?.tone === "alert" ? null : prev));
                     return;
                   }
                   semanticPaintActions.linkSettingDocument(nextDoc, nextRev, projectId);
@@ -1106,6 +1138,7 @@ export function SemanticPaintPanel({
             data-testid="semantic-paint-clear-layer-btn"
             disabled={disabled}
             onClick={() => {
+              sliderDrafts.cancelActive(undefined, false);
               semanticPaintActions.clearLayerPaint(layerId, projectId);
               showStatus("この絵の部位塗りをクリアしました");
             }}

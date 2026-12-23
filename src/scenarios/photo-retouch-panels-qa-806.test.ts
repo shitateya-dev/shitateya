@@ -549,6 +549,7 @@ function createTwoPocketLineArt(width: number, height: number): Uint8ClampedArra
   drawBox(6, 6, 26, 26);
   drawBox(42, 6, 26, 26);
   drawBox(6, 40, 26, 26);
+  drawBox(42, 40, 26, 26);
   return rgba;
 }
 
@@ -1020,9 +1021,24 @@ describe("Issue #806: 写真レタッチ・部位塗り・文字装飾・接地�
     await act(async () => {
       const p = harness.container.findByTestId("telop-preset-youtube_shock_gold");
       if (p) clickEl(p);
+      const w = harness.container.findByTestId(`telop-warp-kind-${activeTelop.warp.kind}`);
+      if (w) clickEl(w);
+      const outlineColor = harness.container.findByTestId("telop-outline-color-inner");
+      if (outlineColor) {
+        getReactProps(outlineColor).onChange(
+          changeEvent(outlineColor, activeTelop.outlines[0].color),
+        );
+      }
+      const gradColor = harness.container.findByTestId("telop-grad-start");
+      if (gradColor) {
+        getReactProps(gradColor).onChange(
+          changeEvent(gradColor, activeTelop.gradientFill.stops[0].color),
+        );
+      }
     });
     expect(onTelopChange).toHaveBeenCalledTimes(0);
 
+    // enabled: false → 同じプリセット・同じワープ形状で再有効化
     await harness.render(
       createElement(TextWarpTelopPanel, {
         config: { ...activeTelop, enabled: false },
@@ -1036,23 +1052,107 @@ describe("Issue #806: 写真レタッチ・部位塗り・文字装飾・接地�
     expect(onTelopChange).toHaveBeenCalledTimes(1);
     expect(onTelopChange.mock.calls[0][0].enabled).toBe(true);
 
+    onTelopChange.mockClear();
+    await act(async () => {
+      const w = harness.container.findByTestId(`telop-warp-kind-${activeTelop.warp.kind}`);
+      if (w) clickEl(w);
+    });
+    expect(onTelopChange).toHaveBeenCalledTimes(1);
+    expect(onTelopChange.mock.calls[0][0].enabled).toBe(true);
+
+    // warp.kind === "none" の再クリック = 0 回
+    onTelopChange.mockClear();
+    await harness.render(
+      createElement(TextWarpTelopPanel, {
+        config: createDefaultTextWarpTelopConfig(),
+        onChange: onTelopChange,
+      }),
+    );
+    await act(async () => {
+      const wNone = harness.container.findByTestId("telop-warp-kind-none");
+      if (wNone) clickEl(wNone);
+    });
+    expect(onTelopChange).toHaveBeenCalledTimes(0);
+
+    // 個別オフ（outline/shadow/gradient）の色変更は自動有効化する
+    const offSubCfg = {
+      ...activeTelop,
+      outlines: [
+        { ...activeTelop.outlines[0], enabled: false },
+        activeTelop.outlines[1],
+        activeTelop.outlines[2],
+      ] as const,
+      shadow: { ...activeTelop.shadow, enabled: false },
+      gradientFill: { ...activeTelop.gradientFill, enabled: false },
+    };
+    await harness.render(
+      createElement(TextWarpTelopPanel, {
+        config: offSubCfg,
+        onChange: onTelopChange,
+      }),
+    );
+    await act(async () => {
+      const outlineColor = harness.container.findByTestId("telop-outline-color-inner");
+      if (outlineColor) {
+        getReactProps(outlineColor).onChange(
+          changeEvent(outlineColor, offSubCfg.outlines[0].color),
+        );
+      }
+      const shadowColor = harness.container.findByTestId("telop-shadow-color");
+      if (shadowColor) {
+        getReactProps(shadowColor).onChange(changeEvent(shadowColor, offSubCfg.shadow.color));
+      }
+      const gradColor = harness.container.findByTestId("telop-grad-start");
+      if (gradColor) {
+        getReactProps(gradColor).onChange(
+          changeEvent(gradColor, offSubCfg.gradientFill.stops[0].color),
+        );
+      }
+    });
+    expect(onTelopChange).toHaveBeenCalledTimes(3);
+
     const onReflChange = vi.fn();
     const activeRefl = applyGroundReflectionPreset("glossy_table");
     await harness.render(
       createElement(GroundReflectionPanel, {
         config: activeRefl,
+        layerName: "商品",
         onChange: onReflChange,
       }),
     );
     await act(async () => {
       const p = harness.container.findByTestId("ground-reflection-preset-glossy_table");
       if (p) clickEl(p);
+      const sc = harness.container.findByTestId("ground-reflection-shadow-color");
+      if (sc) getReactProps(sc).onChange(changeEvent(sc, activeRefl.shadowColorHex));
     });
     expect(onReflChange).toHaveBeenCalledTimes(0);
 
+    // ドラッグ中の同名別レイヤー切替（外部値変化）で下書き破棄
+    const reflOpacity = harness.container.findByTestId("ground-reflection-opacity");
+    const reflOpacityVal = harness.container.findByTestId("ground-reflection-opacity-value");
+    if (reflOpacity && reflOpacityVal) {
+      await act(async () => {
+        getReactProps(reflOpacity).onPointerDown(pointerEvent(reflOpacity, 40, 0));
+        getReactProps(reflOpacity).onChange(changeEvent(reflOpacity, "0.9"));
+      });
+      expect(reflOpacityVal.textContent).toBe("90%");
+      await harness.render(
+        createElement(GroundReflectionPanel, {
+          config: { ...activeRefl, reflectionOpacity: 0.2 },
+          layerName: "商品",
+          onChange: onReflChange,
+        }),
+      );
+      expect(reflOpacityVal.textContent).toBe("20%");
+      expect(onReflChange).toHaveBeenCalledTimes(0);
+    }
+
+    // bypassed: true / enabled: false からのプリセット再有効化
     await harness.render(
       createElement(GroundReflectionPanel, {
         config: { ...activeRefl, bypassed: true },
+        layerName: "商品",
         onChange: onReflChange,
       }),
     );
@@ -1062,6 +1162,21 @@ describe("Issue #806: 写真レタッチ・部位塗り・文字装飾・接地�
     });
     expect(onReflChange).toHaveBeenCalledTimes(1);
     expect(onReflChange.mock.calls[0][0].bypassed).toBe(false);
+
+    onReflChange.mockClear();
+    await harness.render(
+      createElement(GroundReflectionPanel, {
+        config: { ...activeRefl, enabled: false },
+        layerName: "商品",
+        onChange: onReflChange,
+      }),
+    );
+    await act(async () => {
+      const p = harness.container.findByTestId("ground-reflection-preset-glossy_table");
+      if (p) clickEl(p);
+    });
+    expect(onReflChange).toHaveBeenCalledTimes(1);
+    expect(onReflChange.mock.calls[0][0].enabled).toBe(true);
   });
 
   it("シナリオ 3 & 4A: SemanticPaintPanel の IME/Escape 保護（全 5 入力欄）、下書き同期、空資料名誤解除防止、alert→status 復帰、無効時の補助 6 ボタン完全遮断", async () => {
@@ -1109,7 +1224,74 @@ describe("Issue #806: 写真レタッチ・部位塗り・文字装飾・接地�
 
     await mountSemantic(projectId, layerId, false);
 
-    // 1. 全 5 入力欄で IME 中 Enter/Escape が伝播せず・blur せず、非変換 Escape が値保持 blur + 伝播停止
+    // 0. 初回マウント直後のカット個別色下書き同期（Blocking #1 回帰防止）と「設定」保存一致
+    expect(harness.container.findByTestId("semantic-cut-override-hex")?.value).toBe("#884422");
+    expect(harness.container.findByTestId("semantic-cut-override-label")?.value).toBe("夕景用");
+    const cutApplyBtn = harness.container.findByTestId("semantic-cut-override-apply-btn");
+    const semSetItemSpy = vi.spyOn(storage, "setItem");
+    semSetItemSpy.mockClear();
+    await act(async () => {
+      if (cutApplyBtn) clickEl(cutApplyBtn);
+      const grpAll = harness.container.findByTestId("semantic-group-filter-すべて");
+      if (grpAll) clickEl(grpAll);
+      const selActive = harness.container.findByTestId(`semantic-swatch-select-${activeColorId}`);
+      if (selActive) clickEl(selActive);
+      const colActive = harness.container.findByTestId(`semantic-swatch-color-${activeColorId}`);
+      if (colActive) {
+        getReactProps(colActive).onChange(
+          changeEvent(colActive, initialProj.palette.swatches[0].hex),
+        );
+      }
+      const preserveCb = harness.container.findByTestId("semantic-paint-preserve-lines");
+      if (preserveCb) {
+        getReactProps(preserveCb).onChange(changeEvent(preserveCb, initialProj.preserveLineArt));
+      }
+      const linkBtnNoop = harness.container.findByTestId("semantic-setting-link-btn");
+      if (linkBtnNoop) clickEl(linkBtnNoop);
+    });
+    expect(semSetItemSpy).toHaveBeenCalledTimes(0);
+
+    // 0B. SemanticPaintPanel スライダー（gapClosePx / expandPx）ドラフト追従→Escape復元→解放時1回確定→作品切替破棄
+    const gapSlider = harness.container.findByTestId("semantic-paint-gap-slider");
+    const gapVal = harness.container.findByTestId("semantic-paint-gap-value");
+    const expandSlider = harness.container.findByTestId("semantic-paint-expand-slider");
+    const expandVal = harness.container.findByTestId("semantic-paint-expand-value");
+    if (gapSlider && gapVal && expandSlider && expandVal) {
+      semSetItemSpy.mockClear();
+      await act(async () => {
+        getReactProps(gapSlider).onPointerDown(pointerEvent(gapSlider, 50, 0));
+        getReactProps(gapSlider).onChange(changeEvent(gapSlider, "6"));
+      });
+      expect(gapVal.textContent).toBe("6px");
+      expect(semSetItemSpy).toHaveBeenCalledTimes(0);
+      await act(async () => {
+        harness.dispatchWindow("keydown", { key: "Escape" });
+      });
+      expect(gapVal.textContent).toBe("3px");
+      expect(semSetItemSpy).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        getReactProps(expandSlider).onKeyDown(keyEvent(expandSlider, "ArrowRight"));
+        getReactProps(expandSlider).onPointerDown(pointerEvent(expandSlider, 51, 0));
+        getReactProps(expandSlider).onChange(changeEvent(expandSlider, "2"));
+        getReactProps(expandSlider).onPointerUp(pointerEvent(expandSlider, 51, 0));
+      });
+      expect(resolveProjectSemanticPaint(getSemanticPaintState(), projectId).expandPx).toBe(2);
+      expect(semSetItemSpy).toHaveBeenCalledTimes(1);
+
+      // 作品切替時にアクティブドラッグ下書き破棄
+      semSetItemSpy.mockClear();
+      await act(async () => {
+        getReactProps(gapSlider).onPointerDown(pointerEvent(gapSlider, 52, 0));
+        getReactProps(gapSlider).onChange(changeEvent(gapSlider, "5"));
+      });
+      await mountSemantic("sem-p2", "sem-l2", false);
+      expect(harness.container.findByTestId("semantic-paint-gap-value")?.textContent).toBe("3px");
+      expect(semSetItemSpy).toHaveBeenCalledTimes(0);
+      await mountSemantic(projectId, layerId, false);
+    }
+
+    // 1. 全 5 入力欄で IME 中 Enter/Escape が伝播せず・blur せず、非変換 Escape が値保持 blur + 伝播停止、通常 Enter も伝播停止
     const textInputIds = [
       "semantic-add-group-input",
       "semantic-add-part-input",
@@ -1138,21 +1320,25 @@ describe("Issue #806: 写真レタッチ・部位塗り・文字装飾・接地�
       expect(parentKeySpy).toHaveBeenCalledTimes(0);
 
       const plainEsc = keyEvent(input, "Escape");
+      const plainEnter = keyEvent(input, "Enter");
       await act(async () => {
+        getReactProps(input).onKeyDown(plainEnter);
         getReactProps(input).onKeyDown(plainEsc);
       });
+      expect(plainEnter.stopPropagation).toHaveBeenCalled();
       expect(harness.document.activeElement).not.toBe(input);
       expect(input.value).toBe(origValue);
       expect(plainEsc.stopPropagation).toHaveBeenCalled();
       expect(plainEsc.preventDefault).toHaveBeenCalled();
     }
 
-    // 2. 空の設定資料名で「採用版を紐づけ」→ 誤解除せず role="alert" 表示、次の成功操作で role="status" へ復帰
+    // 2. 空の設定資料名で「採用版を紐づけ」→ 誤解除せず role="alert" 表示、再入力・復元でクリア、同一資料名＋空白リビジョン正規化抑止
     const docInput = harness.container.findByTestId("semantic-setting-doc-input");
+    const revInput = harness.container.findByTestId("semantic-setting-rev-input");
     const linkBtn = harness.container.findByTestId("semantic-setting-link-btn");
     const notice = harness.container.findByTestId("semantic-paint-status-notice");
-    expect(docInput && linkBtn && notice).toBeTruthy();
-    if (!docInput || !linkBtn || !notice) return;
+    expect(docInput && revInput && linkBtn && notice).toBeTruthy();
+    if (!docInput || !revInput || !linkBtn || !notice) return;
 
     await act(async () => {
       getReactProps(docInput).onChange(changeEvent(docInput, "   "));
@@ -1166,12 +1352,56 @@ describe("Issue #806: 写真レタッチ・部位塗り・文字装飾・接地�
     expect(notice.getAttribute("role")).toBe("alert");
     expect(notice.textContent).toContain("設定資料名を入力してください");
 
-    // 通常の追加成功で role="status" へ復帰
+    // 同一プロジェクト再レンダーで入力中の下書きが勝手に消えない
+    await mountSemantic(projectId, layerId, false);
+    expect(docInput.value).toBe("   ");
+
+    // 元の資料名へ戻してリンク → 既存 alert が消え、空白リビジョンは "採用版 v1" へ正規化
+    await act(async () => {
+      getReactProps(docInput).onChange(changeEvent(docInput, "第1話 色指定書"));
+      getReactProps(revInput).onChange(changeEvent(revInput, "   "));
+    });
+    await act(async () => {
+      clickEl(linkBtn);
+    });
+    expect(
+      resolveProjectSemanticPaint(getSemanticPaintState(), projectId).palette.settingRevision,
+    ).toBe("採用版 v1");
+    expect(revInput.value).toBe("採用版 v1");
+    expect(notice.getAttribute("role")).toBe("status");
+
+    // 通常の追加成功で status 通知 → 別色見本切替で status 通知が消えて「選択中: ...」へ戻る（Blocking #2 回帰防止）
     await act(async () => {
       const addBtn = harness.container.findByTestId("semantic-add-swatch-btn");
       if (addBtn) clickEl(addBtn);
     });
     expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toContain("を追加しました");
+    await act(async () => {
+      const origSel = harness.container.findByTestId(`semantic-swatch-select-${activeColorId}`);
+      if (origSel) clickEl(origSel);
+    });
+    expect(notice.textContent).toContain("選択中:");
+
+    // 塗り残し検査失敗（layerId=null）→ role="alert" → 戻して検査候補除外 → role="status" 復帰
+    await mountSemantic(projectId, null, false);
+    await act(async () => {
+      const runBtn = harness.container.findByTestId("semantic-inspect-run-btn");
+      if (runBtn) {
+        getReactProps(runBtn).onClick();
+      }
+    });
+    expect(
+      harness.container.findByTestId("semantic-paint-status-notice")?.getAttribute("role"),
+    ).toBe("alert");
+    await mountSemantic(projectId, layerId, false);
+    await act(async () => {
+      const excludeBtn = harness.container.findByTestId("semantic-inspect-exclude-btn");
+      if (excludeBtn) clickEl(excludeBtn);
+    });
+    expect(
+      harness.container.findByTestId("semantic-paint-status-notice")?.getAttribute("role"),
+    ).toBe("status");
 
     // 3. 作品切替時に notice と設定資料下書きがリセット/同期される
     await mountSemantic("sem-p2", "sem-l2", false);
@@ -1182,10 +1412,15 @@ describe("Issue #806: 写真レタッチ・部位塗り・文字装飾・接地�
       harness.container.findByTestId("semantic-paint-status-notice")?.getAttribute("role"),
     ).toBe("status");
 
-    // 4. 条件付き補助ボタン 6 箇所を含む disabled={true} 遮断確認（個別色を持つ元の色見本へ戻す）
+    // 4. 条件付き補助ボタン 6 箇所を含む disabled={true} 遮断確認（個別色を持つ元の色見本と 2 件以上の検査候補を確保）
     await act(async () => {
       semanticPaintActions.setActiveColorId(activeColorId, projectId);
+      semanticPaintActions.runUnpaintedInspection(
+        { layerId, sourceRgba: sampleData, width: 80, height: 72, gapClosePx: 2 },
+        projectId,
+      );
     });
+    expect(getSemanticPaintState().inspection.candidates.length).toBeGreaterThanOrEqual(2);
     await mountSemantic(projectId, layerId, true);
     expect(harness.container.findByTestId("semantic-cut-override-hex")?.value).toBe("#884422");
     expect(harness.container.findByTestId("semantic-cut-override-label")?.value).toBe("夕景用");

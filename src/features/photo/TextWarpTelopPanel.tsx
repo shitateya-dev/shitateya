@@ -51,6 +51,7 @@ export function TextWarpTelopPanel({
   const prevRef = useRef({
     layerName,
     disabled,
+    warpKind: config.warp.kind,
     warpDisabled,
     shadowSliderDisabled,
     gradientSliderDisabled,
@@ -70,6 +71,7 @@ export function TextWarpTelopPanel({
   useEffect(() => {
     const prev = prevRef.current;
     const disabledChanged =
+      prev.warpKind !== config.warp.kind ||
       (disabled && !prev.disabled) ||
       (warpDisabled && !prev.warpDisabled) ||
       (shadowSliderDisabled && !prev.shadowSliderDisabled) ||
@@ -97,6 +99,7 @@ export function TextWarpTelopPanel({
     prevRef.current = {
       layerName,
       disabled,
+      warpKind: config.warp.kind,
       warpDisabled,
       shadowSliderDisabled,
       gradientSliderDisabled,
@@ -115,6 +118,7 @@ export function TextWarpTelopPanel({
   }, [
     layerName,
     disabled,
+    config.warp.kind,
     warpDisabled,
     shadowSliderDisabled,
     gradientSliderDisabled,
@@ -501,7 +505,7 @@ export function TextWarpTelopPanel({
               />
               <span
                 className={`absolute top-0 h-[2px] ${
-                  warpDisabled ? "bg-[var(--select-border-disabled)]" : "bg-[var(--accent-focus)]"
+                  warpDisabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
                 }`}
                 style={{
                   left: `${Math.min(50, ((displayBend + 100) / 200) * 100)}%`,
@@ -549,7 +553,7 @@ export function TextWarpTelopPanel({
                 />
                 <span
                   className={`absolute top-0 h-[2px] ${
-                    warpDisabled ? "bg-[var(--select-border-disabled)]" : "bg-[var(--accent-focus)]"
+                    warpDisabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
                   }`}
                   style={{
                     left: `${Math.min(50, ((displayHDistort + 50) / 100) * 100)}%`,
@@ -596,7 +600,7 @@ export function TextWarpTelopPanel({
                 />
                 <span
                   className={`absolute top-0 h-[2px] ${
-                    warpDisabled ? "bg-[var(--select-border-disabled)]" : "bg-[var(--accent-focus)]"
+                    warpDisabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
                   }`}
                   style={{
                     left: `${Math.min(50, ((displayVDistort + 50) / 100) * 100)}%`,
@@ -700,7 +704,7 @@ export function TextWarpTelopPanel({
                     <span
                       className={`absolute top-0 left-0 h-[2px] ${
                         strokeDisabled
-                          ? "bg-[var(--select-border-disabled)]"
+                          ? "bg-[var(--select-fg-disabled)]"
                           : "bg-[var(--accent-focus)]"
                       }`}
                       style={{ width: `${Math.max(0, Math.min(100, (displayWidth / 32) * 100))}%` }}
@@ -789,7 +793,7 @@ export function TextWarpTelopPanel({
                 <span
                   className={`absolute top-0 left-0 h-[2px] ${
                     shadowSliderDisabled
-                      ? "bg-[var(--select-border-disabled)]"
+                      ? "bg-[var(--select-fg-disabled)]"
                       : "bg-[var(--accent-focus)]"
                   }`}
                   style={{
@@ -908,7 +912,7 @@ export function TextWarpTelopPanel({
               <span
                 className={`absolute top-0 left-0 h-[2px] ${
                   gradientSliderDisabled
-                    ? "bg-[var(--select-border-disabled)]"
+                    ? "bg-[var(--select-fg-disabled)]"
                     : "bg-[var(--accent-focus)]"
                 }`}
                 style={{

@@ -105,7 +105,7 @@ function CompactRetouchSlider({
         <div className="pointer-events-none relative h-[2px] w-full bg-[var(--border-default)]">
           <span
             className={`absolute top-0 left-0 h-[2px] ${
-              disabled ? "bg-[var(--select-border-disabled)]" : "bg-[var(--accent-focus)]"
+              disabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
             }`}
             style={{ width: `${ratio * 100}%` }}
           />
