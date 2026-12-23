@@ -42,7 +42,11 @@ import {
   type ThreePointEditMode,
   type ThreePointEditSource,
 } from "./sourceMonitorEngine";
-import { sourceMonitorStoreActions, useSourceMonitorStore } from "./sourceMonitorStore";
+import {
+  getSourceMonitorStoreSnapshot,
+  sourceMonitorStoreActions,
+  useSourceMonitorStore,
+} from "./sourceMonitorStore";
 
 export interface SourceMonitorPanelProps {
   readonly studio: StudioStateController;
@@ -249,19 +253,19 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
     scrubControllerRef.current = createStudioDragSessionController({
       hasChanged: (origin, draft) => origin.originMs !== draft.nextMs,
       onCommit: (draft, origin) => {
-        if (sourceRef.current.assetId !== origin.assetId) return;
+        if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
         sourceMonitorStoreActions.setPlayheadMs(draft.nextMs);
       },
       onCancel: (origin) => {
-        if (sourceRef.current.assetId !== origin.assetId) return;
+        if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
         sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
       },
       onRestore: (origin) => {
-        if (sourceRef.current.assetId !== origin.assetId) return;
+        if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
         sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
       },
       onWindowPointerMove: (event, session) => {
-        const latest = sourceRef.current;
+        const latest = getSourceMonitorStoreSnapshot().source;
         if (
           !latest.assetId ||
           latest.durationMs <= 0 ||
@@ -547,7 +551,8 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (!hasLoadedAsset || isImeComposingStudioKey(event)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      const latest = sourceRef.current;
+      if (scrubControllerRef.current?.isActive()) return;
+      const latest = getSourceMonitorStoreSnapshot().source;
       if (!latest.assetId || latest.durationMs <= 0) return;
       const frameStepMs = Math.max(1, Math.round(1000 / Math.max(1, fps)));
       const stepMs = event.shiftKey ? 1000 : frameStepMs;
@@ -728,7 +733,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             onPointerUp={handleScrubPointerUp}
             onPointerCancel={handleScrubPointerCancel}
             onLostPointerCapture={handleScrubLostPointerCapture}
-            className="relative flex h-full max-h-[220px] w-full cursor-ew-resize flex-col justify-between overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[#0d1414] p-2.5 select-none"
+            className="relative flex h-full max-h-[220px] w-full cursor-ew-resize touch-none flex-col justify-between overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[#0d1414] p-2.5 select-none"
           >
             <div className="flex items-center justify-between gap-2 text-[10px]">
               <div className="flex min-w-0 items-center gap-1.5 text-[#86efac]">
@@ -871,7 +876,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
           onPointerCancel={handleScrubPointerCancel}
           onLostPointerCapture={handleScrubLostPointerCapture}
           onKeyDown={handleScrubKeyDown}
-          className="relative flex h-[16px] min-w-0 flex-1 cursor-ew-resize items-center select-none"
+          className="relative flex h-[16px] min-w-0 flex-1 cursor-ew-resize touch-none items-center select-none"
         >
           <div className="relative h-[6px] w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#0c0e12]">
             {hasLoadedAsset && (

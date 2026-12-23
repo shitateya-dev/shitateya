@@ -296,10 +296,13 @@ describe("Issue #754: 狭い画面幅の操作バー重なり解消と周辺編�
     expect(topBarCompactHtml).toContain("overflow-x-auto");
     expect(topBarCompactHtml).not.toMatch(/disabled:opacity-(?!100\b)\d+/);
 
-    // TopBar menus must not be trapped inside an overflow-x-auto container
+    // TopBar menus must not be trapped inside an overflow-x-auto container and close on resize/scroll/compact change
     const topBarSrc = readRepoFile("src/features/topbar/TopBar.tsx");
     expect(topBarSrc).toMatch(/isImeComposingStudioKey|isImeComposingKeyEvent/);
     expect(topBarSrc).toContain("pointerdown");
+    expect(topBarSrc).toContain("resize");
+    expect(topBarSrc).toContain("scroll");
+    expect(topBarSrc).toContain("z-[45]");
     expect(topBarSrc).toMatch(/position|fixed/);
 
     const storyboardHtml = renderToStaticMarkup(
@@ -312,7 +315,7 @@ describe("Issue #754: 狭い画面幅の操作バー重なり解消と周辺編�
         onOpenTimelineWorkspace: () => {},
       }),
     );
-    // Storyboard top bar wraps on narrow screens and keeps tablist horizontally scrollable
+    // Storyboard top bar wraps on narrow screens with full-width scrollable tablist row
     const firstHeader = storyboardHtml.slice(
       0,
       storyboardHtml.indexOf('data-testid="storyboard-open-timeline-btn"') > 0
@@ -320,6 +323,7 @@ describe("Issue #754: 狭い画面幅の操作バー重なり解消と周辺編�
         : 4000,
     );
     expect(firstHeader).toContain("flex-wrap");
+    expect(firstHeader).toContain("w-full");
     expect(firstHeader).toContain("overflow-x-auto");
   });
 
@@ -523,8 +527,13 @@ describe("Issue #754: 狭い画面幅の操作バー重なり解消と周辺編�
     const src = readRepoFile("src/features/timeline/ClipAttributesTagsPanel.tsx");
     expect(src).toContain("isImeComposingStudioKey");
     expect(src).toContain("busyRef");
+    expect(src).toContain("scopeGenRef");
     // Same-tag re-click no-op guard
     expect(src).toMatch(/tagId\s*===\s*selectedClipTagId/);
+    // Escape listener sits on clip-tags-section so opening the list keeps Escape reachable immediately
+    const tagsSection = src.match(/data-testid="clip-tags-section"[\s\S]{0,420}/)?.[0] ?? "";
+    expect(tagsSection).toContain("showSameColorList");
+    expect(tagsSection).toContain("onKeyDown");
 
     // Store subscriber stays at 0 when setting identical tag
     clipAttributesTagsActions.setClipTag("proj-754", "clip-1", "rose");
@@ -563,10 +572,12 @@ describe("Issue #754: 狭い画面幅の操作バー重なり解消と周辺編�
     expect(src).not.toContain('fill="#6b7280"');
     expect(contrastRatioHex("#8b95a5", "#0c0e12")).toBeGreaterThanOrEqual(4.5);
 
-    // Tab roving tabIndex + IME guard + shared range slider draft controller
+    // Tab roving tabIndex + IME guard + shared range slider draft controller with live displayGain
     expect(src).toContain("useStudioRangeSliderDrafts");
     expect(src).toContain("isImeComposingStudioKey");
     expect(src).toMatch(/if\s*\(nextMode\s*===\s*activeMode\)\s*return;/);
+    expect(src.match(/gain=\{displayGain\}/g)?.length).toBe(6);
+    expect(src).not.toMatch(/gain=\{gain\}/);
 
     const html = renderToStaticMarkup(
       createElement(VideoScopesPanel, {

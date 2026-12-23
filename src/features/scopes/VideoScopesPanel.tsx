@@ -624,7 +624,7 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
         {vectorscope.targets.map((target) => {
           const tx = cx + target.normX * radius;
           const ty = cy - target.normY * radius;
-          const labelOffset = expanded ? 12 : 9.5;
+          const labelOffset = expanded ? 12 : 11;
           const lx = tx + Math.cos((target.angleDeg * Math.PI) / 180) * labelOffset;
           const ly = ty - Math.sin((target.angleDeg * Math.PI) / 180) * labelOffset;
           return (
@@ -705,7 +705,7 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
   const svgWidth = 280;
   const svgHeight = 148;
   const plot = useMemo<ScopePlotRect>(
-    () => ({ x: 24, y: 12, width: svgWidth - 34, height: svgHeight - 28 }),
+    () => ({ x: 24, y: 12, width: svgWidth - 40, height: svgHeight - 28 }),
     [],
   );
 
@@ -1053,19 +1053,19 @@ export function VideoScopesPanel({
         >
           <LumaWaveformSvg
             waveform={waveform}
-            gain={gain}
+            gain={displayGain}
             showSafeGuides={showSafeGuides}
             expanded={false}
           />
           <RgbParadeSvg
             parade={parade}
-            gain={gain}
+            gain={displayGain}
             showSafeGuides={showSafeGuides}
             expanded={false}
           />
           <VectorscopeSvg
             vectorscope={vectorscope}
-            gain={gain}
+            gain={displayGain}
             showSkinToneLine={showSkinToneLine}
             expanded={false}
           />
@@ -1076,20 +1076,25 @@ export function VideoScopesPanel({
       {activeMode === "waveform" && (
         <LumaWaveformSvg
           waveform={waveform}
-          gain={gain}
+          gain={displayGain}
           showSafeGuides={showSafeGuides}
           expanded={true}
         />
       )}
 
       {activeMode === "parade" && (
-        <RgbParadeSvg parade={parade} gain={gain} showSafeGuides={showSafeGuides} expanded={true} />
+        <RgbParadeSvg
+          parade={parade}
+          gain={displayGain}
+          showSafeGuides={showSafeGuides}
+          expanded={true}
+        />
       )}
 
       {activeMode === "vectorscope" && (
         <VectorscopeSvg
           vectorscope={vectorscope}
-          gain={gain}
+          gain={displayGain}
           showSkinToneLine={showSkinToneLine}
           expanded={true}
         />

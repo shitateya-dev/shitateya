@@ -167,7 +167,11 @@ export function TopBar({
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
   const [timesheetOpen, setTimesheetOpen] = useState(false);
-  const [menuAnchor, setMenuAnchor] = useState<{ left: number; top: number } | null>(null);
+  const [menuAnchor, setMenuAnchor] = useState<{
+    left?: number;
+    right?: number;
+    top: number;
+  } | null>(null);
   const headerRef = useRef<HTMLElement>(null);
   const fileTriggerRef = useRef<HTMLButtonElement>(null);
   const fileMenuRef = useRef<HTMLDivElement>(null);
@@ -188,14 +192,18 @@ export function TopBar({
   const computeFixedMenuAnchor = useCallback(
     (trigger: HTMLElement | null, menuWidth: number, alignRight = false) => {
       if (!trigger || typeof window === "undefined") {
-        return { left: 8, top: 42 };
+        return alignRight ? { right: 8, top: 42 } : { left: 8, top: 42 };
       }
       const rect = trigger.getBoundingClientRect();
-      const rawLeft = alignRight ? rect.right - menuWidth : rect.left;
+      const top = Math.round(rect.bottom + 4);
+      if (alignRight) {
+        const right = Math.max(8, Math.round(window.innerWidth - rect.right));
+        return { right, top };
+      }
       const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8);
       return {
-        left: Math.max(8, Math.min(maxLeft, Math.round(rawLeft))),
-        top: Math.round(rect.bottom + 4),
+        left: Math.max(8, Math.min(maxLeft, Math.round(rect.left))),
+        top,
       };
     },
     [],
@@ -203,13 +211,26 @@ export function TopBar({
 
   const anyMenuOpen = fileMenuOpen || newMenuOpen || syncMenuOpen;
 
+  const isCompact = studio.density === "compact";
+  const isLaptop = studio.density === "laptop";
+
+  // Close open menus when crossing compact/desktop layout boundary so unmounted triggers never trap Escape
+  const prevIsCompactRef = useRef(isCompact);
+  useEffect(() => {
+    if (prevIsCompactRef.current !== isCompact) {
+      prevIsCompactRef.current = isCompact;
+      closeAllMenus();
+    }
+  }, [isCompact, closeAllMenus]);
+
   useEffect(() => {
     if (!anyMenuOpen || typeof window === "undefined") return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (isImeComposingStudioKey(event)) return;
+      if (event.defaultPrevented || isImeComposingStudioKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation?.();
       closeAllMenus();
     };
     const handlePointerDown = (event: PointerEvent) => {
@@ -227,16 +248,32 @@ export function TopBar({
         closeAllMenus();
       }
     };
+    const handleViewportChange = (event: Event) => {
+      // Ignore scrolling inside the open dropdown itself (e.g., sync event list)
+      const target = event.target;
+      if (
+        event.type === "scroll" &&
+        target instanceof Node &&
+        [fileMenuRef.current, newMenuRef.current, syncMenuRef.current].some((el) =>
+          el?.contains(target),
+        )
+      ) {
+        return;
+      }
+      closeAllMenus();
+    };
     window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("scroll", handleViewportChange, true);
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("resize", handleViewportChange);
+      window.removeEventListener("scroll", handleViewportChange, true);
     };
   }, [anyMenuOpen, closeAllMenus]);
 
-  const isCompact = studio.density === "compact";
-  const isLaptop = studio.density === "laptop";
   const resolvedDirty = resolveStudioDirtyFlag(studio, isDirty);
 
   const handleCreatePreset = (preset: ProjectAspectPreset) => {
@@ -368,9 +405,11 @@ export function TopBar({
       ref={headerRef}
       data-testid="app-top-header"
       data-tauri-drag-region="deep"
-      className={`relative z-30 flex w-full min-w-0 shrink-0 select-none items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 text-[12px] xl:gap-2 xl:pr-2.5 ${
-        isCompact ? "flex-wrap py-1" : "h-[40px]"
-      } ${useMacOverlayPadding ? "pl-[76px]" : "pl-2 xl:pl-2.5"}`}
+      className={`relative flex w-full min-w-0 shrink-0 select-none items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 text-[12px] xl:gap-2 xl:pr-2.5 ${
+        anyMenuOpen ? "z-[45]" : "z-30"
+      } ${isCompact ? "flex-wrap py-1" : "h-[40px]"} ${
+        useMacOverlayPadding ? "pl-[76px]" : "pl-2 xl:pl-2.5"
+      }`}
     >
       <input
         ref={imageInputRef}
@@ -390,7 +429,7 @@ export function TopBar({
       {/* Left: Brand, Project Name (.sht & dirty marker), File Actions, Undo/Redo */}
       <div
         className={`flex min-w-0 items-center gap-1 xl:gap-1.5 ${
-          isCompact ? "order-1 shrink flex-wrap" : "flex-1"
+          isCompact ? "order-1 shrink flex-wrap" : "shrink-0"
         }`}
       >
         <div
@@ -692,7 +731,7 @@ export function TopBar({
       <div
         data-testid="topbar-center-strip"
         className={`flex min-w-0 items-center gap-1 overflow-x-auto xl:gap-1.5 ${
-          isCompact ? "order-3 w-full pt-0.5" : "shrink"
+          isCompact ? "order-3 w-full pt-0.5" : "flex-1 justify-center"
         }`}
         data-tauri-drag-region="false"
       >
@@ -959,8 +998,8 @@ export function TopBar({
               ref={syncMenuRef}
               data-testid="topbar-sync-menu"
               data-tauri-drag-region="false"
-              style={{ left: menuAnchor?.left ?? 8, top: menuAnchor?.top ?? 42 }}
-              className="fixed z-[80] w-72 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-lg"
+              style={{ right: menuAnchor?.right ?? 8, top: menuAnchor?.top ?? 42 }}
+              className="fixed z-[80] w-72 max-w-[calc(100vw-16px)] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-lg"
             >
               <div className="mb-2 flex items-center justify-between border-b border-[var(--border-subtle)] pb-1.5">
                 <span className="text-[11px] font-semibold text-[var(--text-primary)]">

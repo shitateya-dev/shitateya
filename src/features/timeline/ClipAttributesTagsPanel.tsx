@@ -95,23 +95,29 @@ export function ClipAttributesTagsPanel({
   const pendingRestoreRef = useRef<PendingSelectionRestore | null>(null);
   const processingQueuedRef = useRef(false);
   const busyRef = useRef(false);
+  const scopeGenRef = useRef(0);
 
-  // Clear queued selection-scoped mutations on unmount or project switch
+  // Clear queued selection-scoped mutations and invalidate in-flight async work on unmount or project switch
   const prevProjectScopeRef = useRef(projectScopeId);
   useEffect(() => {
     if (prevProjectScopeRef.current !== projectScopeId) {
       prevProjectScopeRef.current = projectScopeId;
+      scopeGenRef.current += 1;
       pendingQueueRef.current = [];
       pendingRestoreRef.current = null;
       processingQueuedRef.current = false;
+      busyRef.current = false;
+      setBusy(false);
     }
   }, [projectScopeId]);
 
   useEffect(() => {
     return () => {
+      scopeGenRef.current += 1;
       pendingQueueRef.current = [];
       pendingRestoreRef.current = null;
       processingQueuedRef.current = false;
+      busyRef.current = false;
     };
   }, []);
 
@@ -196,33 +202,41 @@ export function ClipAttributesTagsPanel({
 
     processingQueuedRef.current = true;
     pendingQueueRef.current.shift();
+    const runGen = scopeGenRef.current;
 
     void (async () => {
       try {
+        if (runGen !== scopeGenRef.current) return;
         if (nextItem.applied.changedTransform) {
           await studio.updateSelectedClipTransform(nextItem.applied.clip.transform);
+          if (runGen !== scopeGenRef.current) return;
         }
         if (nextItem.applied.changedTransition) {
           await studio.setSelectedClipTransition(nextItem.applied.clip.transitionIn);
+          if (runGen !== scopeGenRef.current) return;
         }
         if (nextItem.applied.changedEffects) {
           for (const oldEffectId of nextItem.existingEffectIds) {
+            if (runGen !== scopeGenRef.current) return;
             await studio.removeClipEffect(oldEffectId);
           }
           for (const fx of nextItem.applied.clip.effects) {
+            if (runGen !== scopeGenRef.current) return;
             await studio.addClipEffect(fx);
           }
         }
       } finally {
-        processingQueuedRef.current = false;
-        const following = pendingQueueRef.current[0];
-        if (following) {
-          studio.selectClip(following.trackId, following.clipId);
-        } else if (pendingRestoreRef.current) {
-          const restore = pendingRestoreRef.current;
-          pendingRestoreRef.current = null;
-          if (restore.trackId && restore.clipId) {
-            studio.selectClip(restore.trackId, restore.clipId);
+        if (runGen === scopeGenRef.current) {
+          processingQueuedRef.current = false;
+          const following = pendingQueueRef.current[0];
+          if (following) {
+            studio.selectClip(following.trackId, following.clipId);
+          } else if (pendingRestoreRef.current) {
+            const restore = pendingRestoreRef.current;
+            pendingRestoreRef.current = null;
+            if (restore.trackId && restore.clipId) {
+              studio.selectClip(restore.trackId, restore.clipId);
+            }
           }
         }
       }
@@ -290,6 +304,7 @@ export function ClipAttributesTagsPanel({
       return;
     }
 
+    const runGen = scopeGenRef.current;
     busyRef.current = true;
     setBusy(true);
     try {
@@ -312,16 +327,20 @@ export function ClipAttributesTagsPanel({
           await studio.batchUpdateClipAdjustments(adjPatches);
         } else if (studio.updateClipAdjustment) {
           for (const patch of adjPatches) {
+            if (runGen !== scopeGenRef.current) return;
             await studio.updateClipAdjustment(patch.trackId, patch.clipId, patch.adjustment);
           }
         } else {
           for (const patch of adjPatches) {
+            if (runGen !== scopeGenRef.current) return;
             if (patch.clipId === studio.selectedClipId) {
               await studio.updateSelectedClipAdjustment(patch.adjustment);
             }
           }
         }
+        if (runGen !== scopeGenRef.current) return;
         for (const { target, applied } of computed) {
+          if (runGen !== scopeGenRef.current) return;
           if (applied.filmLook) {
             filmLookActions.setClipFilmLook(projectScopeId, target.clip.id, applied.filmLook);
           } else {
@@ -331,10 +350,14 @@ export function ClipAttributesTagsPanel({
         }
       }
 
+      if (runGen !== scopeGenRef.current) return;
+
       // 2. Direct clipId/trackId-addressed mutations (blend mode, styled transition, audio mix/mute)
       for (const { target, applied } of computed) {
+        if (runGen !== scopeGenRef.current) return;
         if (applied.changedBlendMode && studio.setClipBlendMode) {
           await studio.setClipBlendMode(target.clip.id, applied.clip.blendMode ?? "normal");
+          if (runGen !== scopeGenRef.current) return;
         }
         if (applied.changedTransition) {
           proEditsStoreActions.setStyledTransition(target.clip.id, applied.styledTransition);
@@ -346,13 +369,16 @@ export function ClipAttributesTagsPanel({
           setClipAudioFade(target.clip.id, { fadeInMs, fadeOutMs }, target.clip.durationMs);
           if (studio.setClipAudioMix) {
             await studio.setClipAudioMix(target.clip.id, gainDb, fadeInMs, fadeOutMs);
+            if (runGen !== scopeGenRef.current) return;
           }
           if (studio.setClipMuted) {
             await studio.setClipMuted(target.trackId, target.clip.id, Boolean(applied.clip.muted));
+            if (runGen !== scopeGenRef.current) return;
           }
         }
         if (onApplyTargetClip) {
           await onApplyTargetClip(target.trackId, target.clip, applied);
+          if (runGen !== scopeGenRef.current) return;
         }
       }
 
@@ -364,18 +390,23 @@ export function ClipAttributesTagsPanel({
 
       const deferredQueue: PendingSelectedClipPaste[] = [];
       for (const { target, applied } of needsSelectionScope) {
+        if (runGen !== scopeGenRef.current) return;
         if (target.trackId === studio.selectedTrackId && target.clip.id === studio.selectedClipId) {
           if (applied.changedTransform) {
             await studio.updateSelectedClipTransform(applied.clip.transform);
+            if (runGen !== scopeGenRef.current) return;
           }
           if (applied.changedTransition) {
             await studio.setSelectedClipTransition(applied.clip.transitionIn);
+            if (runGen !== scopeGenRef.current) return;
           }
           if (applied.changedEffects) {
             for (const existingFx of target.clip.effects) {
+              if (runGen !== scopeGenRef.current) return;
               await studio.removeClipEffect(existingFx.id);
             }
             for (const nextFx of applied.clip.effects) {
+              if (runGen !== scopeGenRef.current) return;
               await studio.addClipEffect(nextFx);
             }
           }
@@ -388,6 +419,8 @@ export function ClipAttributesTagsPanel({
           });
         }
       }
+
+      if (runGen !== scopeGenRef.current) return;
 
       if (deferredQueue.length > 0) {
         pendingRestoreRef.current = {
@@ -403,8 +436,10 @@ export function ClipAttributesTagsPanel({
         .join("・");
       setStatusNote(`${scopeLabel}（${targets.length}件）へ「${categoryNames}」を貼り付けました。`);
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (runGen === scopeGenRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -641,6 +676,19 @@ export function ClipAttributesTagsPanel({
       <section
         data-testid="clip-tags-section"
         aria-label="色タグと同色選択"
+        onKeyDown={(event) => {
+          if (
+            !showSameColorList ||
+            event.key !== "Escape" ||
+            event.defaultPrevented ||
+            isImeComposingStudioKey(event)
+          ) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          setShowSameColorList(false);
+        }}
         className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2"
       >
         <div className="flex items-center justify-between gap-1.5">
@@ -721,12 +769,6 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-tag-same-color-list"
             aria-label="同色タグクリップ一覧"
             tabIndex={-1}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || isImeComposingStudioKey(event)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              setShowSameColorList(false);
-            }}
             className="max-h-[84px] space-y-1 overflow-y-auto rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 outline-none focus:border-[var(--accent-focus)]"
           >
             <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">

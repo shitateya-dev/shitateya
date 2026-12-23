@@ -384,6 +384,15 @@ export function AutoCutScenePanel({
     setAnalyzingScene(false);
     setApplyingScene(false);
   }, [selectedClipId]);
+
+  useEffect(() => {
+    return () => {
+      silenceRequestGenRef.current += 1;
+      sceneRequestGenRef.current += 1;
+      silenceBusyRef.current = false;
+      sceneBusyRef.current = false;
+    };
+  }, []);
   const cutEnabledOverrides = useMemo(
     () => (cutOverridesState.clipId === selectedClipId ? cutOverridesState.map : {}),
     [cutOverridesState, selectedClipId],
@@ -533,7 +542,10 @@ export function AutoCutScenePanel({
           targetClip.id,
           silenceResult.speechSegments,
         );
-        if (reqGen !== silenceRequestGenRef.current || activeClipIdRef.current !== targetClip.id) {
+        const stillMatchesClip =
+          activeClipIdRef.current === targetClip.id ||
+          Boolean(applied?.replacementClipIds.includes(activeClipIdRef.current));
+        if (reqGen !== silenceRequestGenRef.current || !stillMatchesClip) {
           return;
         }
         if (applied) {
