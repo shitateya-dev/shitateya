@@ -191,6 +191,24 @@ pub(crate) struct LayerBrushSession {
     stroke_buffer: Vec<f32>,
 }
 
+#[inline]
+fn clamp_unit_finite(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sanitize_finite(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
 impl LayerBrushSession {
     pub(crate) fn new(
         width: u32,
@@ -232,8 +250,8 @@ impl LayerBrushSession {
                 let pixels = canvas.pixels_mut();
                 if cov.len() == pixels.len() {
                     for (px, &m) in pixels.iter_mut().zip(cov.iter()) {
-                        let eff = (1.0 - m).clamp(0.0, 1.0);
-                        px.a = (px.a * eff).clamp(0.0, 1.0);
+                        let eff = clamp_unit_finite(1.0 - clamp_unit_finite(m));
+                        px.a = clamp_unit_finite(clamp_unit_finite(px.a) * eff);
                     }
                     self.inverted_applied = true;
                 }
@@ -290,44 +308,51 @@ impl LayerBrushSession {
             .as_ref()
             .or(self.selection_mask.as_ref())
             .map(SelectionMask::values);
-        let stroke_opacity = stroke.opacity.clamp(0.0, 1.0);
+        let stroke_opacity = clamp_unit_finite(stroke.opacity);
 
         match stroke.target {
             BrushTarget::Paint => {
                 let paint_color = parse_hex_rgba(&stroke.color_hex);
-                let paint_alpha_scale = stroke_opacity * paint_color.a.clamp(0.0, 1.0);
+                let paint_r = sanitize_finite(paint_color.r);
+                let paint_g = sanitize_finite(paint_color.g);
+                let paint_b = sanitize_finite(paint_color.b);
+                let paint_alpha_scale = stroke_opacity * clamp_unit_finite(paint_color.a);
                 if paint_alpha_scale <= 1e-6 {
                     return Ok(());
                 }
                 let pixels = canvas.pixels_mut();
                 for i in 0..pixel_count {
-                    let env = self.stroke_buffer[i];
+                    let env = clamp_unit_finite(self.stroke_buffer[i]);
                     if env <= 1e-6 {
                         continue;
                     }
-                    let sel = sel_values.map_or(1.0, |vals| vals[i]);
-                    let sa = (env * paint_alpha_scale * sel).clamp(0.0, 1.0);
+                    let sel = sel_values.map_or(1.0, |vals| clamp_unit_finite(vals[i]));
+                    let sa = clamp_unit_finite(env * paint_alpha_scale * sel);
                     if sa <= 1e-6 {
                         continue;
                     }
                     let dst = pixels[i];
-                    let da = dst.a.clamp(0.0, 1.0);
-                    let out_a = sa + da * (1.0 - sa);
+                    let dr = sanitize_finite(dst.r);
+                    let dg = sanitize_finite(dst.g);
+                    let db = sanitize_finite(dst.b);
+                    let da = clamp_unit_finite(dst.a);
+                    let out_a = clamp_unit_finite(sa + da * (1.0 - sa));
                     if out_a <= 1e-6 {
                         pixels[i] = LinearRgba::TRANSPARENT;
                     } else {
                         let inv_sa = 1.0 - sa;
-                        let out_r = (paint_color.r * sa + dst.r * da * inv_sa) / out_a;
-                        let out_g = (paint_color.g * sa + dst.g * da * inv_sa) / out_a;
-                        let out_b = (paint_color.b * sa + dst.b * da * inv_sa) / out_a;
+                        let out_r = sanitize_finite((paint_r * sa + dr * da * inv_sa) / out_a);
+                        let out_g = sanitize_finite((paint_g * sa + dg * da * inv_sa) / out_a);
+                        let out_b = sanitize_finite((paint_b * sa + db * da * inv_sa) / out_a);
                         pixels[i] = LinearRgba::new(out_r, out_g, out_b, out_a);
                     }
                     if let (Some(ref mut unmasked), Some(ref mut cov)) =
                         (&mut self.unmasked_alpha, &mut self.mask_coverage)
                     {
-                        unmasked[i] = (sa + unmasked[i] * (1.0 - sa)).clamp(0.0, 1.0);
-                        if unmasked[i] > 1e-6 && cov[i] < 1.0 {
-                            cov[i] = (pixels[i].a / unmasked[i]).clamp(0.0, 1.0);
+                        let u = clamp_unit_finite(sa + clamp_unit_finite(unmasked[i]) * (1.0 - sa));
+                        unmasked[i] = u;
+                        if u > 1e-6 && clamp_unit_finite(cov[i]) < 1.0 {
+                            cov[i] = clamp_unit_finite(pixels[i].a / u);
                         }
                     }
                 }
@@ -358,17 +383,17 @@ impl LayerBrushSession {
                     );
                     let pixels = canvas.pixels_mut();
                     for i in 0..pixel_count {
-                        let env = self.stroke_buffer[i];
+                        let env = clamp_unit_finite(self.stroke_buffer[i]);
                         if env <= 1e-6 {
                             continue;
                         }
-                        let sel = sel_values.map_or(1.0, |vals| vals[i]);
-                        let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
+                        let sel = sel_values.map_or(1.0, |vals| clamp_unit_finite(vals[i]));
+                        let strength = clamp_unit_finite(env * stroke_opacity * sel);
                         if strength <= 1e-6 {
                             continue;
                         }
-                        cov[i] = (cov[i] * (1.0 - strength)).clamp(0.0, 1.0);
-                        pixels[i].a = (unmasked[i] * cov[i]).clamp(0.0, 1.0);
+                        cov[i] = clamp_unit_finite(clamp_unit_finite(cov[i]) * (1.0 - strength));
+                        pixels[i].a = clamp_unit_finite(clamp_unit_finite(unmasked[i]) * cov[i]);
                     }
                 }
             }
@@ -398,17 +423,18 @@ impl LayerBrushSession {
                     );
                     let pixels = canvas.pixels_mut();
                     for i in 0..pixel_count {
-                        let env = self.stroke_buffer[i];
+                        let env = clamp_unit_finite(self.stroke_buffer[i]);
                         if env <= 1e-6 {
                             continue;
                         }
-                        let sel = sel_values.map_or(1.0, |vals| vals[i]);
-                        let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
+                        let sel = sel_values.map_or(1.0, |vals| clamp_unit_finite(vals[i]));
+                        let strength = clamp_unit_finite(env * stroke_opacity * sel);
                         if strength <= 1e-6 {
                             continue;
                         }
-                        cov[i] = (cov[i] + (1.0 - cov[i]) * strength).clamp(0.0, 1.0);
-                        pixels[i].a = (unmasked[i] * cov[i]).clamp(0.0, 1.0);
+                        let cur_cov = clamp_unit_finite(cov[i]);
+                        cov[i] = clamp_unit_finite(cur_cov + (1.0 - cur_cov) * strength);
+                        pixels[i].a = clamp_unit_finite(clamp_unit_finite(unmasked[i]) * cov[i]);
                     }
                 }
             }
@@ -424,8 +450,13 @@ fn ensure_mask_buffers<'a>(
     mask_coverage: &'a mut Option<Vec<f32>>,
     pixel_count: usize,
 ) -> (&'a mut Vec<f32>, &'a mut Vec<f32>) {
-    let unmasked =
-        unmasked_alpha.get_or_insert_with(|| canvas.pixels().iter().map(|px| px.a).collect());
+    let unmasked = unmasked_alpha.get_or_insert_with(|| {
+        canvas
+            .pixels()
+            .iter()
+            .map(|px| clamp_unit_finite(px.a))
+            .collect()
+    });
     let cov = mask_coverage.get_or_insert_with(|| vec![1.0_f32; pixel_count]);
     (unmasked, cov)
 }
@@ -488,10 +519,10 @@ pub(crate) fn apply_mask_stroke_to_mask_canvas(
         if strength <= 1e-6 {
             continue;
         }
-        let a = pixels[i].a.clamp(0.0, 1.0);
+        let a = clamp_unit_finite(pixels[i].a);
         pixels[i].a = match stroke.target {
-            BrushTarget::MaskHide => (a * (1.0 - strength)).clamp(0.0, 1.0),
-            BrushTarget::MaskReveal => (a + (1.0 - a) * strength).clamp(0.0, 1.0),
+            BrushTarget::MaskHide => clamp_unit_finite(a * (1.0 - strength)),
+            BrushTarget::MaskReveal => clamp_unit_finite(a + (1.0 - a) * strength),
             BrushTarget::Paint => a,
         };
     }
