@@ -384,6 +384,51 @@ export function cloneColorNodeGraph(graph: ColorNodeGraphSpec): ColorNodeGraphSp
   };
 }
 
+let nextClonedSerialSeq = 1;
+
+export function cloneColorNodeGraphWithFreshIds(graph: ColorNodeGraphSpec): ColorNodeGraphSpec {
+  const safe = normalizeColorNodeGraph(graph);
+  const idMap = new Map<string, string>();
+  const usedIds = new Set<string>();
+  const nodes: ColorPipelineNode[] = safe.nodes.map((node, idx) => {
+    let nextId: string;
+    if (node.kind === "serial_custom") {
+      const seq = nextClonedSerialSeq;
+      nextClonedSerialSeq += 1;
+      nextId = `node_serial_${Date.now().toString(36)}_${seq}`;
+    } else {
+      const base =
+        node.kind === "primary"
+          ? "node_primary"
+          : node.kind === "hsl_qualifier"
+            ? "node_hsl"
+            : node.kind === "power_window"
+              ? "node_window"
+              : "node_lut";
+      nextId = usedIds.has(base) ? `${base}_${idx + 1}` : base;
+    }
+    usedIds.add(nextId);
+    idMap.set(node.id, nextId);
+    return {
+      ...node,
+      id: nextId,
+      ...(node.gradeDelta ? { gradeDelta: { ...node.gradeDelta } } : {}),
+    };
+  });
+  const mappedSelected =
+    safe.selectedNodeId && idMap.has(safe.selectedNodeId)
+      ? (idMap.get(safe.selectedNodeId) ?? null)
+      : (nodes[0]?.id ?? null);
+  return {
+    version: 1,
+    topology: safe.topology,
+    nodes,
+    selectedNodeId: mappedSelected,
+    activeTemplateId: null,
+    allBypassed: Boolean(safe.allBypassed),
+  };
+}
+
 export function normalizeColorNodeGraph(raw: unknown): ColorNodeGraphSpec {
   const defaults = createDefaultColorNodeGraph();
   if (!raw || typeof raw !== "object") {
