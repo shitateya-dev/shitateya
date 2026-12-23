@@ -26,6 +26,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyColorGradeToImageData, renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatTimecode, frameIndexForTimeMs } from "../../app/timecode";
+import { isImeComposingKeyEvent, isStudioBlockingModalOpen } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   ClipColorAdjustmentDto,
@@ -1051,9 +1052,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   }, []);
 
   // J / K / L shuttle & Space toggle shortcuts (capture phase so shuttle overrides 1x-only Space)
+  const effectiveStudioMode = studio.activeStudioMode ?? studio.workspace;
   useEffect(() => {
-    if (typeof window === "undefined" || studio.workspace !== "timeline") return;
+    if (typeof window === "undefined" || effectiveStudioMode !== "timeline") return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposingKeyEvent(event)) return;
+      if (isStudioBlockingModalOpen(studio)) return;
       if (isEditableKeyboardTarget(event.target)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 
@@ -1118,6 +1122,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [
     commitShuttleState,
+    effectiveStudioMode,
     isDualViewMode,
     isMulticamMode,
     isSourceOnlyMode,
@@ -1128,11 +1133,13 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
   // Live 1-4 multicam angle cut shortcuts while Multicam view mode is active
   useEffect(() => {
-    if (typeof window === "undefined" || !isMulticamMode || studio.workspace !== "timeline") {
+    if (typeof window === "undefined" || !isMulticamMode || effectiveStudioMode !== "timeline") {
       return;
     }
     const onMulticamKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || isImeComposingKeyEvent(event)) return;
+      if (isStudioBlockingModalOpen(studio)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableKeyboardTarget(event.target)) return;
       const slot = resolveMulticamAngleSlotFromKey(event.key);
       if (slot === null) return;
@@ -1149,7 +1156,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
     window.addEventListener("keydown", onMulticamKeyDown);
     return () => window.removeEventListener("keydown", onMulticamKeyDown);
-  }, [isMulticamMode, multicamGroup, multicamTotalDurationMs, projectId, studio.workspace]);
+  }, [
+    effectiveStudioMode,
+    isMulticamMode,
+    multicamGroup,
+    multicamTotalDurationMs,
+    projectId,
+    studio,
+  ]);
 
   // High-precision rAF playback loop for custom shuttle rates (0.5x / 2x / reverse -0.5x..-2x)
   useEffect(() => {

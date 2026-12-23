@@ -63,6 +63,7 @@ export interface MonitorOverlayPointerController {
     modifiers?: { readonly shiftKey?: boolean; readonly altKey?: boolean },
   ) => ActiveMonitorDragSession | null;
   endDrag: () => ActiveMonitorDragSession | null;
+  cancelDrag: () => ActiveMonitorDragSession | null;
   resetSelectedClip: () => ClipTransformDto | null;
   getSession: () => ActiveMonitorDragSession | null;
 }
@@ -89,7 +90,12 @@ export function createMonitorOverlayPointerController(params: {
 }): MonitorOverlayPointerController {
   let session: ActiveMonitorDragSession | null = null;
   let lastLiveCommitTs = 0;
-  const liveCommitIntervalMs = Math.max(0, params.liveCommitIntervalMs ?? 60);
+  // Default to committing once on pointerup so a single drag creates one Undo entry.
+  // Callers may still opt into live commits by passing a finite `liveCommitIntervalMs`.
+  const liveCommitIntervalMs =
+    params.liveCommitIntervalMs === undefined
+      ? Number.POSITIVE_INFINITY
+      : Math.max(0, params.liveCommitIntervalMs);
 
   const emitSession = (next: ActiveMonitorDragSession | null) => {
     session = next;
@@ -183,6 +189,18 @@ export function createMonitorOverlayPointerController(params: {
       return finished;
     },
 
+    cancelDrag() {
+      const cancelled = session;
+      if (!cancelled) return null;
+      emitSession(null);
+      if (cancelled.kind === "clip") {
+        params.onPreviewClipTransform?.(null);
+      } else {
+        params.onPreviewSubtitleCue?.(null);
+      }
+      return cancelled;
+    },
+
     resetSelectedClip() {
       const ctx = params.getContext();
       if (!ctx.selectedClip) return null;
@@ -216,6 +234,8 @@ export function MonitorTransformOverlay({
 }: MonitorTransformOverlayProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const resetHudTimerRef = useRef<number | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const cleanupWindowListenersRef = useRef<(() => void) | null>(null);
   const [dragSession, setDragSession] = useState<ActiveMonitorDragSession | null>(null);
   const [resetHudText, setResetHudText] = useState<string | null>(null);
 
@@ -263,13 +283,34 @@ export function MonitorTransformOverlay({
     });
   }
 
+  const cleanupWindowListeners = useCallback(() => {
+    cleanupWindowListenersRef.current?.();
+    cleanupWindowListenersRef.current = null;
+    activePointerIdRef.current = null;
+  }, []);
+
   useEffect(() => {
     return () => {
+      cleanupWindowListeners();
+      controllerRef.current?.cancelDrag();
       if (resetHudTimerRef.current !== null && typeof window !== "undefined") {
         window.clearTimeout(resetHudTimerRef.current);
       }
     };
-  }, []);
+  }, [cleanupWindowListeners]);
+
+  useEffect(() => {
+    if (!enabled) {
+      cleanupWindowListeners();
+      controllerRef.current?.cancelDrag();
+      return;
+    }
+    const active = controllerRef.current?.getSession();
+    if (active?.kind === "clip" && (!selectedClip || selectedClip.id !== active.clipId)) {
+      cleanupWindowListeners();
+      controllerRef.current?.cancelDrag();
+    }
+  }, [cleanupWindowListeners, enabled, selectedClip]);
 
   const toOverlayPoint = useCallback((clientX: number, clientY: number): Point2D => {
     const el = overlayRef.current;
@@ -281,25 +322,58 @@ export function MonitorTransformOverlay({
     };
   }, []);
 
-  const attachWindowDragListeners = useCallback(() => {
-    if (typeof window === "undefined") return;
-    const handlePointerMove = (event: PointerEvent) => {
-      const point = toOverlayPoint(event.clientX, event.clientY);
-      controllerRef.current?.moveDrag(point, {
-        shiftKey: event.shiftKey,
-        altKey: event.altKey,
-      });
-    };
-    const handlePointerUp = () => {
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
-      window.removeEventListener("pointercancel", handlePointerUp);
-      controllerRef.current?.endDrag();
-    };
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
-    window.addEventListener("pointercancel", handlePointerUp);
-  }, [toOverlayPoint]);
+  const attachWindowDragListeners = useCallback(
+    (pointerId: number) => {
+      if (typeof window === "undefined") return;
+      cleanupWindowListeners();
+      activePointerIdRef.current = pointerId;
+
+      const handlePointerMove = (event: PointerEvent) => {
+        if (activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current) {
+          return;
+        }
+        const point = toOverlayPoint(event.clientX, event.clientY);
+        controllerRef.current?.moveDrag(point, {
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+        });
+      };
+      const handlePointerUp = (event: PointerEvent) => {
+        if (activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current) {
+          return;
+        }
+        cleanupWindowListeners();
+        controllerRef.current?.endDrag();
+      };
+      const handlePointerCancel = (event: PointerEvent) => {
+        if (activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current) {
+          return;
+        }
+        cleanupWindowListeners();
+        controllerRef.current?.cancelDrag();
+      };
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        cleanupWindowListeners();
+        controllerRef.current?.cancelDrag();
+      };
+
+      cleanupWindowListenersRef.current = () => {
+        window.removeEventListener("pointermove", handlePointerMove);
+        window.removeEventListener("pointerup", handlePointerUp);
+        window.removeEventListener("pointercancel", handlePointerCancel);
+        window.removeEventListener("keydown", handleKeyDown, true);
+      };
+
+      window.addEventListener("pointermove", handlePointerMove);
+      window.addEventListener("pointerup", handlePointerUp);
+      window.addEventListener("pointercancel", handlePointerCancel);
+      window.addEventListener("keydown", handleKeyDown, true);
+    },
+    [cleanupWindowListeners, toOverlayPoint],
+  );
 
   const handleClipPointerDown = useCallback(
     (mode: "move" | ClipCornerHandleId | "rotate") => (event: ReactPointerEvent<HTMLElement>) => {
@@ -314,7 +388,7 @@ export function MonitorTransformOverlay({
       const point = toOverlayPoint(event.clientX, event.clientY);
       const started = controllerRef.current?.startClipDrag(mode, point);
       if (started) {
-        attachWindowDragListeners();
+        attachWindowDragListeners(event.pointerId);
       }
     },
     [attachWindowDragListeners, toOverlayPoint],
@@ -332,7 +406,7 @@ export function MonitorTransformOverlay({
       }
       const point = toOverlayPoint(event.clientX, event.clientY);
       controllerRef.current?.startSubtitleDrag(cue, point);
-      attachWindowDragListeners();
+      attachWindowDragListeners(event.pointerId);
     },
     [attachWindowDragListeners, toOverlayPoint],
   );

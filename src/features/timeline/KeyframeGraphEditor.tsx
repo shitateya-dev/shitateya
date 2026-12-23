@@ -12,10 +12,13 @@ import {
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
 import type {
   KeyframePropertyDto,
   KeyframeSpecDto,
@@ -145,11 +148,26 @@ export function KeyframeGraphEditor({
 }: KeyframeGraphEditorProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<DragTarget | null>(null);
+  const draftNodePosRef = useRef<{
+    id: string;
+    timeMs: number;
+    value: number;
+  } | null>(null);
+  const draftHandlesRef = useRef<{
+    startNodeId: string;
+    initialHandles: KeyframeBezierHandles;
+    handles: KeyframeBezierHandles;
+    moved: boolean;
+  } | null>(null);
   const [activeDrag, setActiveDrag] = useState<DragTarget | null>(null);
   const [draftNodePos, setDraftNodePos] = useState<{
     id: string;
     timeMs: number;
     value: number;
+  } | null>(null);
+  const [draftHandles, setDraftHandles] = useState<{
+    startNodeId: string;
+    handles: KeyframeBezierHandles;
   } | null>(null);
   const [shiftDeltaDraft, setShiftDeltaDraft] = useState<number>(250);
   const [customPresetName, setCustomPresetName] = useState<string>("");
@@ -223,11 +241,13 @@ export function KeyframeGraphEditor({
     const k0 = nodes[segIdx];
     const k1 = nodes[segIdx + 1];
     const isHold = isSegmentHold(k0, k1);
-    const handles = resolveSegmentHandles(k0, k1);
+    const baseHandles = resolveSegmentHandles(k0, k1);
+    const handles =
+      draftHandles && draftHandles.startNodeId === k0.id ? draftHandles.handles : baseHandles;
     const svg = segmentControlHandlesToSvg(k0, k1, handles, viewport);
     const presetId = detectSegmentPresetId(k0, k1);
     return { segIdx, k0, k1, handles, svg, presetId, isHold };
-  }, [nodes, selectedKeyframeId, viewport]);
+  }, [draftHandles, nodes, selectedKeyframeId, viewport]);
 
   const channelCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -260,6 +280,61 @@ export function KeyframeGraphEditor({
     });
   };
 
+  const clearDragDrafts = useCallback(() => {
+    dragRef.current = null;
+    draftNodePosRef.current = null;
+    draftHandlesRef.current = null;
+    setActiveDrag(null);
+    setDraftNodePos(null);
+    setDraftHandles(null);
+  }, []);
+
+  const releasePointerCaptureSafely = (el: SVGSVGElement | null, pointerId?: number) => {
+    if (!el || pointerId === undefined) return;
+    try {
+      if (
+        typeof el.hasPointerCapture === "function" &&
+        typeof el.releasePointerCapture === "function" &&
+        el.hasPointerCapture(pointerId)
+      ) {
+        el.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Synthetic events or detached elements may throw on pointer capture release
+    }
+  };
+
+  const setPointerCaptureSafely = (el: SVGSVGElement | null, pointerId: number) => {
+    if (!el || typeof el.setPointerCapture !== "function") return;
+    try {
+      el.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic events in tests may not support pointer capture
+    }
+  };
+
+  useEffect(() => {
+    if (!activeDrag || typeof window === "undefined") return;
+    const handleDragEscapeKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      clearDragDrafts();
+    };
+    window.addEventListener("keydown", handleDragEscapeKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleDragEscapeKeyDown, true);
+    };
+  }, [activeDrag, clearDragDrafts]);
+
+  useEffect(() => {
+    return () => {
+      dragRef.current = null;
+      draftNodePosRef.current = null;
+      draftHandlesRef.current = null;
+    };
+  }, []);
+
   const handleNodePointerDown = (
     e: ReactPointerEvent<SVGPolygonElement>,
     node: KeyframeCurveNode,
@@ -268,10 +343,14 @@ export function KeyframeGraphEditor({
     e.stopPropagation();
     onSelectKeyframe(node.id);
     const target: DragTarget = { kind: "node", keyframeId: node.id };
+    const initial = { id: node.id, timeMs: node.timeMs, value: node.value };
     dragRef.current = target;
+    draftNodePosRef.current = initial;
+    draftHandlesRef.current = null;
     setActiveDrag(target);
-    setDraftNodePos({ id: node.id, timeMs: node.timeMs, value: node.value });
-    svgRef.current?.setPointerCapture(e.pointerId);
+    setDraftNodePos(initial);
+    setDraftHandles(null);
+    setPointerCaptureSafely(svgRef.current, e.pointerId);
   };
 
   const handleBezierPointerDown = (
@@ -285,9 +364,19 @@ export function KeyframeGraphEditor({
       handleKind,
       startNodeId: activeSegment.k0.id,
     };
+    const initialHandles: KeyframeBezierHandles = [...activeSegment.handles];
     dragRef.current = target;
+    draftNodePosRef.current = null;
+    draftHandlesRef.current = {
+      startNodeId: activeSegment.k0.id,
+      initialHandles,
+      handles: initialHandles,
+      moved: false,
+    };
     setActiveDrag(target);
-    svgRef.current?.setPointerCapture(e.pointerId);
+    setDraftNodePos(null);
+    setDraftHandles({ startNodeId: activeSegment.k0.id, handles: initialHandles });
+    setPointerCaptureSafely(svgRef.current, e.pointerId);
   };
 
   const handleSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -304,40 +393,61 @@ export function KeyframeGraphEditor({
 
     if (drag.kind === "node") {
       const next = svgPointToGraph(svgX, svgY, viewport, property);
-      setDraftNodePos({ id: drag.keyframeId, timeMs: next.timeMs, value: next.value });
+      const nextDraft = { id: drag.keyframeId, timeMs: next.timeMs, value: next.value };
+      draftNodePosRef.current = nextDraft;
+      setDraftNodePos(nextDraft);
       return;
     }
 
     if (drag.kind === "handle" && activeSegment && activeSegment.k0.id === drag.startNodeId) {
+      const currentHandles = draftHandlesRef.current?.handles ?? activeSegment.handles;
       const nextHandles = svgPointToSegmentHandle(
         svgX,
         svgY,
         activeSegment.k0,
         activeSegment.k1,
         drag.handleKind,
-        activeSegment.handles,
+        currentHandles,
         viewport,
       );
-      onUpdateSegmentHandles(activeSegment.k0.id, nextHandles);
+      draftHandlesRef.current = {
+        startNodeId: activeSegment.k0.id,
+        initialHandles: draftHandlesRef.current?.initialHandles ?? activeSegment.handles,
+        handles: nextHandles,
+        moved: true,
+      };
+      setDraftHandles({ startNodeId: activeSegment.k0.id, handles: nextHandles });
     }
   };
 
   const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
-    dragRef.current = null;
-    setActiveDrag(null);
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    const latestNodeDraft = draftNodePosRef.current;
+    const latestHandleDraft = draftHandlesRef.current;
+    releasePointerCaptureSafely(e.currentTarget, e.pointerId);
+    clearDragDrafts();
+
+    if (drag.kind === "node" && latestNodeDraft) {
+      const original = baseNodes.find((n) => n.id === latestNodeDraft.id);
+      if (
+        original &&
+        (original.timeMs !== latestNodeDraft.timeMs || original.value !== latestNodeDraft.value)
+      ) {
+        commitNodeUpdate(original, latestNodeDraft.timeMs, latestNodeDraft.value);
+      }
+      return;
     }
 
-    if (drag.kind === "node" && draftNodePos) {
-      const original = baseNodes.find((n) => n.id === draftNodePos.id);
-      setDraftNodePos(null);
-      if (original) {
-        commitNodeUpdate(original, draftNodePos.timeMs, draftNodePos.value);
-      }
+    if (drag.kind === "handle" && latestHandleDraft?.moved) {
+      onUpdateSegmentHandles(latestHandleDraft.startNodeId, latestHandleDraft.handles);
     }
+  };
+
+  const handleSvgPointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (!dragRef.current) return;
+    releasePointerCaptureSafely(e.currentTarget, e.pointerId);
+    clearDragDrafts();
   };
 
   const handleNodeKeyDown = (e: ReactKeyboardEvent<SVGPolygonElement>, node: KeyframeCurveNode) => {
@@ -500,6 +610,7 @@ export function KeyframeGraphEditor({
           onPointerDown={handleSvgPointerDown}
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerUp}
+          onPointerCancel={handleSvgPointerCancel}
           className="block h-[176px] w-full touch-none select-none"
         >
           {/* Plot background */}
@@ -1122,6 +1233,7 @@ export function KeyframeGraphEditor({
                   if (customPresetStatus) setCustomPresetStatus(null);
                 }}
                 onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e)) return;
                   if (e.key === "Enter" && activeSegment && !activeSegment.isHold) {
                     e.preventDefault();
                     const res = onSaveCustomPreset(customPresetName, activeSegment.handles);

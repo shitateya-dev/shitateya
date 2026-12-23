@@ -40,6 +40,7 @@ import {
   PROJECT_ASPECT_PRESETS,
   ZERO_COLOR_ADJUSTMENT,
 } from "../../app/studioTypes";
+import { isImeComposingKeyEvent, isStudioBlockingModalOpen } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerTransformDto, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
 import { convertPhotoHistogramDto } from "../inspector/RgbHistogram";
@@ -997,7 +998,9 @@ export function PhotoViewport({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== "Space" || e.repeat || studio.workspace !== "photo") return;
+      const effectiveMode = studio.activeStudioMode ?? studio.workspace;
+      if (e.code !== "Space" || e.repeat || effectiveMode !== "photo") return;
+      if (isImeComposingKeyEvent(e) || isStudioBlockingModalOpen(studio)) return;
       if (isEditableElement(e.target)) return;
       if (activeToolRef.current !== "hand") {
         toolBeforeSpaceRef.current = activeToolRef.current;
@@ -1077,7 +1080,9 @@ export function PhotoViewport({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (studio.workspace !== "photo") return;
+      const effectiveMode = studio.activeStudioMode ?? studio.workspace;
+      if (effectiveMode !== "photo") return;
+      if (isImeComposingKeyEvent(e) || isStudioBlockingModalOpen(studio)) return;
       if (isEditableElement(e.target)) return;
 
       const action = resolvePhotoCanvasShortcut(e, getPhotoProState().brushRadiusPx);
@@ -1361,6 +1366,9 @@ export function PhotoViewport({
   useEffect(() => {
     if (activeTool !== "crop") return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const effectiveMode = studio.activeStudioMode ?? studio.workspace;
+      if (effectiveMode !== "photo") return;
+      if (isImeComposingKeyEvent(e) || isStudioBlockingModalOpen(studio)) return;
       if (isEditableElement(e.target)) return;
       if (e.key === "Enter") {
         e.preventDefault();
@@ -1372,7 +1380,7 @@ export function PhotoViewport({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cancelCrop, confirmCrop, activeTool]);
+  }, [cancelCrop, confirmCrop, activeTool, studio]);
 
   // Preload Rust-rendered preview image in Tauri mode only when previewUri or reload nonce changes
   useEffect(() => {
@@ -2617,19 +2625,28 @@ export function PhotoViewport({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
       setDraftTransform(null);
       setActiveSmartGuides([]);
       setActiveSnapLines([]);
       setTransformHudText(null);
     };
 
+    const cancelTransformDrag = () => {
+      cancelled = true;
+      photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+      cleanup();
+    };
+
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
-        cancelled = true;
-        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
-        cleanup();
+        cancelTransformDrag();
       }
+    };
+
+    const onBlur = () => {
+      cancelTransformDrag();
     };
 
     const onMove = (ev: globalThis.MouseEvent) => {
@@ -2734,6 +2751,7 @@ export function PhotoViewport({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
   };
 
   const beginTransformResizeDrag = (e: MouseEvent, handle: ResizeHandleId) => {
@@ -2759,18 +2777,27 @@ export function PhotoViewport({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
       setDraftTransform(null);
       setActiveSmartGuides([]);
       setTransformHudText(null);
     };
 
+    const cancelTransformDrag = () => {
+      cancelled = true;
+      photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+      cleanup();
+    };
+
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
-        cancelled = true;
-        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
-        cleanup();
+        cancelTransformDrag();
       }
+    };
+
+    const onBlur = () => {
+      cancelTransformDrag();
     };
 
     const onMove = (ev: globalThis.MouseEvent) => {
@@ -2810,6 +2837,7 @@ export function PhotoViewport({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
   };
 
   const beginTransformRotateDrag = (e: MouseEvent) => {
@@ -2840,18 +2868,27 @@ export function PhotoViewport({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
       setDraftTransform(null);
       setActiveSmartGuides([]);
       setTransformHudText(null);
     };
 
+    const cancelTransformDrag = () => {
+      cancelled = true;
+      photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+      cleanup();
+    };
+
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
-        cancelled = true;
-        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
-        cleanup();
+        cancelTransformDrag();
       }
+    };
+
+    const onBlur = () => {
+      cancelTransformDrag();
     };
 
     const onMove = (ev: globalThis.MouseEvent) => {
@@ -2880,6 +2917,7 @@ export function PhotoViewport({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
   };
 
   const beginCropHandleDrag = (e: MouseEvent, handle: CropHandle) => {
@@ -2895,6 +2933,27 @@ export function PhotoViewport({
     const startClientY = e.clientY;
     const startBox = { ...activeCropBox };
 
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
+    const cancelCropDrag = () => {
+      cleanup();
+      setDraftCrop(startBox);
+      setActiveDraftCrop(startBox);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        cancelCropDrag();
+      }
+    };
+    const onBlur = () => {
+      cancelCropDrag();
+    };
     const onMove = (ev: globalThis.MouseEvent) => {
       const deltaDocX = ((ev.clientX - startClientX) / stageW) * project.canvas.width;
       const deltaDocY = ((ev.clientY - startClientY) / stageH) * project.canvas.height;
@@ -2910,11 +2969,12 @@ export function PhotoViewport({
       setActiveDraftCrop(next);
     };
     const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      cleanup();
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onBlur);
   };
 
   const sampleToneEyedropperAt = (clientX: number, clientY: number): boolean => {

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useEffect } from "react";
 import {
+  isImeComposingKeyEvent,
   isStudioBlockingModalOpen,
   type ShortcutKeyboardEventLike,
 } from "../../app/useStudioShortcuts";
@@ -50,6 +51,9 @@ export function handlePhotoToolBarKeyDown(
     | "ctrlKey"
     | "shiftKey"
     | "altKey"
+    | "isComposing"
+    | "keyCode"
+    | "nativeEvent"
     | "defaultPrevented"
     | "target"
     | "preventDefault"
@@ -60,7 +64,7 @@ export function handlePhotoToolBarKeyDown(
   >,
   selectTool: (tool: ExtendedPhotoToolId) => void,
 ): boolean {
-  if (event.defaultPrevented) return false;
+  if (event.defaultPrevented || isImeComposingKeyEvent(event)) return false;
   const effectiveMode = studio.activeStudioMode ?? studio.workspace;
   if (effectiveMode !== "photo") return false;
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
@@ -185,6 +189,9 @@ export function handlePhotoLayerShortcutKeyDown(
     | "ctrlKey"
     | "shiftKey"
     | "altKey"
+    | "isComposing"
+    | "keyCode"
+    | "nativeEvent"
     | "defaultPrevented"
     | "target"
     | "preventDefault"
@@ -193,7 +200,7 @@ export function handlePhotoLayerShortcutKeyDown(
   selectedLayer: { readonly id: string; readonly locked: boolean } | null | undefined,
   callbacks: PhotoLayerShortcutCallbacks,
 ): boolean {
-  if (event.defaultPrevented) return false;
+  if (event.defaultPrevented || isImeComposingKeyEvent(event)) return false;
   const effectiveMode = studio.activeStudioMode ?? studio.workspace;
   if (effectiveMode !== "photo") return false;
   if (isEditableKeyboardTarget(event.target)) return false;

@@ -40,10 +40,35 @@ export interface ShortcutKeyboardEventLike {
   altKey: boolean;
   repeat?: boolean;
   isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: {
+    isComposing?: boolean;
+    keyCode?: number;
+  };
   defaultPrevented?: boolean;
   target: EventTarget | null;
   preventDefault(): void;
   stopImmediatePropagation?: () => void;
+}
+
+/**
+ * Checks whether a native KeyboardEvent or React SyntheticEvent belongs to an active
+ * IME composition session (including Safari/WebKit/Tauri `keyCode === 229` events).
+ */
+export function isImeComposingKeyEvent(event: {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: {
+    isComposing?: boolean;
+    keyCode?: number;
+  };
+}): boolean {
+  return Boolean(
+    event.isComposing ||
+      event.keyCode === 229 ||
+      event.nativeEvent?.isComposing ||
+      event.nativeEvent?.keyCode === 229,
+  );
 }
 
 export interface StudioShortcutOptions {
@@ -106,7 +131,7 @@ export function handleStudioPriorityShortcutKeyDown(
   studio: StudioStateController,
   options?: StudioShortcutOptions,
 ): boolean {
-  if (event.isComposing) return false;
+  if (isImeComposingKeyEvent(event)) return false;
   if (event.key !== "Escape" && isEditableTarget(event.target)) return false;
 
   const mod = event.metaKey || event.ctrlKey;
@@ -192,7 +217,7 @@ export function handleStudioShortcutKeyDown(
   studio: StudioStateController,
   options?: StudioShortcutOptions,
 ): boolean {
-  if (event.defaultPrevented || event.isComposing) return false;
+  if (event.defaultPrevented || isImeComposingKeyEvent(event)) return false;
   if (isEditableTarget(event.target)) return false;
 
   if (handleStudioPriorityShortcutKeyDown(event, studio, options)) {
