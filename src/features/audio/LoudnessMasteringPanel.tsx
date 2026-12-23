@@ -2,12 +2,20 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeftRight,
+  BookmarkPlus,
+  ClipboardCopy,
+  Download,
+  FileText,
+  History,
   RotateCcw,
   Sliders,
   Sparkles,
+  Star,
+  Trash2,
+  Upload,
   Wand2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ChangeEvent, useMemo, useRef, useState } from "react";
 import { DEFAULT_AUDIO_SAMPLE_RATE_HZ, type FairlightAudioChain } from "./audioDspTypes";
 import { dbToMeterRatio, formatSignedDb } from "./audioEqMath";
 import {
@@ -23,6 +31,29 @@ import {
   type MasteringAbCompareMode,
   synthesizeDeterministicProbeBuffer,
 } from "./loudnessMasteringEngine";
+import {
+  appendLoudnessHistory,
+  type CustomLoudnessSpec,
+  clearLoudnessHistory,
+  compareLatestHistoryPair,
+  countActiveFavoriteLoudnessSpecs,
+  createLoudnessHistoryEntry,
+  deleteCustomLoudnessSpec,
+  evaluateLoudnessQc,
+  exportCustomLoudnessSpecsJson,
+  formatLoudnessQcCsv,
+  formatLoudnessQcMarkdown,
+  importCustomLoudnessSpecsJson,
+  type LoudnessHistoryEntry,
+  type LoudnessImportDupMode,
+  type LoudnessTargetSpecLike,
+  loadCustomLoudnessSpecs,
+  loadFavoriteLoudnessSpecIds,
+  loadLoudnessHistory,
+  persistCustomLoudnessSpecs,
+  saveCustomLoudnessSpec,
+  toggleFavoriteLoudnessSpecId,
+} from "./loudnessPresetStore";
 
 export interface LoudnessMasteringPanelProps {
   chain: FairlightAudioChain;
@@ -46,6 +77,7 @@ export interface LoudnessMasteringPanelProps {
   targetLabel?: string;
   compact?: boolean;
   className?: string;
+  storage?: Storage | null;
 }
 
 const METER_MIN_LUFS = -48;
@@ -144,9 +176,61 @@ export function LoudnessMasteringPanel({
   targetLabel = "マスター",
   compact = false,
   className = "",
+  storage,
 }: LoudnessMasteringPanelProps) {
   const [usedProbeFallbackNotice, setUsedProbeFallbackNotice] = useState(false);
+  const [customSpecs, setCustomSpecs] = useState<CustomLoudnessSpec[]>(() =>
+    loadCustomLoudnessSpecs(storage),
+  );
+  const [activeCustomSpecId, setActiveCustomSpecId] = useState<string | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
+    loadFavoriteLoudnessSpecIds(storage),
+  );
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [history, setHistory] = useState<LoudnessHistoryEntry[]>(() =>
+    loadLoudnessHistory(storage),
+  );
+  const [specName, setSpecName] = useState("");
+  const [specTargetLufs, setSpecTargetLufs] = useState("-14.0");
+  const [specMaxTp, setSpecMaxTp] = useState("-1.0");
+  const [specTolerance, setSpecTolerance] = useState("1.0");
+  const [specMaxLra, setSpecMaxLra] = useState("12.0");
+  const [specNote, setSpecNote] = useState("");
+  const [reportFormat, setReportFormat] = useState<"markdown" | "csv">("markdown");
+  const [jsonText, setJsonText] = useState("");
+  const [dupMode, setDupMode] = useState<LoudnessImportDupMode>("rename");
+  const [qcNotice, setQcNotice] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const standard = useMemo(() => getLoudnessStandard(standardId), [standardId]);
+  const activeCustomSpec = useMemo(
+    () => customSpecs.find((s) => s.id === activeCustomSpecId) ?? null,
+    [customSpecs, activeCustomSpecId],
+  );
+  const activeTargetSpec: LoudnessTargetSpecLike = useMemo(() => {
+    if (activeCustomSpec) return activeCustomSpec;
+    return {
+      name: standard.label,
+      targetLufs: standard.targetLufs,
+      maxTruePeakDbtp: standard.maxTruePeakDbtp,
+      toleranceLu: standard.toleranceLu,
+      maxLraLu: 12.0,
+      note: standard.description,
+    };
+  }, [activeCustomSpec, standard]);
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const activeFavCount = useMemo(
+    () => countActiveFavoriteLoudnessSpecs(customSpecs, favoriteIds),
+    [customSpecs, favoriteIds],
+  );
+  const sortedCustomSpecs = useMemo(() => {
+    const base = favoriteOnly ? customSpecs.filter((s) => favoriteSet.has(s.id)) : customSpecs;
+    return [
+      ...base.filter((s) => favoriteSet.has(s.id)),
+      ...base.filter((s) => !favoriteSet.has(s.id)),
+    ];
+  }, [customSpecs, favoriteOnly, favoriteSet]);
+  const historyComparison = useMemo(() => compareLatestHistoryPair(history), [history]);
   const displayTargetLabel = useMemo(() => {
     const trimmed = targetLabel.trim();
     if (!trimmed || trimmed === "Master" || trimmed === "Master Audio Bus") {
@@ -204,26 +288,26 @@ export function LoudnessMasteringPanel({
     if (!isMeterActive) return null;
     return computeLoudnessNormalizePlan(
       effectiveAnalysis.integratedLufs,
-      standard.targetLufs,
+      activeTargetSpec.targetLufs,
       effectiveAnalysis.truePeakDbtp,
-      standard.maxTruePeakDbtp,
+      activeTargetSpec.maxTruePeakDbtp,
     );
   }, [
     effectiveAnalysis.integratedLufs,
     effectiveAnalysis.truePeakDbtp,
     isMeterActive,
-    standard.maxTruePeakDbtp,
-    standard.targetLufs,
+    activeTargetSpec.maxTruePeakDbtp,
+    activeTargetSpec.targetLufs,
   ]);
 
   const loudnessDeltaFromTarget =
     isMeterActive && Number.isFinite(effectiveAnalysis.integratedLufs)
-      ? Number((effectiveAnalysis.integratedLufs - standard.targetLufs).toFixed(1))
+      ? Number((effectiveAnalysis.integratedLufs - activeTargetSpec.targetLufs).toFixed(1))
       : null;
 
   const isWithinTarget =
     loudnessDeltaFromTarget !== null &&
-    Math.abs(loudnessDeltaFromTarget) <= standard.toleranceLu &&
+    Math.abs(loudnessDeltaFromTarget) <= activeTargetSpec.toleranceLu &&
     !effectiveAnalysis.isClipping;
 
   const isOriginalMode = abCompareMode === "original";
@@ -233,10 +317,200 @@ export function LoudnessMasteringPanel({
       effectiveAnalysis,
       chain,
       sampleRate,
-      standard.maxTruePeakDbtp,
+      activeTargetSpec.maxTruePeakDbtp,
     );
     setUsedProbeFallbackNotice(resolved.usedProbeFallback);
+    const plan = computeLoudnessNormalizePlan(
+      resolved.measurement.integratedLufs,
+      activeTargetSpec.targetLufs,
+      resolved.measurement.truePeakDbtp,
+      activeTargetSpec.maxTruePeakDbtp,
+    );
+    const entry = createLoudnessHistoryEntry(
+      "normalize",
+      resolved.measurement,
+      activeTargetSpec,
+      plan.gainDb,
+      new Set(history.map((h) => h.id)),
+    );
+    const nextHistory = appendLoudnessHistory(entry, history, storage);
+    setHistory(nextHistory);
+    setQcNotice({
+      tone: "ok",
+      message: `「${activeTargetSpec.name}」基準で正規化（${formatSignedDb(plan.gainDb)}）し履歴へ記録しました。`,
+    });
     onAutoNormalize(resolved.measurement);
+  };
+
+  const qcEvaluation = useMemo(
+    () => evaluateLoudnessQc(effectiveAnalysis, activeTargetSpec),
+    [effectiveAnalysis, activeTargetSpec],
+  );
+
+  const reportPreview = useMemo(() => {
+    const params = {
+      spec: activeTargetSpec,
+      analysis: effectiveAnalysis,
+      history,
+      targetLabel: displayTargetLabel,
+    };
+    return reportFormat === "markdown"
+      ? formatLoudnessQcMarkdown(params)
+      : formatLoudnessQcCsv(params);
+  }, [activeTargetSpec, effectiveAnalysis, history, displayTargetLabel, reportFormat]);
+
+  const triggerDownload = (filename: string, content: string, mime: string) => {
+    if (typeof document === "undefined" || typeof Blob === "undefined") return;
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleSaveCustomSpec = () => {
+    const res = saveCustomLoudnessSpec(
+      {
+        name: specName,
+        targetLufs: Number.parseFloat(specTargetLufs),
+        maxTruePeakDbtp: Number.parseFloat(specMaxTp),
+        toleranceLu: Number.parseFloat(specTolerance),
+        maxLraLu: Number.parseFloat(specMaxLra),
+        note: specNote,
+      },
+      customSpecs,
+      storage,
+    );
+    if (!res.ok || !res.specs || !res.spec) {
+      setQcNotice({ tone: "error", message: res.error ?? "保存できませんでした。" });
+      return;
+    }
+    setCustomSpecs(res.specs);
+    setActiveCustomSpecId(res.spec.id);
+    setSpecName("");
+    setSpecNote("");
+    setQcNotice({ tone: "ok", message: `独自納品規格「${res.spec.name}」を保存・適用しました。` });
+  };
+
+  const handleDeleteCustomSpec = (id: string, name: string) => {
+    const res = deleteCustomLoudnessSpec(id, customSpecs, storage);
+    if (!res.ok) {
+      setQcNotice({ tone: "error", message: res.error ?? "削除できませんでした。" });
+      return;
+    }
+    setCustomSpecs(res.specs);
+    if (activeCustomSpecId === id) setActiveCustomSpecId(null);
+    setQcNotice({ tone: "ok", message: `独自納品規格「${name}」を削除しました。` });
+  };
+
+  const handleRecordMeasurement = () => {
+    const resolved = resolveAutoNormalizeMeasurement(
+      effectiveAnalysis,
+      chain,
+      sampleRate,
+      activeTargetSpec.maxTruePeakDbtp,
+    );
+    const entry = createLoudnessHistoryEntry(
+      "measure",
+      resolved.measurement,
+      activeTargetSpec,
+      null,
+      new Set(history.map((h) => h.id)),
+    );
+    setHistory(appendLoudnessHistory(entry, history, storage));
+    setQcNotice({
+      tone: "ok",
+      message: `「${activeTargetSpec.name}」の計測結果を記録しました（${entry.statusJa}）。`,
+    });
+  };
+
+  const handleClearHistory = () => {
+    setHistory(clearLoudnessHistory(storage));
+    setQcNotice({ tone: "ok", message: "測定履歴をクリアしました。" });
+  };
+
+  const handleCopyReport = async () => {
+    try {
+      await navigator.clipboard.writeText(reportPreview);
+      setQcNotice({
+        tone: "ok",
+        message: `${reportFormat === "markdown" ? "Markdown" : "CSV"} 報告書をコピーしました。`,
+      });
+    } catch {
+      setQcNotice({ tone: "ok", message: "下のプレビュー欄から手動でコピーしてください。" });
+    }
+  };
+
+  const handleDownloadReport = () => {
+    const isMd = reportFormat === "markdown";
+    triggerDownload(
+      isMd ? "loudness-qc-report.md" : "loudness-qc-report.csv",
+      reportPreview,
+      isMd ? "text/markdown;charset=utf-8" : "text/csv;charset=utf-8",
+    );
+    setQcNotice({
+      tone: "ok",
+      message: `${isMd ? "loudness-qc-report.md" : "loudness-qc-report.csv"} を保存しました。`,
+    });
+  };
+
+  const handleExportJson = () => {
+    const res = exportCustomLoudnessSpecsJson(customSpecs);
+    if (!res.ok || !res.json) {
+      setQcNotice({ tone: "error", message: res.error ?? "書き出せませんでした。" });
+      return;
+    }
+    setJsonText(res.json);
+    setQcNotice({ tone: "ok", message: `独自納品規格 ${res.count} 件を JSON に書き出しました。` });
+  };
+
+  const handleCopyJson = async () => {
+    const src = jsonText.trim() || exportCustomLoudnessSpecsJson(customSpecs).json || "";
+    if (!src) {
+      setQcNotice({ tone: "error", message: "コピーする独自納品規格がありません。" });
+      return;
+    }
+    setJsonText(src);
+    try {
+      await navigator.clipboard.writeText(src);
+      setQcNotice({ tone: "ok", message: "規格パック JSON をコピーしました。" });
+    } catch {
+      setQcNotice({ tone: "ok", message: "下の入力欄から手動でコピーしてください。" });
+    }
+  };
+
+  const applyImportJson = (raw: string) => {
+    const res = importCustomLoudnessSpecsJson(raw, customSpecs, dupMode);
+    if (!res.ok) {
+      setQcNotice({ tone: "error", message: res.error ?? "読み込めませんでした。" });
+      return;
+    }
+    persistCustomLoudnessSpecs(res.nextSpecs, storage);
+    setCustomSpecs(res.nextSpecs);
+    const parts: string[] = [];
+    if (res.addedCount > 0) parts.push(`追加 ${res.addedCount} 件`);
+    if (res.overwrittenCount > 0) parts.push(`上書き ${res.overwrittenCount} 件`);
+    if (res.renamedCount > 0) parts.push(`別名 ${res.renamedCount} 件`);
+    if (res.skippedDuplicate > 0) parts.push(`重複スキップ ${res.skippedDuplicate} 件`);
+    if (res.skippedInvalid > 0) parts.push(`不正スキップ ${res.skippedInvalid} 件`);
+    setQcNotice({ tone: "ok", message: `取り込み完了（${parts.join(" / ")}）` });
+  };
+
+  const handleJsonFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === "string" ? reader.result : "";
+      setJsonText(content);
+      applyImportJson(content);
+    };
+    reader.readAsText(file);
+    event.target.value = "";
   };
 
   return (
@@ -625,6 +899,439 @@ export function LoudnessMasteringPanel({
                   : "停止中でも基準テスト音で仮正規化できます（実素材の精密計測は「試聴再生」または再生中に実行）"}
               </p>
             )}
+          </div>
+        </div>
+      </div>
+
+      {/* Custom Specs / Measurement History / QC Report / JSON Pack */}
+      <div
+        data-testid="loudness-qc-section"
+        className="mt-2 space-y-2 border-t border-[var(--border-subtle)] pt-2 text-[10px]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-[var(--text-primary)]">
+              適用中規格: {activeTargetSpec.name}
+            </span>
+            <span
+              data-testid="loudness-qc-status-badge"
+              className={`rounded-[2px] border px-1.5 py-0.5 font-semibold ${
+                qcEvaluation.status === "pass"
+                  ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                  : qcEvaluation.status === "warn"
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : qcEvaluation.status === "fail"
+                      ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)]"
+              }`}
+            >
+              判定: {qcEvaluation.statusJa}
+            </span>
+            <span className="text-[var(--text-secondary)]">
+              目標 {activeTargetSpec.targetLufs.toFixed(1)} LUFS / 天井{" "}
+              {activeTargetSpec.maxTruePeakDbtp.toFixed(1)} dBTP / 許容 ±
+              {activeTargetSpec.toleranceLu.toFixed(1)} / 上限 LRA{" "}
+              {activeTargetSpec.maxLraLu.toFixed(1)}
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="loudness-record-measure-btn"
+              onClick={handleRecordMeasurement}
+              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+            >
+              現在値を履歴に記録
+            </button>
+            {activeCustomSpec && (
+              <button
+                type="button"
+                onClick={() => setActiveCustomSpecId(null)}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-2 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                既定規格へ戻す
+              </button>
+            )}
+          </div>
+        </div>
+
+        {qcNotice && (
+          <div
+            role={qcNotice.tone === "error" ? "alert" : "status"}
+            data-testid="loudness-qc-notice"
+            className={`rounded-[2px] border px-2 py-1 ${
+              qcNotice.tone === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-subbar)] text-[var(--status-ok)]"
+            }`}
+          >
+            {qcNotice.message}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
+          {/* Custom Delivery Specs */}
+          <div
+            data-testid="loudness-custom-specs-card"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="font-semibold text-[var(--text-primary)]">
+                独自納品規格（{customSpecs.length} 件）
+              </span>
+              <button
+                type="button"
+                data-testid="loudness-fav-filter-btn"
+                aria-pressed={favoriteOnly}
+                onClick={() => setFavoriteOnly((prev) => !prev)}
+                className={`inline-flex items-center gap-0.5 rounded-[2px] border px-1.5 py-0.5 ${
+                  favoriteOnly
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                }`}
+              >
+                <Star className={`h-2.5 w-2.5 ${favoriteOnly ? "fill-current" : ""}`} />
+                <span>お気に入り {activeFavCount}</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1 sm:grid-cols-5">
+              <input
+                type="text"
+                data-testid="loudness-spec-name"
+                aria-label="独自規格名"
+                value={specName}
+                onChange={(e) => setSpecName(e.target.value)}
+                placeholder="規格名（例: CM納品）"
+                className="col-span-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[var(--text-primary)] sm:col-span-2"
+              />
+              <input
+                type="number"
+                data-testid="loudness-spec-target"
+                aria-label="目標LUFS"
+                step={0.5}
+                value={specTargetLufs}
+                onChange={(e) => setSpecTargetLufs(e.target.value)}
+                title="目標 LUFS (-48〜-5)"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
+              />
+              <input
+                type="number"
+                data-testid="loudness-spec-tp"
+                aria-label="最大天井dBTP"
+                step={0.1}
+                value={specMaxTp}
+                onChange={(e) => setSpecMaxTp(e.target.value)}
+                title="True Peak 天井 dBTP (-12〜0)"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
+              />
+              <input
+                type="number"
+                data-testid="loudness-spec-tol"
+                aria-label="許容誤差LU"
+                step={0.1}
+                value={specTolerance}
+                onChange={(e) => setSpecTolerance(e.target.value)}
+                title="許容誤差 LU (0.1〜6)"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
+              />
+            </div>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                data-testid="loudness-spec-lra"
+                aria-label="音量幅上限LRA"
+                step={0.5}
+                value={specMaxLra}
+                onChange={(e) => setSpecMaxLra(e.target.value)}
+                title="LRA 上限 LU (1〜30)"
+                className="w-[56px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
+              />
+              <input
+                type="text"
+                data-testid="loudness-spec-note"
+                aria-label="規格メモ"
+                value={specNote}
+                onChange={(e) => setSpecNote(e.target.value)}
+                placeholder="納品先・注意点メモ（任意）"
+                className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[var(--text-primary)]"
+              />
+              <button
+                type="button"
+                data-testid="loudness-save-spec-btn"
+                onClick={handleSaveCustomSpec}
+                className="inline-flex shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 py-1 font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+              >
+                <BookmarkPlus className="h-3 w-3" />
+                <span>保存</span>
+              </button>
+            </div>
+            <div className="max-h-[88px] space-y-1 overflow-y-auto">
+              {sortedCustomSpecs.length === 0 ? (
+                <div className="rounded-[2px] border border-dashed border-[var(--border-default)] px-2 py-1.5 text-center text-[var(--text-muted)]">
+                  {favoriteOnly ? "お気に入り規格がありません" : "独自納品規格はまだありません"}
+                </div>
+              ) : (
+                sortedCustomSpecs.map((spec) => {
+                  const isActive = activeCustomSpecId === spec.id;
+                  const isFav = favoriteSet.has(spec.id);
+                  return (
+                    <div
+                      key={spec.id}
+                      data-custom-loudness-spec={spec.name}
+                      className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 ${
+                        isActive
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        aria-label={`${spec.name} をお気に入り${isFav ? "解除" : "登録"}`}
+                        aria-pressed={isFav}
+                        onClick={() =>
+                          setFavoriteIds(
+                            toggleFavoriteLoudnessSpecId(spec.id, favoriteIds, storage),
+                          )
+                        }
+                        className={
+                          isFav ? "text-[var(--tone-amber-fg)]" : "text-[var(--text-muted)]"
+                        }
+                      >
+                        <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveCustomSpecId(spec.id);
+                          setQcNotice({ tone: "ok", message: `「${spec.name}」を適用しました。` });
+                        }}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-1 text-left"
+                      >
+                        <span className="truncate font-medium">{spec.name}</span>
+                        <span className="shrink-0 font-mono tabular-nums text-[var(--text-secondary)]">
+                          {spec.targetLufs.toFixed(1)} / {spec.maxTruePeakDbtp.toFixed(1)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${spec.name} を削除`}
+                        onClick={() => handleDeleteCustomSpec(spec.id, spec.name)}
+                        className="text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Measurement History & Comparison */}
+          <div
+            data-testid="loudness-history-card"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                <History className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>測定履歴・前後比較（{history.length} 件）</span>
+              </span>
+              <button
+                type="button"
+                data-testid="loudness-history-clear-btn"
+                disabled={history.length === 0}
+                onClick={handleClearHistory}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)] disabled:opacity-45"
+              >
+                履歴クリア
+              </button>
+            </div>
+            {historyComparison && (
+              <div
+                data-testid="loudness-history-diff"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono tabular-nums text-[var(--text-primary)]"
+              >
+                直近差分: LUFS{" "}
+                {historyComparison.lufsDelta !== null
+                  ? `${historyComparison.lufsDelta >= 0 ? "+" : ""}${historyComparison.lufsDelta.toFixed(1)}`
+                  : "--.-"}{" "}
+                / 天井{" "}
+                {historyComparison.tpDelta !== null
+                  ? `${historyComparison.tpDelta >= 0 ? "+" : ""}${historyComparison.tpDelta.toFixed(1)}`
+                  : "--.-"}{" "}
+                dB / LRA {historyComparison.lraDelta >= 0 ? "+" : ""}
+                {historyComparison.lraDelta.toFixed(1)}
+              </div>
+            )}
+            <div className="max-h-[112px] space-y-1 overflow-y-auto">
+              {history.length === 0 ? (
+                <div className="rounded-[2px] border border-dashed border-[var(--border-default)] px-2 py-3 text-center text-[var(--text-muted)]">
+                  「現在値を履歴に記録」または「目標音圧へ自動正規化」で比較履歴が溜まります
+                </div>
+              ) : (
+                history.map((h) => (
+                  <div
+                    key={h.id}
+                    className="flex flex-wrap items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono tabular-nums"
+                  >
+                    <span className="truncate font-sans font-medium text-[var(--text-primary)]">
+                      [{h.kind === "normalize" ? "正規化" : "計測"}] {h.specName}
+                    </span>
+                    <span className="text-[var(--text-secondary)]">
+                      {h.integratedLufs !== null ? h.integratedLufs.toFixed(1) : "--.-"} LUFS /{" "}
+                      {h.truePeakDbtp !== null ? h.truePeakDbtp.toFixed(1) : "--.-"} dBTP
+                      {h.appliedGainDb !== null
+                        ? ` (${h.appliedGainDb >= 0 ? "+" : ""}${h.appliedGainDb.toFixed(1)}dB)`
+                        : ""}{" "}
+                      · {h.statusJa}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* QC Report Export (Markdown / CSV) */}
+          <div
+            data-testid="loudness-qc-report-card"
+            className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                <FileText className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>納品前音圧チェック報告書</span>
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="loudness-report-md-btn"
+                  aria-pressed={reportFormat === "markdown"}
+                  onClick={() => setReportFormat("markdown")}
+                  className={`rounded-[2px] border px-1.5 py-0.5 ${
+                    reportFormat === "markdown"
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  Markdown
+                </button>
+                <button
+                  type="button"
+                  data-testid="loudness-report-csv-btn"
+                  aria-pressed={reportFormat === "csv"}
+                  onClick={() => setReportFormat("csv")}
+                  className={`rounded-[2px] border px-1.5 py-0.5 ${
+                    reportFormat === "csv"
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  CSV
+                </button>
+                <button
+                  type="button"
+                  data-testid="loudness-report-copy-btn"
+                  onClick={() => void handleCopyReport()}
+                  className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-primary)]"
+                >
+                  <ClipboardCopy className="h-2.5 w-2.5" />
+                  <span>コピー</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="loudness-report-download-btn"
+                  onClick={handleDownloadReport}
+                  className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-primary)]"
+                >
+                  <Download className="h-2.5 w-2.5" />
+                  <span>保存</span>
+                </button>
+              </div>
+            </div>
+            <textarea
+              data-testid="loudness-report-preview"
+              aria-label="音圧チェック報告書プレビュー"
+              readOnly
+              rows={4}
+              value={reportPreview}
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)]"
+            />
+          </div>
+
+          {/* Custom Spec Pack JSON Export / Import */}
+          <div
+            data-testid="loudness-json-share-card"
+            className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="font-semibold text-[var(--text-primary)]">
+                独自規格パック JSON 共有
+              </span>
+              <div className="flex items-center gap-1">
+                <select
+                  aria-label="重複時の処理"
+                  data-testid="loudness-dup-mode"
+                  value={dupMode}
+                  onChange={(e) => setDupMode(e.target.value as LoudnessImportDupMode)}
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[var(--text-primary)]"
+                >
+                  <option value="rename">重複は別名追加</option>
+                  <option value="skip">重複はスキップ</option>
+                  <option value="overwrite">重複は上書き</option>
+                </select>
+                <button
+                  type="button"
+                  data-testid="loudness-json-export-btn"
+                  onClick={handleExportJson}
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-primary)]"
+                >
+                  書き出し
+                </button>
+                <button
+                  type="button"
+                  data-testid="loudness-json-copy-btn"
+                  onClick={() => void handleCopyJson()}
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-primary)]"
+                >
+                  コピー
+                </button>
+              </div>
+            </div>
+            <textarea
+              data-testid="loudness-json-textarea"
+              aria-label="独自納品規格パック JSON"
+              rows={3}
+              value={jsonText}
+              onChange={(e) => setJsonText(e.target.value)}
+              placeholder="共有用 JSON を貼り付け、または「書き出し」を押してください"
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)]"
+            />
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="loudness-json-import-btn"
+                onClick={() => applyImportJson(jsonText)}
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+              >
+                <Upload className="h-3 w-3" />
+                <span>JSON から読み込み</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => jsonFileInputRef.current?.click()}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[var(--text-primary)]"
+              >
+                ファイル選択
+              </button>
+              <input
+                ref={jsonFileInputRef}
+                type="file"
+                accept=".json,.txt"
+                onChange={handleJsonFileChange}
+                className="hidden"
+              />
+            </div>
           </div>
         </div>
       </div>
