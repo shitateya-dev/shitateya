@@ -1630,14 +1630,29 @@ pub fn decide_bible_proposal(
                         }
                     }
                 }
-                if !req.allow_unpin
-                    && bible
-                        .adoptions
-                        .iter()
-                        .any(|a| a.entry_id == *created_eid && a.pinned)
+                if bible
+                    .adoptions
+                    .iter()
+                    .any(|a| a.entry_id == *created_eid && a.pinned)
                 {
                     return Err(ProjectError::InvalidSpec(
-                        "新規登録した設定が承認済み固定の採用版から参照されているため、作成提案は取り消せません"
+                        "新規登録した設定が承認済み固定の採用版から参照されているため、作成提案は取り消せません（先に採用版の固定と参照を解除してください）"
+                            .to_string(),
+                    ));
+                }
+                if bible.adoptions.iter().any(|a| a.entry_id == *created_eid) {
+                    return Err(ProjectError::InvalidSpec(
+                        "新規登録した設定が採用版から参照されているため、作成提案は取り消せません（先に採用版の参照を解除してください）"
+                            .to_string(),
+                    ));
+                }
+                if bible
+                    .casting_overrides
+                    .iter()
+                    .any(|o| o.entry_id.as_deref() == Some(created_eid.as_str()))
+                {
+                    return Err(ProjectError::InvalidSpec(
+                        "新規登録した設定が場面・カット例外から参照されているため、作成提案は取り消せません（先に場面・カット例外の参照を解除してください）"
                             .to_string(),
                     ));
                 }
