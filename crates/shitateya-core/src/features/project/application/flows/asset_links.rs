@@ -7,12 +7,12 @@ use std::path::Path;
 
 use crate::features::project::application::ports::AssetFileStorePort;
 use crate::features::project::domain::asset_links::{
-    assets_folder_name, candidate_file_names, candidate_model_subdir_names,
+    assets_folder_name, candidate_file_names, candidate_model_subdir_names, compute_dedup_savings,
     extract_gltf_companion_uris, extract_mtl_texture_uris, extract_obj_mtllib_uris,
     is_relative_reference, match_relink_candidate, portable_reference, resolve_reference,
     safe_relative_companion_subpath, AmbiguousRelink, AssetCollectionReport, AssetMove,
-    AssetReference, AssetRelinkReport, AssetRelinkRequest, AssetRemap, RelinkMatch,
-    RelinkNeedsConfirmation, PORTABLE_SETTINGS_MANIFEST_FILENAME,
+    AssetReference, AssetRelinkReport, AssetRelinkRequest, AssetRemap, BundleMissingAsset,
+    ExcludedAssetEntry, RelinkMatch, RelinkNeedsConfirmation, PORTABLE_SETTINGS_MANIFEST_FILENAME,
 };
 use crate::features::project::domain::ProjectError;
 
@@ -32,6 +32,190 @@ struct ModelCompanion {
     source: String,
     rel_subpath: String,
     record_missing: bool,
+}
+
+/// 複数案バンドルへ渡す 1 作品分の解決済み素材参照と再配布不可マーク。
+pub struct BundleProjectAssetInput {
+    pub source_path: String,
+    pub references: Vec<AssetReference>,
+    pub marked_non_redistributable: Vec<String>,
+}
+
+/// 複数案共有素材バンドルの複写・重複排除・除外・集計結果。
+pub struct SharedBundleCollectionOutcome {
+    pub project_remaps: Vec<AssetRemap>,
+    pub project_asset_counts: Vec<u32>,
+    pub project_missing_counts: Vec<u32>,
+    pub project_excluded_counts: Vec<u32>,
+    pub unique_shared_assets: u32,
+    pub total_asset_references: u32,
+    pub deduplicated_reference_count: u32,
+    pub naive_individual_bytes: u64,
+    pub deduplicated_shared_bytes: u64,
+    pub dedup_saved_bytes: u64,
+    pub dedup_saved_percent: f64,
+    pub excluded_non_redistributable: Vec<ExcludedAssetEntry>,
+    pub missing: Vec<BundleMissingAsset>,
+    pub copied_assets: Vec<AssetMove>,
+    pub reused_assets: Vec<AssetMove>,
+}
+
+/// 単体取り出しの複写・除外・集計結果。
+pub struct SingleExtractOutcome {
+    pub remap: AssetRemap,
+    pub copied_assets: Vec<AssetMove>,
+    pub reused_assets: Vec<AssetMove>,
+    pub extracted_bytes: u64,
+    pub excluded_non_redistributable: Vec<ExcludedAssetEntry>,
+    pub missing: Vec<AssetReference>,
+}
+
+#[derive(Default)]
+struct RestrictedAssetIndex {
+    explicit_paths: BTreeSet<String>,
+    flagged_paths: BTreeSet<String>,
+    model_cascade_paths: BTreeSet<String>,
+    /// バイト内容比較用の実在制限ファイル `(canonical_path, size_bytes, origin_reason)`。
+    content_fingerprints: Vec<(String, u64, String)>,
+}
+
+impl RestrictedAssetIndex {
+    fn match_reason(
+        &self,
+        files: &dyn AssetFileStorePort,
+        canonical_path: &str,
+    ) -> Result<Option<String>, ProjectError> {
+        if self.explicit_paths.contains(canonical_path) {
+            return Ok(Some(
+                "再配布不可として明示除外指定されたため同梱しませんでした".to_string(),
+            ));
+        }
+        if self.flagged_paths.contains(canonical_path) {
+            return Ok(Some(
+                "素材の再配布不可設定（redistributable: false）のため同梱しませんでした"
+                    .to_string(),
+            ));
+        }
+        if self.model_cascade_paths.contains(canonical_path) {
+            return Ok(Some(
+                "再配布不可の 3D モデル本体に付随する素材のため同梱しませんでした".to_string(),
+            ));
+        }
+        if let Some(size) = files.file_size(canonical_path) {
+            for (restricted_path, restricted_size, reason) in &self.content_fingerprints {
+                if *restricted_size == size
+                    && files.same_content(canonical_path, restricted_path)?
+                {
+                    return Ok(Some(format!(
+                        "{reason}（同一内容の別コピー: {restricted_path}）"
+                    )));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn insert_content_source(
+        &mut self,
+        files: &dyn AssetFileStorePort,
+        path: &str,
+        reason: String,
+    ) {
+        if let Some(size) = files.file_size(path) {
+            if !self
+                .content_fingerprints
+                .iter()
+                .any(|(existing, _, _)| existing == path)
+            {
+                self.content_fingerprints
+                    .push((path.to_string(), size, reason));
+            }
+        }
+    }
+}
+
+struct SharedAssetCollector {
+    taken_targets: BTreeSet<String>,
+    /// 通常ファイルの内容一致重複排除用（サイズ → 既に `shared_assets/` へ置いたファイル群）。
+    flat_targets_by_size: BTreeMap<u64, Vec<String>>,
+    copied_assets: Vec<AssetMove>,
+    reused_assets: Vec<AssetMove>,
+}
+
+impl SharedAssetCollector {
+    fn new() -> Self {
+        Self {
+            taken_targets: BTreeSet::new(),
+            flat_targets_by_size: BTreeMap::new(),
+            copied_assets: Vec::new(),
+            reused_assets: Vec::new(),
+        }
+    }
+
+    fn record_placed(&mut self, files: &dyn AssetFileStorePort, target: &str) {
+        self.taken_targets.insert(target.to_string());
+        if let Some(size) = files.file_size(target) {
+            let bucket = self.flat_targets_by_size.entry(size).or_default();
+            if !bucket.iter().any(|existing| existing == target) {
+                bucket.push(target.to_string());
+            }
+        }
+    }
+
+    fn find_content_match(
+        &self,
+        files: &dyn AssetFileStorePort,
+        source: &str,
+    ) -> Result<Option<String>, ProjectError> {
+        let Some(size) = files.file_size(source) else {
+            return Ok(None);
+        };
+        let Some(candidates) = self.flat_targets_by_size.get(&size) else {
+            return Ok(None);
+        };
+        for target in candidates {
+            if files.is_file(target) && files.same_content(source, target)? {
+                return Ok(Some(target.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn actual_bytes(&self, files: &dyn AssetFileStorePort) -> u64 {
+        self.taken_targets
+            .iter()
+            .filter_map(|target| files.file_size(target))
+            .sum()
+    }
+}
+
+#[derive(Default)]
+struct ExcludedRecorder {
+    by_path: BTreeMap<String, ExcludedAssetEntry>,
+}
+
+impl ExcludedRecorder {
+    fn record(&mut self, path: &str, reason: String, project_path: &str) {
+        let entry = self
+            .by_path
+            .entry(path.to_string())
+            .or_insert_with(|| ExcludedAssetEntry {
+                path: path.to_string(),
+                reason,
+                used_by_projects: Vec::new(),
+            });
+        if !entry
+            .used_by_projects
+            .iter()
+            .any(|existing| existing == project_path)
+        {
+            entry.used_by_projects.push(project_path.to_string());
+        }
+    }
+
+    fn into_vec(self) -> Vec<ExcludedAssetEntry> {
+        self.by_path.into_values().collect()
+    }
 }
 
 impl<'a> AssetLinkFlows<'a> {
@@ -216,6 +400,385 @@ impl<'a> AssetLinkFlows<'a> {
             remap.insert(reference.path, target);
         }
         Ok((remap, report))
+    }
+
+    /// 複数案が参照する素材を 2 パスで事前走査（再配布不可原本と同一バイト別コピーを完全除外）したうえで、
+    /// `shared_assets_dir` へサイズ＋バイト列一致で重複排除しながら集約する。
+    pub fn bundle_projects_shared(
+        &self,
+        shared_assets_dir: &str,
+        projects: &[BundleProjectAssetInput],
+        explicit_excluded_paths: &[String],
+    ) -> Result<SharedBundleCollectionOutcome, ProjectError> {
+        let restricted = self.build_restricted_index(projects, explicit_excluded_paths)?;
+        let mut collector = SharedAssetCollector::new();
+        let mut excluded_recorder = ExcludedRecorder::default();
+        let mut missing_all: Vec<BundleMissingAsset> = Vec::new();
+        let mut project_remaps = Vec::with_capacity(projects.len());
+        let mut project_asset_counts = Vec::with_capacity(projects.len());
+        let mut project_missing_counts = Vec::with_capacity(projects.len());
+        let mut project_excluded_counts = Vec::with_capacity(projects.len());
+        let mut total_asset_references: u32 = 0;
+        let mut naive_individual_bytes: u64 = 0;
+
+        for project in projects {
+            let mut remap = AssetRemap::new();
+            let mut project_unique_eligible: BTreeSet<String> = BTreeSet::new();
+            let mut project_unique_excluded: BTreeSet<String> = BTreeSet::new();
+            let mut project_unique_missing: BTreeSet<String> = BTreeSet::new();
+
+            for reference in &project.references {
+                let source = self.files.absolute_path(&reference.path)?;
+                if let Some(reason) = restricted.match_reason(self.files, &source)? {
+                    excluded_recorder.record(&source, reason, &project.source_path);
+                    project_unique_excluded.insert(source.clone());
+                    remap.insert(reference.path.clone(), source);
+                    continue;
+                }
+                if !self.files.is_file(&source) {
+                    project_unique_missing.insert(source.clone());
+                    if !missing_all
+                        .iter()
+                        .any(|item| item.project_path == project.source_path && item.path == source)
+                    {
+                        missing_all.push(BundleMissingAsset {
+                            project_path: project.source_path.clone(),
+                            path: source.clone(),
+                            used_by: reference.used_by.clone(),
+                        });
+                    }
+                    remap.insert(reference.path.clone(), source);
+                    continue;
+                }
+                if is_multi_file_model3d_path(&source) {
+                    let companions = self.discover_model3d_companions(&source)?;
+                    let mut blocked_companion: Option<(String, String)> = None;
+                    for companion in &companions {
+                        let comp_abs = self.files.absolute_path(&companion.source)?;
+                        if let Some(reason) = restricted.match_reason(self.files, &comp_abs)? {
+                            blocked_companion = Some((comp_abs, reason));
+                            break;
+                        }
+                    }
+                    if let Some((comp_abs, comp_reason)) = blocked_companion {
+                        excluded_recorder.record(&comp_abs, comp_reason, &project.source_path);
+                        excluded_recorder.record(
+                            &source,
+                            format!(
+                                "再配布不可の付随素材を含む 3D モデルのため同梱しませんでした ({comp_abs})"
+                            ),
+                            &project.source_path,
+                        );
+                        project_unique_excluded.insert(source.clone());
+                        remap.insert(reference.path.clone(), source);
+                        continue;
+                    }
+                    project_unique_eligible.insert(source.clone());
+                    for companion in &companions {
+                        let comp_abs = self.files.absolute_path(&companion.source)?;
+                        if self.files.is_file(&comp_abs) {
+                            project_unique_eligible.insert(comp_abs);
+                        } else if companion.record_missing {
+                            project_unique_missing.insert(comp_abs.clone());
+                            if !missing_all.iter().any(|item| {
+                                item.project_path == project.source_path && item.path == comp_abs
+                            }) {
+                                missing_all.push(BundleMissingAsset {
+                                    project_path: project.source_path.clone(),
+                                    path: comp_abs,
+                                    used_by: reference.used_by.clone(),
+                                });
+                            }
+                        }
+                    }
+                    let target_model = self.place_shared_model3d_bundle(
+                        &source,
+                        &companions,
+                        shared_assets_dir,
+                        &mut collector,
+                    )?;
+                    remap.insert(reference.path.clone(), target_model);
+                    continue;
+                }
+
+                project_unique_eligible.insert(source.clone());
+                let target =
+                    if let Some(existing) = collector.find_content_match(self.files, &source)? {
+                        collector.reused_assets.push(AssetMove {
+                            from: source.clone(),
+                            to: existing.clone(),
+                        });
+                        existing
+                    } else {
+                        let (chosen, reuse) = self.choose_collection_target(
+                            &source,
+                            shared_assets_dir,
+                            &collector.taken_targets,
+                        )?;
+                        if reuse {
+                            collector.reused_assets.push(AssetMove {
+                                from: source.clone(),
+                                to: chosen.clone(),
+                            });
+                        } else {
+                            self.files.copy_file(&source, &chosen)?;
+                            collector.copied_assets.push(AssetMove {
+                                from: source.clone(),
+                                to: chosen.clone(),
+                            });
+                        }
+                        collector.record_placed(self.files, &chosen);
+                        chosen
+                    };
+                remap.insert(reference.path.clone(), target);
+            }
+
+            let project_bytes: u64 = project_unique_eligible
+                .iter()
+                .filter_map(|path| self.files.file_size(path))
+                .sum();
+            let project_count = project_unique_eligible.len() as u32;
+            total_asset_references = total_asset_references.saturating_add(project_count);
+            naive_individual_bytes = naive_individual_bytes.saturating_add(project_bytes);
+
+            project_asset_counts.push(project_count);
+            project_missing_counts.push(project_unique_missing.len() as u32);
+            project_excluded_counts.push(project_unique_excluded.len() as u32);
+            project_remaps.push(remap);
+        }
+
+        let unique_shared_assets = collector.taken_targets.len() as u32;
+        let deduplicated_shared_bytes = collector.actual_bytes(self.files);
+        let deduplicated_reference_count =
+            total_asset_references.saturating_sub(unique_shared_assets);
+        let (dedup_saved_bytes, dedup_saved_percent) =
+            compute_dedup_savings(naive_individual_bytes, deduplicated_shared_bytes);
+
+        Ok(SharedBundleCollectionOutcome {
+            project_remaps,
+            project_asset_counts,
+            project_missing_counts,
+            project_excluded_counts,
+            unique_shared_assets,
+            total_asset_references,
+            deduplicated_reference_count,
+            naive_individual_bytes,
+            deduplicated_shared_bytes,
+            dedup_saved_bytes,
+            dedup_saved_percent,
+            excluded_non_redistributable: excluded_recorder.into_vec(),
+            missing: missing_all,
+            copied_assets: collector.copied_assets,
+            reused_assets: collector.reused_assets,
+        })
+    }
+
+    /// 共有素材一式内の 1 案について、必要な素材のみを `assets_dir` へ取り出す（再配布不可保護付き）。
+    pub fn extract_single_project_assets(
+        &self,
+        assets_dir: &str,
+        project: &BundleProjectAssetInput,
+    ) -> Result<SingleExtractOutcome, ProjectError> {
+        let single = std::slice::from_ref(project);
+        let outcome = self.bundle_projects_shared(assets_dir, single, &[])?;
+        let remap = outcome
+            .project_remaps
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let missing = outcome
+            .missing
+            .into_iter()
+            .map(|item| AssetReference {
+                path: item.path,
+                used_by: item.used_by,
+            })
+            .collect();
+        Ok(SingleExtractOutcome {
+            remap,
+            copied_assets: outcome.copied_assets,
+            reused_assets: outcome.reused_assets,
+            extracted_bytes: outcome.deduplicated_shared_bytes,
+            excluded_non_redistributable: outcome.excluded_non_redistributable,
+            missing,
+        })
+    }
+
+    fn build_restricted_index(
+        &self,
+        projects: &[BundleProjectAssetInput],
+        explicit_excluded_paths: &[String],
+    ) -> Result<RestrictedAssetIndex, ProjectError> {
+        let mut index = RestrictedAssetIndex::default();
+        for raw in explicit_excluded_paths {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let abs = self.files.absolute_path(trimmed)?;
+            index.explicit_paths.insert(abs.clone());
+            index.insert_content_source(
+                self.files,
+                &abs,
+                "再配布不可として明示除外指定されたため同梱しませんでした".to_string(),
+            );
+            if is_multi_file_model3d_path(&abs) && self.files.is_file(&abs) {
+                for companion in self.discover_model3d_companions(&abs)? {
+                    let comp_abs = self.files.absolute_path(&companion.source)?;
+                    index.model_cascade_paths.insert(comp_abs.clone());
+                    index.insert_content_source(
+                        self.files,
+                        &comp_abs,
+                        "再配布不可の 3D モデル本体に付随する素材のため同梱しませんでした"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        for project in projects {
+            for raw in &project.marked_non_redistributable {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let abs = self.files.absolute_path(trimmed)?;
+                index.flagged_paths.insert(abs.clone());
+                index.insert_content_source(
+                    self.files,
+                    &abs,
+                    "素材の再配布不可設定（redistributable: false）のため同梱しませんでした"
+                        .to_string(),
+                );
+                if is_multi_file_model3d_path(&abs) && self.files.is_file(&abs) {
+                    for companion in self.discover_model3d_companions(&abs)? {
+                        let comp_abs = self.files.absolute_path(&companion.source)?;
+                        index.model_cascade_paths.insert(comp_abs.clone());
+                        index.insert_content_source(
+                            self.files,
+                            &comp_abs,
+                            "再配布不可の 3D モデル本体に付随する素材のため同梱しませんでした"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(index)
+    }
+
+    fn choose_shared_model3d_dir(
+        &self,
+        source_model: &str,
+        file_name: &str,
+        shared_assets_dir: &str,
+        companions: &[ModelCompanion],
+    ) -> Result<String, ProjectError> {
+        let candidates = std::iter::once(shared_assets_dir.to_string()).chain(
+            candidate_model_subdir_names(file_name).map(|subdir| {
+                Path::new(shared_assets_dir)
+                    .join(subdir)
+                    .to_string_lossy()
+                    .into_owned()
+            }),
+        );
+        for candidate_dir in candidates {
+            if self.files.is_file(&candidate_dir) {
+                continue;
+            }
+            if self.shared_model3d_dir_is_reusable_or_free(
+                source_model,
+                file_name,
+                &candidate_dir,
+                companions,
+            )? {
+                return Ok(candidate_dir);
+            }
+        }
+        unreachable!("candidate_model_subdir_names never ends")
+    }
+
+    fn shared_model3d_dir_is_reusable_or_free(
+        &self,
+        source_model: &str,
+        file_name: &str,
+        candidate_dir: &str,
+        companions: &[ModelCompanion],
+    ) -> Result<bool, ProjectError> {
+        let model_dst = Path::new(candidate_dir)
+            .join(file_name)
+            .to_string_lossy()
+            .into_owned();
+        if self.files.is_file(&model_dst) && !self.files.same_content(source_model, &model_dst)? {
+            return Ok(false);
+        }
+        for companion in companions {
+            let comp_dst = resolve_reference(&companion.rel_subpath, candidate_dir);
+            if self.files.is_file(&companion.source)
+                && self.files.is_file(&comp_dst)
+                && !self.files.same_content(&companion.source, &comp_dst)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn place_shared_model3d_bundle(
+        &self,
+        source_model: &str,
+        companions: &[ModelCompanion],
+        shared_assets_dir: &str,
+        collector: &mut SharedAssetCollector,
+    ) -> Result<String, ProjectError> {
+        let file_name = Path::new(source_model)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "model".to_string());
+        let target_dir = self.choose_shared_model3d_dir(
+            source_model,
+            &file_name,
+            shared_assets_dir,
+            companions,
+        )?;
+        let target_model = Path::new(&target_dir)
+            .join(&file_name)
+            .to_string_lossy()
+            .into_owned();
+        let model_move = AssetMove {
+            from: source_model.to_string(),
+            to: target_model.clone(),
+        };
+        if self.files.is_file(&target_model)
+            && self.files.same_content(source_model, &target_model)?
+        {
+            collector.reused_assets.push(model_move);
+        } else {
+            self.files.copy_file(source_model, &target_model)?;
+            collector.copied_assets.push(model_move);
+        }
+        collector.record_placed(self.files, &target_model);
+
+        for companion in companions {
+            if !self.files.is_file(&companion.source) {
+                continue;
+            }
+            let comp_dst = resolve_reference(&companion.rel_subpath, &target_dir);
+            let comp_move = AssetMove {
+                from: companion.source.clone(),
+                to: comp_dst.clone(),
+            };
+            if collector.taken_targets.contains(&comp_dst)
+                || (self.files.is_file(&comp_dst)
+                    && self.files.same_content(&companion.source, &comp_dst)?)
+            {
+                collector.reused_assets.push(comp_move);
+            } else {
+                self.files.copy_file(&companion.source, &comp_dst)?;
+                collector.copied_assets.push(comp_move);
+            }
+            collector.record_placed(self.files, &comp_dst);
+        }
+        Ok(target_model)
     }
 
     /// 見つからない素材を、明示した付け替えと、指定フォルダ内の同じ名前のファイルでつなぎ直す。

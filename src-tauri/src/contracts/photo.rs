@@ -36,6 +36,9 @@ pub struct MediaAssetDto {
     pub waveform_peaks: Vec<f64>,
     pub file_size_bytes: f64,
     pub thumbnail_uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub redistributable: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -864,4 +867,129 @@ pub struct FontResolutionDiagnosticDto {
     pub fell_back: bool,
     pub missing_glyphs: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetUserKindDto {
+    Layer,
+    MediaAsset,
+    TimelineClip,
+    AudioSplitEdit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetUserDto {
+    pub kind: AssetUserKindDto,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub track_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub compound_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub compound_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetReferenceDto {
+    pub path: String,
+    pub used_by: Vec<AssetUserDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetMoveDto {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleProjectsInput {
+    pub project_files: Vec<String>,
+    pub output_dir: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub excluded_non_redistributable_paths: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BundledProjectEntryDto {
+    pub original_path: String,
+    pub bundled_project_path: String,
+    pub project_name: String,
+    pub asset_count: u32,
+    pub missing_count: u32,
+    pub excluded_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub settings_manifest_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcludedAssetEntryDto {
+    pub path: String,
+    pub reason: String,
+    pub used_by_projects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleMissingAssetDto {
+    pub project_path: String,
+    pub path: String,
+    pub used_by: Vec<AssetUserDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiProjectBundleReportDto {
+    pub output_dir: String,
+    pub bundled_projects: Vec<BundledProjectEntryDto>,
+    pub shared_assets_dir: String,
+    pub unique_shared_assets: u32,
+    pub total_asset_references: u32,
+    pub deduplicated_reference_count: u32,
+    pub naive_individual_bytes: f64,
+    pub deduplicated_shared_bytes: f64,
+    pub dedup_saved_bytes: f64,
+    pub dedup_saved_percent: f64,
+    pub savings_kind: String,
+    pub excluded_non_redistributable: Vec<ExcludedAssetEntryDto>,
+    pub missing: Vec<BundleMissingAssetDto>,
+    pub copied_assets: Vec<AssetMoveDto>,
+    pub reused_assets: Vec<AssetMoveDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractBundleProjectInput {
+    pub bundled_project_path: String,
+    pub output_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedBundleProjectReportDto {
+    pub source_project_path: String,
+    pub output_dir: String,
+    pub extracted_project_path: String,
+    pub assets_dir: String,
+    pub project_name: String,
+    pub copied_assets: Vec<AssetMoveDto>,
+    pub reused_assets: Vec<AssetMoveDto>,
+    pub extracted_bytes: f64,
+    pub excluded_non_redistributable: Vec<ExcludedAssetEntryDto>,
+    pub missing: Vec<AssetReferenceDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub settings_manifest_path: Option<String>,
 }

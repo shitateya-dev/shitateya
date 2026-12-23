@@ -33,7 +33,7 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "list-ops",
-        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 138 catalog operations without consuming MCP tokens",
+        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 140 catalog operations without consuming MCP tokens",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -80,6 +80,16 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
         name: "export-video",
         usage: "Usage: shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix|music_only|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high|balanced|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project|match_source|blend] [--loudness off|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]",
         positional_args: &[(0, "<project.sht>"), (1, "<output.mp4>")],
+    },
+    CliSubcommandSpec {
+        name: "bundle-projects",
+        usage: "Usage: shitateya cli bundle-projects --output <dir> --projects <a.sht> [b.sht ...] [--exclude-non-redistributable <path> ...]",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "extract-bundle-project",
+        usage: "Usage: shitateya cli extract-bundle-project --project <bundled.sht> --output <dir>",
+        positional_args: &[],
     },
 ];
 
@@ -165,7 +175,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "export-psd", "export-video"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "export-psd", "export-video", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -184,6 +194,8 @@ pub fn run_cli(args: &[String]) -> i32 {
         "export-image" => run_cli_export_image(&executor, sub_args),
         "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
         "export-video" => run_cli_export_video(&executor, sub_args),
+        "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
+        "extract-bundle-project" => run_cli_extract_bundle_project(&executor, sub_args, spec.usage),
         _ => unreachable!("subcommand validated against CLI_SUBCOMMANDS"),
     }
 }
@@ -541,6 +553,153 @@ fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
         }
     }
     execute_cli_tool(executor, "export_video", Value::Object(payload))
+}
+
+fn run_cli_bundle_projects(
+    executor: &ShitateyaMcpExecutor<'_>,
+    args: &[String],
+    usage: &str,
+) -> i32 {
+    let mut output_dir: Option<String> = None;
+    let mut project_files: Vec<String> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
+
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--output" | "-o" => {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
+                    eprintln!("Error: --output requires a directory path.\n{usage}");
+                    return 2;
+                };
+                output_dir = Some(val.clone());
+                idx += 2;
+            }
+            "--projects" => {
+                idx += 1;
+                let start_len = project_files.len();
+                while let Some(arg) = args.get(idx) {
+                    if arg.starts_with('-') {
+                        break;
+                    }
+                    project_files.push(arg.clone());
+                    idx += 1;
+                }
+                if project_files.len() == start_len {
+                    eprintln!("Error: --projects requires at least one .sht path.\n{usage}");
+                    return 2;
+                }
+            }
+            "--exclude-non-redistributable" => {
+                idx += 1;
+                let start_len = excluded.len();
+                while let Some(arg) = args.get(idx) {
+                    if arg.starts_with('-') {
+                        break;
+                    }
+                    excluded.push(arg.clone());
+                    idx += 1;
+                }
+                if excluded.len() == start_len {
+                    eprintln!(
+                        "Error: --exclude-non-redistributable requires at least one path.\n{usage}"
+                    );
+                    return 2;
+                }
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("Error: unrecognized option '{flag}' for bundle-projects.\n{usage}");
+                return 2;
+            }
+            extra => {
+                eprintln!(
+                    "Error: unexpected positional argument '{extra}' for bundle-projects.\n{usage}"
+                );
+                return 2;
+            }
+        }
+    }
+
+    let Some(output_dir) = output_dir else {
+        eprintln!("Error: missing required --output <dir>.\n{usage}");
+        return 2;
+    };
+    if project_files.is_empty() {
+        eprintln!("Error: missing required --projects <a.sht> [...].\n{usage}");
+        return 2;
+    }
+
+    let mut payload = Map::new();
+    payload.insert("project_files".to_string(), json!(project_files));
+    payload.insert("output_dir".to_string(), json!(output_dir));
+    if !excluded.is_empty() {
+        payload.insert(
+            "excluded_non_redistributable_paths".to_string(),
+            json!(excluded),
+        );
+    }
+    execute_cli_tool(executor, "bundle_projects", Value::Object(payload))
+}
+
+fn run_cli_extract_bundle_project(
+    executor: &ShitateyaMcpExecutor<'_>,
+    args: &[String],
+    usage: &str,
+) -> i32 {
+    let mut project_path: Option<String> = None;
+    let mut output_dir: Option<String> = None;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--project" => {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
+                    eprintln!("Error: --project requires a bundled .sht path.\n{usage}");
+                    return 2;
+                };
+                project_path = Some(val.clone());
+                idx += 2;
+            }
+            "--output" | "-o" => {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
+                    eprintln!("Error: --output requires a directory path.\n{usage}");
+                    return 2;
+                };
+                output_dir = Some(val.clone());
+                idx += 2;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!(
+                    "Error: unrecognized option '{flag}' for extract-bundle-project.\n{usage}"
+                );
+                return 2;
+            }
+            extra => {
+                eprintln!(
+                    "Error: unexpected positional argument '{extra}' for extract-bundle-project.\n{usage}"
+                );
+                return 2;
+            }
+        }
+    }
+
+    let Some(bundled_project_path) = project_path else {
+        eprintln!("Error: missing required --project <bundled.sht>.\n{usage}");
+        return 2;
+    };
+    let Some(output_dir) = output_dir else {
+        eprintln!("Error: missing required --output <dir>.\n{usage}");
+        return 2;
+    };
+
+    execute_cli_tool(
+        executor,
+        "extract_bundle_project",
+        json!({
+            "bundled_project_path": bundled_project_path,
+            "output_dir": output_dir,
+        }),
+    )
 }
 
 #[derive(Clone, Copy)]

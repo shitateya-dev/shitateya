@@ -241,6 +241,7 @@ impl<'a> ProjectFlows<'a> {
                         fps: probed.fps,
                         waveform_peaks: probed.waveform_peaks,
                         file_size_bytes: probed.file_size_bytes,
+                        redistributable: None,
                     };
                     asset.validate()?;
                     registered.push(asset.clone());

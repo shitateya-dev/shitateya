@@ -51,6 +51,90 @@ pub struct AssetMove {
 /// 収集先フォルダへ同梱する作品設定の要約ファイル名。
 pub const PORTABLE_SETTINGS_MANIFEST_FILENAME: &str = "settings_manifest.json";
 
+/// 複数案の納品一式で共有素材を集約するサブフォルダ名。
+pub const SHARED_ASSETS_DIR_NAME: &str = "shared_assets";
+
+/// 複数案の納品一式で各案の設定マニフェストを分離保存するサブフォルダ名。
+pub const BUNDLE_MANIFESTS_DIR_NAME: &str = "manifests";
+
+/// 無劣化の重複排除による容量削減であることを示す区分。
+pub const LOSSLESS_DEDUP_SAVINGS_KIND: &str = "lossless_deduplication";
+
+/// 複数案一式バンドルの作成要求。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultiProjectBundleRequest {
+    pub project_files: Vec<String>,
+    pub output_dir: String,
+    #[serde(default)]
+    pub excluded_non_redistributable_paths: Vec<String>,
+}
+
+/// 一式バンドル内に書き出された各作品の記録。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundledProjectEntry {
+    pub original_path: String,
+    pub bundled_project_path: String,
+    pub project_name: String,
+    pub asset_count: u32,
+    pub missing_count: u32,
+    pub excluded_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_manifest_path: Option<String>,
+}
+
+/// 再配布不可により同梱・取り出しから除外した原本の記録。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcludedAssetEntry {
+    pub path: String,
+    pub reason: String,
+    pub used_by_projects: Vec<String>,
+}
+
+/// 複数案バンドル作成時に見つからなかった素材の記録。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleMissingAsset {
+    pub project_path: String,
+    pub path: String,
+    pub used_by: Vec<AssetUser>,
+}
+
+/// 複数案一式バンドルの作成結果と無劣化重複排除レポート。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MultiProjectBundleReport {
+    pub output_dir: String,
+    pub bundled_projects: Vec<BundledProjectEntry>,
+    pub shared_assets_dir: String,
+    pub unique_shared_assets: u32,
+    pub total_asset_references: u32,
+    pub deduplicated_reference_count: u32,
+    pub naive_individual_bytes: u64,
+    pub deduplicated_shared_bytes: u64,
+    pub dedup_saved_bytes: u64,
+    pub dedup_saved_percent: f64,
+    pub savings_kind: String,
+    pub excluded_non_redistributable: Vec<ExcludedAssetEntry>,
+    pub missing: Vec<BundleMissingAsset>,
+    pub copied_assets: Vec<AssetMove>,
+    pub reused_assets: Vec<AssetMove>,
+}
+
+/// 共有素材一式から 1 案だけを単独取り出しした結果レポート。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractedBundleProjectReport {
+    pub source_project_path: String,
+    pub output_dir: String,
+    pub extracted_project_path: String,
+    pub assets_dir: String,
+    pub project_name: String,
+    pub copied_assets: Vec<AssetMove>,
+    pub reused_assets: Vec<AssetMove>,
+    pub extracted_bytes: u64,
+    pub excluded_non_redistributable: Vec<ExcludedAssetEntry>,
+    pub missing: Vec<AssetReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_manifest_path: Option<String>,
+}
+
 /// クリップ（本編・複合クリップ内）が参照する設定・見本・採用版・例外の記録。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortableSettingUsage {
@@ -162,13 +246,18 @@ pub fn group_asset_references(
 }
 
 /// `..` や `.` を文字の上だけで畳む（ファイルシステムは見ない）。
+/// 先頭の `..` 同士は打ち消さずに残し、`../../x` のような親脱出を潰さない。
 pub fn normalize_lexically(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                let can_pop_normal =
+                    matches!(out.components().next_back(), Some(Component::Normal(_)));
+                if can_pop_normal {
+                    out.pop();
+                } else {
                     out.push(component.as_os_str());
                 }
             }
@@ -260,6 +349,61 @@ pub fn candidate_model_subdir_names(file_name: &str) -> impl Iterator<Item = Str
             format!("{stem}_{n}")
         }
     })
+}
+
+/// バンドル内の `.sht` ファイル候補名（`variant.sht`, `variant_2.sht`, …）。
+pub fn candidate_project_file_names(file_name: &str) -> impl Iterator<Item = String> {
+    let raw_stem = Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = if raw_stem.trim().is_empty() || raw_stem == "." || raw_stem == ".." {
+        "project".to_string()
+    } else {
+        raw_stem
+    };
+    (1u32..).map(move |n| {
+        if n == 1 {
+            format!("{stem}.sht")
+        } else {
+            format!("{stem}_{n}.sht")
+        }
+    })
+}
+
+/// 複数案バンドル内の各案専用設定マニフェスト名（`<bundled_stem>.settings_manifest.json`）。
+pub fn bundle_settings_manifest_filename(bundled_stem: &str) -> String {
+    let stem = bundled_stem.trim();
+    let stem = if stem.is_empty() { "project" } else { stem };
+    format!("{stem}.{PORTABLE_SETTINGS_MANIFEST_FILENAME}")
+}
+
+/// 無劣化の重複排除で省けたバイト数と割合を算出する（0 除算・NaN を防ぐ）。
+pub fn compute_dedup_savings(
+    naive_individual_bytes: u64,
+    deduplicated_shared_bytes: u64,
+) -> (u64, f64) {
+    let saved = naive_individual_bytes.saturating_sub(deduplicated_shared_bytes);
+    if naive_individual_bytes == 0 {
+        (0, 0.0)
+    } else {
+        (
+            saved,
+            (saved as f64 / naive_individual_bytes as f64) * 100.0,
+        )
+    }
+}
+
+/// 文字上（`normalize_lexically`）で `candidate` が `root` と同一またはその配下にあるか判定する。
+pub fn is_path_inside_or_equal(candidate: &Path, root: &Path) -> bool {
+    let norm_candidate = normalize_lexically(candidate);
+    let norm_root = normalize_lexically(root);
+    norm_candidate == norm_root || norm_candidate.starts_with(&norm_root)
+}
+
+/// 相対パスが親ディレクトリへ脱出しない安全な可搬参照か判定する。
+pub fn is_safe_portable_relative_path(stored: &str) -> bool {
+    is_relative_reference(stored) && safe_relative_companion_subpath(stored).is_some()
 }
 
 /// 見つからない素材 1 つに対する、同じ名前の候補からの判定。

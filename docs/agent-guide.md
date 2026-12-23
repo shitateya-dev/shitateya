@@ -20,7 +20,7 @@ shitateya cli info
 利用可能な全 MCP ツール定義（JSON Schema 付き）は以下で確認できます。
 
 ```bash
-# 全 138 カタログ操作を一覧・検索（MCP コンテキスト消費ゼロ）
+# 全 140 カタログ操作を一覧・検索（MCP コンテキスト消費ゼロ）
 shitateya cli list-ops
 shitateya cli list-ops --category keying_tracking
 shitateya cli list-ops --query "背景透過" --json
@@ -43,15 +43,15 @@ shitateya cli tools
 
 コンテキストウィンドウの圧迫やツール数上限（例: 128 ツール）を避けるため、既定の `shitateya mcp` は `tools/list` に **常駐 10 ツールのみ（12,000 バイト以下）** を公開します。
 
-- **発見・実行用メタツール 3 件**: `search_tools`（14 カテゴリ・日英キーワード検索）／ `describe_tool`（1〜10 件の厳密 `inputSchema` と `accepted_keys` 取得）／ `call_tool`（全 138 カタログ操作を同一検証・Undo/Redo・`.sht` 保存で実行。メタツールの再帰呼び出しは拒否）
+- **発見・実行用メタツール 3 件**: `search_tools`（14 カテゴリ・日英キーワード検索）／ `describe_tool`（1〜10 件の厳密 `inputSchema` と `accepted_keys` 取得）／ `call_tool`（全 140 カタログ操作を同一検証・Undo/Redo・`.sht` 保存で実行。メタツールの再帰呼び出しは拒否）
 - **高頻度コア 7 件**: `create_project`, `inspect_project`, `batch_edit`, `render_timeline_frame`, `export_video`, `export_image`, `get_editing_recipes`
-- **後方互換**: `compact` モードのままでも、全 138 カタログツールを `tools/call` で直接呼び出せば従来どおり動作します（`batch_edit` も常に全 138 カタログを検証対象とします）。
+- **後方互換**: `compact` モードのままでも、全 140 カタログツールを `tools/call` で直接呼び出せば従来どおり動作します（`batch_edit` も常に全 140 カタログを検証対象とします）。
 
 起動オプションで公開範囲を切り替えられます（環境変数 `SHITATEYA_MCP_TOOL_EXPOSURE=compact|full` はフォールバックで、CLI 引数が優先されます）:
 
 ```bash
 shitateya mcp                              # 既定: compact（10 ツール）
-shitateya mcp --tool-exposure full         # 全 138 カタログ + メタ 3 件 = 141 ツール
+shitateya mcp --tool-exposure full         # 全 140 カタログ + メタ 3 件 = 143 ツール
 shitateya mcp --toolset core,color         # メタ 3 件 + 指定分野（core / video / 14 カテゴリ）
 ```
 
@@ -426,15 +426,15 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 
 ---
 
-## 5. MCP ツール一覧（全 138 ツール）
+## 5. MCP ツール一覧（全 140 ツール）
 
-`default_mcp_tools()`（および `shitateya cli tools` / `--tool-exposure full`）に含まれる全 138 カタログツールの一覧です。既定の `shitateya mcp`（`compact`）では、発見メタツール 3 件（`search_tools` / `describe_tool` / `call_tool`）＋コア 7 件の計 10 ツールのみを `tools/list` に公開し、残りは `search_tools` → `describe_tool` → `call_tool`（または直接 `tools/call`）で利用できます。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
+`default_mcp_tools()`（および `shitateya cli tools` / `--tool-exposure full`）に含まれる全 140 カタログツールの一覧です。既定の `shitateya mcp`（`compact`）では、発見メタツール 3 件（`search_tools` / `describe_tool` / `call_tool`）＋コア 7 件の計 10 ツールのみを `tools/list` に公開し、残りは `search_tools` → `describe_tool` → `call_tool`（または直接 `tools/call`）で利用できます。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
 | **エージェント支援・バッチ・事前点検** | `get_editing_recipes`, `batch_edit`, `preflight_project`, `execute_idempotent_transaction`, `list_edit_transactions`, `undo_edit_transaction` | 5 つの標準レシピ JSON 取得、複数ステップの一括事前検証（`dry_run`）＆原子的実行（途中失敗時の自動ロールバック・`response_mode: "compact"` 対応）、やり直し重複防止・同名場面誤編集防止・競合検出・一括取り消し付き自動編集トランザクション、書き出し前の総合不備点検（素材欠損・トリム超過・重複字幕・無音・不可視クリップ） |
 | **プロジェクト・履歴・メディアプール** | `create_project`, `inspect_project`, `add_media_assets`, `remove_media_asset`, `undo_project`, `redo_project` | `.sht` 作成・検査（欠損素材一覧含む）、実ファイルプローブ（寸法・尺・FPS・波形ピーク）と登録／削除、Undo / Redo |
-| **素材の持ち運び・再リンク** | `list_missing_assets`, `collect_project_assets`, `relink_missing_assets` | 見つからない素材と使用箇所の一覧、素材を `<プロジェクト名>_assets/` へまとめて相対参照で保存、同名探索／明示指定での再リンク |
+| **素材の持ち運び・再リンク** | `list_missing_assets`, `collect_project_assets`, `bundle_projects`, `extract_bundle_project`, `relink_missing_assets` | 見つからない素材と使用箇所の一覧、単作品の素材収集、複数案の共有素材重複排除一式納品（再配布不可原本保護・無劣化削減レポート・原子的保存）、一式からの単体取り出し、同名探索／明示指定での再リンク |
 | **Photo レイヤー・合成** | `add_layer`, `add_text_layer`, `add_shape_layer`, `update_text_layer`, `update_shape_layer`, `duplicate_layer`, `remove_layer`, `rename_layer`, `set_layer_locked`, `update_layer`, `import_psd` | 画像・調整・単色塗りつぶし（`fill_hex` 必須）・テキスト（`text` 必須）・ベクターシェイプ追加（`width_px`/`height_px`・左上座標 `x`/`y` 指定対応）、既存テキスト／図形の非破壊そのまま編集（寸法・位置・変形・効果を維持）、複製・削除・改名・ロック・ブレンドモード／可視／不透明度変更、PSD 非破壊読込 |
 | **Photo 変形・効果・色補正・レタッチ** | `set_layer_transform`, `add_layer_effect`, `remove_layer_effect`, `apply_adjustment`, `apply_crop`, `set_tone_curve`, `set_color_wheels`, `set_selection`, `clear_selection`, `append_layer_brush_stroke`, `clear_layer_brush_strokes`, `get_photo_histogram`, `sample_photo_pixel` | 自由変形、ブラー／ドロップシャドウ／枠線／角丸マスク、マスター色調補正、クロップ、RGB／チャネル別トーンカーブ、3 ウェイカラーホイール（Lift/Gamma/Gain）、矩形／楕円選択範囲、非破壊ブラシ／マスク描画、256 階調ヒストグラム、任意座標のスポイト色取得 |
 | **タイムライン・トラック・クリップ配置** | `add_timeline_track`, `set_track_state`, `add_timeline_clip`, `append_media_clips`, `move_timeline_clip`, `trim_timeline_clip`, `split_timeline_clip`, `remove_timeline_clip`, `set_clip_fit_mode` | トラック追加・状態切替（ミュート／ソロ／表示／音量／既定フィット方式）、`append`/`overlay`/`exact` 衝突防止配置、移動・トリム・分割・削除、クリップ単位のフレーム収まり指定（`cover`/`contain`/`auto`） |
@@ -462,9 +462,9 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | :--- | :--- |
 | `shitateya [project.sht]` | デスクトップ GUI を起動（`.sht` 指定時はそのまま開いてライブ同期） |
 | `shitateya --version` | バージョン出力（導入・スモーク確認） |
-| `shitateya mcp [--tool-exposure compact\|full] [--toolset <csv>]` | stdio JSON-RPC 2.0 MCP サーバーを起動（既定 `compact`: 10 ツール／`full`: 141 ツール／`--toolset`: メタ 3 件＋指定分野） |
+| `shitateya mcp [--tool-exposure compact\|full] [--toolset <csv>]` | stdio JSON-RPC 2.0 MCP サーバーを起動（既定 `compact`: 10 ツール／`full`: 143 ツール／`--toolset`: メタ 3 件＋指定分野） |
 | `shitateya cli info` | エンジン機能・`ffmpeg` / `ffprobe` 有無を JSON 出力 |
-| `shitateya cli list-ops [--category <c>] [--query <q>] [--json]` | 全 138 カタログ操作を日英キーワード・カテゴリで一覧／検索（0 MCP トークン） |
+| `shitateya cli list-ops [--category <c>] [--query <q>] [--json]` | 全 140 カタログ操作を日英キーワード・カテゴリで一覧／検索（0 MCP トークン） |
 | `shitateya cli describe-op <name> [--json]` | 1 操作の完全な `inputSchema`（camelCase）・`accepted_keys`・必須キー・補足を出力 |
 | `shitateya cli tools` | 利用可能な全 MCP ツール定義を JSON 出力（後方互換・`input_schema` snake_case） |
 | `shitateya cli init <project.sht> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]` | 新規 `.sht` プロジェクトを作成 |
@@ -474,6 +474,8 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | `shitateya cli export-image <project.sht> <output> [--format png\|jpeg\|webp]` | Photo 合成結果を静止画書き出し |
 | `shitateya cli export-psd <project.sht> <output.psd>` | Photo レイヤー構成を Photoshop 互換マルチレイヤー `.psd` で書き出し |
 | `shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix\|music_only\|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high\|balanced\|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project\|match_source\|blend] [--loudness off\|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]` | タイムライン動画を MP4 書き出し（仕上げの指定は MCP `export_video` の同名項目と同じ） |
+| `shitateya cli bundle-projects --output <dir> --projects <a.sht> [...] [--exclude-non-redistributable <path> ...]` | 複数案を内容一致の共有素材フォルダ付き一式へまとめ、無劣化重複削減レポートを JSON 出力 |
+| `shitateya cli extract-bundle-project --project <bundled.sht> --output <dir>` | 共有素材一式から 1 案と必要素材・設定マニフェストのみを単独フォルダへ取り出す |
 
 ---
 
