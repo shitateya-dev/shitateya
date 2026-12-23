@@ -11,16 +11,23 @@ import {
   Network,
   Plus,
   Redo2,
+  RefreshCw,
   ShieldCheck,
   Undo2,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type {
   AssetLibraryEntryDto_Serialize,
   TimelineSnapshotDto_Serialize,
 } from "../../generated/bindings";
 import { buildAssetThumbnailDataUri } from "../library/assetLibraryClient";
-import { assetLibraryActions, useAssetLibraryState } from "../library/assetLibraryStore";
+import {
+  assetLibraryActions,
+  getAssetLibraryState,
+  useAssetLibraryState,
+} from "../library/assetLibraryStore";
 import { BibleSyncPanel } from "./BibleSyncPanel";
 import { BibleVersionPanel } from "./BibleVersionPanel";
 import { getAdoptionsForEntry, getEntryRevisions } from "./bibleVersionEngine";
@@ -61,6 +68,30 @@ import {
 import { useWorldBibleState, worldBibleActions } from "./worldBibleStore";
 import { useWorldGraphMapState, worldGraphMapActions } from "./worldGraphMapStore";
 
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+const WORKSPACE_TAB_ORDER: readonly WorldBibleWorkspaceTab[] = [
+  "articles",
+  "graph",
+  "map",
+  "timeline",
+  "casting",
+  "versions",
+  "consistency",
+  "sync",
+];
+
+function formatWorkspaceError(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (typeof err === "string" && err.trim()) {
+    return err.trim();
+  }
+  return fallback;
+}
+
 export interface WorldBibleWorkspaceProps {
   context: WorldBibleContext;
   timeline?: TimelineSnapshotDto_Serialize | null;
@@ -95,7 +126,104 @@ export function WorldBibleWorkspace({
     episodeNumber,
   } = context;
 
+  const contextKey = `${projectId ?? ""}|${seriesId ?? ""}|${sharedScopeId ?? ""}|${episodeId ?? ""}`;
+  const prevContextKeyRef = useRef<string>(contextKey);
+  const contextGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const loadLockRef = useRef(false);
+  const activeLoadGenRef = useRef<number | null>(null);
+  const staleLoadSuppressedRef = useRef(false);
+  const tabButtonRefs = useRef<Partial<Record<WorldBibleWorkspaceTab, HTMLButtonElement | null>>>(
+    {},
+  );
+
+  const [tabOverride, setTabOverride] = useState<WorldBibleWorkspaceTab | null>(initialTab ?? null);
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [workspaceAlert, setWorkspaceAlert] = useState<{
+    readonly message: string;
+    readonly canRetryLibrary: boolean;
+  } | null>(null);
+  const [dismissedLibraryError, setDismissedLibraryError] = useState<string | null>(null);
+  const [retryingLibrary, setRetryingLibrary] = useState(false);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadLockRef.current = false;
+    };
+  }, []);
+
+  const runSafely = useCallback(<T,>(label: string, fn: () => T, fallback: T): T => {
+    try {
+      const result = fn();
+      setWorkspaceAlert(null);
+      return result;
+    } catch (err) {
+      setWorkspaceAlert({
+        message: `${label}に失敗しました: ${formatWorkspaceError(err, "想定外のエラーが発生しました")}`,
+        canRetryLibrary: false,
+      });
+      return fallback;
+    }
+  }, []);
+
+  const runLibraryLoad = useCallback(async () => {
+    if (loadLockRef.current) return;
+    loadLockRef.current = true;
+    const gen = contextGenRef.current;
+    activeLoadGenRef.current = gen;
+    staleLoadSuppressedRef.current = false;
+    setDismissedLibraryError(null);
+    setWorkspaceAlert(null);
+    setRetryingLibrary(true);
+    try {
+      await assetLibraryActions.loadEntries();
+      if (!mountedRef.current || gen !== contextGenRef.current) {
+        return;
+      }
+      const latestError = getAssetLibraryState().error;
+      if (latestError) {
+        setWorkspaceAlert({
+          message: `共有素材ライブラリーの読み込みに失敗しました: ${latestError}`,
+          canRetryLibrary: true,
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current || gen !== contextGenRef.current) {
+        return;
+      }
+      setWorkspaceAlert({
+        message: `共有素材ライブラリーの読み込みに失敗しました: ${formatWorkspaceError(err, "通信または保存先を確認してください")}`,
+        canRetryLibrary: true,
+      });
+    } finally {
+      if (activeLoadGenRef.current === gen) {
+        activeLoadGenRef.current = null;
+        loadLockRef.current = false;
+        if (mountedRef.current && gen === contextGenRef.current) {
+          setRetryingLibrary(false);
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (prevContextKeyRef.current !== contextKey) {
+      prevContextKeyRef.current = contextKey;
+      contextGenRef.current += 1;
+      setExchangeOpen(false);
+      setWorkspaceAlert(null);
+      setDismissedLibraryError(null);
+      if (activeLoadGenRef.current !== null && activeLoadGenRef.current !== contextGenRef.current) {
+        staleLoadSuppressedRef.current = true;
+        loadLockRef.current = false;
+        setRetryingLibrary(false);
+      } else {
+        staleLoadSuppressedRef.current = false;
+      }
+    }
+
     const syncedContext: WorldBibleContext = {
       projectId,
       projectTitle,
@@ -106,13 +234,21 @@ export function WorldBibleWorkspace({
       episodeTitle,
       episodeNumber,
     };
-    worldBibleActions.syncContext(syncedContext);
-    shotCastingActions.syncContext(syncedContext);
-    bibleVersionActions.syncContext(syncedContext);
-    worldGraphMapActions.syncContext(syncedContext);
-    storyTimelineActions.syncContext(syncedContext);
-    storyConsistencyActions.syncContext(syncedContext);
+    try {
+      worldBibleActions.syncContext(syncedContext);
+      shotCastingActions.syncContext(syncedContext);
+      bibleVersionActions.syncContext(syncedContext);
+      worldGraphMapActions.syncContext(syncedContext);
+      storyTimelineActions.syncContext(syncedContext);
+      storyConsistencyActions.syncContext(syncedContext);
+    } catch (err) {
+      setWorkspaceAlert({
+        message: `設定資料の文脈同期に失敗しました: ${formatWorkspaceError(err, "想定外のエラーが発生しました")}`,
+        canRetryLibrary: false,
+      });
+    }
   }, [
+    contextKey,
     episodeId,
     episodeNumber,
     episodeTitle,
@@ -125,15 +261,23 @@ export function WorldBibleWorkspace({
 
   useEffect(() => {
     if (initialTab) {
+      setTabOverride(null);
       shotCastingActions.setActiveTab(initialTab);
     }
   }, [initialTab]);
 
   useEffect(() => {
-    if (!libraryState.initialized && !libraryState.loading) {
-      void assetLibraryActions.loadEntries();
+    if (!libraryState.initialized && !libraryState.loading && !loadLockRef.current) {
+      void runLibraryLoad();
     }
-  }, [libraryState.initialized, libraryState.loading]);
+  }, [libraryState.initialized, libraryState.loading, runLibraryLoad]);
+
+  useEffect(() => {
+    if (!exchangeOpen) return;
+    return registerModalEscapeHandler(() => {
+      setExchangeOpen(false);
+    });
+  }, [exchangeOpen]);
 
   const effectiveContext: WorldBibleContext = useMemo(
     () => ({
@@ -145,14 +289,39 @@ export function WorldBibleWorkspace({
     [bibleState.context, bibleState.initialized, castingState.context, context],
   );
 
-  const [tabOverride, setTabOverride] = useState<WorldBibleWorkspaceTab | null>(initialTab ?? null);
-  const [exchangeOpen, setExchangeOpen] = useState(false);
   const activeTab: WorldBibleWorkspaceTab = tabOverride ?? castingState.activeTab;
 
   const handleSwitchTab = useCallback((tab: WorldBibleWorkspaceTab) => {
     setTabOverride(null);
     shotCastingActions.setActiveTab(tab);
   }, []);
+
+  const handleTabListKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (isImeComposingKeyEvent(event) || event.repeat) return;
+      const currentIdx = WORKSPACE_TAB_ORDER.indexOf(activeTab);
+      if (currentIdx < 0) return;
+
+      let nextIdx = -1;
+      if (event.key === "ArrowRight") {
+        nextIdx = (currentIdx + 1) % WORKSPACE_TAB_ORDER.length;
+      } else if (event.key === "ArrowLeft") {
+        nextIdx = (currentIdx - 1 + WORKSPACE_TAB_ORDER.length) % WORKSPACE_TAB_ORDER.length;
+      } else if (event.key === "Home") {
+        nextIdx = 0;
+      } else if (event.key === "End") {
+        nextIdx = WORKSPACE_TAB_ORDER.length - 1;
+      }
+      if (nextIdx < 0) return;
+
+      event.preventDefault();
+      const nextTab = WORKSPACE_TAB_ORDER[nextIdx];
+      if (!nextTab) return;
+      handleSwitchTab(nextTab);
+      tabButtonRefs.current[nextTab]?.focus();
+    },
+    [activeTab, handleSwitchTab],
+  );
 
   const canUndo =
     activeTab === "casting"
@@ -178,6 +347,65 @@ export function WorldBibleWorkspace({
             : activeTab === "articles"
               ? bibleState.future.length > 0
               : false;
+
+  const handleUndo = useCallback(() => {
+    runSafely(
+      "元に戻す操作",
+      () => {
+        switch (activeTab) {
+          case "casting":
+            shotCastingActions.undo();
+            break;
+          case "timeline":
+            storyTimelineActions.undo();
+            break;
+          case "consistency":
+            storyConsistencyActions.undo();
+            break;
+          case "graph":
+          case "map":
+            worldGraphMapActions.undo();
+            break;
+          case "articles":
+            worldBibleActions.undo();
+            break;
+          default:
+            break;
+        }
+      },
+      undefined,
+    );
+  }, [activeTab, runSafely]);
+
+  const handleRedo = useCallback(() => {
+    runSafely(
+      "やり直す操作",
+      () => {
+        switch (activeTab) {
+          case "casting":
+            shotCastingActions.redo();
+            break;
+          case "timeline":
+            storyTimelineActions.redo();
+            break;
+          case "consistency":
+            storyConsistencyActions.redo();
+            break;
+          case "graph":
+          case "map":
+            worldGraphMapActions.redo();
+            break;
+          case "articles":
+            worldBibleActions.redo();
+            break;
+          default:
+            break;
+        }
+      },
+      undefined,
+    );
+  }, [activeTab, runSafely]);
+
   const activeStatusMessage =
     activeTab === "casting"
       ? castingState.statusMessage
@@ -189,7 +417,21 @@ export function WorldBibleWorkspace({
             ? versionState.statusMessage
             : activeTab === "graph" || activeTab === "map"
               ? graphMapState.statusMessage
-              : bibleState.statusMessage;
+              : activeTab === "sync"
+                ? "外部連携の準備ができました"
+                : bibleState.statusMessage;
+
+  const storeLibraryError =
+    !staleLoadSuppressedRef.current &&
+    libraryState.error &&
+    libraryState.error !== dismissedLibraryError
+      ? {
+          message: `共有素材ライブラリーの読み込みに失敗しました: ${libraryState.error}`,
+          canRetryLibrary: true,
+        }
+      : null;
+  const activeAlert = workspaceAlert ?? storeLibraryError;
+
   const castingLayerCount = Object.keys(castingState.document.layers).length;
   const totalRevisionCount = useMemo(
     () =>
@@ -309,16 +551,25 @@ export function WorldBibleWorkspace({
     return buildAssetThumbnailDataUri(asset);
   }, []);
 
-  const handleCreateEntry = useCallback((kind: WorldBibleEntryKind) => {
-    const meta = WORLD_BIBLE_KIND_META[kind];
-    worldBibleActions.addEntry({
-      kind,
-      title: `新しい${meta.shortLabelJa}`,
-      summary: "",
-      rules: [],
-      details: "",
-    });
-  }, []);
+  const handleCreateEntry = useCallback(
+    (kind: WorldBibleEntryKind) => {
+      const meta = WORLD_BIBLE_KIND_META[kind];
+      runSafely(
+        "設定の追加",
+        () => {
+          worldBibleActions.addEntry({
+            kind,
+            title: `新しい${meta.shortLabelJa}`,
+            summary: "",
+            rules: [],
+            details: "",
+          });
+        },
+        undefined,
+      );
+    },
+    [runSafely],
+  );
 
   const visibleEntryIds = useMemo(
     () => new Set(allVisibleEntries.map((entry) => entry.entryId)),
@@ -497,57 +748,70 @@ export function WorldBibleWorkspace({
     [handleSwitchTab],
   );
 
+  const tabButtonClass = (tab: WorldBibleWorkspaceTab) =>
+    `inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--accent-focus)] ${
+      activeTab === tab
+        ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+    }`;
+
   return (
     <div
       data-testid="world-bible-studio-workspace"
       className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] ${className}`}
     >
       {/* Top Action Bar */}
-      <div className="flex h-[36px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
-        <div className="flex min-w-0 items-center gap-2">
+      <div
+        data-testid="world-bible-workspace-header"
+        className="flex min-h-[36px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px]"
+      >
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
           <div className="flex shrink-0 items-center gap-1.5 font-semibold text-[var(--text-primary)]">
             <BookOpen
               className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
               strokeWidth={1.7}
             />
-            <span>設定資料</span>
+            <span className="whitespace-nowrap">設定資料</span>
           </div>
-          <span className="h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
+          <span className="hidden h-3.5 w-[1px] shrink-0 bg-[var(--border-default)] sm:inline-block" />
 
-          {/* Mode Switcher Tabs: 一覧 / 相関図 / 舞台地図 / 場面割り当て / 版管理 */}
+          {/* Mode Switcher Tabs: 一覧 / 相関図 / 舞台地図 / 年表・時系列 / 場面割り当て / 版管理 / 整合性検査 / 外部連携 */}
           <div
             role="tablist"
             aria-label="設定資料の作業モード"
-            className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5 text-[10px]"
+            onKeyDown={handleTabListKeyDown}
+            className="flex min-w-0 max-w-full items-center overflow-x-auto rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5 text-[10px]"
           >
             <button
+              ref={(el) => {
+                tabButtonRefs.current.articles = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={activeTab === "articles" ? 0 : -1}
               aria-selected={activeTab === "articles"}
+              aria-controls="world-bible-panel-articles"
               data-testid="world-bible-tab-articles"
               onClick={() => handleSwitchTab("articles")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
-                activeTab === "articles"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              className={tabButtonClass("articles")}
             >
-              <BookOpen className="h-3 w-3" />
+              <BookOpen className="h-3 w-3 shrink-0" />
               <span>一覧</span>
             </button>
             <button
+              ref={(el) => {
+                tabButtonRefs.current.graph = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={activeTab === "graph" ? 0 : -1}
               aria-selected={activeTab === "graph"}
+              aria-controls="world-bible-panel-graph"
               data-testid="world-bible-tab-graph"
               onClick={() => handleSwitchTab("graph")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
-                activeTab === "graph"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              className={tabButtonClass("graph")}
             >
-              <Network className="h-3 w-3" />
+              <Network className="h-3 w-3 shrink-0" />
               <span>相関図</span>
               {visibleRelationCount > 0 && (
                 <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
@@ -556,18 +820,19 @@ export function WorldBibleWorkspace({
               )}
             </button>
             <button
+              ref={(el) => {
+                tabButtonRefs.current.map = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={activeTab === "map" ? 0 : -1}
               aria-selected={activeTab === "map"}
+              aria-controls="world-bible-panel-map"
               data-testid="world-bible-tab-map"
               onClick={() => handleSwitchTab("map")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
-                activeTab === "map"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              className={tabButtonClass("map")}
             >
-              <MapIcon className="h-3 w-3" />
+              <MapIcon className="h-3 w-3 shrink-0" />
               <span>舞台地図</span>
               {visiblePinCount > 0 && (
                 <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
@@ -576,18 +841,19 @@ export function WorldBibleWorkspace({
               )}
             </button>
             <button
+              ref={(el) => {
+                tabButtonRefs.current.timeline = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={activeTab === "timeline" ? 0 : -1}
               aria-selected={activeTab === "timeline"}
+              aria-controls="world-bible-panel-timeline"
               data-testid="world-bible-tab-timeline"
               onClick={() => handleSwitchTab("timeline")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
-                activeTab === "timeline"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              className={tabButtonClass("timeline")}
             >
-              <CalendarClock className="h-3 w-3" />
+              <CalendarClock className="h-3 w-3 shrink-0" />
               <span>年表・時系列</span>
               {scopedStoryEvents.length > 0 && (
                 <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
@@ -596,18 +862,19 @@ export function WorldBibleWorkspace({
               )}
             </button>
             <button
+              ref={(el) => {
+                tabButtonRefs.current.casting = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={activeTab === "casting" ? 0 : -1}
               aria-selected={activeTab === "casting"}
+              aria-controls="world-bible-panel-casting"
               data-testid="world-bible-tab-casting"
               onClick={() => handleSwitchTab("casting")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
-                activeTab === "casting"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              className={tabButtonClass("casting")}
             >
-              <Clapperboard className="h-3 w-3" />
+              <Clapperboard className="h-3 w-3 shrink-0" />
               <span>場面割り当て</span>
               {castingLayerCount > 0 && (
                 <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
@@ -616,18 +883,19 @@ export function WorldBibleWorkspace({
               )}
             </button>
             <button
+              ref={(el) => {
+                tabButtonRefs.current.versions = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={activeTab === "versions" ? 0 : -1}
               aria-selected={activeTab === "versions"}
+              aria-controls="world-bible-panel-versions"
               data-testid="world-bible-tab-versions"
               onClick={() => handleSwitchTab("versions")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
-                activeTab === "versions"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              className={tabButtonClass("versions")}
             >
-              <GitBranch className="h-3 w-3" />
+              <GitBranch className="h-3 w-3 shrink-0" />
               <span>版管理</span>
               {totalRevisionCount > 0 && (
                 <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
@@ -636,18 +904,19 @@ export function WorldBibleWorkspace({
               )}
             </button>
             <button
+              ref={(el) => {
+                tabButtonRefs.current.consistency = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={activeTab === "consistency" ? 0 : -1}
               aria-selected={activeTab === "consistency"}
+              aria-controls="world-bible-panel-consistency"
               data-testid="world-bible-tab-consistency"
               onClick={() => handleSwitchTab("consistency")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
-                activeTab === "consistency"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              className={tabButtonClass("consistency")}
             >
-              <ShieldCheck className="h-3 w-3" />
+              <ShieldCheck className="h-3 w-3 shrink-0" />
               <span>整合性検査</span>
               {consistencyBadgeCount > 0 && (
                 <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 text-[10px] font-bold tabular-nums text-[var(--btn-danger-fg)]">
@@ -656,65 +925,59 @@ export function WorldBibleWorkspace({
               )}
             </button>
             <button
+              ref={(el) => {
+                tabButtonRefs.current.sync = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={activeTab === "sync" ? 0 : -1}
               aria-selected={activeTab === "sync"}
+              aria-controls="world-bible-panel-sync"
               data-testid="world-bible-tab-sync"
               onClick={() => handleSwitchTab("sync")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
-                activeTab === "sync"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              className={tabButtonClass("sync")}
             >
-              <GitPullRequest className="h-3 w-3" />
+              <GitPullRequest className="h-3 w-3 shrink-0" />
               <span>外部連携</span>
             </button>
           </div>
 
           <span
             data-testid="world-bible-summary-badge"
-            className="hidden shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-primary)] xl:inline"
+            className="hidden shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-primary)] xl:inline"
           >
             設定 {allVisibleEntries.length} 件 · 見本リンク {totalLinkedSamples} 件
           </span>
           {activeTab === "articles" && missingEntryCount > 0 && (
             <span
               data-testid="world-bible-header-missing-badge"
-              className="inline-flex shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
             >
-              <AlertTriangle className="h-3 w-3" />
+              <AlertTriangle className="h-3 w-3 shrink-0" />
               <span>見本未検出 {missingEntryCount} 件</span>
             </span>
           )}
-          <span
-            data-testid="world-bible-status-message"
-            className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] 2xl:inline"
-          >
-            {activeStatusMessage}
-          </span>
+          {!activeAlert && (
+            <span
+              role="status"
+              data-testid="world-bible-status-message"
+              className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] 2xl:inline"
+            >
+              {activeStatusMessage}
+            </span>
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
               data-testid="world-bible-undo-btn"
               disabled={!canUndo}
-              onClick={() =>
-                activeTab === "casting"
-                  ? shotCastingActions.undo()
-                  : activeTab === "timeline"
-                    ? storyTimelineActions.undo()
-                    : activeTab === "consistency"
-                      ? storyConsistencyActions.undo()
-                      : activeTab === "graph" || activeTab === "map"
-                        ? worldGraphMapActions.undo()
-                        : worldBibleActions.undo()
-              }
+              onClick={handleUndo}
               title="変更を元に戻す"
               aria-label="設定資料を元に戻す"
-              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className={`flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -722,20 +985,10 @@ export function WorldBibleWorkspace({
               type="button"
               data-testid="world-bible-redo-btn"
               disabled={!canRedo}
-              onClick={() =>
-                activeTab === "casting"
-                  ? shotCastingActions.redo()
-                  : activeTab === "timeline"
-                    ? storyTimelineActions.redo()
-                    : activeTab === "consistency"
-                      ? storyConsistencyActions.redo()
-                      : activeTab === "graph" || activeTab === "map"
-                        ? worldGraphMapActions.redo()
-                        : worldBibleActions.redo()
-              }
+              onClick={handleRedo}
               title="変更をやり直す"
               aria-label="設定資料をやり直す"
-              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className={`flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
@@ -749,7 +1002,7 @@ export function WorldBibleWorkspace({
                 onClick={() => setExchangeOpen(true)}
                 className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
-                <Download className="h-3 w-3 text-[var(--accent-focus)]" />
+                <Download className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
                 <span>入出力</span>
               </button>
               <button
@@ -762,7 +1015,7 @@ export function WorldBibleWorkspace({
                 }
                 className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
-                <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
+                <Plus className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
                 <span>設定を追加</span>
               </button>
             </>
@@ -775,102 +1028,198 @@ export function WorldBibleWorkspace({
               onClick={() => onOpenAssetLibrary(null)}
               className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
-              <Library className="h-3 w-3 text-[var(--accent-focus)]" />
+              <Library className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
               <span>共有ライブラリーを開く</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Main Content: Articles (#507) | Graph (#511) | Stage Map (#511) | Casting (#508) | Versions (#509) */}
+      {/* Workspace-wide Alert Banner (visible on all viewport widths; mutually exclusive with role="status") */}
+      {activeAlert && (
+        <div
+          role="alert"
+          data-testid="world-bible-workspace-alert"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2.5 py-1.5 text-[11px] text-[var(--btn-danger-fg)]"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 break-words font-medium">{activeAlert.message}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {activeAlert.canRetryLibrary && (
+              <button
+                type="button"
+                data-testid="world-bible-retry-library-btn"
+                disabled={retryingLibrary}
+                onClick={() => void runLibraryLoad()}
+                className={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              >
+                <RefreshCw className="h-3 w-3 shrink-0" />
+                <span>{retryingLibrary ? "読込中..." : "再読み込み"}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="world-bible-workspace-alert-close-btn"
+              onClick={() => {
+                if (workspaceAlert) {
+                  setWorkspaceAlert(null);
+                } else if (libraryState.error) {
+                  setDismissedLibraryError(libraryState.error);
+                }
+              }}
+              className="inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <X className="h-3 w-3 shrink-0" />
+              <span>閉じる</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content */}
       {activeTab === "graph" ? (
-        <WorldGraphPanel
-          context={effectiveContext}
-          visibleEntries={allVisibleEntries}
-          libraryEntries={libraryState.entries}
-          castingDocument={castingState.document}
-          timeline={timeline}
-          onJumpToArticle={handleJumpToArticle}
-          onJumpToMapLocation={handleJumpToMapLocation}
-          onJumpToCastingCut={handleJumpToCastingCut}
-          onCreateEntry={handleCreateEntry}
-        />
+        <div
+          id="world-bible-panel-graph"
+          role="tabpanel"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <WorldGraphPanel
+            context={effectiveContext}
+            visibleEntries={allVisibleEntries}
+            libraryEntries={libraryState.entries}
+            castingDocument={castingState.document}
+            timeline={timeline}
+            onJumpToArticle={handleJumpToArticle}
+            onJumpToMapLocation={handleJumpToMapLocation}
+            onJumpToCastingCut={handleJumpToCastingCut}
+            onCreateEntry={handleCreateEntry}
+          />
+        </div>
       ) : activeTab === "map" ? (
-        <WorldStageMapPanel
-          context={effectiveContext}
-          visibleEntries={allVisibleEntries}
-          libraryEntries={libraryState.entries}
-          castingDocument={castingState.document}
-          timeline={timeline}
-          resolveAssetThumbUrl={resolveAssetThumbUrl}
-          onOpenLibraryAsset={handleOpenLibraryAsset}
-          onJumpToArticle={handleJumpToArticle}
-          onJumpToGraphNode={handleJumpToGraphNode}
-          onJumpToCastingCut={handleJumpToCastingCut}
-          onJumpToCastingScene={handleJumpToCastingScene}
-          onCreateEntry={handleCreateEntry}
-        />
+        <div
+          id="world-bible-panel-map"
+          role="tabpanel"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <WorldStageMapPanel
+            context={effectiveContext}
+            visibleEntries={allVisibleEntries}
+            libraryEntries={libraryState.entries}
+            castingDocument={castingState.document}
+            timeline={timeline}
+            resolveAssetThumbUrl={resolveAssetThumbUrl}
+            onOpenLibraryAsset={handleOpenLibraryAsset}
+            onJumpToArticle={handleJumpToArticle}
+            onJumpToGraphNode={handleJumpToGraphNode}
+            onJumpToCastingCut={handleJumpToCastingCut}
+            onJumpToCastingScene={handleJumpToCastingScene}
+            onCreateEntry={handleCreateEntry}
+          />
+        </div>
       ) : activeTab === "timeline" ? (
-        <StoryTimelinePanel
-          context={effectiveContext}
-          visibleEntries={allVisibleEntries}
-          castingDocument={castingState.document}
-          versionDocument={versionState.document}
-          timeline={timeline}
-          onJumpToArticle={handleJumpToArticle}
-          onJumpToCastingCut={handleJumpToCastingCut}
-          onJumpToVersions={() => handleSwitchTab("versions")}
-        />
+        <div
+          id="world-bible-panel-timeline"
+          role="tabpanel"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <StoryTimelinePanel
+            context={effectiveContext}
+            visibleEntries={allVisibleEntries}
+            castingDocument={castingState.document}
+            versionDocument={versionState.document}
+            timeline={timeline}
+            onJumpToArticle={handleJumpToArticle}
+            onJumpToCastingCut={handleJumpToCastingCut}
+            onJumpToVersions={() => handleSwitchTab("versions")}
+          />
+        </div>
       ) : activeTab === "casting" ? (
-        <ShotCastingBoard
-          context={effectiveContext}
-          bibleEntries={allVisibleEntries}
-          timeline={timeline}
-        />
+        <div
+          id="world-bible-panel-casting"
+          role="tabpanel"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <ShotCastingBoard
+            context={effectiveContext}
+            bibleEntries={allVisibleEntries}
+            timeline={timeline}
+          />
+        </div>
       ) : activeTab === "consistency" ? (
-        <StoryConsistencyPanel
-          context={effectiveContext}
-          visibleEntries={allVisibleEntries}
-          castingDocument={castingState.document}
-          versionDocument={versionState.document}
-          timelineDocument={storyTimelineState.document}
-          timeline={timeline}
-          onJumpToArticle={handleJumpToArticle}
-          onJumpToCastingCut={handleJumpToCastingCut}
-          onJumpToVersion={handleJumpToVersionEntry}
-          onJumpToTimelineEvent={handleJumpToTimelineEvent}
-        />
+        <div
+          id="world-bible-panel-consistency"
+          role="tabpanel"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <StoryConsistencyPanel
+            context={effectiveContext}
+            visibleEntries={allVisibleEntries}
+            castingDocument={castingState.document}
+            versionDocument={versionState.document}
+            timelineDocument={storyTimelineState.document}
+            timeline={timeline}
+            onJumpToArticle={handleJumpToArticle}
+            onJumpToCastingCut={handleJumpToCastingCut}
+            onJumpToVersion={handleJumpToVersionEntry}
+            onJumpToTimelineEvent={handleJumpToTimelineEvent}
+          />
+        </div>
       ) : activeTab === "sync" ? (
-        <BibleSyncPanel
-          context={effectiveContext}
-          allEntries={bibleState.entries}
-          versionDocument={versionState.document}
-          onApplyEntryUpdate={(entryId, patch) => {
-            worldBibleActions.updateEntry(
-              entryId,
-              {
-                ...(patch.title !== undefined ? { title: patch.title } : {}),
-                ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
-                ...(patch.details !== undefined ? { details: patch.details } : {}),
-                ...(patch.rules !== undefined ? { rules: [...patch.rules] } : {}),
-              },
-              "外部連携提案の反映",
-            );
-          }}
-          onJumpToArticle={handleJumpToArticle}
-        />
+        <div
+          id="world-bible-panel-sync"
+          role="tabpanel"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <BibleSyncPanel
+            context={effectiveContext}
+            allEntries={bibleState.entries}
+            versionDocument={versionState.document}
+            onApplyEntryUpdate={(entryId, patch) => {
+              runSafely(
+                "外部連携提案の反映",
+                () => {
+                  worldBibleActions.updateEntry(
+                    entryId,
+                    {
+                      ...(patch.title !== undefined ? { title: patch.title } : {}),
+                      ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+                      ...(patch.details !== undefined ? { details: patch.details } : {}),
+                      ...(patch.rules !== undefined ? { rules: [...patch.rules] } : {}),
+                    },
+                    "外部連携提案の反映",
+                  );
+                },
+                undefined,
+              );
+            }}
+            onJumpToArticle={handleJumpToArticle}
+          />
+        </div>
       ) : activeTab === "versions" ? (
-        <BibleVersionPanel
-          context={effectiveContext}
-          entries={allVisibleEntries}
-          selectedEntry={selectedEntry}
-          libraryEntries={libraryState.entries}
-          timeline={timeline}
-          resolveAssetThumbUrl={resolveAssetThumbUrl}
-          onSelectEntry={(id) => worldBibleActions.selectEntry(id)}
-        />
+        <div
+          id="world-bible-panel-versions"
+          role="tabpanel"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <BibleVersionPanel
+            context={effectiveContext}
+            entries={allVisibleEntries}
+            selectedEntry={selectedEntry}
+            libraryEntries={libraryState.entries}
+            timeline={timeline}
+            resolveAssetThumbUrl={resolveAssetThumbUrl}
+            onSelectEntry={(id) => worldBibleActions.selectEntry(id)}
+          />
+        </div>
       ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          id="world-bible-panel-articles"
+          role="tabpanel"
+          data-testid="world-bible-articles-split"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row [&>aside]:max-h-[42vh] [&>aside]:w-full [&>aside]:shrink-0 [&>aside]:border-b [&>aside]:border-r-0 md:[&>aside]:max-h-none md:[&>aside]:w-[320px] md:[&>aside]:border-b-0 md:[&>aside]:border-r xl:[&>aside]:w-[360px]"
+        >
           <WorldBibleSidebar
             context={effectiveContext}
             allVisibleEntries={allVisibleEntries}
@@ -895,18 +1244,34 @@ export function WorldBibleWorkspace({
             onToggleEntrySelection={(id) => worldBibleActions.toggleEntrySelection(id)}
             onSelectAllVisible={(ids) => worldBibleActions.selectAllEntries(ids)}
             onClearSelection={() => worldBibleActions.clearEntrySelection()}
-            onBulkSetScope={(ids, scope) => worldBibleActions.bulkSetScope(ids, scope)}
-            onBulkAddTag={(ids, tag) => worldBibleActions.bulkAddTag(ids, tag)}
-            onBulkRemoveTag={(ids, tag) => worldBibleActions.bulkRemoveTag(ids, tag)}
-            onBulkDuplicate={(ids) => worldBibleActions.bulkDuplicateEntries(ids)}
-            onBulkRemove={(ids) => worldBibleActions.bulkRemoveEntries(ids)}
+            onBulkSetScope={(ids, scope) =>
+              runSafely("適用範囲の一括変更", () => worldBibleActions.bulkSetScope(ids, scope), 0)
+            }
+            onBulkAddTag={(ids, tag) =>
+              runSafely("タグの一括付与", () => worldBibleActions.bulkAddTag(ids, tag), 0)
+            }
+            onBulkRemoveTag={(ids, tag) =>
+              runSafely("タグの一括削除", () => worldBibleActions.bulkRemoveTag(ids, tag), 0)
+            }
+            onBulkDuplicate={(ids) =>
+              runSafely("設定の一括複製", () => worldBibleActions.bulkDuplicateEntries(ids), [])
+            }
+            onBulkRemove={(ids) =>
+              runSafely("設定の一括削除", () => worldBibleActions.bulkRemoveEntries(ids), 0)
+            }
             onChangeSearchText={(text) => worldBibleActions.setSearchText(text)}
             onToggleOnlyMissing={() =>
               worldBibleActions.setOnlyWithMissingSamples(!bibleState.onlyWithMissingSamples)
             }
             onClearFilters={() => worldBibleActions.clearFilters()}
             onCreateEntry={handleCreateEntry}
-            onLoadStarterEntries={() => worldBibleActions.loadStarterEntriesForCurrentContext()}
+            onLoadStarterEntries={() =>
+              runSafely(
+                "スターター設定の読み込み",
+                () => worldBibleActions.loadStarterEntriesForCurrentContext(),
+                [],
+              )
+            }
           />
 
           <WorldBibleEditor
@@ -934,19 +1299,43 @@ export function WorldBibleWorkspace({
             storyTimelineSummary={selectedEntryTimelineSummary}
             onOpenTimelineTab={() => handleSwitchTab("timeline")}
             onUpdateEntry={(entryId, patch, label) =>
-              worldBibleActions.updateEntry(entryId, patch, label)
+              runSafely(
+                label ?? "設定の更新",
+                () => worldBibleActions.updateEntry(entryId, patch, label),
+                undefined,
+              )
             }
-            onRemoveEntry={(entryId) => worldBibleActions.removeEntry(entryId)}
+            onRemoveEntry={(entryId) =>
+              runSafely("設定の削除", () => worldBibleActions.removeEntry(entryId), undefined)
+            }
             onSelectEntry={(entryId) => worldBibleActions.selectEntry(entryId)}
             onLinkSample={(entryId, asset, roleLabel, note) =>
-              worldBibleActions.linkSample(entryId, { asset, roleLabel, note })
+              runSafely(
+                "見本の紐づけ",
+                () => worldBibleActions.linkSample(entryId, { asset, roleLabel, note }),
+                undefined,
+              )
             }
             onUpdateSampleMeta={(entryId, assetId, patch) =>
-              worldBibleActions.updateSampleMeta(entryId, assetId, patch)
+              runSafely(
+                "見本メモの更新",
+                () => worldBibleActions.updateSampleMeta(entryId, assetId, patch),
+                undefined,
+              )
             }
-            onUnlinkSample={(entryId, assetId) => worldBibleActions.unlinkSample(entryId, assetId)}
+            onUnlinkSample={(entryId, assetId) =>
+              runSafely(
+                "見本の紐づけ解除",
+                () => worldBibleActions.unlinkSample(entryId, assetId),
+                undefined,
+              )
+            }
             onRebindSample={(entryId, oldAssetId, newAsset) =>
-              worldBibleActions.rebindSample(entryId, oldAssetId, newAsset)
+              runSafely(
+                "見本の付け替え",
+                () => worldBibleActions.rebindSample(entryId, oldAssetId, newAsset),
+                undefined,
+              )
             }
             onOpenLibraryAsset={handleOpenLibraryAsset}
             onCreateEntry={handleCreateEntry}
@@ -962,7 +1351,30 @@ export function WorldBibleWorkspace({
           effectiveContext.seriesTitle || effectiveContext.projectTitle || "設定資料仕様書"
         }
         onClose={() => setExchangeOpen(false)}
-        onImportJson={(rawJson, policy) => worldBibleActions.importEntriesFromJson(rawJson, policy)}
+        onImportJson={(rawJson, policy) => {
+          try {
+            const result = worldBibleActions.importEntriesFromJson(rawJson, policy);
+            if (result.ok) {
+              setWorkspaceAlert(null);
+            }
+            return result;
+          } catch (err) {
+            const message = formatWorkspaceError(err, "取り込み中にエラーが発生しました");
+            setWorkspaceAlert({
+              message: `設定資料の取り込みに失敗しました: ${message}`,
+              canRetryLibrary: false,
+            });
+            return {
+              ok: false,
+              entries: bibleState.entries,
+              addedCount: 0,
+              updatedCount: 0,
+              skippedCount: 0,
+              invalidCount: 0,
+              error: message,
+            };
+          }
+        }}
       />
     </div>
   );
