@@ -28,6 +28,7 @@ use super::keying::ClipKeyerSpec;
 use super::model3d::Model3dClipSpec;
 use super::motion_tracking::{ClipMotionTrackingSpec, MotionTrackPinSpec};
 use super::pro_edits::{AdjustmentClip, AudioSplitEdit, SpeedRampSpec, StyledTransitionSpec};
+use super::rational_time::RationalFps;
 use super::visibility::is_visual_track_renderable;
 use super::{
     is_still_image_path, validate_audio_gain_db, ClipColorAdjustment, ClipFitMode, ClipTransform,
@@ -473,10 +474,18 @@ impl CompoundClipDefinition {
     }
 
     pub fn computed_duration_ms(&self, fps: u32) -> u32 {
+        self.computed_duration_ms_rational(RationalFps::from_integer(fps))
+    }
+
+    pub fn computed_duration_ms_rational(&self, rate: RationalFps) -> u32 {
         let max_clip = self
             .tracks
             .iter()
-            .flat_map(|t| t.clips.iter().map(move |c| c.effective_end_ms(fps)))
+            .flat_map(|t| {
+                t.clips
+                    .iter()
+                    .map(move |c| c.effective_end_ms_rational(rate))
+            })
             .max()
             .unwrap_or(0);
         let max_sub = self
@@ -526,7 +535,7 @@ pub fn compose_clip_transform(child: &ClipTransform, compound: &ClipTransform) -
         zoom: (child.zoom * compound.zoom).clamp(0.1, 10.0),
         pan_x: (child.pan_x + compound.pan_x).clamp(-2.0, 2.0),
         pan_y: (child.pan_y + compound.pan_y).clamp(-2.0, 2.0),
-        rotation_deg: child.rotation_deg + compound.rotation_deg,
+        rotation_deg: (child.rotation_deg + compound.rotation_deg).clamp(-3600.0, 3600.0),
         opacity: (child.opacity * compound.opacity).clamp(0.0, 1.0),
     }
 }
@@ -931,7 +940,7 @@ impl TimelineSequence {
             )));
         }
 
-        let fps = self.fps;
+        let rate = self.rational_fps();
         let def = self
             .compound_definitions
             .get_mut(compound_id)
@@ -950,7 +959,7 @@ impl TimelineSequence {
             return Err(TimelineError::TrackNotFound(track_id.to_string()));
         }
 
-        let next_def_duration = def.computed_duration_ms(fps).max(1);
+        let next_def_duration = def.computed_duration_ms_rational(rate).max(1);
         def.duration_ms = next_def_duration;
         def.revision = def.revision.saturating_add(1);
         def.validate(compound_id)?;
@@ -974,7 +983,7 @@ impl TimelineSequence {
             ));
         }
 
-        let fps = self.fps;
+        let rate = self.rational_fps();
         let def = self
             .compound_definitions
             .get_mut(compound_id)
@@ -1013,7 +1022,7 @@ impl TimelineSequence {
             });
         }
 
-        let next_def_duration = def.computed_duration_ms(fps).max(1);
+        let next_def_duration = def.computed_duration_ms_rational(rate).max(1);
         def.duration_ms = next_def_duration;
         def.revision = def.revision.saturating_add(1);
         def.validate(compound_id)?;
@@ -1123,6 +1132,7 @@ impl TimelineSequence {
             return Err(TimelineError::ClipNotFound(missing.join(", ")));
         }
 
+        let rate = self.rational_fps();
         let min_start_ms = matched
             .iter()
             .map(|(_, clip)| clip.start_ms)
@@ -1130,7 +1140,7 @@ impl TimelineSequence {
             .unwrap_or(0);
         let max_end_ms = matched
             .iter()
-            .map(|(_, clip)| clip.effective_end_ms(self.fps))
+            .map(|(_, clip)| clip.effective_end_ms_rational(rate))
             .max()
             .unwrap_or(min_start_ms.saturating_add(1));
         let duration_ms = max_end_ms.saturating_sub(min_start_ms).max(1);
@@ -1195,7 +1205,7 @@ impl TimelineSequence {
             .map(str::to_string)
             .unwrap_or_else(|| format!("複合クリップ {}", self.compound_definitions.len() + 1));
 
-        let min_start_frame = Self::frame_index_for_time_ms(min_start_ms, self.fps);
+        let min_start_frame = rate.time_ms_to_frame(min_start_ms);
         let mut nested_tracks: Vec<TimelineTrack> = Vec::new();
         for (track_idx, track) in self.tracks.iter().enumerate() {
             let mut nested_clips: Vec<TimelineClip> = matched
@@ -1375,7 +1385,7 @@ impl TimelineSequence {
             validate_audio_gain_db("Clip audio_gain_db", gain)?;
         }
 
-        let fps = self.fps;
+        let rate = self.rational_fps();
         let def = self
             .compound_definitions
             .get_mut(compound_id)
@@ -1410,7 +1420,7 @@ impl TimelineSequence {
         if let Some(start_ms) = patch.start_ms {
             candidate.start_ms = start_ms;
             if candidate.has_frame_timing() {
-                candidate.start_frame = Some(Self::frame_index_for_time_ms(start_ms, fps));
+                candidate.start_frame = Some(rate.time_ms_to_frame(start_ms));
             }
         }
         if let Some(duration_ms) = patch.duration_ms {
@@ -1421,8 +1431,7 @@ impl TimelineSequence {
             }
             candidate.duration_ms = duration_ms;
             if candidate.has_frame_timing() {
-                candidate.duration_frames =
-                    Some(Self::frame_count_for_duration_ms(duration_ms, fps));
+                candidate.duration_frames = Some(rate.duration_ms_to_frame_count(duration_ms));
             }
         }
         if let Some(source_in_ms) = patch.source_in_ms {
@@ -1463,7 +1472,7 @@ impl TimelineSequence {
             }
         }
 
-        let next_def_duration = def.computed_duration_ms(fps).max(1);
+        let next_def_duration = def.computed_duration_ms_rational(rate).max(1);
         def.duration_ms = next_def_duration;
         def.revision = def.revision.saturating_add(1);
         def.validate(compound_id)?;
@@ -1499,7 +1508,10 @@ impl TimelineSequence {
         self.compound_instance_metadata.remove(&proxy.id);
         let proxy_scene_override = self.clip_scene_settings.remove(&proxy.id);
 
-        let proxy_start_frame = Self::frame_index_for_time_ms(proxy.start_ms, self.fps);
+        let rate = self.rational_fps();
+        let proxy_start_frame = proxy
+            .start_frame
+            .unwrap_or_else(|| rate.time_ms_to_frame(proxy.start_ms));
         let mut restored_refs = Vec::new();
         let mut id_map: BTreeMap<String, String> = BTreeMap::new();
 
@@ -1536,7 +1548,7 @@ impl TimelineSequence {
                 restored.start_ms = proxy.start_ms.saturating_add(child.start_ms);
                 if let Some(sf) = child.start_frame {
                     restored.start_frame = Some(proxy_start_frame.saturating_add(sf));
-                    restored.sync_ms_from_frames(self.fps);
+                    restored.sync_ms_from_frames_rational(rate);
                 }
                 restored_refs.push(CompoundClipSelectionRef {
                     track_id: target_track_id.clone(),
@@ -1709,9 +1721,10 @@ impl TimelineSequence {
 
                 let win_start = host.source_in_ms;
                 let win_end = host.source_in_ms.saturating_add(host.duration_ms);
+                let rate = self.rational_fps();
                 let host_start_frame = host
                     .start_frame
-                    .unwrap_or_else(|| Self::frame_index_for_time_ms(host.start_ms, self.fps));
+                    .unwrap_or_else(|| rate.time_ms_to_frame(host.start_ms));
                 let host_audio_gain_db = host.effective_audio_gain_db();
                 let host_pin = self
                     .resolve_track_pin_for_clip(&host.id)
@@ -1732,7 +1745,7 @@ impl TimelineSequence {
                             win_end,
                             host_start_frame,
                             host_audio_gain_db,
-                            self.fps,
+                            rate,
                         ) else {
                             continue;
                         };
@@ -2258,7 +2271,7 @@ fn build_flattened_leaf_clip(
     win_end: u32,
     host_start_frame: u64,
     host_audio_gain_db: f64,
-    fps: u32,
+    rate: RationalFps,
 ) -> Option<TimelineClip> {
     let child_start = child.start_ms;
     let child_end = child.end_ms();
@@ -2305,12 +2318,10 @@ fn build_flattened_leaf_clip(
     {
         let child_sf = child
             .start_frame
-            .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(child.start_ms, fps));
+            .unwrap_or_else(|| rate.time_ms_to_frame(child.start_ms));
         let child_df = child
             .duration_frames
-            .unwrap_or_else(|| {
-                TimelineSequence::frame_count_for_duration_ms(child.duration_ms, fps)
-            })
+            .unwrap_or_else(|| rate.duration_ms_to_frame_count(child.duration_ms))
             .max(1);
         (
             Some(host_start_frame.saturating_add(child_sf)),
