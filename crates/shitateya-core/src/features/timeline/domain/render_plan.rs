@@ -37,6 +37,7 @@ use super::{
     ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
     Model3dClipSpec, SpeedRampSpec, StyledTransitionSpec, TimelineBlendMode, TimelineError,
     TimelineSequence, TrackKind, TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
+    MAX_ADJUSTMENT_ZOOM, MIN_ADJUSTMENT_ZOOM,
 };
 
 /// Extra source-read headroom (ms) added to FFmpeg `-t` input windows for speed-ramped
@@ -3710,15 +3711,20 @@ fn append_adjustment_clip_filters(
 
     let mut fx_chain = format!("[{fx_in_lbl}]format=rgba");
 
-    if adj.zoom > 1.001 {
-        let zw = round_even_px((f64::from(width) * adj.zoom).max(f64::from(width)));
-        let zh = round_even_px((f64::from(height) * adj.zoom).max(f64::from(height)));
+    let safe_zoom = if adj.zoom.is_finite() {
+        adj.zoom.clamp(MIN_ADJUSTMENT_ZOOM, MAX_ADJUSTMENT_ZOOM)
+    } else {
+        1.0
+    };
+    if safe_zoom > 1.001 {
+        let zw = round_even_px((f64::from(width) * safe_zoom).max(f64::from(width)));
+        let zh = round_even_px((f64::from(height) * safe_zoom).max(f64::from(height)));
         fx_chain.push_str(&format!(
             ",scale={zw}:{zh}:flags=bilinear,crop={width}:{height}:(iw-{width})/2:(ih-{height})/2"
         ));
-    } else if adj.zoom < 0.999 {
-        let zw = round_even_px((f64::from(width) * adj.zoom).clamp(16.0, f64::from(width)));
-        let zh = round_even_px((f64::from(height) * adj.zoom).clamp(16.0, f64::from(height)));
+    } else if safe_zoom < 0.999 {
+        let zw = round_even_px((f64::from(width) * safe_zoom).clamp(16.0, f64::from(width)));
+        let zh = round_even_px((f64::from(height) * safe_zoom).clamp(16.0, f64::from(height)));
         fx_chain.push_str(&format!(
             ",scale={zw}:{zh}:flags=bilinear,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={bg_color}"
         ));
@@ -3732,40 +3738,43 @@ fn append_adjustment_clip_filters(
         fx_chain.push(',');
         fx_chain.push_str(&cb_filter);
     }
-    if adj.gaussian_blur_sigma > 0.01 {
-        fx_chain.push_str(&format!(",gblur=sigma={:.2}", adj.gaussian_blur_sigma));
+    if adj.gaussian_blur_sigma.is_finite() && adj.gaussian_blur_sigma > 0.01 {
+        let safe_sigma = adj.gaussian_blur_sigma.clamp(0.0, 50.0);
+        fx_chain.push_str(&format!(",gblur=sigma={safe_sigma:.2}"));
     }
-    if adj.light_leak_intensity > 0.01 {
+    if adj.light_leak_intensity.is_finite() && adj.light_leak_intensity > 0.01 {
+        let leak = adj.light_leak_intensity.clamp(0.0, 1.0);
         let (rs, gs, bs) = hex_to_colorbalance_deltas(
             adj.light_leak_color_hex.as_deref().unwrap_or("#ffb347"),
-            (0.45 * adj.light_leak_intensity).clamp(0.1, 0.7),
+            (0.45 * leak).clamp(0.1, 0.7),
         );
-        let br = (0.22 * adj.light_leak_intensity).clamp(0.05, 0.45);
-        let sat = (1.0 + 0.25 * adj.light_leak_intensity).clamp(1.0, 2.0);
+        let br = (0.22 * leak).clamp(0.05, 0.45);
+        let sat = (1.0 + 0.25 * leak).clamp(1.0, 2.0);
         fx_chain.push_str(&format!(
             ",eq=brightness={br:.3}:saturation={sat:.3},colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rh={rs:.3}"
         ));
     }
-    if adj.rgb_glitch_px >= 1.0 {
+    if adj.rgb_glitch_px.is_finite() && adj.rgb_glitch_px >= 1.0 {
         let shift = (adj.rgb_glitch_px.round() as i32).clamp(1, 60);
         let vshift = (shift / 3).max(1);
         fx_chain.push_str(&format!(
             ",rgbashift=rh={shift}:bh=-{shift}:gv={vshift}:edge=smear"
         ));
     }
-    if adj.vignette_intensity > 0.01 {
+    if adj.vignette_intensity.is_finite() && adj.vignette_intensity > 0.01 {
         let angle = vignette_angle_for_intensity(adj.vignette_intensity);
         fx_chain.push_str(&format!(
             ",format=rgb24,vignette=angle={angle:.4}:dither=0,format=rgba"
         ));
     }
-    if adj.flash_intensity > 0.01 {
-        let br = (adj.flash_intensity * 0.75).clamp(0.05, 0.90);
+    if adj.flash_intensity.is_finite() && adj.flash_intensity > 0.01 {
+        let flash = adj.flash_intensity.clamp(0.0, 1.0);
+        let br = (flash * 0.75).clamp(0.05, 0.90);
         fx_chain.push_str(&format!(",eq=brightness={br:.3}"));
         if let Some(ref hex) = adj.flash_color_hex {
             let norm = normalize_hex_arg(Some(hex), "#ffffff");
             if !norm.eq_ignore_ascii_case("#ffffff") {
-                let (rs, gs, bs) = hex_to_colorbalance_deltas(&norm, adj.flash_intensity * 0.35);
+                let (rs, gs, bs) = hex_to_colorbalance_deltas(&norm, flash * 0.35);
                 fx_chain.push_str(&format!(",colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}"));
             }
         }
