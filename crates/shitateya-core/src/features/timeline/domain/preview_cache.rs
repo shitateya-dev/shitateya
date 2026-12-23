@@ -1324,11 +1324,24 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
-    let sliced_track_mattes = sequence
+    let sliced_track_mattes: BTreeMap<String, _> = sequence
         .clip_track_mattes
         .iter()
         .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
         .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
+    let mut source_fps_clip_ids: BTreeSet<String> = prepared_clips.keys().cloned().collect();
+    for matte in sliced_track_mattes.values() {
+        if matte.is_active() {
+            source_fps_clip_ids.insert(matte.matte_clip_id.trim().to_string());
+        }
+    }
+    let sliced_clip_source_fps = sequence
+        .clip_source_fps
+        .iter()
+        .filter(|(clip_id, _)| source_fps_clip_ids.contains(*clip_id))
+        .map(|(k, v)| (k.clone(), *v))
         .collect();
 
     let sliced_seq = TimelineSequence {
@@ -1369,7 +1382,7 @@ pub fn slice_sequence_for_preview_segment(
         fps_num: sequence.fps_num,
         fps_den: sequence.fps_den,
         drop_frame_timecode: sequence.drop_frame_timecode,
-        clip_source_fps: BTreeMap::new(),
+        clip_source_fps: sliced_clip_source_fps,
         revision: sequence.revision,
     };
 
@@ -1747,6 +1760,11 @@ fn compute_segment_content_hash(
         hasher.update_json(&clip.start_frame);
         hasher.update_json(&clip.duration_frames);
         hasher.update_json(&clip.source_in_frame);
+        if let Some(src_fps) = sequence.clip_source_fps(&clip.id) {
+            hasher.update_str("SOURCE_FPS");
+            hasher.update_u32(src_fps.num);
+            hasher.update_u32(src_fps.den);
+        }
         hasher.update_json(&clip.transform);
         hasher.update_json(&clip.adjustment);
         hasher.update_json(&clip.transition_in);
@@ -1792,6 +1810,11 @@ fn compute_segment_content_hash(
                 {
                     hasher.update_json(&matte_track.default_fit_mode);
                     hasher.update_json(matte_clip);
+                    if let Some(src_fps) = sequence.clip_source_fps(&matte_clip.id) {
+                        hasher.update_str("MATTE_SOURCE_FPS");
+                        hasher.update_u32(src_fps.num);
+                        hasher.update_u32(src_fps.den);
+                    }
                     hasher.update_json(&sequence.styled_transition_for_clip(&matte_clip.id));
                     hasher.update_json(&sequence.speed_ramp_for_clip(&matte_clip.id));
                     hasher.update_json(&sequence.clip_blend_mode(&matte_clip.id));
