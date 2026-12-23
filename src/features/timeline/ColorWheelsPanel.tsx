@@ -703,8 +703,14 @@ export function ColorWheelsPanel({
   const [nodeGraphOpen, setNodeGraphOpen] = useState(initialNodeGraphOpen ?? false);
   const [filmLookOpen, setFilmLookOpen] = useState(initialFilmLookOpen ?? false);
   const [colorCurvesOpen, setColorCurvesOpen] = useState(initialColorCurvesOpen ?? false);
-  const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
-  const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
+  const [powerGradesFeedback, setPowerGradesFeedback] = useState<{
+    scopeKey: string;
+    text: string;
+  } | null>(null);
+  const [powerGradesImportError, setPowerGradesImportError] = useState<{
+    scopeKey: string;
+    text: string;
+  } | null>(null);
   const clipLutStore = useClipLutStore();
   const clipColorMatchStore = useClipColorMatchStore();
   const powerGradesStore = usePowerGradesStore();
@@ -728,6 +734,12 @@ export function ColorWheelsPanel({
   const wheelCommitSeqRef = useRef<Record<string, number>>({});
   const currentScopeKeyRef = useRef(currentScopeKey);
   currentScopeKeyRef.current = currentScopeKey;
+  const renderPrevScopeKeyRef = useRef(currentScopeKey);
+  const scopeEpochRef = useRef(0);
+  if (renderPrevScopeKeyRef.current !== currentScopeKey) {
+    renderPrevScopeKeyRef.current = currentScopeKey;
+    scopeEpochRef.current += 1;
+  }
   const projectScopeIdRef = useRef(projectScopeId);
   const prevCurrentScopeKeyRef = useRef(currentScopeKey);
   const pasteMaskHasAny = hasAnyGradePasteMaskSelected(powerGradesStore.pasteMask);
@@ -791,10 +803,15 @@ export function ColorWheelsPanel({
   ): Promise<boolean> => {
     const token = asyncTokenRef.current;
     const scopeKey = currentScopeKeyRef.current;
+    const epoch = scopeEpochRef.current;
     try {
       const result = await task();
       if (result === null) {
-        if (mountedRef.current && token === asyncTokenRef.current) {
+        if (
+          mountedRef.current &&
+          token === asyncTokenRef.current &&
+          epoch === scopeEpochRef.current
+        ) {
           if (options.rollbackWheels) {
             setWheelsByClip((prev) => {
               const next = { ...prev };
@@ -810,12 +827,21 @@ export function ColorWheelsPanel({
         }
         return false;
       }
-      if (options.successMessage && mountedRef.current && token === asyncTokenRef.current) {
+      if (
+        options.successMessage &&
+        mountedRef.current &&
+        token === asyncTokenRef.current &&
+        epoch === scopeEpochRef.current
+      ) {
         showSuccess(options.successMessage, scopeKey);
       }
       return true;
     } catch {
-      if (mountedRef.current && token === asyncTokenRef.current) {
+      if (
+        mountedRef.current &&
+        token === asyncTokenRef.current &&
+        epoch === scopeEpochRef.current
+      ) {
         if (options.rollbackWheels) {
           setWheelsByClip((prev) => {
             const next = { ...prev };
@@ -954,6 +980,10 @@ export function ColorWheelsPanel({
 
   const visibleStatusNote = statusNote?.scopeKey === currentScopeKey ? statusNote.text : null;
   const visibleError = panelError?.scopeKey === currentScopeKey ? panelError.text : null;
+  const visiblePowerGradesFeedback =
+    powerGradesFeedback?.scopeKey === currentScopeKey ? powerGradesFeedback.text : null;
+  const visiblePowerGradesImportError =
+    powerGradesImportError?.scopeKey === currentScopeKey ? powerGradesImportError.text : null;
 
   const commitWheels = (nextWheels: ThreeWayColorWheels) => {
     if (!selectedClip) return;
@@ -1469,7 +1499,10 @@ export function ColorWheelsPanel({
       setInternalClipboard(entry);
     }
     showSuccess(`コピー済: ${selectedClip.name}`);
-    setPowerGradesFeedback(`「${selectedClip.name}」の色調をコピーしました`);
+    setPowerGradesFeedback({
+      scopeKey: currentScopeKeyRef.current,
+      text: `「${selectedClip.name}」の色調をコピーしました`,
+    });
   };
 
   const activeTargetTrack = useMemo(() => {
@@ -1506,6 +1539,7 @@ export function ColorWheelsPanel({
     if (mountedRef.current) setBatchApplying(true);
     const token = asyncTokenRef.current;
     const scopeKey = currentScopeKeyRef.current;
+    const epoch = scopeEpochRef.current;
     const rollbackWheels = batch.patches.map((patch) => {
       const seq = (wheelCommitSeqRef.current[patch.clipId] ?? 0) + 1;
       wheelCommitSeqRef.current[patch.clipId] = seq;
@@ -1592,9 +1626,10 @@ export function ColorWheelsPanel({
         ok &&
         mountedRef.current &&
         token === asyncTokenRef.current &&
+        epoch === scopeEpochRef.current &&
         scopeKey === currentScopeKeyRef.current
       ) {
-        setPowerGradesFeedback(successMessage);
+        setPowerGradesFeedback({ scopeKey, text: successMessage });
       }
       return ok;
     } finally {
@@ -1653,19 +1688,27 @@ export function ColorWheelsPanel({
     syncAdvancedColor(clipId);
     if (applied.changed) {
       const token = asyncTokenRef.current;
+      const scopeKey = currentScopeKeyRef.current;
+      const epoch = scopeEpochRef.current;
       void runStudioCall(() => studio.updateSelectedClipAdjustment(applied.adjustment), {
         errorMessage: "色調の貼り付けに失敗しました",
         successMessage: msg,
         rollbackWheels,
       }).then((ok) => {
-        if (ok && mountedRef.current && token === asyncTokenRef.current) {
-          setPowerGradesFeedback(msg);
+        if (
+          ok &&
+          mountedRef.current &&
+          token === asyncTokenRef.current &&
+          epoch === scopeEpochRef.current &&
+          scopeKey === currentScopeKeyRef.current
+        ) {
+          setPowerGradesFeedback({ scopeKey, text: msg });
         }
       });
       return;
     }
     showSuccess(msg);
-    setPowerGradesFeedback(msg);
+    setPowerGradesFeedback({ scopeKey: currentScopeKeyRef.current, text: msg });
   };
 
   const handleGrabPowerGradeStill = (name: string, category: PowerGradeCategory) => {
@@ -1674,7 +1717,10 @@ export function ColorWheelsPanel({
     powerGradesStoreActions.addStill(still);
     setPowerGradesImportError(null);
     setPanelError(null);
-    setPowerGradesFeedback(`スチル「${still.name}」を保存しました`);
+    setPowerGradesFeedback({
+      scopeKey: currentScopeKeyRef.current,
+      text: `スチル「${still.name}」を保存しました`,
+    });
   };
 
   const handleApplyPowerGradeStill = (still: PowerGradeStill) => {
@@ -1702,13 +1748,21 @@ export function ColorWheelsPanel({
     }
     const msg = `PowerGrade「${still.name}」を適用しました`;
     const token = asyncTokenRef.current;
+    const scopeKey = currentScopeKeyRef.current;
+    const epoch = scopeEpochRef.current;
     void runStudioCall(() => studio.updateSelectedClipAdjustment(applied.adjustment), {
       errorMessage: `PowerGrade「${still.name}」の適用に失敗しました`,
       successMessage: msg,
       rollbackWheels: [{ clipId, prev: prevWheels, seq }],
     }).then((ok) => {
-      if (ok && mountedRef.current && token === asyncTokenRef.current) {
-        setPowerGradesFeedback(msg);
+      if (
+        ok &&
+        mountedRef.current &&
+        token === asyncTokenRef.current &&
+        epoch === scopeEpochRef.current &&
+        scopeKey === currentScopeKeyRef.current
+      ) {
+        setPowerGradesFeedback({ scopeKey, text: msg });
       }
     });
   };
@@ -1746,7 +1800,10 @@ export function ColorWheelsPanel({
     const created = powerGradesStoreActions.duplicateStill(still.id);
     if (created) {
       setPanelError(null);
-      setPowerGradesFeedback(`「${created.name}」を複製しました`);
+      setPowerGradesFeedback({
+        scopeKey: currentScopeKeyRef.current,
+        text: `「${created.name}」を複製しました`,
+      });
     }
   };
 
@@ -1755,7 +1812,10 @@ export function ColorWheelsPanel({
     if (!target || target.builtIn) return;
     if (powerGradesStoreActions.deleteStill(stillId)) {
       setPanelError(null);
-      setPowerGradesFeedback(`スチル「${target.name}」を削除しました`);
+      setPowerGradesFeedback({
+        scopeKey: currentScopeKeyRef.current,
+        text: `スチル「${target.name}」を削除しました`,
+      });
     }
   };
 
@@ -1764,14 +1824,18 @@ export function ColorWheelsPanel({
     if (result.ok) {
       setPowerGradesImportError(null);
       setPanelError(null);
-      setPowerGradesFeedback(
-        `PowerGrades を読み込みました（新規 ${result.addedCount ?? result.stills.length} 件）`,
-      );
+      setPowerGradesFeedback({
+        scopeKey: currentScopeKeyRef.current,
+        text: `PowerGrades を読み込みました（新規 ${result.addedCount ?? result.stills.length} 件）`,
+      });
       return { ok: true };
     }
     setPowerGradesFeedback(null);
     setStatusNote(null);
-    setPowerGradesImportError(result.error);
+    setPowerGradesImportError({
+      scopeKey: currentScopeKeyRef.current,
+      text: result.error,
+    });
     return { ok: false, error: result.error };
   };
 
@@ -1961,23 +2025,25 @@ export function ColorWheelsPanel({
           </div>
         )}
 
-        {!visibleError && !powerGradesImportError && (activeClipboard || visibleStatusNote) && (
-          <div
-            role={visibleStatusNote ? "status" : undefined}
-            aria-live={visibleStatusNote ? "polite" : undefined}
-            data-testid={visibleStatusNote ? "color-wheels-status" : undefined}
-            className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]"
-          >
-            <span className="truncate">
-              {visibleStatusNote ?? `クリップボード: ${activeClipboard?.sourceClipName}`}
-            </span>
-            {activeClipboard && (
-              <span className="shrink-0 whitespace-nowrap font-timecode text-[var(--text-muted)]">
-                EV {formatSigned(activeClipboard.adjustment.exposure ?? 0)}
+        {!visibleError &&
+          !visiblePowerGradesImportError &&
+          (activeClipboard || visibleStatusNote) && (
+            <div
+              role={visibleStatusNote ? "status" : undefined}
+              aria-live={visibleStatusNote ? "polite" : undefined}
+              data-testid={visibleStatusNote ? "color-wheels-status" : undefined}
+              className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]"
+            >
+              <span className="truncate">
+                {visibleStatusNote ?? `クリップボード: ${activeClipboard?.sourceClipName}`}
               </span>
-            )}
-          </div>
-        )}
+              {activeClipboard && (
+                <span className="shrink-0 whitespace-nowrap font-timecode text-[var(--text-muted)]">
+                  EV {formatSigned(activeClipboard.adjustment.exposure ?? 0)}
+                </span>
+              )}
+            </div>
+          )}
       </div>
 
       {/* DaVinci Resolve 3-Way Primary Wheels: Lift / Gamma / Gain */}
@@ -2119,6 +2185,7 @@ export function ColorWheelsPanel({
             graph={activeClipNodeGraph}
             liveStatus={colorNodeLiveStatus}
             disabled={!selectedClip}
+            clipScopeKey={currentScopeKey}
             onSelectNode={handleSelectColorNode}
             onToggleNodeBypass={handleToggleColorNodeBypass}
             onResetNode={handleResetColorNode}
@@ -2179,6 +2246,7 @@ export function ColorWheelsPanel({
           <PowerWindowPanel
             config={activeClipPowerWindow}
             disabled={!selectedClip}
+            clipScopeKey={currentScopeKey}
             onChange={handlePowerWindowChange}
             onApplyPreset={handleApplyPowerWindowPreset}
             onReset={handleResetPowerWindow}
@@ -2229,6 +2297,7 @@ export function ColorWheelsPanel({
           <HslQualifierPanel
             config={activeClipHslQualifier}
             disabled={!selectedClip}
+            clipScopeKey={currentScopeKey}
             onChange={handleHslQualifierChange}
             onApplyPreset={handleApplyHslQualifierPreset}
             onReset={handleResetHslQualifier}
@@ -2284,6 +2353,7 @@ export function ColorWheelsPanel({
             spec={activeClipFilmLook}
             disabled={!selectedClip}
             nodeBypassed={activeClipNodeSummary.lutBypassed}
+            clipScopeKey={currentScopeKey}
             onChange={handleFilmLookChange}
             onApplyPreset={handleApplyFilmLookPreset}
             onReset={handleResetFilmLook}
@@ -2431,6 +2501,7 @@ export function ColorWheelsPanel({
                   : undefined
               }
               disabled={!selectedClip}
+              scopeKey={currentScopeKey}
               onChange={handleClipLutChange}
               onImportLut={handleClipLutImport}
               className="border-0 bg-transparent p-0"
@@ -2517,6 +2588,7 @@ export function ColorWheelsPanel({
             <ColorMatchWipePanel
               config={activeClipColorMatch}
               disabled={!selectedClip}
+              scopeKey={currentScopeKey}
               onChange={handleClipColorMatchChange}
               onReset={handleResetClipColorMatch}
               className="border-0 bg-transparent p-0"
@@ -2565,8 +2637,11 @@ export function ColorWheelsPanel({
               trackClipCount={activeTargetTrack?.clips.length ?? 0}
               stills={powerGradesStore.stills}
               pasteMask={powerGradesStore.pasteMask}
-              statusMessage={visibleError || powerGradesImportError ? null : powerGradesFeedback}
-              importError={powerGradesImportError}
+              clipScopeKey={currentScopeKey}
+              statusMessage={
+                visibleError || visiblePowerGradesImportError ? null : visiblePowerGradesFeedback
+              }
+              importError={visiblePowerGradesImportError}
               onGrabStill={handleGrabPowerGradeStill}
               onBatchApplyCurrentToTrack={handleBatchApplyCurrentToTrack}
               onApplyStill={handleApplyPowerGradeStill}

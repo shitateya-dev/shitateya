@@ -16,6 +16,7 @@ import {
 } from "./colorCurvesEngine";
 
 export const COLOR_CURVES_STORAGE_KEY = "shitateya.timeline.colorCurves.v1";
+export const COLOR_CURVES_KEY_V2_PREFIX = "v2::";
 const MAX_COLOR_CURVES_HISTORY = 50;
 
 export interface ColorCurvesHistoryEntry {
@@ -50,7 +51,10 @@ export function buildColorCurvesKey(
     typeof projectId === "string" && projectId.trim().length > 0
       ? projectId.trim()
       : DEFAULT_PROJECT_SCOPE;
-  return `${cleanProject}::${cleanClip}`;
+  if (cleanProject !== "v2" && !cleanProject.includes(":") && !cleanClip.includes(":")) {
+    return `${cleanProject}::${cleanClip}`;
+  }
+  return `${COLOR_CURVES_KEY_V2_PREFIX}${JSON.stringify([cleanProject, cleanClip])}`;
 }
 
 export function resolveColorCurvesStorage(): Storage | null {
@@ -86,7 +90,27 @@ function readPersistedColorCurves(): Record<string, ColorCurvesSpec> {
         : record;
     const restored: Record<string, ColorCurvesSpec> = {};
     for (const [key, entry] of Object.entries(rawMap)) {
-      if (!key?.includes("::")) continue;
+      if (!key) continue;
+      if (key.startsWith(COLOR_CURVES_KEY_V2_PREFIX)) {
+        try {
+          const decoded = JSON.parse(key.slice(COLOR_CURVES_KEY_V2_PREFIX.length)) as unknown;
+          if (
+            !Array.isArray(decoded) ||
+            decoded.length !== 2 ||
+            typeof decoded[0] !== "string" ||
+            typeof decoded[1] !== "string"
+          ) {
+            continue;
+          }
+          const canonical = buildColorCurvesKey(decoded[0], decoded[1]);
+          if (!canonical || canonical !== key) continue;
+          restored[canonical] = normalizeColorCurvesSpec(entry);
+        } catch {
+          // Ignore malformed v2 keys without blocking valid entries
+        }
+        continue;
+      }
+      if (!key.includes("::")) continue;
       restored[key] = normalizeColorCurvesSpec(entry);
     }
     return restored;

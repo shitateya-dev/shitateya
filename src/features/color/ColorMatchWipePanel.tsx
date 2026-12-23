@@ -727,6 +727,14 @@ export function ColorMatchWipePanel({
   const lastMoveEventRef = useRef<Event | null>(null);
   const lastEmittedCoreRef = useRef<ColorMatchCoreSettings>(extractCoreSettings(config));
   const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
+  const renderPrevScopeKeyRef = useRef<string | undefined>(scopeKey);
+  const scopeEpochRef = useRef(0);
+  if (renderPrevScopeKeyRef.current !== scopeKey) {
+    renderPrevScopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+  }
+  const wipeDragEpochRef = useRef<number | null>(null);
+  const focusedEpochRef = useRef<number | null>(null);
   const undoStackRef = useRef<ColorMatchCoreSettings[]>([]);
   const redoStackRef = useRef<ColorMatchCoreSettings[]>([]);
   const slotARef = useRef<ColorMatchCoreSettings | null>(null);
@@ -1008,9 +1016,12 @@ export function ColorMatchWipePanel({
       setFavoritesOnly(false);
       setShareDrawerOpen(false);
       setShareJsonText("");
+      setDuplicatePolicy("skip");
       shareJsonOriginRef.current = "";
       setShareError(null);
       setFeedback(null);
+      wipeDragEpochRef.current = null;
+      focusedEpochRef.current = null;
       opLocksRef.current.clear();
       return;
     }
@@ -1198,18 +1209,24 @@ export function ColorMatchWipePanel({
     wpFocusedRef.current[channelIndex] = true;
     wpOriginRef.current[channelIndex] = String(clampByte(config.whitePointRgb[channelIndex]));
     focusedFieldRef.current = { kind: "wp", channel: channelIndex };
+    focusedEpochRef.current = scopeEpochRef.current;
   };
 
   const handleWhitePointBlur = (channelIndex: 0 | 1 | 2) => {
+    const startEpoch = focusedEpochRef.current;
     wpFocusedRef.current[channelIndex] = false;
     if (
       focusedFieldRef.current?.kind === "wp" &&
       focusedFieldRef.current.channel === channelIndex
     ) {
       focusedFieldRef.current = null;
+      focusedEpochRef.current = null;
     }
     if (skipNextWpBlurRef.current[channelIndex]) {
       skipNextWpBlurRef.current[channelIndex] = false;
+      return;
+    }
+    if (startEpoch !== null && startEpoch !== scopeEpochRef.current) {
       return;
     }
     const validated = validateWhitePointDraft(wpDrafts[channelIndex]);
@@ -1463,8 +1480,12 @@ export function ColorMatchWipePanel({
     if (!file || disabled) return;
 
     const myGen = ++uploadGenRef.current;
+    const startEpoch = scopeEpochRef.current;
     const isStale = () =>
-      !isMountedRef.current || disabledRef.current || uploadGenRef.current !== myGen;
+      !isMountedRef.current ||
+      disabledRef.current ||
+      uploadGenRef.current !== myGen ||
+      scopeEpochRef.current !== startEpoch;
 
     if (typeof window === "undefined" || typeof createImageBitmap !== "function") {
       setUploadError("この環境では基準画像のデコードに対応していません。");
@@ -1825,16 +1846,21 @@ export function ColorMatchWipePanel({
       });
       return;
     }
+    const startEpoch = scopeEpochRef.current;
     try {
       await navigator.clipboard.writeText(shareJsonText);
+      if (!isMountedRef.current || scopeEpochRef.current !== startEpoch) return;
       safeShowFeedback({ kind: "ok", text: "共有 JSON をクリップボードへコピーしました。" });
     } catch {
+      if (!isMountedRef.current || scopeEpochRef.current !== startEpoch) return;
       safeShowFeedback({
         kind: "error",
         text: "クリップボードへのコピーに失敗しました。欄から選択してコピーしてください。",
       });
     } finally {
-      releaseOpLock("copyShare", "share");
+      if (scopeEpochRef.current === startEpoch) {
+        releaseOpLock("copyShare", "share");
+      }
     }
   };
 
@@ -1963,13 +1989,20 @@ export function ColorMatchWipePanel({
       hasChanged: (origin, draft) => draft.wipePositionPct !== origin.wipePositionPct,
       onWindowPointerMove: (event) => {
         if (event === lastMoveEventRef.current) return;
+        if (wipeDragEpochRef.current !== scopeEpochRef.current) {
+          wipeDragRef.current?.cancel();
+          return;
+        }
         const nextPct = computeWipePctFromPointer(event.clientX, event.clientY);
         if (nextPct === null) return;
         wipeDragRef.current?.update(event.pointerId, { wipePositionPct: nextPct });
         setDraftWipePct(nextPct);
       },
       onCommit: (draft) => {
+        const dragEpoch = wipeDragEpochRef.current;
+        wipeDragEpochRef.current = null;
         setDraftWipePct(null);
+        if (dragEpoch === null || dragEpoch !== scopeEpochRef.current) return;
         try {
           onChangeRef.current(
             updateWipeSettingsInConfig(configRef.current, {
@@ -1985,9 +2018,11 @@ export function ColorMatchWipePanel({
         }
       },
       onCancel: () => {
+        wipeDragEpochRef.current = null;
         setDraftWipePct(null);
       },
       onRestore: () => {
+        wipeDragEpochRef.current = null;
         setDraftWipePct(null);
       },
     });
@@ -2028,6 +2063,7 @@ export function ColorMatchWipePanel({
       target: event.currentTarget,
     });
     if (!started) return;
+    wipeDragEpochRef.current = scopeEpochRef.current;
     setDraftWipePct(nextPct);
   };
 
@@ -2035,6 +2071,10 @@ export function ColorMatchWipePanel({
     const controller = wipeDragRef.current;
     const active = controller?.getActive();
     if (!controller || !active || active.pointerId !== event.pointerId || disabled) return;
+    if (wipeDragEpochRef.current !== scopeEpochRef.current) {
+      controller.cancel(event.pointerId);
+      return;
+    }
     lastMoveEventRef.current = event.nativeEvent;
     const nextPct = computeWipePctFromPointer(event.clientX, event.clientY);
     if (nextPct === null) return;
@@ -2043,6 +2083,10 @@ export function ColorMatchWipePanel({
   };
 
   const handleStagePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (wipeDragEpochRef.current !== scopeEpochRef.current) {
+      wipeDragRef.current?.cancel(event.pointerId);
+      return;
+    }
     wipeDragRef.current?.commit(event.pointerId);
   };
 
@@ -2965,13 +3009,19 @@ export function ColorMatchWipePanel({
             onFocus={() => {
               if (presetNameError === null) presetNameOriginRef.current = presetNameInput;
               focusedFieldRef.current = { kind: "name" };
+              focusedEpochRef.current = scopeEpochRef.current;
             }}
             onBlur={() => {
-              if (focusedFieldRef.current?.kind === "name") focusedFieldRef.current = null;
+              const startEpoch = focusedEpochRef.current;
+              if (focusedFieldRef.current?.kind === "name") {
+                focusedFieldRef.current = null;
+                focusedEpochRef.current = null;
+              }
               if (skipNextPresetNameBlurRef.current) {
                 skipNextPresetNameBlurRef.current = false;
                 return;
               }
+              if (startEpoch !== null && startEpoch !== scopeEpochRef.current) return;
               if (presetNameError !== null) {
                 setPresetNameError(
                   validateTextDraft(presetNameInput, MAX_PRESET_NAME_UTF16, "設定名", true),
@@ -3013,13 +3063,19 @@ export function ColorMatchWipePanel({
             onFocus={() => {
               if (presetNoteError === null) presetNoteOriginRef.current = presetNoteInput;
               focusedFieldRef.current = { kind: "note" };
+              focusedEpochRef.current = scopeEpochRef.current;
             }}
             onBlur={() => {
-              if (focusedFieldRef.current?.kind === "note") focusedFieldRef.current = null;
+              const startEpoch = focusedEpochRef.current;
+              if (focusedFieldRef.current?.kind === "note") {
+                focusedFieldRef.current = null;
+                focusedEpochRef.current = null;
+              }
               if (skipNextPresetNoteBlurRef.current) {
                 skipNextPresetNoteBlurRef.current = false;
                 return;
               }
+              if (startEpoch !== null && startEpoch !== scopeEpochRef.current) return;
               if (presetNoteError !== null) {
                 setPresetNoteError(
                   validateTextDraft(presetNoteInput, MAX_PRESET_NOTE_UTF16, "用途メモ", true),

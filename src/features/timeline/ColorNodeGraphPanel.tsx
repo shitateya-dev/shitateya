@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { readLutTextFileSafely } from "../color/LutBrowserPanel";
 import {
   COLOR_NODE_TEMPLATES,
   type ColorNodeGraphSpec,
@@ -111,6 +112,8 @@ export interface ColorNodeGraphPanelProps {
   readonly onReplaceGraph?: (next: ColorNodeGraphSpec) => void;
   /** Optional initial state for the JSON share pack drawer. */
   readonly defaultShareOpen?: boolean;
+  /** Optional clip/track/project scope identifier used to reset drafts, feedback, and pending apply queues. */
+  readonly clipScopeKey?: string;
   /** Optional storage override for isolated tests. */
   readonly presetStorage?: Storage | null;
 }
@@ -191,6 +194,7 @@ export function ColorNodeGraphPanel({
   onRedo,
   onReplaceGraph,
   defaultShareOpen = false,
+  clipScopeKey,
   presetStorage,
 }: ColorNodeGraphPanelProps) {
   const layout = useMemo(() => computeColorNodeGraphLayout(graph), [graph]);
@@ -222,7 +226,57 @@ export function ColorNodeGraphPanel({
     target: ColorNodeGraphSpec;
     stepsRemaining: number;
     successMessage: string;
+    epoch: number;
   } | null>(null);
+  const mountedRef = useRef(true);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const prevScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  const renderPrevScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  const scopeEpochRef = useRef(0);
+  if (renderPrevScopeKeyRef.current !== clipScopeKey) {
+    renderPrevScopeKeyRef.current = clipScopeKey;
+    scopeEpochRef.current += 1;
+  }
+  const fileAbortRef = useRef<AbortController | null>(null);
+  const fileTokenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      fileTokenRef.current += 1;
+      fileAbortRef.current?.abort();
+      fileAbortRef.current = null;
+      pendingApplyRef.current = null;
+    };
+  }, []);
+
+  // Must run BEFORE runNextReconciliationStep effect so switching clips clears pendingApplyRef first.
+  useEffect(() => {
+    if (prevScopeKeyRef.current === clipScopeKey) return;
+    prevScopeKeyRef.current = clipScopeKey;
+    pendingApplyRef.current = null;
+    fileTokenRef.current += 1;
+    fileAbortRef.current?.abort();
+    fileAbortRef.current = null;
+    setPresetName("");
+    setPresetMemo("");
+    setPresetQuery("");
+    setFavoritesOnly(false);
+    setShareOpen(defaultShareOpen);
+    setJsonText("");
+    setDuplicateMode("skip");
+    setFeedback(null);
+  }, [clipScopeKey, defaultShareOpen]);
+
+  useEffect(() => {
+    if (disabled) {
+      fileTokenRef.current += 1;
+      fileAbortRef.current?.abort();
+      fileAbortRef.current = null;
+    }
+  }, [disabled]);
 
   useEffect(() => {
     setClipboardSummary(getColorNodeClipboardSummary());
@@ -241,7 +295,7 @@ export function ColorNodeGraphPanel({
     return () => {
       const pending = pendingApplyRef.current;
       if (!pending) return;
-      if (disabled || pending.stepsRemaining <= 0) {
+      if (disabled || pending.stepsRemaining <= 0 || pending.epoch !== scopeEpochRef.current) {
         pendingApplyRef.current = null;
         return;
       }
@@ -345,6 +399,7 @@ export function ColorNodeGraphPanel({
       target: cloned,
       stepsRemaining: 32,
       successMessage,
+      epoch: scopeEpochRef.current,
     };
     runNextReconciliationStep();
   };
@@ -406,6 +461,7 @@ export function ColorNodeGraphPanel({
     }
     setJsonText(res.json);
     setShareOpen(true);
+    const startEpoch = scopeEpochRef.current;
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(res.json);
@@ -413,6 +469,7 @@ export function ColorNodeGraphPanel({
     } catch {
       // Ignore clipboard failures in restricted environments.
     }
+    if (!mountedRef.current || scopeEpochRef.current !== startEpoch) return;
     setFeedback({ tone: "ok", message: `自作ノード構成 ${res.count}件の JSON を書き出しました` });
   };
 
@@ -451,12 +508,45 @@ export function ColorNodeGraphPanel({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file || disabled) return;
+    fileAbortRef.current?.abort();
+    const controller = new AbortController();
+    fileAbortRef.current = controller;
+    const token = ++fileTokenRef.current;
+    const startEpoch = scopeEpochRef.current;
     try {
-      const content = await file.text();
-      setJsonText(content);
-      handleImportJson(content);
+      const read = await readLutTextFileSafely(file, { signal: controller.signal });
+      if (
+        !mountedRef.current ||
+        disabledRef.current ||
+        controller.signal.aborted ||
+        fileTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch
+      ) {
+        return;
+      }
+      if (!read.ok) {
+        if (!read.aborted) {
+          setFeedback({ tone: "error", message: read.message });
+        }
+        return;
+      }
+      setJsonText(read.text);
+      handleImportJson(read.text);
     } catch {
+      if (
+        !mountedRef.current ||
+        disabledRef.current ||
+        controller.signal.aborted ||
+        fileTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch
+      ) {
+        return;
+      }
       setFeedback({ tone: "error", message: "ファイルの読み込みに失敗しました" });
+    } finally {
+      if (fileAbortRef.current === controller) {
+        fileAbortRef.current = null;
+      }
     }
   };
 

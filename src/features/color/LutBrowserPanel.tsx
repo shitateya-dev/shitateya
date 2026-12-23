@@ -171,35 +171,81 @@ export function sanitizeLutDownloadFilename(rawId: string, extension = "cube"): 
  */
 export async function readLutTextFileSafely(
   file: Pick<File, "text"> & Partial<Blob>,
+  options?: { readonly signal?: AbortSignal },
 ): Promise<
-  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly message: string }
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly message: string; readonly aborted?: boolean }
 > {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return { ok: false, message: "ファイルの読み取りが中断されました。", aborted: true };
+  }
   try {
     if (typeof file.text === "function") {
       const text = await file.text();
+      if (signal?.aborted) {
+        return { ok: false, message: "ファイルの読み取りが中断されました。", aborted: true };
+      }
       return { ok: true, text };
     }
-    if (typeof FileReader !== "undefined" && file instanceof Blob) {
+    if (typeof FileReader !== "undefined" && typeof file === "object" && file !== null) {
       return await new Promise((resolve) => {
+        let settled = false;
+        let reader: FileReader | null = null;
+        const finish = (
+          res:
+            | { readonly ok: true; readonly text: string }
+            | { readonly ok: false; readonly message: string; readonly aborted?: boolean },
+        ) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          resolve(res);
+        };
+        const onAbort = () => {
+          if (reader) {
+            try {
+              reader.abort();
+            } catch {
+              // Ignore synchronous abort failures on mock/restricted FileReader implementations
+            }
+          }
+          finish({ ok: false, message: "ファイルの読み取りが中断されました。", aborted: true });
+        };
+        if (signal) {
+          signal.addEventListener("abort", onAbort, { once: true });
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+        }
         try {
-          const reader = new FileReader();
+          reader = new FileReader();
           reader.onload = () => {
-            resolve({ ok: true, text: typeof reader.result === "string" ? reader.result : "" });
+            if (signal?.aborted) return;
+            finish({
+              ok: true,
+              text: typeof reader?.result === "string" ? reader.result : "",
+            });
           };
           reader.onerror = () => {
-            resolve({ ok: false, message: "ファイルの読み取り中にエラーが発生しました。" });
+            if (signal?.aborted) return;
+            finish({ ok: false, message: "ファイルの読み取り中にエラーが発生しました。" });
           };
           reader.onabort = () => {
-            resolve({ ok: false, message: "ファイルの読み取りが中断されました。" });
+            finish({ ok: false, message: "ファイルの読み取りが中断されました。", aborted: true });
           };
-          reader.readAsText(file);
+          reader.readAsText(file as Blob);
         } catch {
-          resolve({ ok: false, message: "ファイルの読み取りを開始できませんでした。" });
+          finish({ ok: false, message: "ファイルの読み取りを開始できませんでした。" });
         }
       });
     }
     return { ok: false, message: "この環境ではファイル内容を読み取れません。" };
   } catch {
+    if (signal?.aborted) {
+      return { ok: false, message: "ファイルの読み取りが中断されました。", aborted: true };
+    }
     return {
       ok: false,
       message: "ファイルの読み取り中にエラーが発生しました。アクセス権限と形式を確認してください。",
@@ -353,6 +399,7 @@ export function LutBrowserPanel({
   const mountedRef = useRef(true);
   const fileTokenRef = useRef(0);
   const copyTokenRef = useRef(0);
+  const fileAbortRef = useRef<AbortController | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const revokeTimersRef = useRef<Map<number, string>>(new Map());
   const fileLockRef = useRef(false);
@@ -367,6 +414,12 @@ export function LutBrowserPanel({
     bypassed,
   });
   const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
+  const renderPrevScopeKeyRef = useRef<string | undefined>(scopeKey);
+  const scopeEpochRef = useRef(0);
+  if (renderPrevScopeKeyRef.current !== scopeKey) {
+    renderPrevScopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+  }
   const scopeKeyRef = useRef<string | undefined>(scopeKey);
   scopeKeyRef.current = scopeKey;
   const prevActiveLutIdRef = useRef<string | null>(null);
@@ -382,6 +435,12 @@ export function LutBrowserPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      fileTokenRef.current += 1;
+      copyTokenRef.current += 1;
+      fileAbortRef.current?.abort();
+      fileAbortRef.current = null;
+      fileLockRef.current = false;
+      copyLockRef.current = false;
       clearCopiedTimer();
       if (typeof window !== "undefined") {
         for (const [id, url] of revokeTimersRef.current) {
@@ -469,9 +528,14 @@ export function LutBrowserPanel({
     skipNoteBlurRef.current = false;
   }, [activeLutId, activeLut, presetState.usageNotes]);
 
-  // Auto-close rename & release focus guards if panel becomes disabled
+  // Auto-close rename, cancel pending reads & release focus guards if panel becomes disabled
   useEffect(() => {
     if (!disabled) return;
+    fileTokenRef.current += 1;
+    fileAbortRef.current?.abort();
+    fileAbortRef.current = null;
+    fileLockRef.current = false;
+    setFileBusy(false);
     setRenaming(false);
     setFocusedInput(null);
     skipRenameBlurRef.current = false;
@@ -564,7 +628,13 @@ export function LutBrowserPanel({
     if (scopeChanged) {
       fileTokenRef.current += 1;
       copyTokenRef.current += 1;
+      fileAbortRef.current?.abort();
+      fileAbortRef.current = null;
       clearCopiedTimer();
+      setCategoryFilter("all");
+      setSearchQuery("");
+      setSortBy("default");
+      setOnlyFavorites(false);
       setCopiedCollection(false);
       setLocalImportError(null);
       setExportNotice(null);
@@ -573,6 +643,8 @@ export function LutBrowserPanel({
       setNoteDraft(activeLut ? (presetState.usageNotes[activeLut.id] ?? "") : "");
       setImportJsonText("");
       setCollectionOpen(false);
+      setCollectionTab("export");
+      setDuplicateMode("skip");
       setFocusedInput(null);
       setFileBusy(false);
       setCopyBusy(false);
@@ -718,23 +790,31 @@ export function LutBrowserPanel({
     inputEl.value = "";
     if (!file || disabled || fileBusy || fileLockRef.current) return;
 
+    fileAbortRef.current?.abort();
+    const controller = new AbortController();
+    fileAbortRef.current = controller;
     fileLockRef.current = true;
     const token = ++fileTokenRef.current;
     const startScope = scopeKeyRef.current;
+    const startEpoch = scopeEpochRef.current;
     setFileBusy(true);
     try {
-      const read = await readLutTextFileSafely(file);
+      const read = await readLutTextFileSafely(file, { signal: controller.signal });
       if (
         !mountedRef.current ||
         disabledRef.current ||
+        controller.signal.aborted ||
         fileTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch ||
         scopeKeyRef.current !== startScope
       ) {
         return;
       }
       if (!read.ok) {
-        setExportNotice(null);
-        setLocalImportError(read.message);
+        if (!read.aborted) {
+          setExportNotice(null);
+          setLocalImportError(read.message);
+        }
         return;
       }
       const outcome = applyImportedCubeText(
@@ -764,7 +844,9 @@ export function LutBrowserPanel({
     } catch {
       if (
         !mountedRef.current ||
+        controller.signal.aborted ||
         fileTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch ||
         scopeKeyRef.current !== startScope
       ) {
         return;
@@ -773,6 +855,9 @@ export function LutBrowserPanel({
         ".cube ファイルの読み取り中にエラーが発生しました。ファイルのアクセス権限と形式を確認してください。",
       );
     } finally {
+      if (fileAbortRef.current === controller) {
+        fileAbortRef.current = null;
+      }
       if (fileTokenRef.current === token) {
         fileLockRef.current = false;
       }
@@ -975,6 +1060,7 @@ export function LutBrowserPanel({
     copyLockRef.current = true;
     const token = ++copyTokenRef.current;
     const startScope = scopeKeyRef.current;
+    const startEpoch = scopeEpochRef.current;
     setCopyBusy(true);
     try {
       await navigator.clipboard.writeText(collectionJsonPreview);
@@ -982,6 +1068,7 @@ export function LutBrowserPanel({
         !mountedRef.current ||
         disabledRef.current ||
         copyTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch ||
         scopeKeyRef.current !== startScope
       ) {
         return;
@@ -992,7 +1079,11 @@ export function LutBrowserPanel({
       clearCopiedTimer();
       copiedTimerRef.current = window.setTimeout(() => {
         copiedTimerRef.current = null;
-        if (mountedRef.current) {
+        if (
+          mountedRef.current &&
+          copyTokenRef.current === token &&
+          scopeEpochRef.current === startEpoch
+        ) {
           setCopiedCollection(false);
         }
       }, 1800);
@@ -1000,6 +1091,7 @@ export function LutBrowserPanel({
       if (
         !mountedRef.current ||
         copyTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch ||
         scopeKeyRef.current !== startScope
       ) {
         return;
@@ -1036,24 +1128,33 @@ export function LutBrowserPanel({
     const inputEl = event.currentTarget;
     const file = inputEl.files?.[0];
     inputEl.value = "";
-    if (!file || disabled || fileBusy) return;
+    if (!file || disabled || fileBusy || fileLockRef.current) return;
 
+    fileAbortRef.current?.abort();
+    const controller = new AbortController();
+    fileAbortRef.current = controller;
+    fileLockRef.current = true;
     const token = ++fileTokenRef.current;
     const startScope = scopeKeyRef.current;
+    const startEpoch = scopeEpochRef.current;
     setFileBusy(true);
     try {
-      const read = await readLutTextFileSafely(file);
+      const read = await readLutTextFileSafely(file, { signal: controller.signal });
       if (
         !mountedRef.current ||
         disabledRef.current ||
+        controller.signal.aborted ||
         fileTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch ||
         scopeKeyRef.current !== startScope
       ) {
         return;
       }
       if (!read.ok) {
-        setExportNotice(null);
-        setLocalImportError(read.message);
+        if (!read.aborted) {
+          setExportNotice(null);
+          setLocalImportError(read.message);
+        }
         return;
       }
       setImportJsonText(read.text);
@@ -1062,7 +1163,9 @@ export function LutBrowserPanel({
     } catch {
       if (
         !mountedRef.current ||
+        controller.signal.aborted ||
         fileTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch ||
         scopeKeyRef.current !== startScope
       ) {
         return;
@@ -1070,6 +1173,12 @@ export function LutBrowserPanel({
       setExportNotice(null);
       setLocalImportError("JSON ファイルの読み取りに失敗しました。");
     } finally {
+      if (fileAbortRef.current === controller) {
+        fileAbortRef.current = null;
+      }
+      if (fileTokenRef.current === token) {
+        fileLockRef.current = false;
+      }
       if (mountedRef.current && fileTokenRef.current === token) {
         setFileBusy(false);
       }

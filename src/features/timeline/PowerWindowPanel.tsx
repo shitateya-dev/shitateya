@@ -230,7 +230,14 @@ export function PowerWindowPanel({
   const lastEmittedConfigRef = useRef<PowerWindowConfig | null>(null);
   const latestConfigRef = useRef<PowerWindowConfig>(config);
   const prevScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  const renderPrevScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  const scopeEpochRef = useRef(0);
+  if (renderPrevScopeKeyRef.current !== clipScopeKey) {
+    renderPrevScopeKeyRef.current = clipScopeKey;
+    scopeEpochRef.current += 1;
+  }
   const gestureBaseRef = useRef<PowerWindowConfig | null>(null);
+  const gestureEpochRef = useRef<number | null>(null);
   latestConfigRef.current = config;
 
   const pushHistory = useCallback((before: PowerWindowConfig, after: PowerWindowConfig) => {
@@ -256,7 +263,16 @@ export function PowerWindowPanel({
       setSlotA(null);
       setSlotB(null);
       setActiveSlot(null);
+      setPresetNameInput("");
+      setPresetNoteInput("");
+      setPresetSearch("");
+      setFavoritesOnly(false);
+      setShareOpen(false);
+      setShareText("");
+      setDuplicateMode("skip");
+      setFeedback(null);
       gestureBaseRef.current = null;
+      gestureEpochRef.current = null;
       lastEmittedConfigRef.current = clonePowerWindowConfig(config);
       return;
     }
@@ -279,8 +295,10 @@ export function PowerWindowPanel({
 
   const flushSliderGesture = useCallback(() => {
     const before = gestureBaseRef.current;
-    if (!before) return;
+    const startEpoch = gestureEpochRef.current;
     gestureBaseRef.current = null;
+    gestureEpochRef.current = null;
+    if (!before || startEpoch === null || startEpoch !== scopeEpochRef.current) return;
     pushHistory(before, latestConfigRef.current);
   }, [pushHistory]);
 
@@ -329,6 +347,7 @@ export function PowerWindowPanel({
     if (disabled) return;
     if (gestureBaseRef.current === null) {
       gestureBaseRef.current = clonePowerWindowConfig(latestConfigRef.current);
+      gestureEpochRef.current = scopeEpochRef.current;
     }
   };
 

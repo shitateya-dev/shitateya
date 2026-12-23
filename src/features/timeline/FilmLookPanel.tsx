@@ -107,7 +107,14 @@ export function FilmLookPanel({
   const lastEmittedSpecRef = useRef<FilmLookSpec | null>(null);
   const latestSpecRef = useRef<FilmLookSpec>(spec);
   const prevScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  const renderPrevScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  const scopeEpochRef = useRef(0);
+  if (renderPrevScopeKeyRef.current !== clipScopeKey) {
+    renderPrevScopeKeyRef.current = clipScopeKey;
+    scopeEpochRef.current += 1;
+  }
   const gestureBaseRef = useRef<FilmLookSpec | null>(null);
+  const gestureEpochRef = useRef<number | null>(null);
   latestSpecRef.current = spec;
 
   const pushHistory = useCallback((before: FilmLookSpec, after: FilmLookSpec) => {
@@ -133,7 +140,16 @@ export function FilmLookPanel({
       setSlotA(null);
       setSlotB(null);
       setActiveSlot(null);
+      setRecipeNameInput("");
+      setRecipeNoteInput("");
+      setRecipeSearch("");
+      setFavoritesOnly(false);
+      setShareOpen(false);
+      setShareText("");
+      setDuplicateMode("skip");
+      setFeedback(null);
       gestureBaseRef.current = null;
+      gestureEpochRef.current = null;
       lastEmittedSpecRef.current = spec;
       return;
     }
@@ -156,8 +172,10 @@ export function FilmLookPanel({
 
   const flushSliderGesture = useCallback(() => {
     const before = gestureBaseRef.current;
-    if (!before) return;
+    const startEpoch = gestureEpochRef.current;
     gestureBaseRef.current = null;
+    gestureEpochRef.current = null;
+    if (!before || startEpoch === null || startEpoch !== scopeEpochRef.current) return;
     pushHistory(before, latestSpecRef.current);
   }, [pushHistory]);
 
@@ -194,6 +212,7 @@ export function FilmLookPanel({
     if (disabled) return;
     if (gestureBaseRef.current === null) {
       gestureBaseRef.current = { ...latestSpecRef.current };
+      gestureEpochRef.current = scopeEpochRef.current;
     }
   };
 
