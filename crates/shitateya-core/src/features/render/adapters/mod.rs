@@ -81,7 +81,7 @@ fn reserve_temp_render_path(target: &Path) -> Result<(TempOutputFileGuard, fs::F
     )))
 }
 
-/// Real raster I/O and encoding adapter backed by `image` and Pure-Rust `zenavif`
+/// Real raster I/O and encoding adapter backed by `image` and Pure-Rust `heifer`
 /// (PNG / JPEG / WebP / AVIF / GIF / BMP / TIFF).
 #[derive(Default)]
 pub struct LinearF32ImageRenderer;

@@ -18,7 +18,7 @@
 
 - 検証は一時フォルダ内で完結し、既存の利用者ファイルや作品データに影響を与えないこと。
 - ビルドは Ubuntu amd64 / Ubuntu arm64 / macOS arm64 いずれのリリース環境でも C ライブラリや `nasm` を必要としない Pure-Rust 依存木であること。
-  - `Cargo.lock` および `cargo tree` に `dav1d`・`libaom`・`aom-sys`・`avif-native` が含まれず、`rav1d-safe` の `asm` feature が無効（`nasm` 非実行）であることを確認する。
+  - `Cargo.lock` および `cargo tree` に `dav1d`・`libaom`・`aom-sys`・`avif-native`・`nasm-rs` が含まれず、デコードに `heifer`（`MIT OR Apache-2.0`、`unsafe_code = "forbid"`、推移依存 0 件）とエンコードに `ravif`（`asm` 無効）を用いる 100% Pure-Rust・MIT 互換ライセンス構成であることを確認する。
 
 ## 一本道シナリオ
 
