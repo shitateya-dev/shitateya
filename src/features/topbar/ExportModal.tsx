@@ -41,6 +41,7 @@ import {
 } from "../photo/photoErrorDiagnostics";
 import { getPhotoProState, photoProActions, usePhotoProState } from "../photo/photoProStore";
 import { SnsBatchExportModal } from "../photo/SnsBatchExportModal";
+import { CustomDeliverPresetsSection } from "./CustomDeliverPresetsSection";
 import {
   DELIVER_SOCIAL_PRESETS,
   type DeliverComplianceCheck,
@@ -1444,6 +1445,33 @@ export function ExportModal({
                   ))}
                 </div>
               </div>
+
+              <CustomDeliverPresetsSection
+                currentConfig={{
+                  width: selectedResolution.width,
+                  height: selectedResolution.height,
+                  fps: videoFps,
+                  format: videoFormat,
+                  qualityPreset,
+                  videoBitrateKbps: customBitrateKbps ?? estimate.effectiveVideoBitrateKbps,
+                  includeSubtitles,
+                  loudnessTarget,
+                }}
+                onApplyPreset={(preset) => {
+                  setVideoFormat(preset.format);
+                  setVideoFps(preset.fps);
+                  setQualityPreset(preset.qualityPreset);
+                  setCustomBitrateKbps(preset.videoBitrateKbps);
+                  setIncludeSubtitles(preset.includeSubtitles);
+                  setLoudnessTarget(preset.loudnessTarget);
+                  const matched = resolutionOptions.find(
+                    (opt) => opt.width === preset.width && opt.height === preset.height,
+                  );
+                  if (matched) setVideoResolutionId(matched.id);
+                  setActiveDeliverPresetId(null);
+                  setActiveSnsPresetId(null);
+                }}
+              />
 
               {/* Pre-flight platform compliance checklist */}
               <div

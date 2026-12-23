@@ -20,6 +20,330 @@ export type DeliverSocialPresetId =
   | "archive_master"
   | "quick_preview";
 
+export const CUSTOM_DELIVER_PRESETS_STORAGE_KEY = "shitateya.deliver.customPresets.v1";
+
+export interface CustomDeliverPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly format: VideoExportFormat;
+  readonly qualityPreset: ExportQualityPresetId;
+  readonly videoBitrateKbps: number;
+  readonly includeSubtitles: boolean;
+  readonly loudnessTarget: LoudnessTargetId;
+  readonly createdAtIso: string;
+  readonly isCustom: true;
+}
+
+export interface CustomDeliverPresetStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+}
+
+let memoryCustomDeliverPresets: CustomDeliverPreset[] = [];
+
+function resolveDeliverStorage(
+  explicit?: CustomDeliverPresetStorageLike | null,
+): CustomDeliverPresetStorageLike | null {
+  if (explicit !== undefined) return explicit;
+  try {
+    if (typeof globalThis.localStorage !== "undefined" && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Fallback to memory
+  }
+  return null;
+}
+
+export function isValidCustomDeliverPresetRecord(raw: unknown): raw is CustomDeliverPreset {
+  if (!raw || typeof raw !== "object") return false;
+  const o = raw as Record<string, unknown>;
+  const label = typeof o.label === "string" ? o.label.trim() : "";
+  const w = typeof o.width === "number" ? o.width : Number.NaN;
+  const h = typeof o.height === "number" ? o.height : Number.NaN;
+  const fps = typeof o.fps === "number" ? o.fps : Number.NaN;
+  const br = typeof o.videoBitrateKbps === "number" ? o.videoBitrateKbps : Number.NaN;
+  return (
+    label.length > 0 &&
+    Number.isFinite(w) &&
+    w >= 64 &&
+    w <= 8192 &&
+    Number.isFinite(h) &&
+    h >= 64 &&
+    h <= 8192 &&
+    Number.isFinite(fps) &&
+    fps >= 1 &&
+    fps <= 240 &&
+    Number.isFinite(br) &&
+    br >= 100 &&
+    br <= 500_000 &&
+    typeof o.format === "string" &&
+    typeof o.qualityPreset === "string" &&
+    typeof o.includeSubtitles === "boolean"
+  );
+}
+
+export function loadCustomDeliverPresets(
+  storage?: CustomDeliverPresetStorageLike | null,
+): CustomDeliverPreset[] {
+  const target = resolveDeliverStorage(storage);
+  if (!target) return memoryCustomDeliverPresets.map((item) => ({ ...item }));
+  try {
+    const raw = target.getItem(CUSTOM_DELIVER_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          Array.isArray((parsed as { presets?: unknown }).presets)
+        ? (parsed as { presets: unknown[] }).presets
+        : null;
+    if (!rawList) return [];
+    const seenIds = new Set<string>();
+    const out: CustomDeliverPreset[] = [];
+    for (const item of rawList) {
+      if (!isValidCustomDeliverPresetRecord(item)) continue;
+      const cleanId =
+        typeof item.id === "string" && item.id.trim().length > 0
+          ? item.id.trim()
+          : `custom_deliver_${out.length + 1}`;
+      if (seenIds.has(cleanId)) continue;
+      seenIds.add(cleanId);
+      out.push({
+        ...item,
+        id: cleanId,
+        label: item.label.trim(),
+        width: Math.round(item.width),
+        height: Math.round(item.height),
+        fps: Math.round(item.fps * 1000) / 1000,
+        videoBitrateKbps: Math.round(item.videoBitrateKbps),
+        loudnessTarget: item.loudnessTarget ?? "lufs_14",
+        createdAtIso:
+          typeof item.createdAtIso === "string" ? item.createdAtIso : new Date().toISOString(),
+        isCustom: true,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomDeliverPresets(
+  presets: readonly CustomDeliverPreset[],
+  storage?: CustomDeliverPresetStorageLike | null,
+): void {
+  memoryCustomDeliverPresets = presets.map((item) => ({ ...item }));
+  const target = resolveDeliverStorage(storage);
+  if (!target) return;
+  try {
+    target.setItem(CUSTOM_DELIVER_PRESETS_STORAGE_KEY, JSON.stringify({ version: 1, presets }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearCustomDeliverPresets(storage?: CustomDeliverPresetStorageLike | null): void {
+  memoryCustomDeliverPresets = [];
+  const target = resolveDeliverStorage(storage);
+  if (!target?.removeItem) return;
+  try {
+    target.removeItem(CUSTOM_DELIVER_PRESETS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export interface CreateCustomDeliverPresetInput {
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly format: VideoExportFormat;
+  readonly qualityPreset: ExportQualityPresetId;
+  readonly videoBitrateKbps: number;
+  readonly includeSubtitles: boolean;
+  readonly loudnessTarget: LoudnessTargetId;
+  readonly nowIso?: string;
+}
+
+export type CreateCustomDeliverPresetResult =
+  | { ok: true; preset: CustomDeliverPreset; nextPresets: CustomDeliverPreset[] }
+  | { ok: false; error: string };
+
+export function validateAndCreateCustomDeliverPreset(
+  input: CreateCustomDeliverPresetInput,
+  existingCustom: readonly CustomDeliverPreset[],
+): CreateCustomDeliverPresetResult {
+  const label = input.label.trim();
+  if (!label) {
+    return { ok: false, error: "プリセット名を入力してください。" };
+  }
+  if (!Number.isFinite(input.width) || input.width < 64 || input.width > 8192) {
+    return { ok: false, error: "幅は 64px〜8192px の範囲で指定してください。" };
+  }
+  if (!Number.isFinite(input.height) || input.height < 64 || input.height > 8192) {
+    return { ok: false, error: "高さは 64px〜8192px の範囲で指定してください。" };
+  }
+  if (!Number.isFinite(input.fps) || input.fps < 1 || input.fps > 240) {
+    return { ok: false, error: "フレームレートは 1〜240 fps の範囲で指定してください。" };
+  }
+  if (
+    !Number.isFinite(input.videoBitrateKbps) ||
+    input.videoBitrateKbps < 100 ||
+    input.videoBitrateKbps > 500_000
+  ) {
+    return { ok: false, error: "ビットレートは 100〜500,000 kbps の範囲で指定してください。" };
+  }
+  const normalized = label.toLowerCase();
+  const isDuplicate =
+    DELIVER_SOCIAL_PRESETS.some((p) => p.label.trim().toLowerCase() === normalized) ||
+    DELIVER_SOCIAL_PRESETS.some((p) => p.shortLabel.trim().toLowerCase() === normalized) ||
+    existingCustom.some((p) => p.label.trim().toLowerCase() === normalized);
+  if (isDuplicate) {
+    return { ok: false, error: `「${label}」はすでに登録されています。` };
+  }
+  const id = `custom_deliver_${Math.round(input.width)}x${Math.round(input.height)}_${existingCustom.length + 1}_${Date.now().toString(36)}`;
+  const preset: CustomDeliverPreset = {
+    id,
+    label,
+    width: Math.round(input.width),
+    height: Math.round(input.height),
+    fps: Math.round(input.fps * 1000) / 1000,
+    format: input.format,
+    qualityPreset: input.qualityPreset,
+    videoBitrateKbps: Math.round(input.videoBitrateKbps),
+    includeSubtitles: Boolean(input.includeSubtitles),
+    loudnessTarget: input.loudnessTarget,
+    createdAtIso: input.nowIso ?? new Date().toISOString(),
+    isCustom: true,
+  };
+  return { ok: true, preset, nextPresets: [...existingCustom, preset] };
+}
+
+/**
+ * 標準の配信プリセットは削除対象外として保護し、自作プリセットのみ削除する。
+ */
+export function removeCustomDeliverPreset(
+  existingCustom: readonly CustomDeliverPreset[],
+  presetId: string,
+): CustomDeliverPreset[] {
+  if (DELIVER_SOCIAL_PRESETS.some((p) => (p.id as string) === presetId)) {
+    return [...existingCustom];
+  }
+  return existingCustom.filter((p) => p.id !== presetId);
+}
+
+export function exportCustomDeliverPresetsJson(presets: readonly CustomDeliverPreset[]): string {
+  return JSON.stringify(
+    {
+      version: 1,
+      presets: presets.map((p) => ({
+        id: p.id,
+        label: p.label,
+        width: p.width,
+        height: p.height,
+        fps: p.fps,
+        format: p.format,
+        qualityPreset: p.qualityPreset,
+        videoBitrateKbps: p.videoBitrateKbps,
+        includeSubtitles: p.includeSubtitles,
+        loudnessTarget: p.loudnessTarget,
+        createdAtIso: p.createdAtIso,
+        isCustom: true,
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+export type ImportCustomDeliverPresetsResult =
+  | {
+      ok: true;
+      addedCount: number;
+      skippedCount: number;
+      nextPresets: CustomDeliverPreset[];
+    }
+  | { ok: false; error: string };
+
+/**
+ * 共有 JSON を検証してインポートする。同名重複は上書きせずスキップして件数を返す。
+ * 破損 JSON または不正要素のみの場合は既存プリセットを変更せずエラーを返す。
+ */
+export function importCustomDeliverPresetsJson(
+  rawJson: string,
+  existingCustom: readonly CustomDeliverPreset[],
+): ImportCustomDeliverPresetsResult {
+  const trimmed = rawJson.trim();
+  if (!trimmed) {
+    return { ok: false, error: "JSON テキストを入力してください。" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return {
+      ok: false,
+      error: "JSON の形式が正しくありません。既存のプリセットは変更されませんでした。",
+    };
+  }
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : parsed &&
+        typeof parsed === "object" &&
+        Array.isArray((parsed as { presets?: unknown }).presets)
+      ? (parsed as { presets: unknown[] }).presets
+      : null;
+  if (!rawList) {
+    return { ok: false, error: "プリセット一覧（presets 配列）が見つかりません。" };
+  }
+  const next = [...existingCustom];
+  let addedCount = 0;
+  let skippedCount = 0;
+  for (const item of rawList) {
+    if (!isValidCustomDeliverPresetRecord(item)) {
+      skippedCount += 1;
+      continue;
+    }
+    const created = validateAndCreateCustomDeliverPreset(
+      {
+        label: item.label,
+        width: item.width,
+        height: item.height,
+        fps: item.fps,
+        format: item.format,
+        qualityPreset: item.qualityPreset,
+        videoBitrateKbps: item.videoBitrateKbps,
+        includeSubtitles: item.includeSubtitles,
+        loudnessTarget: item.loudnessTarget ?? "lufs_14",
+        nowIso: item.createdAtIso,
+      },
+      next,
+    );
+    if (created.ok) {
+      next.push(created.preset);
+      addedCount += 1;
+    } else {
+      skippedCount += 1;
+    }
+  }
+  if (addedCount === 0 && rawList.length > 0 && skippedCount === rawList.length) {
+    return {
+      ok: true,
+      addedCount: 0,
+      skippedCount,
+      nextPresets: next,
+    };
+  }
+  return { ok: true, addedCount, skippedCount, nextPresets: next };
+}
+
 export type DeliverResolutionOptionId =
   | "uhd_4k"
   | "landscape_16_9"

@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from "react";
 import {
+  type AspectMaskId,
+  clampAspectMaskOpacity,
   clampSafeZoneOpacity,
+  DEFAULT_ASPECT_MASK_OPACITY,
   DEFAULT_SAFE_ZONE_OPACITY,
+  isAspectMaskId,
   isSnsSafeZonePresetId,
   normalizeFrameDimensions,
   recommendSnsPresetForAspect,
@@ -11,7 +15,8 @@ import {
   toggleSafeZoneGuide,
 } from "./safeZoneGuides";
 
-export type VerticalSnsSafeZonePresetId = "tiktok_9_16" | "reels_9_16" | "shorts_9_16";
+export type VerticalSnsSafeZonePresetId =
+  "tiktok_9_16" | "reels_9_16" | "shorts_9_16" | "instagram_4_5";
 
 export interface MonitorSafeZoneState {
   readonly toolbarOpen: boolean;
@@ -20,6 +25,8 @@ export interface MonitorSafeZoneState {
   readonly opacity: number;
   readonly showLabels: boolean;
   readonly lastVerticalSnsPreset: VerticalSnsSafeZonePresetId;
+  readonly aspectMask: AspectMaskId;
+  readonly aspectMaskOpacity: number;
 }
 
 export const MONITOR_SAFE_ZONE_STORAGE_KEY = "shitateya:monitor-safe-zones:v1";
@@ -27,7 +34,9 @@ export const MONITOR_SAFE_ZONE_STORAGE_KEY = "shitateya:monitor-safe-zones:v1";
 const VALID_GUIDE_IDS = new Set<SafeZoneGuideModeId>(SAFE_ZONE_GUIDE_OPTIONS.map((opt) => opt.id));
 
 function isVerticalSnsPresetId(id: SafeZoneGuideModeId): id is VerticalSnsSafeZonePresetId {
-  return id === "tiktok_9_16" || id === "reels_9_16" || id === "shorts_9_16";
+  return (
+    id === "tiktok_9_16" || id === "reels_9_16" || id === "shorts_9_16" || id === "instagram_4_5"
+  );
 }
 
 function sanitizeGuideList(raw: unknown): SafeZoneGuideModeId[] {
@@ -54,6 +63,8 @@ function createDefaultMonitorSafeZoneState(): MonitorSafeZoneState {
     opacity: DEFAULT_SAFE_ZONE_OPACITY,
     showLabels: true,
     lastVerticalSnsPreset: "tiktok_9_16",
+    aspectMask: "none",
+    aspectMaskOpacity: DEFAULT_ASPECT_MASK_OPACITY,
   };
 }
 
@@ -92,6 +103,11 @@ function readPersistedMonitorSafeZoneState(): MonitorSafeZoneState {
       isVerticalSnsPresetId(record.lastVerticalSnsPreset as SafeZoneGuideModeId)
         ? (record.lastVerticalSnsPreset as VerticalSnsSafeZonePresetId)
         : "tiktok_9_16";
+    const aspectMask: AspectMaskId = isAspectMaskId(record.aspectMask) ? record.aspectMask : "none";
+    const aspectMaskOpacity =
+      typeof record.aspectMaskOpacity === "number"
+        ? clampAspectMaskOpacity(record.aspectMaskOpacity)
+        : DEFAULT_ASPECT_MASK_OPACITY;
 
     return {
       // 起動時はコンパクトな折りたたみ状態を維持する
@@ -101,6 +117,8 @@ function readPersistedMonitorSafeZoneState(): MonitorSafeZoneState {
       opacity,
       showLabels,
       lastVerticalSnsPreset,
+      aspectMask,
+      aspectMaskOpacity,
     };
   } catch {
     return fallback;
@@ -119,6 +137,8 @@ function persistMonitorSafeZoneState(state: MonitorSafeZoneState): void {
         opacity: state.opacity,
         showLabels: state.showLabels,
         lastVerticalSnsPreset: state.lastVerticalSnsPreset,
+        aspectMask: state.aspectMask,
+        aspectMaskOpacity: state.aspectMaskOpacity,
       }),
     );
   } catch {
@@ -321,6 +341,18 @@ export const monitorSafeZoneActions = {
     const clamped = clampSafeZoneOpacity(opacity);
     if (currentState.opacity === clamped) return currentState;
     return commitState({ ...currentState, opacity: clamped }, true);
+  },
+
+  setAspectMask(aspectMask: AspectMaskId): MonitorSafeZoneState {
+    const safeMask = isAspectMaskId(aspectMask) ? aspectMask : "none";
+    if (currentState.aspectMask === safeMask) return currentState;
+    return commitState({ ...currentState, aspectMask: safeMask }, true);
+  },
+
+  setAspectMaskOpacity(opacity: number): MonitorSafeZoneState {
+    const clamped = clampAspectMaskOpacity(opacity);
+    if (currentState.aspectMaskOpacity === clamped) return currentState;
+    return commitState({ ...currentState, aspectMaskOpacity: clamped }, true);
   },
 
   setShowLabels(showLabels: boolean): MonitorSafeZoneState {
