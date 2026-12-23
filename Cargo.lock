@@ -3172,7 +3172,7 @@ dependencies = [
 
 [[package]]
 name = "shitateya-core"
-version = "0.0.44"
+version = "0.0.45"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
