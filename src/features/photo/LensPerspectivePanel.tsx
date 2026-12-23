@@ -393,7 +393,7 @@ export function LensPerspectivePanel({
     });
     if (controlsDisabled || !config.cornerPinEnabled) return;
     const trimmed = raw.trim();
-    const parsed = Number.parseFloat(trimmed);
+    const parsed = Number(trimmed);
     if (trimmed.length === 0 || !Number.isFinite(parsed)) return;
     const clamped = clampNormalizedCoord(parsed);
     if (Math.abs(clamped - config.corners[corner][axis]) <= 1e-6) return;
@@ -843,6 +843,7 @@ export function LensPerspectivePanel({
                       value={xValue}
                       disabled={controlsDisabled || !config.cornerPinEnabled}
                       onChange={(e) => {
+                        skipCornerBlurRef.current[xKey] = false;
                         const val = e.target.value;
                         setCornerInputDrafts((prev) => ({ ...prev, [xKey]: val }));
                       }}
@@ -885,6 +886,7 @@ export function LensPerspectivePanel({
                       value={yValue}
                       disabled={controlsDisabled || !config.cornerPinEnabled}
                       onChange={(e) => {
+                        skipCornerBlurRef.current[yKey] = false;
                         const val = e.target.value;
                         setCornerInputDrafts((prev) => ({ ...prev, [yKey]: val }));
                       }}

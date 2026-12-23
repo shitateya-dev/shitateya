@@ -525,6 +525,7 @@ export function BoneDeformEvalStudioModal({
   );
   const skipManualBlurCommitRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
+  const copyReqIdRef = useRef(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const manualInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
@@ -665,6 +666,7 @@ export function BoneDeformEvalStudioModal({
   useEffect(() => {
     if (!activeScopeKey) return;
     scopeEpochRef.current += 1;
+    copyReqIdRef.current += 1;
     clearCopyTimer();
     setCopiedReport(false);
     setCopyError(null);
@@ -767,8 +769,14 @@ export function BoneDeformEvalStudioModal({
 
   const handleCopyReport = async () => {
     const epoch = scopeEpochRef.current;
+    const reqId = ++copyReqIdRef.current;
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      if (mountedRef.current && scopeEpochRef.current === epoch && openRef.current) {
+      if (
+        mountedRef.current &&
+        scopeEpochRef.current === epoch &&
+        copyReqIdRef.current === reqId &&
+        openRef.current
+      ) {
         clearCopyTimer();
         setCopiedReport(false);
         setCopyError(
@@ -779,17 +787,37 @@ export function BoneDeformEvalStudioModal({
     }
     try {
       await navigator.clipboard.writeText(report.formattedMarkdownJa);
-      if (!mountedRef.current || scopeEpochRef.current !== epoch || !openRef.current) return;
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== epoch ||
+        copyReqIdRef.current !== reqId ||
+        !openRef.current
+      ) {
+        return;
+      }
       clearCopyTimer();
       setCopyError(null);
       setCopiedReport(true);
       copyTimerRef.current = window.setTimeout(() => {
         copyTimerRef.current = null;
-        if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
+        if (
+          !mountedRef.current ||
+          scopeEpochRef.current !== epoch ||
+          copyReqIdRef.current !== reqId
+        ) {
+          return;
+        }
         setCopiedReport(false);
       }, 1800);
     } catch {
-      if (!mountedRef.current || scopeEpochRef.current !== epoch || !openRef.current) return;
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== epoch ||
+        copyReqIdRef.current !== reqId ||
+        !openRef.current
+      ) {
+        return;
+      }
       clearCopyTimer();
       setCopiedReport(false);
       setCopyError("レポートのコピーに失敗しました。手動で選択してコピーしてください。");
@@ -1777,7 +1805,10 @@ export function BoneDeformEvalStudioModal({
                         min={1}
                         step={1}
                         value={manualHandworkDraft}
-                        onChange={(e) => setManualHandworkDraft(e.target.value)}
+                        onChange={(e) => {
+                          skipManualBlurCommitRef.current = false;
+                          setManualHandworkDraft(e.target.value);
+                        }}
                         onBlur={() => {
                           if (skipManualBlurCommitRef.current) {
                             skipManualBlurCommitRef.current = false;

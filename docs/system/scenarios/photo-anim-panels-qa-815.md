@@ -68,8 +68,8 @@
 
 ### シナリオ 2：ボーン変形評価入口パネルの無効表示と配色安全性（`BoneDeformEvalPanel`）
 
-- 広画面起動ボタン（`bone-open-studio-btn`）に通常時 `border border-transparent`・`disabled:border-[var(--select-border-disabled)]`・`disabled:opacity-100` を付与し、`enabled:hover:brightness-110` 契約を維持する。
-- 変形方式切替・動作切替ボタンにも `disabled:opacity-100` を付与し、`disabled={true}` 時に Dark / Light 双方で判読可能とする。
+- 広画面起動ボタン（`bone-open-studio-btn`）に通常時 `border border-transparent`・`disabled:border-[var(--select-border-disabled)]` を付与し、`enabled:hover:brightness-110` 契約および `ux-v21-polish-630.test.ts` の `disabled:opacity-*` 不使用契約を維持する。
+- 変形方式切替・動作切替ボタンにも不透明無効トークン（`--select-*-disabled`）を統一適用し、`disabled={true}` 時に Dark / Light 双方で判読可能とする。
 - 「現在の方式評価」行に `flex-wrap`・`min-w-0` を付与して狭幅でも文字切れを防ぎ、共有の `BoneDeformArmCanvasSvg` 修正により入口プレビューでも崩れラベル 10px・高コントラストを反映する。
 - すでに選択中の変形方式や動作プリセットを再押下した際、動作プリセットは `boneDeformEvalStore.ts` が変更禁止対象であるため、UI 側で `activeMotionPreset === preset.id` の再クリック時は不要呼び出しを抑止して通知上書きを防ぐ。
 
@@ -116,7 +116,7 @@
 - **SVG 視認性と狭幅対応**：
   - 四隅ラベルの `fontSize` を `7` から `10` に引き上げ、viewBox とパディングを広げ（`236×120`, `padX=34`, `padY=18`）、左列（`tl`/`bl`）は `textAnchor="end"`・右列（`tr`/`br`）は `textAnchor="start"` で配置して見切れを防ぎ、SVG を `h-auto w-full max-w-[240px]` でレスポンシブ化する。
   - 暗面背景（`--meter-well-bg` / `#1b1e24`）上のラベル文字色 `#e2e8f0`、有効時枠線 `#60a5fa`、無効時枠線 `#cbd5e1` を用い、Dark / Light 双方で 4.5:1 以上のコントラストを確保する。
-  - 上部アクションバーに `flex-wrap`、四隅座標グリッドは狭幅でも潰れないよう `grid-cols-1 min-[340px]:grid-cols-2`（各要素に `min-w-0`）を適用し、狭幅での横はみ出し 0px を確保する。
+  - 上部アクションバーに `flex-wrap`、四隅座標グリッドは狭幅デスクトップサイドバーでも潰れないよう `grid-cols-1`（各要素に `min-w-0`）を適用し、狭幅での横はみ出し 0px を確保する。
 
 ## 既存の維持対象契約
 

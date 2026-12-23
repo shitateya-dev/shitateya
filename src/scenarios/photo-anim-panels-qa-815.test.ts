@@ -4,14 +4,17 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  handleStudioPriorityShortcutKeyDown,
   hasActiveModalEscapeHandler,
   invokeTopModalEscapeHandler,
 } from "../app/useStudioShortcuts";
+import type { StudioStateController } from "../app/useStudioState";
 import { BoneDeformEvalPanel } from "../features/photo/BoneDeformEvalPanel";
 import { BoneDeformEvalStudioModal } from "../features/photo/BoneDeformEvalStudioModal";
 import {
   boneDeformEvalActions,
   getBoneDeformEvalState,
+  resolveProjectBoneDeformEval,
   subscribeBoneDeformEvalState,
 } from "../features/photo/boneDeformEvalStore";
 import { LensPerspectivePanel } from "../features/photo/LensPerspectivePanel";
@@ -674,7 +677,7 @@ describe("Issue #815 シナリオ 1〜2: BoneDeformEvalStudioModal & Panel 安�
     });
     expect(manualInput.value).toBe("");
 
-    // 有効ドラフト中にモーダル LIFO Escape → 下書き破棄＆元値復元、onBlur 誤確定しない
+    // 有効ドラフト中にモーダル LIFO Escape → 下書き破棄＆元値復元、onBlur 誤確定しない、ストア不変
     act(() => {
       callHandler(manualInput, "onChange", { target: { value: "99" } });
     });
@@ -683,10 +686,88 @@ describe("Issue #815 シナリオ 1〜2: BoneDeformEvalStudioModal & Panel 安�
       invokeTopModalEscapeHandler();
     });
     expect(manualInput.value).toBe(origVal);
+    expect(
+      resolveProjectBoneDeformEval(getBoneDeformEvalState(), "proj-815-esc")
+        .manualHandworkMinutesPerScene,
+    ).toBe(Number(origVal));
     expect(h.document.activeElement).not.toBe(manualInput);
     expect(onClose).toHaveBeenCalledTimes(0);
 
-    // activeElement = null 時も例外なく 2 回目 Escape で閉じる
+    // 無効値(0)のまま blur → 元値へ復元
+    act(() => {
+      manualInput.focus();
+      callHandler(manualInput, "onChange", { target: { value: "0" } });
+      manualInput.blur();
+    });
+    expect(manualInput.value).toBe(origVal);
+
+    // 有効値(25)を入力して Enter → blur 確定でストア更新
+    act(() => {
+      manualInput.focus();
+      callHandler(manualInput, "onChange", { target: { value: "25" } });
+    });
+    act(() => {
+      callHandler(manualInput, "onKeyDown", { key: "Enter", isComposing: false });
+    });
+    expect(
+      resolveProjectBoneDeformEval(getBoneDeformEvalState(), "proj-815-esc")
+        .manualHandworkMinutesPerScene,
+    ).toBe(25);
+
+    // IME 変換中(isComposing / keyCode: 229)の Enter / Escape は素通りし、モーダルを閉じない
+    act(() => {
+      manualInput.focus();
+      callHandler(manualInput, "onChange", { target: { value: "40" } });
+      callHandler(manualInput, "onKeyDown", { key: "Enter", isComposing: true });
+      callHandler(manualInput, "onKeyDown", { key: "Escape", keyCode: 229 });
+    });
+    expect(manualInput.value).toBe("40");
+    expect(onClose).toHaveBeenCalledTimes(0);
+
+    // <select> フォーカス時は handleStudioPriorityShortcutKeyDown が Escape を素通りさせる
+    const selectEl = h.container.findAll((el) => el.tagName === "SELECT")[0];
+    expect(selectEl).toBeDefined();
+    const mockStudio = { exportModalOpen: false } as unknown as StudioStateController;
+    const selectEscHandled = handleStudioPriorityShortcutKeyDown(
+      {
+        key: "Escape",
+        code: "Escape",
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        target: selectEl as unknown as EventTarget,
+        preventDefault: vi.fn(),
+      },
+      mockStudio,
+    );
+    expect(selectEscHandled).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(0);
+
+    // 警告通知は role="alert"、情報通知は role="status"、モーダル内動作プリセット再押下は抑止
+    const activePresetBtn = h.container.byTestId("bone-motion-preset-bend");
+    const emits: number[] = [];
+    const unsub = subscribeBoneDeformEvalState(() => emits.push(1));
+    act(() => {
+      activePresetBtn?.click();
+    });
+    expect(emits.length).toBe(0);
+    unsub();
+
+    act(() => {
+      boneDeformEvalActions.attemptOverwriteSavedPose(
+        resolveProjectBoneDeformEval(getBoneDeformEvalState(), "proj-815-esc").savedPoses[0].poseId,
+        "proj-815-esc",
+      );
+    });
+    expect(h.container.byTestId("bone-studio-notice")?.getAttribute("role")).toBe("alert");
+
+    act(() => {
+      h.container.byTestId("bone-motion-preset-extend")?.click();
+    });
+    expect(h.container.byTestId("bone-studio-notice")?.getAttribute("role")).toBe("status");
+
+    // activeElement = null 時も例外なく Escape で閉じる
     h.document.activeElement = null;
     act(() => {
       invokeTopModalEscapeHandler();
@@ -832,7 +913,7 @@ describe("Issue #815 シナリオ 1〜2: BoneDeformEvalStudioModal & Panel 安�
 // ---------------------------------------------------------------------------
 
 describe("Issue #815 シナリオ 3: OnionSkinPanel スライダー仮表示・フリップ停止・配色・無変更抑止", () => {
-  it("5 本のレンジスライダーがドラフト仮表示・解放時 1 回確定・Escape/blur/cancel/disabled 復元・後続 change 抑止と復帰を満たす", () => {
+  it("5 本のレンジスライダーがドラフト仮表示・解放時 1 回確定・Escape/blur/cancel/lostcapture/タブ/案件切替/disabled 復元・後続 change 抑止と復帰を満たす", () => {
     onionSkinActions.resetAllForTest(true);
     onionSkinActions.loadTurnaroundSample("proj-onion");
     const emits: number[] = [];
@@ -841,56 +922,112 @@ describe("Issue #815 シナリオ 3: OnionSkinPanel スライダー仮表示・�
     const h = mountWithHarness(
       createElement(OnionSkinPanel, { projectId: "proj-onion", disabled: false }),
     );
-    const beforeSlider = h.container.byTestId("onion-skin-before-count-slider");
-    expect(beforeSlider).not.toBeNull();
-    if (!beforeSlider) return;
+    const getLabelText = (slider: HarnessElement) => slider.parentElement?.textContent ?? "";
 
-    const origBefore = resolveProjectOnionSkin(getOnionSkinState(), "proj-onion").config
-      .beforeCount;
+    const sliders: ReadonlyArray<{
+      id: string;
+      dragVal: string;
+      readout: string;
+      trailingVal: string;
+    }> = [
+      { id: "onion-skin-before-count-slider", dragVal: "1", readout: "1枚", trailingVal: "3" },
+      { id: "onion-skin-after-count-slider", dragVal: "1", readout: "1枚", trailingVal: "3" },
+      { id: "onion-skin-opacity-slider", dragVal: "70", readout: "70%", trailingVal: "80" },
+      { id: "onion-skin-pen-width-slider", dragVal: "12", readout: "12px", trailingVal: "18" },
+      { id: "onion-skin-stabilization-slider", dragVal: "80", readout: "80%", trailingVal: "90" },
+    ];
 
-    // ドラッグ中は仮表示のみ、確定 0 回
+    // 全 5 スライダーで仮表示(数値ラベル含む)→Escape 復元 0 コミット→後続 change 抑止を確認
+    for (let i = 0; i < sliders.length; i += 1) {
+      const spec = sliders[i];
+      const el = h.container.byTestId(spec.id);
+      expect(el).not.toBeNull();
+      if (!el) continue;
+      const origVal = el.value;
+      act(() => {
+        callHandler(el, "onPointerDown", { pointerId: 100 + i, button: 0 });
+        callHandler(el, "onChange", { target: { value: spec.dragVal } });
+      });
+      expect(el.value).toBe(spec.dragVal);
+      expect(getLabelText(el)).toContain(spec.readout);
+      expect(emits.length).toBe(0);
+      act(() => {
+        invokeTopModalEscapeHandler();
+        callHandler(el, "onChange", { target: { value: spec.trailingVal } });
+      });
+      expect(el.value).toBe(origVal);
+      expect(emits.length).toBe(0);
+    }
+
+    // 復帰確認: 次回ドラッグ→解放で 1 回だけ確定
+    const beforeSlider = h.container.byTestId("onion-skin-before-count-slider") as HarnessElement;
     act(() => {
-      callHandler(beforeSlider, "onPointerDown", { pointerId: 10, button: 0 });
+      callHandler(beforeSlider, "onPointerDown", { pointerId: 110, button: 0 });
       callHandler(beforeSlider, "onChange", { target: { value: "1" } });
-    });
-    expect(beforeSlider.value).toBe("1");
-    expect(emits.length).toBe(0);
-
-    // Escape で復元 0 コミット、後続 change 抑止
-    act(() => {
-      invokeTopModalEscapeHandler();
-      callHandler(beforeSlider, "onChange", { target: { value: "3" } });
-    });
-    expect(beforeSlider.value).toBe(String(origBefore));
-    expect(emits.length).toBe(0);
-
-    // 次回ドラッグは正常復帰し、解放時に 1 回だけ確定
-    act(() => {
-      callHandler(beforeSlider, "onPointerDown", { pointerId: 11, button: 0 });
-      callHandler(beforeSlider, "onChange", { target: { value: "1" } });
-      callHandler(beforeSlider, "onPointerUp", { pointerId: 11, button: 0 });
+      callHandler(beforeSlider, "onPointerUp", { pointerId: 110, button: 0 });
     });
     expect(resolveProjectOnionSkin(getOnionSkinState(), "proj-onion").config.beforeCount).toBe(1);
     expect(emits.length).toBe(1);
 
-    // disabled 遷移で進行中ドラッグ破棄（確定 0 回）
-    const penSlider = h.container.byTestId("onion-skin-pen-width-slider");
-    expect(penSlider).not.toBeNull();
-    if (!penSlider) return;
+    // blur / pointercancel / lostpointercapture / タブ切替 / projectId 切替 / disabled 遷移で確定 0 回
+    const afterSlider = h.container.byTestId("onion-skin-after-count-slider") as HarnessElement;
     act(() => {
-      callHandler(penSlider, "onPointerDown", { pointerId: 12, button: 0 });
+      callHandler(afterSlider, "onPointerDown", { pointerId: 111, button: 0 });
+      callHandler(afterSlider, "onChange", { target: { value: "1" } });
+      h.window.dispatchEvent({ type: "blur" });
+      callHandler(afterSlider, "onPointerUp", { pointerId: 111, button: 0 });
+    });
+    expect(emits.length).toBe(1);
+
+    act(() => {
+      callHandler(afterSlider, "onPointerDown", { pointerId: 112, button: 0 });
+      callHandler(afterSlider, "onChange", { target: { value: "1" } });
+      callHandler(afterSlider, "onPointerCancel", { pointerId: 112 });
+    });
+    expect(emits.length).toBe(1);
+
+    act(() => {
+      callHandler(afterSlider, "onPointerDown", { pointerId: 113, button: 0 });
+      callHandler(afterSlider, "onChange", { target: { value: "1" } });
+      callHandler(afterSlider, "onLostPointerCapture", { pointerId: 113 });
+    });
+    expect(emits.length).toBe(1);
+
+    // タブ切替 cancel
+    act(() => {
+      callHandler(afterSlider, "onPointerDown", { pointerId: 114, button: 0 });
+      callHandler(afterSlider, "onChange", { target: { value: "1" } });
+      h.container.byTestId("onion-skin-tab-inbetween")?.click();
+    });
+    expect(emits.length).toBe(1);
+    act(() => {
+      h.container.byTestId("onion-skin-tab-onion")?.click();
+    });
+
+    // projectId 切替 cancel
+    const afterRe = h.container.byTestId("onion-skin-after-count-slider") as HarnessElement;
+    act(() => {
+      callHandler(afterRe, "onPointerDown", { pointerId: 115, button: 0 });
+      callHandler(afterRe, "onChange", { target: { value: "1" } });
+    });
+    h.rerender(createElement(OnionSkinPanel, { projectId: "proj-onion-2", disabled: false }));
+    expect(emits.length).toBe(1);
+
+    // disabled 遷移で進行中ドラッグ破棄（確定 0 回）
+    const penSlider = h.container.byTestId("onion-skin-pen-width-slider") as HarnessElement;
+    act(() => {
+      callHandler(penSlider, "onPointerDown", { pointerId: 116, button: 0 });
       callHandler(penSlider, "onChange", { target: { value: "20" } });
     });
-    h.rerender(createElement(OnionSkinPanel, { projectId: "proj-onion", disabled: true }));
+    h.rerender(createElement(OnionSkinPanel, { projectId: "proj-onion-2", disabled: true }));
     expect(emits.length).toBe(1);
     unsub();
   });
 
-  it("自動フリップ確認が disabled / inbetween タブ切替 / projectId 切替 / アンマウントで確実に停止・元コマ復元する", () => {
+  it("自動フリップ確認が disabled / inbetween タブ切替 / 未接触 projectId 切替 / アンマウントで確実に停止・元コマ復元する", () => {
     vi.useFakeTimers();
     onionSkinActions.resetAllForTest(true);
     onionSkinActions.loadTurnaroundSample("proj-flip-a");
-    onionSkinActions.loadTurnaroundSample("proj-flip-b");
     const baseIdx = resolveProjectOnionSkin(getOnionSkinState(), "proj-flip-a").currentFrameIndex;
 
     const h = mountWithHarness(
@@ -899,9 +1036,15 @@ describe("Issue #815 シナリオ 3: OnionSkinPanel スライダー仮表示・�
     act(() => {
       h.container.byTestId("onion-skin-flip-loop-btn")?.click();
     });
+    act(() => {
+      vi.advanceTimersByTime(680);
+    });
     expect(getOnionSkinState().flipLoopActive).toBe(true);
+    expect(resolveProjectOnionSkin(getOnionSkinState(), "proj-flip-a").currentFrameIndex).not.toBe(
+      baseIdx,
+    );
 
-    // disabled 遷移で flipLoopActive が false に落ち、再有効化しても勝手に再開しない
+    // disabled 遷移で flipLoopActive が false に落ち、baseIdx へ復元し、再有効化しても勝手に再開しない
     h.rerender(createElement(OnionSkinPanel, { projectId: "proj-flip-a", disabled: true }));
     expect(getOnionSkinState().flipLoopActive).toBe(false);
     expect(resolveProjectOnionSkin(getOnionSkinState(), "proj-flip-a").currentFrameIndex).toBe(
@@ -910,29 +1053,60 @@ describe("Issue #815 シナリオ 3: OnionSkinPanel スライダー仮表示・�
     h.rerender(createElement(OnionSkinPanel, { projectId: "proj-flip-a", disabled: false }));
     expect(getOnionSkinState().flipLoopActive).toBe(false);
 
-    // タブ切替でも確実に停止
+    // タブ切替でも確実に停止＋baseIdx 復元
     act(() => {
       h.container.byTestId("onion-skin-flip-loop-btn")?.click();
+      vi.advanceTimersByTime(360);
     });
     expect(getOnionSkinState().flipLoopActive).toBe(true);
     act(() => {
       h.container.byTestId("onion-skin-tab-inbetween")?.click();
     });
     expect(getOnionSkinState().flipLoopActive).toBe(false);
+    expect(resolveProjectOnionSkin(getOnionSkinState(), "proj-flip-a").currentFrameIndex).toBe(
+      baseIdx,
+    );
 
-    // 戻って projectId 切替でも停止＋旧プロジェクト復元
+    // 未接触プロジェクト proj-flip-c への切替時: 停止＋旧プロジェクト復元＋proj-flip-c へ誤書込 0 件
     act(() => {
       h.container.byTestId("onion-skin-tab-onion")?.click();
     });
     act(() => {
       h.container.byTestId("onion-skin-flip-loop-btn")?.click();
+      vi.advanceTimersByTime(360);
     });
     expect(getOnionSkinState().flipLoopActive).toBe(true);
-    h.rerender(createElement(OnionSkinPanel, { projectId: "proj-flip-b", disabled: false }));
+    h.rerender(createElement(OnionSkinPanel, { projectId: "proj-flip-c", disabled: false }));
     expect(getOnionSkinState().flipLoopActive).toBe(false);
     expect(resolveProjectOnionSkin(getOnionSkinState(), "proj-flip-a").currentFrameIndex).toBe(
       baseIdx,
     );
+    expect(getOnionSkinState().byProject["proj-flip-c"]).toBeUndefined();
+
+    // アンマウントでも停止＋baseIdx 復元
+    act(() => {
+      onionSkinActions.loadTurnaroundSample("proj-flip-unmount");
+    });
+    const uBaseIdx = resolveProjectOnionSkin(
+      getOnionSkinState(),
+      "proj-flip-unmount",
+    ).currentFrameIndex;
+    h.rerender(createElement(OnionSkinPanel, { projectId: "proj-flip-unmount", disabled: false }));
+    act(() => {
+      h.container.byTestId("onion-skin-flip-loop-btn")?.click();
+    });
+    act(() => {
+      vi.advanceTimersByTime(680);
+    });
+    expect(getOnionSkinState().flipLoopActive).toBe(true);
+    expect(
+      resolveProjectOnionSkin(getOnionSkinState(), "proj-flip-unmount").currentFrameIndex,
+    ).not.toBe(uBaseIdx);
+    h.unmount();
+    expect(getOnionSkinState().flipLoopActive).toBe(false);
+    expect(
+      resolveProjectOnionSkin(getOnionSkinState(), "proj-flip-unmount").currentFrameIndex,
+    ).toBe(uBaseIdx);
   });
 
   it("配色トークン統一・hex 大文字小文字非依存・消しゴムからの同色ペン復帰・コントラスト契約を維持する", () => {
@@ -1005,48 +1179,107 @@ function LensTestWrapper({
 }
 
 describe("Issue #815 シナリオ 4: LensPerspectivePanel 双方向スライダー・四隅 SVG ドラッグ・プリセット・視認性", () => {
-  it("5 スライダー仮表示・解放 1 回確定・Escape 復元＆後続 change 抑止・0 ダブルクリック無変更抑止を確認する", () => {
+  it("5 スライダー仮表示(数値＆バー)・解放 1 回確定・Escape/blur/cancel/bypass/disabled 復元・0 ダブルクリック無変更抑止を確認する", () => {
     const onChange = vi.fn<(next: LensPerspectiveConfig) => void>();
-
     const h = mountWithHarness(createElement(LensTestWrapper, { onCommit: onChange }));
-    const barrel = h.container.byTestId("lens-barrel-distortion-slider");
-    const barrelVal = h.container.byTestId("lens-barrel-distortion-slider-value");
-    expect(barrel).not.toBeNull();
-    if (!barrel || !barrelVal) return;
+    const caDetails = h.container.byTestId("lens-chromatic-aberration-details");
+    if (caDetails) caDetails.setAttribute("open", "true");
 
-    // 既に 0 のダブルクリックは無変更 0 回
-    act(() => {
-      callHandler(barrelVal, "onDoubleClick");
-    });
-    expect(onChange).toHaveBeenCalledTimes(0);
+    const sliderIds = [
+      "lens-barrel-distortion-slider",
+      "lens-vertical-keystone-slider",
+      "lens-horizontal-keystone-slider",
+      "lens-ca-red-cyan-slider",
+      "lens-ca-blue-yellow-slider",
+    ];
+    for (let i = 0; i < sliderIds.length; i += 1) {
+      const id = sliderIds[i];
+      const slider = h.container.byTestId(id) as HarnessElement;
+      const valBtn = h.container.byTestId(`${id}-value`) as HarnessElement;
+      const fillBar = slider.parentElement?.childNodes[0]?.childNodes[1] as
+        | HarnessElement
+        | undefined;
+      expect(slider).not.toBeNull();
+      expect(valBtn).not.toBeNull();
 
-    // ドラッグ中は値ボタンとスライダーがドラフト追従し、onChange は 0 回
-    act(() => {
-      callHandler(barrel, "onPointerDown", { pointerId: 20, button: 0 });
-      callHandler(barrel, "onChange", { target: { value: "35" } });
-    });
-    expect(barrelVal.textContent).toBe("+35");
-    expect(onChange).toHaveBeenCalledTimes(0);
+      // 既に 0 のダブルクリックは無変更 0 回
+      act(() => {
+        callHandler(valBtn, "onDoubleClick");
+      });
+      expect(onChange).toHaveBeenCalledTimes(0);
 
-    // Escape で復元 0 回＆後続 change 抑止
-    act(() => {
-      invokeTopModalEscapeHandler();
-      callHandler(barrel, "onChange", { target: { value: "50" } });
-    });
-    expect(barrelVal.textContent).toBe("0");
-    expect(onChange).toHaveBeenCalledTimes(0);
+      // ドラッグ中は値ボタンと双方向バーの両方がドラフト追従し、onChange は 0 回
+      act(() => {
+        callHandler(slider, "onPointerDown", { pointerId: 20 + i, button: 0 });
+        callHandler(slider, "onChange", { target: { value: "35" } });
+      });
+      expect(valBtn.textContent).toBe("+35");
+      expect(fillBar?.style.width).not.toBe("0%");
+      expect(onChange).toHaveBeenCalledTimes(0);
+
+      // Escape で復元 0 回＆後続 change 抑止
+      act(() => {
+        invokeTopModalEscapeHandler();
+        callHandler(slider, "onChange", { target: { value: "50" } });
+      });
+      expect(valBtn.textContent).toBe("0");
+      expect(onChange).toHaveBeenCalledTimes(0);
+    }
 
     // 次回ドラッグ→解放で 1 回だけ確定
+    const barrel = h.container.byTestId("lens-barrel-distortion-slider") as HarnessElement;
     act(() => {
-      callHandler(barrel, "onPointerDown", { pointerId: 21, button: 0 });
+      callHandler(barrel, "onPointerDown", { pointerId: 30, button: 0 });
       callHandler(barrel, "onChange", { target: { value: "-25" } });
-      callHandler(barrel, "onPointerUp", { pointerId: 21, button: 0 });
+      callHandler(barrel, "onPointerUp", { pointerId: 30, button: 0 });
     });
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls[0][0].barrelDistortion).toBe(-25);
+
+    // バイパス切替・disabled 遷移中のドラッグ破棄（確定増分 0）
+    const baseCfg = { ...createDefaultLensPerspectiveConfig(), enabled: true };
+    const bypassOnChange = vi.fn<(next: LensPerspectiveConfig) => void>();
+    h.rerender(
+      createElement(LensPerspectivePanel, {
+        canvasWidth: 1200,
+        canvasHeight: 800,
+        config: baseCfg,
+        onChange: bypassOnChange,
+      }),
+    );
+    const bSlider = h.container.byTestId("lens-barrel-distortion-slider") as HarnessElement;
+    act(() => {
+      callHandler(bSlider, "onPointerDown", { pointerId: 31, button: 0 });
+      callHandler(bSlider, "onChange", { target: { value: "20" } });
+    });
+    h.rerender(
+      createElement(LensPerspectivePanel, {
+        canvasWidth: 1200,
+        canvasHeight: 800,
+        config: { ...baseCfg, enabled: false },
+        onChange: bypassOnChange,
+      }),
+    );
+    expect(bypassOnChange).toHaveBeenCalledTimes(0);
+
+    h.rerender(
+      createElement(LensPerspectivePanel, {
+        canvasWidth: 1200,
+        canvasHeight: 800,
+        config: baseCfg,
+        disabled: true,
+        onChange: bypassOnChange,
+      }),
+    );
+    act(() => {
+      callHandler(bSlider, "onPointerDown", { pointerId: 32, button: 0 });
+      callHandler(bSlider, "onChange", { target: { value: "10" } });
+      callHandler(bSlider, "onPointerUp", { pointerId: 32, button: 0 });
+    });
+    expect(bypassOnChange).toHaveBeenCalledTimes(0);
   });
 
-  it("四隅 SVG ドラッグ: キャプチャ失敗フォールバック・領域外クランプ・1 回確定・副ボタン/別 pointerId/Escape 取消を確認する", () => {
+  it("四隅 SVG ドラッグ: キャプチャ失敗フォールバック・領域外負/過大座標クランプ・非有限/0サイズ・cancel/blur/disabled 取消を確認する", () => {
     const onChange = vi.fn<(next: LensPerspectiveConfig) => void>();
     const initial: LensPerspectiveConfig = {
       ...createDefaultLensPerspectiveConfig(),
@@ -1064,9 +1297,11 @@ describe("Issue #815 シナリオ 4: LensPerspectivePanel 双方向スライダ�
 
     const svg = h.container.byTestId("lens-corner-pin-svg-preview");
     const tlHandle = h.container.byTestId("lens-corner-handle-tl");
+    const brHandle = h.container.byTestId("lens-corner-handle-br");
     expect(svg).not.toBeNull();
     expect(tlHandle).not.toBeNull();
-    if (!svg || !tlHandle) return;
+    expect(brHandle).not.toBeNull();
+    if (!svg || !tlHandle || !brHandle) return;
 
     // 既存 onPointerLeave 誤終了が撤去されていること
     const lensSrc = readRepo("src/features/photo/LensPerspectivePanel.tsx");
@@ -1087,41 +1322,157 @@ describe("Issue #815 シナリオ 4: LensPerspectivePanel 双方向スライダ�
     });
     expect(onChange).toHaveBeenCalledTimes(0);
 
-    // ドラッグ→Escape 取消→0 コミット
+    // Escape / blur / pointercancel / lostpointercapture → 0 コミット
     act(() => {
       callHandler(tlHandle, "onPointerDown", { pointerId: 31, button: 0 });
       h.window.dispatchEvent({ type: "pointermove", pointerId: 31, clientX: 80, clientY: 50 });
-    });
-    expect(onChange).toHaveBeenCalledTimes(0);
-    act(() => {
       invokeTopModalEscapeHandler();
       h.window.dispatchEvent({ type: "pointerup", pointerId: 31, button: 0 });
     });
-    expect(onChange).toHaveBeenCalledTimes(0);
-
-    // ドラッグ→SVG 領域外(負座標)移動→別 pointerId 無視→正規 pointerup で 1 回確定([0,1] クランプ)
     act(() => {
       callHandler(tlHandle, "onPointerDown", { pointerId: 32, button: 0 });
-      h.window.dispatchEvent({ type: "pointermove", pointerId: 32, clientX: 90, clientY: 45 });
+      h.window.dispatchEvent({ type: "pointermove", pointerId: 32, clientX: 80, clientY: 50 });
+      h.window.dispatchEvent({ type: "blur" });
+      h.window.dispatchEvent({ type: "pointerup", pointerId: 32, button: 0 });
+    });
+    act(() => {
+      callHandler(tlHandle, "onPointerDown", { pointerId: 33, button: 0 });
+      h.window.dispatchEvent({ type: "pointermove", pointerId: 33, clientX: 80, clientY: 50 });
+      callHandler(tlHandle, "onPointerCancel", { pointerId: 33 });
+    });
+    act(() => {
+      callHandler(tlHandle, "onPointerDown", { pointerId: 34, button: 0 });
+      h.window.dispatchEvent({ type: "pointermove", pointerId: 34, clientX: 80, clientY: 50 });
+      callHandler(tlHandle, "onLostPointerCapture", { pointerId: 34 });
+    });
+    expect(onChange).toHaveBeenCalledTimes(0);
+
+    // 領域外(負座標)移動 → [0,1] の下限 0 クランプ + 非有限値無視 + 別 pointerId 無視 + 1 回確定
+    act(() => {
+      callHandler(tlHandle, "onPointerDown", { pointerId: 35, button: 0 });
+      h.window.dispatchEvent({ type: "pointermove", pointerId: 35, clientX: 90, clientY: 45 });
+      h.window.dispatchEvent({ type: "pointermove", pointerId: 35, clientX: -50, clientY: -40 });
+      h.window.dispatchEvent({
+        type: "pointermove",
+        pointerId: 35,
+        clientX: Number.NaN,
+        clientY: Number.POSITIVE_INFINITY,
+      });
       h.window.dispatchEvent({ type: "pointermove", pointerId: 99, clientX: 200, clientY: 110 });
       h.window.dispatchEvent({ type: "pointerup", pointerId: 99, button: 0 });
     });
     expect(onChange).toHaveBeenCalledTimes(0);
+    // 左上を (0,0) に戻して解放 → 変更なし 0 コミット
     act(() => {
-      h.window.dispatchEvent({ type: "pointerup", pointerId: 32, button: 0 });
+      h.window.dispatchEvent({ type: "pointerup", pointerId: 35, button: 0 });
+    });
+    expect(onChange).toHaveBeenCalledTimes(0);
+
+    // 左上を明確に移動(過大 X)して解放 → 1 回確定
+    act(() => {
+      callHandler(tlHandle, "onPointerDown", { pointerId: 36, button: 0 });
+      h.window.dispatchEvent({ type: "pointermove", pointerId: 36, clientX: 85, clientY: 45 });
+      h.window.dispatchEvent({ type: "pointerup", pointerId: 36, button: 0 });
     });
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls[0][0].corners.tl.x).toBeGreaterThan(0);
-    expect(onChange.mock.calls[0][0].corners.tl.y).toBeGreaterThan(0);
+    expect(onChange.mock.calls[0][0].corners.tl.x).toBeLessThanOrEqual(1);
+
+    // cornerPinEnabled -> false 遷移中のドラッグ破棄
+    act(() => {
+      callHandler(tlHandle, "onPointerDown", { pointerId: 37, button: 0 });
+      h.window.dispatchEvent({ type: "pointermove", pointerId: 37, clientX: 80, clientY: 45 });
+    });
+    h.rerender(
+      createElement(LensPerspectivePanel, {
+        canvasWidth: 1000,
+        canvasHeight: 600,
+        config: { ...initial, cornerPinEnabled: false },
+        onChange,
+      }),
+    );
+    expect(onChange).toHaveBeenCalledTimes(1);
 
     // サイズ 0 の SVG では移動を無視
+    h.rerender(
+      createElement(LensPerspectivePanel, {
+        canvasWidth: 1000,
+        canvasHeight: 600,
+        config: initial,
+        onChange,
+      }),
+    );
     svg.mockRect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
     act(() => {
-      callHandler(tlHandle, "onPointerDown", { pointerId: 33, button: 0 });
-      h.window.dispatchEvent({ type: "pointermove", pointerId: 33, clientX: 50, clientY: 50 });
-      h.window.dispatchEvent({ type: "pointerup", pointerId: 33, button: 0 });
+      callHandler(tlHandle, "onPointerDown", { pointerId: 38, button: 0 });
+      h.window.dispatchEvent({ type: "pointermove", pointerId: 38, clientX: 50, clientY: 50 });
+      h.window.dispatchEvent({ type: "pointerup", pointerId: 38, button: 0 });
     });
     expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("四隅座標数値入力: 打ち直し下書き・IME 保護・Escape 破棄(blur 誤確定防止)・[0,1] クランプ・同値抑止を確認する", () => {
+    const onChange = vi.fn<(next: LensPerspectiveConfig) => void>();
+    const initial: LensPerspectiveConfig = {
+      ...createDefaultLensPerspectiveConfig(),
+      cornerPinEnabled: true,
+    };
+    const h = mountWithHarness(
+      createElement(LensPerspectivePanel, {
+        canvasWidth: 1000,
+        canvasHeight: 600,
+        config: initial,
+        onChange,
+      }),
+    );
+    const tlX = h.container.byTestId("lens-corner-tl-x") as HarnessElement;
+    expect(tlX).not.toBeNull();
+
+    // 打ち直し途中の空欄・小数点を保持
+    act(() => {
+      tlX.focus();
+      callHandler(tlX, "onChange", { target: { value: "" } });
+    });
+    expect(tlX.value).toBe("");
+    act(() => {
+      callHandler(tlX, "onChange", { target: { value: "0." } });
+    });
+    expect(tlX.value).toBe("0.");
+
+    // IME 変換中の Enter / Escape は素通り
+    act(() => {
+      callHandler(tlX, "onKeyDown", { key: "Enter", isComposing: true });
+      callHandler(tlX, "onKeyDown", { key: "Escape", keyCode: 229 });
+    });
+    expect(tlX.value).toBe("0.");
+    expect(onChange).toHaveBeenCalledTimes(0);
+
+    // 非変換 Escape: 下書き破棄＋onBlur 誤確定スキップ＋フォーカス解除
+    act(() => {
+      callHandler(tlX, "onChange", { target: { value: "0.25" } });
+      callHandler(tlX, "onKeyDown", { key: "Escape", isComposing: false });
+    });
+    expect(tlX.value).toBe("0");
+    expect(onChange).toHaveBeenCalledTimes(0);
+
+    // 同値(0)再入力→blur は 0 コミット
+    act(() => {
+      tlX.focus();
+      callHandler(tlX, "onChange", { target: { value: "0" } });
+      tlX.blur();
+    });
+    expect(onChange).toHaveBeenCalledTimes(0);
+
+    // 有効値(0.2)→Enter は 1 回確定
+    act(() => {
+      tlX.focus();
+      callHandler(tlX, "onChange", { target: { value: "0.2" } });
+    });
+    act(() => {
+      callHandler(tlX, "onKeyDown", { key: "Enter", isComposing: false });
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].corners.tl.x).toBeCloseTo(0.2, 4);
   });
 
   it("プリセット再押下抑止は autoScaleToFill と enabled を含めて判定し、バイパス中や autoScale 変更後の復元を通す", () => {

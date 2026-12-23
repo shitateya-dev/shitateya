@@ -167,7 +167,7 @@ export function OnionSkinPanel({
 
   // 自動前後フリップ確認（前 → 現在 → 次 → 現在 を往復）
   useEffect(() => {
-    if (!storeState.flipLoopActive) return;
+    if (!storeState.flipLoopActive || !getOnionSkinState().flipLoopActive) return;
     if (disabled || activeTab !== "onion") {
       onionSkinActions.setFlipLoopActive(false);
       return;
