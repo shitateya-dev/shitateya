@@ -1,4 +1,11 @@
+mod stem_export;
+
 use serde::{Deserialize, Serialize};
+
+pub use stem_export::{
+    PendingStemArtifact, StemBatchExportOutcome, StemBatchExportRequest, StemExportFlow,
+    StemExportIoPort,
+};
 
 use crate::features::audio_dsp::application::ports::{
     AudioAnalysisReport, AudioAnalysisWindow, AudioProcessRequest, AudioProcessorPort,
