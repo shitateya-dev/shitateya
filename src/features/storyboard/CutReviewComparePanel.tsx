@@ -115,16 +115,120 @@ export interface CutReviewComparePanelProps {
   initialCompareMode?: CutCompareDisplayMode;
 }
 
+const MAX_REVIEW_BYTES = 5 * 1024 * 1024;
+const MAX_REVIEW_SHORT_LEN = 80;
+const MAX_REVIEW_TITLE_LEN = 120;
+const MAX_REVIEW_BODY_LEN = 1000;
+const MAX_REVIEW_SEARCH_LEN = 120;
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|avif)$/i;
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
+
+function hasDisallowedControlChars(text: string, allowNewlines = false): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (allowNewlines && (code === 0x09 || code === 0x0a || code === 0x0d)) {
+      continue;
+    }
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function readImageAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (file.size > MAX_REVIEW_BYTES) {
+      reject(new Error("画像ファイルサイズが上限（5 MB）を超えています"));
+      return;
+    }
+    if (file.type) {
+      if (!file.type.startsWith("image/")) {
+        reject(new Error("画像ファイル（PNG / JPEG / WebP / SVG 等）を選択してください"));
+        return;
+      }
+    } else if (!IMAGE_EXT_RE.test(file.name)) {
+      reject(new Error("画像形式を判別できません。拡張子付きの画像ファイルを選択してください"));
+      return;
+    }
+    if (typeof FileReader === "undefined") {
+      reject(new Error("この環境では画像ファイルを読み込めません"));
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error("画像の読み込みに失敗しました"));
+      if (typeof reader.result !== "string") {
+        reject(new Error("画像の読み込みに失敗しました"));
+        return;
+      }
+      if (!reader.result.startsWith("data:image/")) {
+        reject(new Error("有効な画像データとして読み込めませんでした"));
+        return;
+      }
+      resolve(reader.result);
     };
     reader.onerror = () => reject(new Error("画像ファイルの読み込みに失敗しました"));
-    reader.readAsDataURL(file);
+    reader.onabort = () => reject(new Error("画像ファイルの読み込みが中断されました"));
+    try {
+      reader.readAsDataURL(file);
+    } catch {
+      reject(new Error("画像ファイルの読み込みを開始できませんでした"));
+    }
   });
+}
+
+function parseStrictCutFrameDraft(
+  raw: string,
+  frameCount: number,
+):
+  | { readonly ok: true; readonly frame: number }
+  | { readonly ok: false; readonly message: string } {
+  const maxFrame = Math.max(0, frameCount - 1);
+  if (hasDisallowedControlChars(raw, false)) {
+    return { ok: false, message: "コマ番号に制御文字が含まれています" };
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      message: `コマ番号は 0〜${maxFrame} の半角整数で入力してください`,
+    };
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 0 || value > maxFrame) {
+    return {
+      ok: false,
+      message: `コマ番号は 0〜${maxFrame} の範囲で指定してください`,
+    };
+  }
+  return { ok: true, frame: value };
+}
+
+function makeDeduplicatedKeyFactory() {
+  const seen = new Map<string, number>();
+  return (base: string): string => {
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base}#${count}`;
+  };
+}
+
+function validateOptionalVersionText(raw: string, label: string, maxLen: number): string | null {
+  if (raw.length === 0) return null;
+  if (hasDisallowedControlChars(raw, false)) {
+    return `${label}に制御文字が含まれています`;
+  }
+  if (raw.trim().length === 0) {
+    return `${label}は空白のみにできません（未入力のままにするか文言を入力してください）`;
+  }
+  if (raw.length > maxLen) {
+    return `${label}は ${maxLen} 文字以内で入力してください（現在 ${raw.length} 文字）`;
+  }
+  return null;
 }
 
 function versionStatusBadgeClass(status: CutVersionStatus): string {
@@ -276,7 +380,11 @@ export function CutReviewComparePanel({
   };
 
   const markSelfMutation = () => {
-    selfMutationPendingRef.current += 1;
+    selfMutationPendingRef.current = 1;
+  };
+
+  const clearSelfMutation = () => {
+    selfMutationPendingRef.current = 0;
   };
 
   useEffect(() => {
@@ -299,9 +407,15 @@ export function CutReviewComparePanel({
   const [draftMarkup, setDraftMarkup] = useState<CutAnnotationMarkup | undefined>(undefined);
   const [draftTargetVersionId, setDraftTargetVersionId] = useState<string>("");
   const [draftLocalFrame, setDraftLocalFrame] = useState<number>(0);
+  const [draftLocalFrameText, setDraftLocalFrameText] = useState<string>("0");
   const [draftAssignee, setDraftAssignee] = useState<string>("作画・佐藤");
   const [draftInstruction, setDraftInstruction] = useState<string>("");
+  const [annotationFormError, setAnnotationFormError] = useState<string | null>(null);
+  const [brokenImageKeys, setBrokenImageKeys] = useState<ReadonlySet<string>>(() => new Set());
   const copyTimerRef = useRef<number | null>(null);
+  const copyGenRef = useRef(0);
+  const uploadGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const splitSliderDrafts = useStudioRangeSliderDrafts();
   const { cancelActive: cancelSplitSliderDrag } = splitSliderDrafts;
   const displaySplitPercent = splitSliderDrafts.getValue("cut.splitPercent", splitPercent);
@@ -328,9 +442,11 @@ export function CutReviewComparePanel({
   // Inline annotation edit & reply thread UI state
   const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
   const [editingInstructionDraft, setEditingInstructionDraft] = useState<string>("");
+  const [editingInstructionError, setEditingInstructionError] = useState<string | null>(null);
   const [replyOpenAnnotationId, setReplyOpenAnnotationId] = useState<string | null>(null);
   const [replyAuthorDraft, setReplyAuthorDraft] = useState<string>("作画・佐藤");
   const [replyBodyDraft, setReplyBodyDraft] = useState<string>("");
+  const [replyError, setReplyError] = useState<string | null>(null);
 
   // Quick new version registration drawer state
   const [showNewVersionForm, setShowNewVersionForm] = useState(false);
@@ -344,6 +460,7 @@ export function CutReviewComparePanel({
   );
   const [newVersionFileUrl, setNewVersionFileUrl] = useState<string | null>(null);
   const [newVersionFileName, setNewVersionFileName] = useState<string>("");
+  const [newVersionError, setNewVersionError] = useState<string | null>(null);
   const versionFileInputRef = useRef<HTMLInputElement>(null);
 
   const selectedCutFrameCount = selectedCut ? getCutFrameCount(selectedCut.durationMs, fps) : 1;
@@ -361,10 +478,21 @@ export function CutReviewComparePanel({
     const nextCutId = selectedCut?.cutId ?? null;
     if (prevCutIdRef.current !== nextCutId) {
       prevCutIdRef.current = nextCutId;
-      setDraftLocalFrame(clampReviewLocalFrame(currentLocalFrame, selectedCutFrameCount));
+      uploadGenRef.current += 1;
+      const synced = clampReviewLocalFrame(currentLocalFrame, selectedCutFrameCount);
+      setDraftLocalFrame(synced);
+      setDraftLocalFrameText(String(synced));
       setDraftMarkup(undefined);
+      setAnnotationFormError(null);
+      setNewVersionError(null);
     } else {
-      setDraftLocalFrame((prev) => clampReviewLocalFrame(prev, selectedCutFrameCount));
+      setDraftLocalFrame((prev) => {
+        const clamped = clampReviewLocalFrame(prev, selectedCutFrameCount);
+        if (clamped !== prev) {
+          setDraftLocalFrameText(String(clamped));
+        }
+        return clamped;
+      });
     }
   }, [selectedCut?.cutId, selectedCutFrameCount, currentLocalFrame]);
 
@@ -452,7 +580,6 @@ export function CutReviewComparePanel({
     origId: string,
     snap: AnnotationHistorySnapshot,
   ): CutReviewAnnotation | null => {
-    markSelfMutation();
     const added = onAddAnnotation({
       cutId: snap.cutId,
       localFrameIndex: snap.localFrameIndex,
@@ -464,6 +591,7 @@ export function CutReviewComparePanel({
       status: snap.status,
     });
     if (added) {
+      markSelfMutation();
       if (added.annotationId !== origId) {
         idAliasMapRef.current.set(origId, added.annotationId);
       }
@@ -473,6 +601,8 @@ export function CutReviewComparePanel({
         }
       }
       setFocusedAnnotationId(added.annotationId);
+    } else {
+      clearSelfMutation();
     }
     return added;
   };
@@ -488,15 +618,29 @@ export function CutReviewComparePanel({
       onRemoveAnnotation(resolveCurrentAnnotationId(entry.annotationId));
       setExchangeFeedback({ kind: "ok", text: "修正指示の追加を取り消しました。" });
     } else if (entry.kind === "remove") {
-      restoreFromSnapshot(entry.annotationId, entry.snapshot);
-      setExchangeFeedback({ kind: "ok", text: "削除した修正指示を復元しました。" });
+      const restored = restoreFromSnapshot(entry.annotationId, entry.snapshot);
+      if (restored) {
+        setExchangeFeedback({ kind: "ok", text: "削除した修正指示を復元しました。" });
+      } else {
+        setExchangeFeedback({ kind: "error", text: "削除した修正指示の復元に失敗しました。" });
+      }
     } else if (entry.kind === "edit") {
-      markSelfMutation();
-      onEditAnnotationInstruction?.(
+      if (!onEditAnnotationInstruction) {
+        clearSelfMutation();
+        setExchangeFeedback({ kind: "error", text: "修正指示の文面編集を戻せませんでした。" });
+        return;
+      }
+      const ok = onEditAnnotationInstruction(
         resolveCurrentAnnotationId(entry.annotationId),
         entry.beforeInstruction,
       );
-      setExchangeFeedback({ kind: "ok", text: "修正指示の文面編集を戻しました。" });
+      if (ok) {
+        markSelfMutation();
+        setExchangeFeedback({ kind: "ok", text: "修正指示の文面編集を戻しました。" });
+      } else {
+        clearSelfMutation();
+        setExchangeFeedback({ kind: "error", text: "修正指示の文面編集を戻せませんでした。" });
+      }
     } else if (entry.kind === "status") {
       markSelfMutation();
       onSetAnnotationStatus(resolveCurrentAnnotationId(entry.annotationId), entry.beforeStatus);
@@ -511,19 +655,39 @@ export function CutReviewComparePanel({
     setUndoStack((prev) => [...prev.slice(-(CUT_REVIEW_UNDO_LIMIT - 1)), entry]);
 
     if (entry.kind === "add") {
-      restoreFromSnapshot(entry.annotationId, entry.snapshot);
-      setExchangeFeedback({ kind: "ok", text: "修正指示の追加をやり直しました。" });
+      const restored = restoreFromSnapshot(entry.annotationId, entry.snapshot);
+      if (restored) {
+        setExchangeFeedback({ kind: "ok", text: "修正指示の追加をやり直しました。" });
+      } else {
+        setExchangeFeedback({ kind: "error", text: "修正指示の追加をやり直せませんでした。" });
+      }
     } else if (entry.kind === "remove") {
       markSelfMutation();
       onRemoveAnnotation(resolveCurrentAnnotationId(entry.annotationId));
       setExchangeFeedback({ kind: "ok", text: "修正指示の削除をやり直しました。" });
     } else if (entry.kind === "edit") {
-      markSelfMutation();
-      onEditAnnotationInstruction?.(
+      if (!onEditAnnotationInstruction) {
+        clearSelfMutation();
+        setExchangeFeedback({
+          kind: "error",
+          text: "修正指示の文面編集をやり直せませんでした。",
+        });
+        return;
+      }
+      const ok = onEditAnnotationInstruction(
         resolveCurrentAnnotationId(entry.annotationId),
         entry.afterInstruction,
       );
-      setExchangeFeedback({ kind: "ok", text: "修正指示の文面編集をやり直しました。" });
+      if (ok) {
+        markSelfMutation();
+        setExchangeFeedback({ kind: "ok", text: "修正指示の文面編集をやり直しました。" });
+      } else {
+        clearSelfMutation();
+        setExchangeFeedback({
+          kind: "error",
+          text: "修正指示の文面編集をやり直せませんでした。",
+        });
+      }
     } else if (entry.kind === "status") {
       markSelfMutation();
       onSetAnnotationStatus(resolveCurrentAnnotationId(entry.annotationId), entry.afterStatus);
@@ -554,19 +718,42 @@ export function CutReviewComparePanel({
   };
 
   const handleEditWithHistory = (ann: CutReviewAnnotation, nextInstruction: string): boolean => {
-    if (!onEditAnnotationInstruction) return false;
+    if (!onEditAnnotationInstruction) {
+      setEditingInstructionError("この画面では修正指示の文面を編集できません");
+      return false;
+    }
+    if (hasDisallowedControlChars(nextInstruction, true)) {
+      setEditingInstructionError("修正指示に制御文字が含まれています");
+      return false;
+    }
     const trimmed = nextInstruction.trim();
-    if (!trimmed) return false;
-    if (trimmed === ann.instruction.trim()) return true;
-    markSelfMutation();
+    if (!trimmed) {
+      setEditingInstructionError("修正指示の文面を入力してください");
+      return false;
+    }
+    if (nextInstruction.length > MAX_REVIEW_BODY_LEN) {
+      setEditingInstructionError(
+        `修正指示は ${MAX_REVIEW_BODY_LEN} 文字以内で入力してください（現在 ${nextInstruction.length} 文字）`,
+      );
+      return false;
+    }
+    if (trimmed === ann.instruction.trim()) {
+      setEditingInstructionError(null);
+      return true;
+    }
     const ok = onEditAnnotationInstruction(ann.annotationId, trimmed);
     if (ok) {
+      markSelfMutation();
+      setEditingInstructionError(null);
       pushHistory({
         kind: "edit",
         annotationId: ann.annotationId,
         beforeInstruction: ann.instruction,
         afterInstruction: trimmed,
       });
+    } else {
+      clearSelfMutation();
+      setEditingInstructionError("修正指示の文面を保存できませんでした");
     }
     return ok;
   };
@@ -593,14 +780,32 @@ export function CutReviewComparePanel({
   };
 
   const handleImportJson = () => {
+    if (!exchangeText.trim()) {
+      setExchangeFeedback({ kind: "error", text: "取り込む JSON データを入力してください。" });
+      return;
+    }
+    if (utf8ByteLength(exchangeText) > MAX_REVIEW_BYTES) {
+      setExchangeFeedback({
+        kind: "error",
+        text: "共有 JSON のサイズが上限（5 MB）を超えています。",
+      });
+      return;
+    }
+    if (hasDisallowedControlChars(exchangeText, true)) {
+      setExchangeFeedback({
+        kind: "error",
+        text: "共有 JSON に制御文字が含まれています。不正な文字を取り除いてください。",
+      });
+      return;
+    }
     const plan = planCutReviewImport(annotations, cuts, fps, exchangeText, duplicatePolicy);
     if (plan.error) {
       setExchangeFeedback({ kind: "error", text: plan.error });
       return;
     }
+    let mutated = false;
     for (const action of plan.actions) {
       if (action.kind === "add") {
-        markSelfMutation();
         const added = onAddAnnotation({
           cutId: action.cutId,
           targetVersionId: action.targetVersionId,
@@ -611,16 +816,36 @@ export function CutReviewComparePanel({
           status: action.status,
           instruction: action.instruction,
         });
-        if (added && onAddAnnotationReply) {
-          for (const rep of action.replies) {
-            onAddAnnotationReply(added.annotationId, rep.author, rep.body);
+        if (added) {
+          mutated = true;
+          if (onAddAnnotationReply) {
+            for (const rep of action.replies) {
+              onAddAnnotationReply(added.annotationId, rep.author, rep.body);
+            }
           }
         }
       } else {
-        markSelfMutation();
         onEditAnnotationInstruction?.(action.existingAnnotationId, action.instruction);
         onSetAnnotationStatus(action.existingAnnotationId, action.status);
+        mutated = true;
       }
+    }
+    if (mutated) {
+      markSelfMutation();
+    } else {
+      clearSelfMutation();
+    }
+    if (
+      plan.addedCount === 0 &&
+      plan.overwrittenCount === 0 &&
+      plan.renamedCount === 0 &&
+      plan.actions.length === 0
+    ) {
+      setExchangeFeedback({
+        kind: "error",
+        text: `有効な取り込み対象がありませんでした（${plan.summary}）。`,
+      });
+      return;
     }
     setExchangeFeedback({ kind: "ok", text: `取込完了: ${plan.summary}` });
   };
@@ -678,10 +903,15 @@ export function CutReviewComparePanel({
   ]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      copyGenRef.current += 1;
+      uploadGenRef.current += 1;
       stageDragRef.current?.dispose();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -871,10 +1101,42 @@ export function CutReviewComparePanel({
   };
 
   const handleSubmitAnnotation = () => {
-    if (!selectedCut || !draftInstruction.trim()) return;
+    if (!selectedCut) return;
+    const frameParsed = parseStrictCutFrameDraft(draftLocalFrameText, selectedCutFrameCount);
+    if (!frameParsed.ok) {
+      setAnnotationFormError(frameParsed.message);
+      return;
+    }
+    if (hasDisallowedControlChars(draftAssignee, false)) {
+      setAnnotationFormError("担当者名に制御文字が含まれています");
+      return;
+    }
+    if (draftAssignee.length > MAX_REVIEW_SHORT_LEN) {
+      setAnnotationFormError(
+        `担当者名は ${MAX_REVIEW_SHORT_LEN} 文字以内で入力してください（現在 ${draftAssignee.length} 文字）`,
+      );
+      return;
+    }
+    if (hasDisallowedControlChars(draftInstruction, true)) {
+      setAnnotationFormError("修正指示内容に制御文字が含まれています");
+      return;
+    }
+    if (!draftInstruction.trim()) {
+      setAnnotationFormError("修正指示内容を入力してください");
+      return;
+    }
+    if (draftInstruction.length > MAX_REVIEW_BODY_LEN) {
+      setAnnotationFormError(
+        `修正指示内容は ${MAX_REVIEW_BODY_LEN} 文字以内で入力してください（現在 ${draftInstruction.length} 文字）`,
+      );
+      return;
+    }
     const targetVersion =
       versions.find((v) => v.versionId === draftTargetVersionId) ?? rightVersion ?? leftVersion;
-    if (!targetVersion) return;
+    if (!targetVersion) {
+      setAnnotationFormError("対象の版が見つかりませんでした");
+      return;
+    }
 
     const effectiveMarkup =
       draftMarkupKind === "pin"
@@ -892,10 +1154,9 @@ export function CutReviewComparePanel({
                   }),
           );
 
-    markSelfMutation();
     const added = onAddAnnotation({
       cutId: selectedCut.cutId,
-      localFrameIndex: clampReviewLocalFrame(draftLocalFrame, selectedCutFrameCount),
+      localFrameIndex: frameParsed.frame,
       targetVersionId: targetVersion.versionId,
       locationPin: draftPin,
       markup: effectiveMarkup,
@@ -904,14 +1165,21 @@ export function CutReviewComparePanel({
       status: "open",
     });
     if (added) {
+      markSelfMutation();
       pushHistory({
         kind: "add",
         annotationId: added.annotationId,
         snapshot: snapshotAnnotation(added),
       });
       setFocusedAnnotationId(added.annotationId);
+      setDraftLocalFrame(frameParsed.frame);
+      setDraftLocalFrameText(String(frameParsed.frame));
       setDraftInstruction("");
       setDraftMarkup(undefined);
+      setAnnotationFormError(null);
+    } else {
+      clearSelfMutation();
+      setAnnotationFormError("修正指示を登録できませんでした");
     }
   };
 
@@ -922,7 +1190,9 @@ export function CutReviewComparePanel({
     const targetCut = cuts.find((c) => c.cutId === target.cutId);
     if (targetCut) {
       const targetFrameCount = getCutFrameCount(targetCut.durationMs, fps);
-      setDraftLocalFrame(clampReviewLocalFrame(target.localFrameIndex, targetFrameCount));
+      const clampedFrame = clampReviewLocalFrame(target.localFrameIndex, targetFrameCount);
+      setDraftLocalFrame(clampedFrame);
+      setDraftLocalFrameText(String(clampedFrame));
       const targetVer = targetCut.versions.find((v) => v.versionId === target.targetVersionId);
       if (targetVer) {
         if (
@@ -949,34 +1219,85 @@ export function CutReviewComparePanel({
   };
 
   const handleCopySummary = async () => {
+    const gen = ++copyGenRef.current;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.clipboard ||
+      typeof navigator.clipboard.writeText !== "function"
+    ) {
+      setCopiedSummary(false);
+      setExchangeFeedback({
+        kind: "error",
+        text: "この環境ではクリップボードへのコピーを利用できません。",
+      });
+      return;
+    }
     const text = buildCutReviewSummaryMarkdown(annotations, cuts, fps);
     try {
       await navigator.clipboard.writeText(text);
+      if (!mountedRef.current || gen !== copyGenRef.current) return;
       setCopiedSummary(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
+      setExchangeFeedback({
+        kind: "ok",
+        text: "修正指示サマリーをクリップボードへコピーしました。",
+      });
       copyTimerRef.current = window.setTimeout(() => {
         copyTimerRef.current = null;
+        if (!mountedRef.current || gen !== copyGenRef.current) return;
         setCopiedSummary(false);
       }, 1800);
     } catch {
+      if (!mountedRef.current || gen !== copyGenRef.current) return;
       setCopiedSummary(false);
+      setExchangeFeedback({
+        kind: "error",
+        text: "クリップボードへのコピーに失敗しました。書出・共有から手動でコピーしてください。",
+      });
     }
   };
 
   const handleVersionFileUpload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (!file) return;
-    void readImageAsDataUrl(file).then((url) => {
-      setNewVersionFileUrl(url);
-      setNewVersionFileName(file.name);
-    });
     event.target.value = "";
+    if (!file) return;
+    const gen = ++uploadGenRef.current;
+    void readImageAsDataUrl(file)
+      .then((url) => {
+        if (!mountedRef.current || gen !== uploadGenRef.current) return;
+        setNewVersionFileUrl(url);
+        setNewVersionFileName(file.name);
+        setNewVersionError(null);
+      })
+      .catch((err: unknown) => {
+        if (!mountedRef.current || gen !== uploadGenRef.current) return;
+        setNewVersionError(
+          err instanceof Error ? err.message : "画像ファイルの読み込みに失敗しました",
+        );
+      });
+  };
+
+  const handleClearNewVersionFile = () => {
+    uploadGenRef.current += 1;
+    setNewVersionFileUrl(null);
+    setNewVersionFileName("");
+    setNewVersionError(null);
   };
 
   const handleCreateNewVersion = () => {
     if (!selectedCut) return;
+    const validationError =
+      validateOptionalVersionText(newVersionTitle, "新版タイトル", MAX_REVIEW_TITLE_LEN) ??
+      validateOptionalVersionText(newVersionSummary, "変更メモ", MAX_REVIEW_BODY_LEN) ??
+      validateOptionalVersionText(newVersionSettingLabel, "参照設定版", MAX_REVIEW_SHORT_LEN) ??
+      validateOptionalVersionText(newVersionScriptLabel, "参照脚本版", MAX_REVIEW_SHORT_LEN);
+    if (validationError) {
+      setNewVersionError(validationError);
+      return;
+    }
     const nextNum = selectedCut.versions.length + 1;
     const versionLabel = `v${nextNum}`;
     const mediaUrl =
@@ -1005,6 +1326,7 @@ export function CutReviewComparePanel({
       },
     });
     if (added) {
+      uploadGenRef.current += 1;
       if (selectedCut.versions[0]) {
         setLeftVersionId(selectedCut.versions[0].versionId);
       }
@@ -1015,6 +1337,9 @@ export function CutReviewComparePanel({
       setNewVersionSummary("");
       setNewVersionFileUrl(null);
       setNewVersionFileName("");
+      setNewVersionError(null);
+    } else {
+      setNewVersionError("新版の登録に失敗しました");
     }
   };
 
@@ -1022,6 +1347,7 @@ export function CutReviewComparePanel({
     if (!selectedEntry) return;
     const clampedFrame = clampReviewLocalFrame(frameIdx, selectedCutFrameCount);
     setDraftLocalFrame(clampedFrame);
+    setDraftLocalFrameText(String(clampedFrame));
     onSetPlayheadMs(selectedEntry.startMs + localFrameIndexToMs(clampedFrame, fps));
   };
 
@@ -1039,13 +1365,13 @@ export function CutReviewComparePanel({
     const isApproved = selectedCut.approvedVersionId === ver.versionId;
 
     return (
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 flex-wrap items-center gap-1">
         {actionKind === "active" ? (
           <span
             data-testid={`${testIdPrefix}-active-badge`}
             className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--status-ok)]"
           >
-            <CheckCircle2 className="h-3 w-3" />
+            <CheckCircle2 className="h-3 w-3 shrink-0" />
             <span>{isApproved ? "承認・採用中" : "表示採用中"}</span>
           </span>
         ) : actionKind === "rollback" ? (
@@ -1088,7 +1414,7 @@ export function CutReviewComparePanel({
               e.target.value as CutVersionStatus,
             )
           }
-          className="h-[21px] rounded-[2px] border px-1 text-[10px]"
+          className="h-[21px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
         >
           {(Object.keys(CUT_VERSION_STATUS_LABELS) as CutVersionStatus[]).map((st) => (
             <option key={st} value={st}>
@@ -1100,12 +1426,62 @@ export function CutReviewComparePanel({
     );
   };
 
-  const renderVersionAnnotationsOverlay = (version: CutVersionTake | null, showDraft = true) => {
+  const markImageBroken = (imageKey: string) => {
+    setBrokenImageKeys((prev) => {
+      if (prev.has(imageKey)) return prev;
+      const next = new Set(prev);
+      next.add(imageKey);
+      return next;
+    });
+  };
+
+  const renderStageImage = (
+    version: CutVersionTake,
+    paneScope: "left" | "right" | "split-left" | "split-right" | "flip",
+    alt: string,
+  ) => {
+    const imageKey = `${paneScope}:${version.versionId}:${version.mediaUrl}`;
+    if (brokenImageKeys.has(imageKey)) {
+      return (
+        <div
+          data-testid={`review-image-fallback-${paneScope}`}
+          role="img"
+          aria-label={`${alt} の画像を読み込めませんでした`}
+          className="flex h-full w-full flex-col items-center justify-center gap-1 bg-[var(--bg-surface)] p-3 text-center text-[10.5px] text-[var(--text-secondary)]"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--status-warn)]" />
+          <span className="font-semibold text-[var(--text-primary)]">
+            {version.versionLabel} の画像を読み込めませんでした
+          </span>
+          <span className="text-[10px] text-[var(--text-muted)]">
+            URL または添付ファイルをご確認ください
+          </span>
+        </div>
+      );
+    }
+    return (
+      <img
+        key={imageKey}
+        src={version.mediaUrl}
+        alt={alt}
+        className="h-full w-full select-none object-contain"
+        draggable={false}
+        onError={() => markImageBroken(imageKey)}
+      />
+    );
+  };
+
+  const renderVersionAnnotationsOverlay = (
+    version: CutVersionTake | null,
+    showDraft = true,
+    paneScope: "left" | "right" | "split-left" | "split-right" | "flip" = "left",
+  ) => {
     if (!selectedCut || !version) return null;
     const pinsForPane = annotations.filter(
       (ann) => ann.cutId === selectedCut.cutId && ann.targetVersionId === version.versionId,
     );
     const hasDraftOnThisVersion = showDraft && draftTargetVersionId === version.versionId;
+    const markerScope = `${paneScope}-${version.versionId}`;
 
     return (
       <>
@@ -1118,7 +1494,7 @@ export function CutReviewComparePanel({
         >
           <defs>
             <marker
-              id={`rev-arrow-${version.versionId}`}
+              id={`rev-arrow-${markerScope}`}
               markerWidth="6"
               markerHeight="6"
               refX="5"
@@ -1128,7 +1504,7 @@ export function CutReviewComparePanel({
               <path d="M 0 0 L 6 3 L 0 6 z" fill="var(--status-warn)" />
             </marker>
             <marker
-              id={`rev-arrow-blue-${version.versionId}`}
+              id={`rev-arrow-blue-${markerScope}`}
               markerWidth="6"
               markerHeight="6"
               refX="5"
@@ -1138,7 +1514,7 @@ export function CutReviewComparePanel({
               <path d="M 0 0 L 6 3 L 0 6 z" fill="var(--accent-focus)" />
             </marker>
             <marker
-              id={`rev-arrow-green-${version.versionId}`}
+              id={`rev-arrow-green-${markerScope}`}
               markerWidth="6"
               markerHeight="6"
               refX="5"
@@ -1148,7 +1524,7 @@ export function CutReviewComparePanel({
               <path d="M 0 0 L 6 3 L 0 6 z" fill="var(--status-ok)" />
             </marker>
             <marker
-              id={`rev-arrow-red-${version.versionId}`}
+              id={`rev-arrow-red-${markerScope}`}
               markerWidth="6"
               markerHeight="6"
               refX="5"
@@ -1187,12 +1563,12 @@ export function CutReviewComparePanel({
               );
             }
             const markerId = isOut
-              ? `rev-arrow-red-${version.versionId}`
+              ? `rev-arrow-red-${markerScope}`
               : isFocused
-                ? `rev-arrow-${version.versionId}`
+                ? `rev-arrow-${markerScope}`
                 : ann.status === "resolved"
-                  ? `rev-arrow-green-${version.versionId}`
-                  : `rev-arrow-blue-${version.versionId}`;
+                  ? `rev-arrow-green-${markerScope}`
+                  : `rev-arrow-blue-${markerScope}`;
             return (
               <line
                 key={`shape_${ann.annotationId}`}
@@ -1234,7 +1610,7 @@ export function CutReviewComparePanel({
               stroke="var(--status-warn)"
               strokeWidth="1.1"
               strokeDasharray="2 1.5"
-              markerEnd={`url(#rev-arrow-${version.versionId})`}
+              markerEnd={`url(#rev-arrow-${markerScope})`}
               vectorEffect="non-scaling-stroke"
             />
           )}
@@ -1307,6 +1683,12 @@ export function CutReviewComparePanel({
     );
   }
 
+  const searchError = hasDisallowedControlChars(searchQuery, false)
+    ? "検索語に制御文字が含まれています。"
+    : searchQuery.length > MAX_REVIEW_SEARCH_LEN
+      ? `検索語は ${MAX_REVIEW_SEARCH_LEN} 文字以内で入力してください（現在 ${searchQuery.length} 文字）。`
+      : null;
+
   const otherCutCount = Math.max(0, cuts.length - 1);
   const flipVersion = flipShowingSide === "left" ? leftVersion : rightVersion;
 
@@ -1314,10 +1696,12 @@ export function CutReviewComparePanel({
     <section
       data-testid="cut-review-compare-panel"
       aria-label="版比較・修正指示レビュー"
-      className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--bg-canvas)]"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-canvas)] lg:flex-row lg:overflow-hidden"
     >
       <input
         ref={versionFileInputRef}
+        data-testid="new-version-file-input"
+        aria-label="新版画像ファイルを選択"
         type="file"
         accept="image/*"
         className="hidden"
@@ -1325,10 +1709,10 @@ export function CutReviewComparePanel({
       />
 
       {/* Left / Center: Comparison Viewer Stage */}
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r border-[var(--border-default)]">
+      <section className="flex min-h-[320px] min-w-0 shrink-0 flex-col overflow-hidden border-b border-[var(--border-default)] lg:min-h-0 lg:flex-1 lg:shrink lg:border-r lg:border-b-0">
         {/* Stage Toolbar */}
         <div className="flex min-h-[32px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10px]">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <GitCompareArrows className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
             <span className="truncate font-semibold text-[var(--text-primary)]">
               上映 #{(selectedEntry?.index ?? 0) + 1} · {selectedCut.cutCode} {selectedCut.title}
@@ -1340,7 +1724,7 @@ export function CutReviewComparePanel({
 
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {/* Side-by-Side / Split / Flip Toggle */}
-            <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
+            <div className="flex flex-wrap items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
               <button
                 type="button"
                 data-testid="compare-mode-side-by-side-btn"
@@ -1388,7 +1772,16 @@ export function CutReviewComparePanel({
             <button
               type="button"
               data-testid="cut-review-open-new-version-btn"
-              onClick={() => setShowNewVersionForm((prev) => !prev)}
+              onClick={() =>
+                setShowNewVersionForm((prev) => {
+                  const next = !prev;
+                  if (!next) {
+                    uploadGenRef.current += 1;
+                    setNewVersionError(null);
+                  }
+                  return next;
+                })
+              }
               className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               <History className="h-3 w-3 text-[var(--accent-focus)]" />
@@ -1400,10 +1793,11 @@ export function CutReviewComparePanel({
         {/* Out-of-Range Warning Banner */}
         {outOfRangeCount > 0 && (
           <div
+            role="alert"
             data-testid="cut-review-out-of-range-banner"
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
           >
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate font-semibold">
                 短縮により対象コマが範囲外となった修正指示が {outOfRangeCount}{" "}
@@ -1431,42 +1825,72 @@ export function CutReviewComparePanel({
               <input
                 type="text"
                 data-testid="new-version-title-input"
+                aria-label="新版タイトル"
                 value={newVersionTitle}
-                onChange={(e) => setNewVersionTitle(e.target.value)}
+                onChange={(e) => {
+                  if (newVersionError) setNewVersionError(null);
+                  setNewVersionTitle(e.target.value);
+                }}
                 placeholder={`新版タイトル（例: v${versions.length + 1} 表情修正版）`}
                 className="h-[24px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)]"
               />
               <input
                 type="text"
                 data-testid="new-version-summary-input"
+                aria-label="変更メモ"
                 value={newVersionSummary}
-                onChange={(e) => setNewVersionSummary(e.target.value)}
+                onChange={(e) => {
+                  if (newVersionError) setNewVersionError(null);
+                  setNewVersionSummary(e.target.value);
+                }}
                 placeholder="変更メモ（例: 目線と眉を調整）"
                 className="h-[24px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)]"
               />
               <button
                 type="button"
+                data-testid="new-version-file-btn"
                 onClick={() => versionFileInputRef.current?.click()}
                 className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
                 <Upload className="h-3 w-3" />
-                <span>{newVersionFileName ? newVersionFileName : "画像読込（任意）"}</span>
+                <span className="max-w-[160px] truncate">
+                  {newVersionFileName ? newVersionFileName : "画像読込（任意）"}
+                </span>
               </button>
+              {newVersionFileUrl && (
+                <button
+                  type="button"
+                  data-testid="new-version-file-clear-btn"
+                  onClick={handleClearNewVersionFile}
+                  className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                  <span>画像解除</span>
+                </button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <input
                 type="text"
                 data-testid="new-version-setting-label-input"
+                aria-label="参照設定版"
                 value={newVersionSettingLabel}
-                onChange={(e) => setNewVersionSettingLabel(e.target.value)}
+                onChange={(e) => {
+                  if (newVersionError) setNewVersionError(null);
+                  setNewVersionSettingLabel(e.target.value);
+                }}
                 placeholder="参照設定版（例: 設定 v2.0）"
                 className="h-[23px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)]"
               />
               <input
                 type="text"
                 data-testid="new-version-script-label-input"
+                aria-label="参照脚本版"
                 value={newVersionScriptLabel}
-                onChange={(e) => setNewVersionScriptLabel(e.target.value)}
+                onChange={(e) => {
+                  if (newVersionError) setNewVersionError(null);
+                  setNewVersionScriptLabel(e.target.value);
+                }}
                 placeholder="参照脚本版（例: 脚本 rev.2）"
                 className="h-[23px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)]"
               />
@@ -1474,18 +1898,27 @@ export function CutReviewComparePanel({
                 type="button"
                 data-testid="new-version-submit-btn"
                 onClick={handleCreateNewVersion}
-                className="h-[23px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                className="h-[23px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
               >
                 このカットへ新版を追加
               </button>
             </div>
+            {newVersionError && (
+              <p
+                role="alert"
+                data-testid="new-version-error"
+                className="m-0 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+              >
+                {newVersionError}
+              </p>
+            )}
           </div>
         )}
 
         {/* Main Comparison Canvas Area */}
         <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-2">
           {compareMode === "side-by-side" && (
-            <div className="grid min-h-0 flex-1 grid-cols-2 gap-2">
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 md:grid-cols-2">
               {[
                 {
                   slot: "left" as const,
@@ -1518,8 +1951,8 @@ export function CutReviewComparePanel({
                     }`}
                   >
                     {/* Pane Header */}
-                    <div className="flex shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
-                      <div className="flex min-w-0 items-center gap-1">
+                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
+                      <div className="flex min-w-0 flex-1 items-center gap-1">
                         <span className="shrink-0 font-semibold text-[var(--text-secondary)]">
                           {pane.label}
                         </span>
@@ -1528,7 +1961,7 @@ export function CutReviewComparePanel({
                           data-testid={`compare-select-${pane.slot}`}
                           value={pane.selectedId}
                           onChange={(e) => pane.onSelectId(e.target.value)}
-                          className="h-[20px] max-w-[150px] truncate rounded-[2px] border px-1 text-[10px]"
+                          className="h-[20px] min-w-0 max-w-[150px] flex-1 truncate rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
                         >
                           {versions.map((v) => (
                             <option key={v.versionId} value={v.versionId}>
@@ -1537,7 +1970,7 @@ export function CutReviewComparePanel({
                           ))}
                         </select>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1">
                         {ver && (
                           <span
                             className={`rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${versionStatusBadgeClass(ver.status)}`}
@@ -1557,12 +1990,11 @@ export function CutReviewComparePanel({
                     <div className="relative flex min-h-[120px] flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] p-1">
                       {ver && (
                         <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
-                          <img
-                            src={ver.mediaUrl}
-                            alt={`${selectedCut.cutCode} ${ver.versionLabel}`}
-                            className="h-full w-full select-none object-contain"
-                            draggable={false}
-                          />
+                          {renderStageImage(
+                            ver,
+                            pane.slot,
+                            `${selectedCut.cutCode} ${ver.versionLabel}`,
+                          )}
                           <button
                             type="button"
                             aria-label={`${ver.versionLabel}の画像上で修正箇所を指定`}
@@ -1573,7 +2005,7 @@ export function CutReviewComparePanel({
                             onLostPointerCapture={handleStagePointerCancel}
                             className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                           />
-                          {renderVersionAnnotationsOverlay(ver)}
+                          {renderVersionAnnotationsOverlay(ver, true, pane.slot)}
                           <span className="pointer-events-none absolute bottom-1 left-1 z-10 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]">
                             {ver.versionLabel} ·{" "}
                             {draftMarkupKind === "box"
@@ -1588,7 +2020,7 @@ export function CutReviewComparePanel({
 
                     {/* Pane Footer: Summary & Version-Order Adopt/Rollback Action */}
                     {ver && (
-                      <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
+                      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
                         <span className="min-w-0 truncate text-[var(--text-secondary)]">
                           {ver.summary || ver.mediaName}
                         </span>
@@ -1607,14 +2039,14 @@ export function CutReviewComparePanel({
               className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
             >
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-[var(--text-secondary)]">左(A):</span>
                   <select
                     aria-label="スプリット左の版を選択"
                     data-testid="split-select-left"
                     value={leftVersion?.versionId ?? ""}
                     onChange={(e) => setLeftVersionId(e.target.value)}
-                    className="h-[20px] rounded-[2px] border px-1 text-[10px]"
+                    className="h-[20px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
                   >
                     {versions.map((v) => (
                       <option key={v.versionId} value={v.versionId}>
@@ -1628,7 +2060,7 @@ export function CutReviewComparePanel({
                     data-testid="split-select-right"
                     value={rightVersion?.versionId ?? ""}
                     onChange={(e) => setRightVersionId(e.target.value)}
-                    className="h-[20px] rounded-[2px] border px-1 text-[10px]"
+                    className="h-[20px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
                   >
                     {versions.map((v) => (
                       <option key={v.versionId} value={v.versionId}>
@@ -1662,24 +2094,14 @@ export function CutReviewComparePanel({
                 {leftVersion && rightVersion && (
                   <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
                     {/* 右側ベース層（比較B画像） */}
-                    <img
-                      src={rightVersion.mediaUrl}
-                      alt={rightVersion.versionLabel}
-                      className="h-full w-full select-none object-contain"
-                      draggable={false}
-                    />
+                    {renderStageImage(rightVersion, "split-right", rightVersion.versionLabel)}
 
                     {/* 左側クリップ層（比較A画像） */}
                     <div
                       className="pointer-events-none absolute inset-0"
                       style={{ clipPath: `inset(0 ${100 - displaySplitPercent}% 0 0)` }}
                     >
-                      <img
-                        src={leftVersion.mediaUrl}
-                        alt={leftVersion.versionLabel}
-                        className="h-full w-full select-none object-contain"
-                        draggable={false}
-                      />
+                      {renderStageImage(leftVersion, "split-left", leftVersion.versionLabel)}
                     </div>
 
                     {/* ステージクリック・ドラッグ受付層 */}
@@ -1699,7 +2121,7 @@ export function CutReviewComparePanel({
                       className="pointer-events-none absolute inset-0 z-10"
                       style={{ clipPath: `inset(0 0 0 ${displaySplitPercent}%)` }}
                     >
-                      {renderVersionAnnotationsOverlay(rightVersion, true)}
+                      {renderVersionAnnotationsOverlay(rightVersion, true, "split-right")}
                     </div>
 
                     {/* 左版注釈オーバーレイ（左領域へクリップ） */}
@@ -1707,7 +2129,7 @@ export function CutReviewComparePanel({
                       className="pointer-events-none absolute inset-0 z-10"
                       style={{ clipPath: `inset(0 ${100 - displaySplitPercent}% 0 0)` }}
                     >
-                      {renderVersionAnnotationsOverlay(leftVersion, false)}
+                      {renderVersionAnnotationsOverlay(leftVersion, false, "split-left")}
                     </div>
 
                     <div
@@ -1729,13 +2151,13 @@ export function CutReviewComparePanel({
                 data-testid="cut-review-split-actions-bar"
                 className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]"
               >
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-[var(--text-secondary)]">
                     左({leftVersion?.versionLabel}):
                   </span>
                   {renderVersionActionControls(leftVersion, "cut-review-split-left-action", true)}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-[var(--text-secondary)]">
                     右({rightVersion?.versionLabel}):
                   </span>
@@ -1751,14 +2173,14 @@ export function CutReviewComparePanel({
               className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
             >
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     data-testid="cut-review-flip-toggle-btn"
                     onClick={() =>
                       setFlipShowingSide((prev) => (prev === "left" ? "right" : "left"))
                     }
-                    className="flex h-[22px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                    className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                   >
                     <Layers className="h-3 w-3" />
                     <span>
@@ -1770,7 +2192,7 @@ export function CutReviewComparePanel({
                     aria-label="交互切替Aの版"
                     value={leftVersion?.versionId ?? ""}
                     onChange={(e) => setLeftVersionId(e.target.value)}
-                    className="h-[20px] rounded-[2px] border px-1 text-[10px]"
+                    className="h-[20px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
                   >
                     {versions.map((v) => (
                       <option key={v.versionId} value={v.versionId}>
@@ -1782,7 +2204,7 @@ export function CutReviewComparePanel({
                     aria-label="交互切替Bの版"
                     value={rightVersion?.versionId ?? ""}
                     onChange={(e) => setRightVersionId(e.target.value)}
-                    className="h-[20px] rounded-[2px] border px-1 text-[10px]"
+                    className="h-[20px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
                   >
                     {versions.map((v) => (
                       <option key={v.versionId} value={v.versionId}>
@@ -1797,12 +2219,11 @@ export function CutReviewComparePanel({
               <div className="relative flex min-h-[140px] flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] p-1.5">
                 {flipVersion && (
                   <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
-                    <img
-                      src={flipVersion.mediaUrl}
-                      alt={`${selectedCut.cutCode} ${flipVersion.versionLabel}`}
-                      className="h-full w-full select-none object-contain"
-                      draggable={false}
-                    />
+                    {renderStageImage(
+                      flipVersion,
+                      "flip",
+                      `${selectedCut.cutCode} ${flipVersion.versionLabel}`,
+                    )}
                     <button
                       type="button"
                       aria-label="交互切替画面上で修正箇所を指定"
@@ -1813,7 +2234,7 @@ export function CutReviewComparePanel({
                       onLostPointerCapture={handleStagePointerCancel}
                       className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                     />
-                    {renderVersionAnnotationsOverlay(flipVersion, true)}
+                    {renderVersionAnnotationsOverlay(flipVersion, true, "flip")}
                     <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
                       {flipShowingSide === "left" ? "比較A" : "比較B"} · {flipVersion.versionLabel}{" "}
                       ({flipVersion.title})
@@ -1905,7 +2326,7 @@ export function CutReviewComparePanel({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   {[
                     { key: "left", title: leftVersion.versionLabel, take: leftVersion },
                     { key: "right", title: rightVersion.versionLabel, take: rightVersion },
@@ -1950,12 +2371,12 @@ export function CutReviewComparePanel({
       <aside
         data-testid="cut-review-sidebar"
         aria-label="修正指示一覧と登録"
-        className="flex min-h-0 w-[370px] shrink-0 flex-col overflow-hidden bg-[var(--bg-panel)] xl:w-[420px]"
+        className="flex w-full shrink-0 flex-col bg-[var(--bg-panel)] lg:min-h-0 lg:w-[370px] lg:overflow-hidden xl:w-[420px]"
       >
         {/* Filter Header */}
         <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]">
-          <div className="flex items-center justify-between gap-1">
-            <div className="flex items-center gap-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <div className="flex flex-wrap items-center gap-0.5">
               {(
                 [
                   { id: "all", label: `すべて (${annotations.length})` },
@@ -1997,6 +2418,14 @@ export function CutReviewComparePanel({
                 aria-label="修正指示・返信・担当者・カットを検索"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposingStudioKey(e) || e.repeat) return;
+                  if (e.key === "Escape" && searchQuery.length > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSearchQuery("");
+                  }
+                }}
                 placeholder="指示・返信・担当・カットで検索"
                 className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
@@ -2017,6 +2446,15 @@ export function CutReviewComparePanel({
               解除
             </button>
           </div>
+          {searchError && (
+            <p
+              role="alert"
+              data-testid="review-search-error"
+              className="m-0 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {searchError}
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-1">
             <div className="flex items-center gap-1">
@@ -2190,7 +2628,10 @@ export function CutReviewComparePanel({
                 data-testid="review-exchange-textarea"
                 aria-label="リテイク共有データ（Markdown / CSV / JSON）"
                 value={exchangeText}
-                onChange={(e) => setExchangeText(e.currentTarget.value)}
+                onChange={(e) => {
+                  if (exchangeFeedback?.kind === "error") setExchangeFeedback(null);
+                  setExchangeText(e.currentTarget.value);
+                }}
                 placeholder="書き出し結果、または取り込む JSON を貼り付け"
                 rows={4}
                 className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
@@ -2199,7 +2640,8 @@ export function CutReviewComparePanel({
           )}
 
           {exchangeFeedback && (
-            <output
+            <div
+              role={exchangeFeedback.kind === "error" ? "alert" : "status"}
               data-testid="review-exchange-feedback"
               className={`block rounded-[2px] border px-1.5 py-1 text-[10px] ${
                 exchangeFeedback.kind === "error"
@@ -2208,7 +2650,7 @@ export function CutReviewComparePanel({
               }`}
             >
               {exchangeFeedback.text}
-            </output>
+            </div>
           )}
         </div>
 
@@ -2256,8 +2698,8 @@ export function CutReviewComparePanel({
                   }`}
                 >
                   {/* Card Top Meta Row */}
-                  <div className="flex items-center justify-between gap-1">
-                    <div className="flex min-w-0 items-center gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
                       <span
                         className={`flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
                           isOut
@@ -2317,6 +2759,7 @@ export function CutReviewComparePanel({
                           onClick={() => {
                             setEditingAnnotationId(ann.annotationId);
                             setEditingInstructionDraft(ann.instruction);
+                            setEditingInstructionError(null);
                           }}
                           className="flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
@@ -2347,46 +2790,68 @@ export function CutReviewComparePanel({
 
                   {/* Instruction Body or Inline Editor */}
                   {isEditing ? (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        data-testid={`annotation-edit-input-${ann.annotationId}`}
-                        value={editingInstructionDraft}
-                        onChange={(e) => setEditingInstructionDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (isImeComposingStudioKey(e)) return;
-                          if (e.key === "Enter" && editingInstructionDraft.trim()) {
-                            handleEditWithHistory(ann, editingInstructionDraft);
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <input
+                          type="text"
+                          data-testid={`annotation-edit-input-${ann.annotationId}`}
+                          aria-label={`指示 #${pinNo} の編集内容`}
+                          value={editingInstructionDraft}
+                          onChange={(e) => {
+                            if (editingInstructionError) setEditingInstructionError(null);
+                            setEditingInstructionDraft(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (isImeComposingStudioKey(e) || e.repeat) return;
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              if (handleEditWithHistory(ann, editingInstructionDraft)) {
+                                setEditingAnnotationId(null);
+                              }
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setEditingAnnotationId(null);
+                              setEditingInstructionError(null);
+                            }
+                          }}
+                          className="h-[22px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`annotation-edit-save-${ann.annotationId}`}
+                          disabled={!editingInstructionDraft.trim()}
+                          onClick={() => {
+                            if (handleEditWithHistory(ann, editingInstructionDraft)) {
+                              setEditingAnnotationId(null);
+                            }
+                          }}
+                          className="flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                        >
+                          <Check className="h-3 w-3" />
+                          <span>保存</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
                             setEditingAnnotationId(null);
-                          } else if (e.key === "Escape") {
-                            e.stopPropagation();
-                            setEditingAnnotationId(null);
-                          }
-                        }}
-                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
-                      />
-                      <button
-                        type="button"
-                        data-testid={`annotation-edit-save-${ann.annotationId}`}
-                        disabled={!editingInstructionDraft.trim()}
-                        onClick={() => {
-                          if (handleEditWithHistory(ann, editingInstructionDraft)) {
-                            setEditingAnnotationId(null);
-                          }
-                        }}
-                        className="flex h-[22px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
-                      >
-                        <Check className="h-3 w-3" />
-                        <span>保存</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingAnnotationId(null)}
-                        className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] text-[var(--text-secondary)]"
-                        aria-label="編集を取消"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
+                            setEditingInstructionError(null);
+                          }}
+                          className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          aria-label="編集を取消"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                      {editingInstructionError && (
+                        <p
+                          role="alert"
+                          data-testid={`annotation-edit-error-${ann.annotationId}`}
+                          className="m-0 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                        >
+                          {editingInstructionError}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <p className="leading-snug text-[var(--text-primary)]">{ann.instruction}</p>
@@ -2398,70 +2863,167 @@ export function CutReviewComparePanel({
                       data-testid={`annotation-replies-${ann.annotationId}`}
                       className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
                     >
-                      {replies.map((rep) => (
-                        <div key={rep.replyId} className="text-[10px] leading-snug">
-                          <span className="font-semibold text-[var(--accent-focus)]">
-                            {rep.author}:{" "}
-                          </span>
-                          <span className="text-[var(--text-primary)]">{rep.body}</span>
-                        </div>
-                      ))}
+                      {(() => {
+                        const nextKey = makeDeduplicatedKeyFactory();
+                        return replies.map((rep) => (
+                          <div key={nextKey(rep.replyId)} className="text-[10px] leading-snug">
+                            <span className="font-semibold text-[var(--accent-focus)]">
+                              {rep.author}:{" "}
+                            </span>
+                            <span className="text-[var(--text-primary)]">{rep.body}</span>
+                          </div>
+                        ));
+                      })()}
                     </div>
                   )}
 
                   {/* Inline Reply Composer */}
                   {isReplyOpen && onAddAnnotationReply && (
-                    <div
-                      data-testid={`annotation-reply-form-${ann.annotationId}`}
-                      className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1"
-                    >
-                      <input
-                        type="text"
-                        aria-label="返信者名"
-                        value={replyAuthorDraft}
-                        onChange={(e) => setReplyAuthorDraft(e.target.value)}
-                        className="h-[21px] w-[72px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)]"
-                      />
-                      <input
-                        type="text"
-                        data-testid={`annotation-reply-input-${ann.annotationId}`}
-                        value={replyBodyDraft}
-                        onChange={(e) => setReplyBodyDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (isImeComposingStudioKey(e)) return;
-                          if (e.key === "Enter" && replyBodyDraft.trim()) {
-                            onAddAnnotationReply(
+                    <div className="space-y-1">
+                      <div
+                        data-testid={`annotation-reply-form-${ann.annotationId}`}
+                        className="flex flex-wrap items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1"
+                      >
+                        <input
+                          type="text"
+                          aria-label="返信者名"
+                          value={replyAuthorDraft}
+                          onChange={(e) => {
+                            if (replyError) setReplyError(null);
+                            setReplyAuthorDraft(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (isImeComposingStudioKey(e) || e.repeat) return;
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setReplyOpenAnnotationId(null);
+                              setReplyError(null);
+                            }
+                          }}
+                          className="h-[21px] w-[72px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)]"
+                        />
+                        <input
+                          type="text"
+                          data-testid={`annotation-reply-input-${ann.annotationId}`}
+                          aria-label="返信内容"
+                          value={replyBodyDraft}
+                          onChange={(e) => {
+                            if (replyError) setReplyError(null);
+                            setReplyBodyDraft(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (isImeComposingStudioKey(e) || e.repeat) return;
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setReplyOpenAnnotationId(null);
+                              setReplyError(null);
+                              return;
+                            }
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              if (hasDisallowedControlChars(replyAuthorDraft, false)) {
+                                setReplyError("返信者名に制御文字が含まれています");
+                                return;
+                              }
+                              if (replyAuthorDraft.length > MAX_REVIEW_SHORT_LEN) {
+                                setReplyError(
+                                  `返信者名は ${MAX_REVIEW_SHORT_LEN} 文字以内で入力してください`,
+                                );
+                                return;
+                              }
+                              if (hasDisallowedControlChars(replyBodyDraft, true)) {
+                                setReplyError("返信内容に制御文字が含まれています");
+                                return;
+                              }
+                              if (!replyBodyDraft.trim()) {
+                                setReplyError("返信内容を入力してください");
+                                return;
+                              }
+                              if (replyBodyDraft.length > MAX_REVIEW_BODY_LEN) {
+                                setReplyError(
+                                  `返信内容は ${MAX_REVIEW_BODY_LEN} 文字以内で入力してください`,
+                                );
+                                return;
+                              }
+                              const created = onAddAnnotationReply(
+                                ann.annotationId,
+                                replyAuthorDraft,
+                                replyBodyDraft,
+                              );
+                              if (created) {
+                                setReplyBodyDraft("");
+                                setReplyError(null);
+                              } else {
+                                setReplyError("返信を送信できませんでした");
+                              }
+                            }
+                          }}
+                          placeholder="対応報告や確認メモを返信..."
+                          className="h-[21px] min-w-[100px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`annotation-reply-submit-${ann.annotationId}`}
+                          disabled={!replyBodyDraft.trim()}
+                          onClick={() => {
+                            if (hasDisallowedControlChars(replyAuthorDraft, false)) {
+                              setReplyError("返信者名に制御文字が含まれています");
+                              return;
+                            }
+                            if (replyAuthorDraft.length > MAX_REVIEW_SHORT_LEN) {
+                              setReplyError(
+                                `返信者名は ${MAX_REVIEW_SHORT_LEN} 文字以内で入力してください`,
+                              );
+                              return;
+                            }
+                            if (hasDisallowedControlChars(replyBodyDraft, true)) {
+                              setReplyError("返信内容に制御文字が含まれています");
+                              return;
+                            }
+                            if (!replyBodyDraft.trim()) {
+                              setReplyError("返信内容を入力してください");
+                              return;
+                            }
+                            if (replyBodyDraft.length > MAX_REVIEW_BODY_LEN) {
+                              setReplyError(
+                                `返信内容は ${MAX_REVIEW_BODY_LEN} 文字以内で入力してください`,
+                              );
+                              return;
+                            }
+                            const created = onAddAnnotationReply(
                               ann.annotationId,
                               replyAuthorDraft,
                               replyBodyDraft,
                             );
-                            setReplyBodyDraft("");
-                          }
-                        }}
-                        placeholder="対応報告や確認メモを返信..."
-                        className="h-[21px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)]"
-                      />
-                      <button
-                        type="button"
-                        data-testid={`annotation-reply-submit-${ann.annotationId}`}
-                        disabled={!replyBodyDraft.trim()}
-                        onClick={() => {
-                          if (
-                            onAddAnnotationReply(ann.annotationId, replyAuthorDraft, replyBodyDraft)
-                          ) {
-                            setReplyBodyDraft("");
-                          }
-                        }}
-                        className="flex h-[21px] shrink-0 items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
-                      >
-                        <Send className="h-2.5 w-2.5" />
-                        <span>返信</span>
-                      </button>
+                            if (created) {
+                              setReplyBodyDraft("");
+                              setReplyError(null);
+                            } else {
+                              setReplyError("返信を送信できませんでした");
+                            }
+                          }}
+                          className="flex h-[21px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                        >
+                          <Send className="h-2.5 w-2.5" />
+                          <span>返信</span>
+                        </button>
+                      </div>
+                      {replyError && (
+                        <p
+                          role="alert"
+                          data-testid={`annotation-reply-error-${ann.annotationId}`}
+                          className="m-0 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                        >
+                          {replyError}
+                        </p>
+                      )}
                     </div>
                   )}
 
                   {/* Assignee, Pin, Reply Toggle & Jump Action */}
-                  <div className="flex items-center justify-between gap-1 pt-0.5 text-[10px] text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5 text-[10px] text-[var(--text-secondary)]">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="inline-flex items-center gap-0.5 truncate">
                         <User className="h-2.5 w-2.5 shrink-0" />
@@ -2478,8 +3040,15 @@ export function CutReviewComparePanel({
                           type="button"
                           data-testid={`annotation-reply-toggle-${ann.annotationId}`}
                           onClick={() => {
-                            setReplyAuthorDraft(ann.assignee);
-                            setReplyOpenAnnotationId(isReplyOpen ? null : ann.annotationId);
+                            if (isReplyOpen) {
+                              setReplyOpenAnnotationId(null);
+                              setReplyError(null);
+                            } else {
+                              setReplyAuthorDraft(ann.assignee);
+                              setReplyBodyDraft("");
+                              setReplyError(null);
+                              setReplyOpenAnnotationId(ann.annotationId);
+                            }
                           }}
                           className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
@@ -2573,13 +3142,16 @@ export function CutReviewComparePanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-[1fr_68px_1fr] gap-1">
+          <div className="grid grid-cols-2 gap-1 sm:grid-cols-[1fr_72px_1fr]">
             <select
               aria-label="対象の版"
               data-testid="annotation-form-version-select"
               value={draftTargetVersionId}
-              onChange={(e) => setDraftTargetVersionId(e.target.value)}
-              className="h-[23px] rounded-[2px] border px-1 text-[10px]"
+              onChange={(e) => {
+                if (annotationFormError) setAnnotationFormError(null);
+                setDraftTargetVersionId(e.target.value);
+              }}
+              className="col-span-2 h-[23px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] sm:col-span-1"
             >
               {versions.map((v) => (
                 <option key={v.versionId} value={v.versionId}>
@@ -2588,17 +3160,22 @@ export function CutReviewComparePanel({
               ))}
             </select>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
               aria-label="カット内コマ番号"
               data-testid="annotation-form-frame-input"
               min={0}
               max={Math.max(0, selectedCutFrameCount - 1)}
-              value={draftLocalFrame}
-              onChange={(e) =>
-                setDraftLocalFrame(
-                  clampReviewLocalFrame(Number(e.target.value) || 0, selectedCutFrameCount),
-                )
-              }
+              value={draftLocalFrameText}
+              onChange={(e) => {
+                if (annotationFormError) setAnnotationFormError(null);
+                const nextRaw = e.target.value;
+                setDraftLocalFrameText(nextRaw);
+                const parsed = parseStrictCutFrameDraft(nextRaw, selectedCutFrameCount);
+                if (parsed.ok) {
+                  setDraftLocalFrame(parsed.frame);
+                }
+              }}
               title={`カット先頭からのコマ番号 (0〜${Math.max(0, selectedCutFrameCount - 1)})`}
               className="h-[23px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-center text-[10px] tabular-nums text-[var(--text-primary)]"
             />
@@ -2607,7 +3184,10 @@ export function CutReviewComparePanel({
               aria-label="担当者"
               data-testid="annotation-form-assignee-input"
               value={draftAssignee}
-              onChange={(e) => setDraftAssignee(e.target.value)}
+              onChange={(e) => {
+                if (annotationFormError) setAnnotationFormError(null);
+                setDraftAssignee(e.target.value);
+              }}
               placeholder="担当者名"
               className="h-[23px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
             />
@@ -2619,9 +3199,12 @@ export function CutReviewComparePanel({
               aria-label="修正指示内容"
               data-testid="annotation-form-instruction-input"
               value={draftInstruction}
-              onChange={(e) => setDraftInstruction(e.target.value)}
+              onChange={(e) => {
+                if (annotationFormError) setAnnotationFormError(null);
+                setDraftInstruction(e.target.value);
+              }}
               onKeyDown={(e) => {
-                if (isImeComposingStudioKey(e)) return;
+                if (isImeComposingStudioKey(e) || e.repeat) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   handleSubmitAnnotation();
@@ -2635,11 +3218,20 @@ export function CutReviewComparePanel({
               data-testid="annotation-form-submit-btn"
               disabled={!draftInstruction.trim()}
               onClick={handleSubmitAnnotation}
-              className="h-[25px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              className="h-[25px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               登録
             </button>
           </div>
+          {annotationFormError && (
+            <p
+              role="alert"
+              data-testid="annotation-form-error"
+              className="m-0 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {annotationFormError}
+            </p>
+          )}
         </div>
       </aside>
     </section>
