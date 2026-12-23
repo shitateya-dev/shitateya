@@ -12,6 +12,35 @@ const MAX_PLANE_SUBDIVISIONS: u32 = 256;
 /// Maximum character count accepted by `create_extruded_text_mesh`.
 const MAX_EXTRUDED_TEXT_CHARS: usize = 512;
 
+#[inline]
+fn normalize_zero_f32(value: f32) -> f32 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+#[inline]
+fn normalize_zero_vec2(v: Vec2) -> Vec2 {
+    Vec2::new(normalize_zero_f32(v.x), normalize_zero_f32(v.y))
+}
+
+#[inline]
+fn normalize_zero_vec3(v: Vec3) -> Vec3 {
+    Vec3::new(
+        normalize_zero_f32(v.x),
+        normalize_zero_f32(v.y),
+        normalize_zero_f32(v.z),
+    )
+}
+
+#[inline]
+fn has_forbidden_text_char(s: &str) -> bool {
+    s.chars()
+        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}'))
+}
+
 fn default_vertex_color() -> ColorRgba {
     ColorRgba::WHITE
 }
@@ -54,38 +83,32 @@ impl MeshTexture3D {
         if w == 0 || h == 0 || expected.is_none_or(|n| self.pixels.len() < n) {
             return ColorRgba::WHITE;
         }
-        let u = if uv.x.is_finite() {
-            uv.x - uv.x.floor()
-        } else {
-            0.0
+        let wrap01 = |t: f32| -> f64 {
+            if !t.is_finite() {
+                return 0.0;
+            }
+            let tf = f64::from(t);
+            let r = tf - tf.floor();
+            if (0.0..1.0).contains(&r) {
+                r
+            } else {
+                0.0
+            }
         };
-        let v = if uv.y.is_finite() {
-            uv.y - uv.y.floor()
-        } else {
-            0.0
-        };
-        let fx_pos = u * (w as f32) - 0.5;
-        let fy_pos = v * (h as f32) - 0.5;
-        let x0_i = fx_pos.floor() as isize;
-        let y0_i = fy_pos.floor() as isize;
-        let tx = fx_pos - x0_i as f32;
-        let ty = fy_pos - y0_i as f32;
+        let u = wrap01(uv.x);
+        let v = wrap01(uv.y);
+        let max_xi = (w - 1) as isize;
+        let max_yi = (h - 1) as isize;
+        let fx_pos = u * (w as f64) - 0.5;
+        let fy_pos = v * (h as f64) - 0.5;
+        let x0_i = (fx_pos.floor() as isize).clamp(-1, max_xi);
+        let y0_i = (fy_pos.floor() as isize).clamp(-1, max_yi);
+        let tx = (fx_pos - x0_i as f64).clamp(0.0, 1.0) as f32;
+        let ty = (fy_pos - y0_i as f64).clamp(0.0, 1.0) as f32;
 
-        let x0 = if x0_i < 0 {
-            w - 1
-        } else if (x0_i as usize) >= w {
-            0
-        } else {
-            x0_i as usize
-        };
+        let x0 = if x0_i < 0 { w - 1 } else { x0_i as usize };
         let x1 = if x0 + 1 == w { 0 } else { x0 + 1 };
-        let y0 = if y0_i < 0 {
-            h - 1
-        } else if (y0_i as usize) >= h {
-            0
-        } else {
-            y0_i as usize
-        };
+        let y0 = if y0_i < 0 { h - 1 } else { y0_i as usize };
         let y1 = if y0 + 1 == h { 0 } else { y0 + 1 };
 
         let row0 = y0 * w;
@@ -102,22 +125,30 @@ impl MeshTexture3D {
         let w11 = tx * ty * INV_255;
 
         ColorRgba::new(
-            f32::from(px[o00]) * w00
-                + f32::from(px[o10]) * w10
-                + f32::from(px[o01]) * w01
-                + f32::from(px[o11]) * w11,
-            f32::from(px[o00 + 1]) * w00
-                + f32::from(px[o10 + 1]) * w10
-                + f32::from(px[o01 + 1]) * w01
-                + f32::from(px[o11 + 1]) * w11,
-            f32::from(px[o00 + 2]) * w00
-                + f32::from(px[o10 + 2]) * w10
-                + f32::from(px[o01 + 2]) * w01
-                + f32::from(px[o11 + 2]) * w11,
-            f32::from(px[o00 + 3]) * w00
-                + f32::from(px[o10 + 3]) * w10
-                + f32::from(px[o01 + 3]) * w01
-                + f32::from(px[o11 + 3]) * w11,
+            normalize_zero_f32(
+                f32::from(px[o00]) * w00
+                    + f32::from(px[o10]) * w10
+                    + f32::from(px[o01]) * w01
+                    + f32::from(px[o11]) * w11,
+            ),
+            normalize_zero_f32(
+                f32::from(px[o00 + 1]) * w00
+                    + f32::from(px[o10 + 1]) * w10
+                    + f32::from(px[o01 + 1]) * w01
+                    + f32::from(px[o11 + 1]) * w11,
+            ),
+            normalize_zero_f32(
+                f32::from(px[o00 + 2]) * w00
+                    + f32::from(px[o10 + 2]) * w10
+                    + f32::from(px[o01 + 2]) * w01
+                    + f32::from(px[o11 + 2]) * w11,
+            ),
+            normalize_zero_f32(
+                f32::from(px[o00 + 3]) * w00
+                    + f32::from(px[o10 + 3]) * w10
+                    + f32::from(px[o01 + 3]) * w01
+                    + f32::from(px[o11 + 3]) * w11,
+            ),
         )
     }
 }
@@ -190,6 +221,16 @@ impl MeshMaterial3D {
                 "mesh material colors must be finite".to_string(),
             ));
         }
+        if self.base_color.r < 0.0 || self.base_color.g < 0.0 || self.base_color.b < 0.0 {
+            return Err(Scene3DError::InvalidConfig(
+                "mesh material base_color RGB components must be >= 0.0".to_string(),
+            ));
+        }
+        if self.emissive.r < 0.0 || self.emissive.g < 0.0 || self.emissive.b < 0.0 {
+            return Err(Scene3DError::InvalidConfig(
+                "mesh material emissive RGB components must be >= 0.0".to_string(),
+            ));
+        }
         if self
             .emissive_factor
             .iter()
@@ -219,14 +260,14 @@ impl MeshMaterial3D {
             )));
         }
         if let Some(tex_idx) = self.base_color_texture {
-            if (tex_idx as usize) >= texture_count {
+            if !usize::try_from(tex_idx).is_ok_and(|idx| idx < texture_count) {
                 return Err(Scene3DError::InvalidConfig(format!(
                     "mesh material base_color_texture index {tex_idx} out of bounds (textures={texture_count})"
                 )));
             }
         }
         if let Some(tex_idx) = self.emissive_texture {
-            if (tex_idx as usize) >= texture_count {
+            if !usize::try_from(tex_idx).is_ok_and(|idx| idx < texture_count) {
                 return Err(Scene3DError::InvalidConfig(format!(
                     "mesh material emissive_texture index {tex_idx} out of bounds (textures={texture_count})"
                 )));
@@ -304,6 +345,11 @@ impl Mesh3D {
     }
 
     pub fn validate(&self) -> Result<(), Scene3DError> {
+        if has_forbidden_text_char(&self.name) {
+            return Err(Scene3DError::InvalidConfig(
+                "mesh name must not contain control or invisible separator characters".to_string(),
+            ));
+        }
         if self.vertices.is_empty() {
             return Err(Scene3DError::InvalidConfig(format!(
                 "mesh '{}' has no vertices",
@@ -329,9 +375,19 @@ impl Mesh3D {
                     self.name
                 )));
             }
+            if v.color.r < 0.0
+                || v.color.g < 0.0
+                || v.color.b < 0.0
+                || !(0.0..=1.0).contains(&v.color.a)
+            {
+                return Err(Scene3DError::InvalidConfig(format!(
+                    "mesh '{}' vertex #{idx} color must have RGB >= 0.0 and alpha within [0.0, 1.0]",
+                    self.name
+                )));
+            }
         }
         for &i in &self.indices {
-            if (i as usize) >= vcount {
+            if !usize::try_from(i).is_ok_and(|idx| idx < vcount) {
                 return Err(Scene3DError::InvalidConfig(format!(
                     "mesh '{}' index {i} out of bounds (vertices={vcount})",
                     self.name
@@ -356,7 +412,7 @@ impl Mesh3D {
         }
         for (tri_idx, mat_opt) in self.triangle_materials.iter().enumerate() {
             if let Some(mat_idx) = *mat_opt {
-                if (mat_idx as usize) >= self.materials.len() {
+                if !usize::try_from(mat_idx).is_ok_and(|idx| idx < self.materials.len()) {
                     return Err(Scene3DError::InvalidConfig(format!(
                         "mesh '{}' triangle #{tri_idx} material index {mat_idx} out of bounds (materials={})",
                         self.name,
@@ -424,9 +480,9 @@ impl Mesh3D {
             let py = ((f64::from(v.position.y) - cy) * scale) as f32;
             let pz = ((f64::from(v.position.z) - cz) * scale) as f32;
             let position = if px.is_finite() && py.is_finite() && pz.is_finite() {
-                Vec3::new(px, py, pz)
+                normalize_zero_vec3(Vec3::new(px, py, pz))
             } else if v.position.is_finite() {
-                v.position
+                normalize_zero_vec3(v.position)
             } else {
                 Vec3::ZERO
             };
@@ -453,7 +509,13 @@ impl Mesh3D {
     pub fn recompute_smooth_normals(&mut self) {
         let mut accum = vec![[0.0_f64; 3]; self.vertices.len()];
         for tri in self.indices.as_chunks::<3>().0 {
-            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let (Ok(i0), Ok(i1), Ok(i2)) = (
+                usize::try_from(tri[0]),
+                usize::try_from(tri[1]),
+                usize::try_from(tri[2]),
+            ) else {
+                continue;
+            };
             if i0 >= self.vertices.len() || i1 >= self.vertices.len() || i2 >= self.vertices.len() {
                 continue;
             }
@@ -492,7 +554,11 @@ impl Mesh3D {
             let sz = acc[2] / max_abs;
             let len = (sx * sx + sy * sy + sz * sz).sqrt();
             if len.is_finite() && len > 0.0 {
-                v.normal = Vec3::new((sx / len) as f32, (sy / len) as f32, (sz / len) as f32);
+                v.normal = normalize_zero_vec3(Vec3::new(
+                    (sx / len) as f32,
+                    (sy / len) as f32,
+                    (sz / len) as f32,
+                ));
             } else {
                 v.normal = Vec3::UNIT_Z;
             }
@@ -654,8 +720,13 @@ pub fn create_sphere_mesh(radius: f32, segments: u32, rings: u32) -> Mesh3D {
             let theta = u * TAU;
             let (sin_theta, cos_theta) = theta.sin_cos();
 
-            let normal = Vec3::new(sin_phi * cos_theta, cos_phi, sin_phi * sin_theta);
-            vertices.push(Vertex3D::new(normal * r, normal, Vec2::new(u, v)));
+            let normal =
+                normalize_zero_vec3(Vec3::new(sin_phi * cos_theta, cos_phi, sin_phi * sin_theta));
+            vertices.push(Vertex3D::new(
+                normalize_zero_vec3(normal * r),
+                normal,
+                normalize_zero_vec2(Vec2::new(u, v)),
+            ));
         }
     }
 
@@ -694,9 +765,9 @@ pub fn create_plane_mesh(width: f32, depth: f32, subdivisions: u32) -> Mesh3D {
             let u = ix as f32 / divs as f32;
             let x = (u - 0.5) * w;
             vertices.push(Vertex3D::new(
-                Vec3::new(x, 0.0, z),
+                normalize_zero_vec3(Vec3::new(x, 0.0, z)),
                 Vec3::UNIT_Y,
-                Vec2::new(u, v),
+                normalize_zero_vec2(Vec2::new(u, v)),
             ));
         }
     }
@@ -729,16 +800,16 @@ pub fn create_cylinder_mesh(radius: f32, height: f32, segments: u32) -> Mesh3D {
         let u = s as f32 / segs as f32;
         let theta = u * TAU;
         let (sin_t, cos_t) = theta.sin_cos();
-        let normal = Vec3::new(cos_t, 0.0, sin_t);
+        let normal = normalize_zero_vec3(Vec3::new(cos_t, 0.0, sin_t));
         vertices.push(Vertex3D::new(
-            Vec3::new(cos_t * r, -half_h, sin_t * r),
+            normalize_zero_vec3(Vec3::new(cos_t * r, -half_h, sin_t * r)),
             normal,
-            Vec2::new(u, 0.0),
+            normalize_zero_vec2(Vec2::new(u, 0.0)),
         ));
         vertices.push(Vertex3D::new(
-            Vec3::new(cos_t * r, half_h, sin_t * r),
+            normalize_zero_vec3(Vec3::new(cos_t * r, half_h, sin_t * r)),
             normal,
-            Vec2::new(u, 1.0),
+            normalize_zero_vec2(Vec2::new(u, 1.0)),
         ));
     }
     for s in 0..segs {
@@ -772,9 +843,10 @@ pub fn create_cylinder_mesh(radius: f32, height: f32, segments: u32) -> Mesh3D {
 
     // Bottom cap (-Y)
     let bot_center = vertices.len() as u32;
+    let bot_normal = normalize_zero_vec3(-Vec3::UNIT_Y);
     vertices.push(Vertex3D::new(
         Vec3::new(0.0, -half_h, 0.0),
-        -Vec3::UNIT_Y,
+        bot_normal,
         Vec2::new(0.5, 0.5),
     ));
     let bot_ring = vertices.len() as u32;
@@ -782,9 +854,9 @@ pub fn create_cylinder_mesh(radius: f32, height: f32, segments: u32) -> Mesh3D {
         let theta = (s as f32 / segs as f32) * TAU;
         let (sin_t, cos_t) = theta.sin_cos();
         vertices.push(Vertex3D::new(
-            Vec3::new(cos_t * r, -half_h, sin_t * r),
-            -Vec3::UNIT_Y,
-            Vec2::new(0.5 + 0.5 * cos_t, 0.5 + 0.5 * sin_t),
+            normalize_zero_vec3(Vec3::new(cos_t * r, -half_h, sin_t * r)),
+            bot_normal,
+            normalize_zero_vec2(Vec2::new(0.5 + 0.5 * cos_t, 0.5 + 0.5 * sin_t)),
         ));
     }
     for s in 0..segs {
@@ -820,10 +892,20 @@ pub fn create_torus_mesh(
             let (sin_theta, cos_theta) = theta.sin_cos();
 
             let radial = big_r + small_r * cos_theta;
-            let pos = Vec3::new(radial * cos_phi, radial * sin_phi, small_r * sin_theta);
-            let normal = Vec3::new(cos_theta * cos_phi, cos_theta * sin_phi, sin_theta)
-                .normalize_or(Vec3::UNIT_Z);
-            vertices.push(Vertex3D::new(pos, normal, Vec2::new(u, v)));
+            let pos = normalize_zero_vec3(Vec3::new(
+                radial * cos_phi,
+                radial * sin_phi,
+                small_r * sin_theta,
+            ));
+            let normal = normalize_zero_vec3(
+                Vec3::new(cos_theta * cos_phi, cos_theta * sin_phi, sin_theta)
+                    .normalize_or(Vec3::UNIT_Z),
+            );
+            vertices.push(Vertex3D::new(
+                pos,
+                normal,
+                normalize_zero_vec2(Vec2::new(u, v)),
+            ));
         }
     }
 
@@ -864,6 +946,11 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
             config.letter_spacing
         )));
     }
+    if has_forbidden_text_char(&config.text) {
+        return Err(Scene3DError::InvalidConfig(
+            "3D text string must not contain control or invisible separator characters".to_string(),
+        ));
+    }
 
     let trimmed = config.text.trim();
     if trimmed.is_empty() {
@@ -879,26 +966,41 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
             chars.len()
         )));
     }
+    let letter_spacing = normalize_zero_f32(config.letter_spacing);
     let glyph_cols = 5_usize;
     let glyph_rows = 7_usize;
-    let cell = config.height / glyph_rows as f32;
-    let glyph_width = cell * glyph_cols as f32;
-    let advance = glyph_width + config.letter_spacing * config.height;
-    let total_width = glyph_width + advance * (chars.len().saturating_sub(1) as f32);
-    let half_w = total_width * 0.5;
+    let height_f64 = f64::from(config.height);
+    let cell_f64 = height_f64 / glyph_rows as f64;
+    let glyph_width_f64 = cell_f64 * glyph_cols as f64;
+    let advance_f64 = glyph_width_f64 + f64::from(letter_spacing) * height_f64;
+    let total_width_f64 = glyph_width_f64 + advance_f64 * (chars.len().saturating_sub(1) as f64);
+    let half_w_f64 = total_width_f64 * 0.5;
+    let cell = cell_f64 as f32;
+    let advance = advance_f64 as f32;
+    let half_w = half_w_f64 as f32;
     let half_h = config.height * 0.5;
     let half_d = config.depth * 0.5;
     if !cell.is_finite()
         || cell <= 0.0
-        || !glyph_width.is_finite()
         || !advance.is_finite()
-        || !total_width.is_finite()
         || !half_w.is_finite()
         || !half_h.is_finite()
+        || half_h <= 0.0
         || !half_d.is_finite()
+        || half_d <= 0.0
     {
         return Err(Scene3DError::InvalidConfig(
             "3D text dimensions overflow finite coordinates".to_string(),
+        ));
+    }
+    // Reject precision-collapsed dimensions where voxel quads lose positive width, height, or depth.
+    if -half_w + cell <= -half_w
+        || half_w - cell >= half_w
+        || half_h - cell >= half_h
+        || -half_d >= half_d
+    {
+        return Err(Scene3DError::InvalidConfig(
+            "3D text dimensions lose precision and collapse to degenerate geometry".to_string(),
         ));
     }
 
@@ -910,7 +1012,7 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
             continue;
         }
         let pattern = glyph_5x7(ch.to_ascii_uppercase());
-        let origin_x = -half_w + char_idx as f32 * advance;
+        let origin_x = (-half_w_f64 + char_idx as f64 * advance_f64) as f32;
 
         let is_filled = |r: isize, c: isize| -> bool {
             if r < 0 || c < 0 || r >= glyph_rows as isize || c >= glyph_cols as isize {
@@ -929,6 +1031,17 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
                 let x1 = x0 + cell;
                 let y1 = half_h - r as f32 * cell;
                 let y0 = y1 - cell;
+                if !x0.is_finite()
+                    || !x1.is_finite()
+                    || !y0.is_finite()
+                    || !y1.is_finite()
+                    || x1 <= x0
+                    || y1 <= y0
+                {
+                    return Err(Scene3DError::InvalidConfig(
+                        "3D text voxel dimensions collapse to degenerate geometry".to_string(),
+                    ));
+                }
 
                 // Front face (+Z)
                 push_quad(
@@ -1027,6 +1140,7 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
 
 fn push_quad(vertices: &mut Vec<Vertex3D>, indices: &mut Vec<u32>, corners: [Vec3; 4], n: Vec3) {
     let base = vertices.len() as u32;
+    let normal = normalize_zero_vec3(n);
     let uvs = [
         Vec2::new(0.0, 0.0),
         Vec2::new(1.0, 0.0),
@@ -1034,7 +1148,7 @@ fn push_quad(vertices: &mut Vec<Vertex3D>, indices: &mut Vec<u32>, corners: [Vec
         Vec2::new(0.0, 1.0),
     ];
     for (pos, uv) in corners.into_iter().zip(uvs) {
-        vertices.push(Vertex3D::new(pos, n, uv));
+        vertices.push(Vertex3D::new(normalize_zero_vec3(pos), normal, uv));
     }
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
