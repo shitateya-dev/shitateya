@@ -685,7 +685,10 @@ export function AudioAutomationEnvelopePanel({
 
   const timeFocusedRef = useRef(false);
   const gainFocusedRef = useRef(false);
-  const focusedEscapeHandlerRef = useRef<(() => boolean) | null>(null);
+  const focusedFieldRef = useRef<"time" | "gain" | "name" | "note" | "search" | "share" | null>(
+    null,
+  );
+  const tryEscapeFocusedFieldRef = useRef<() => boolean>(() => false);
   const skipNextTimeBlurRef = useRef(false);
   const skipNextGainBlurRef = useRef(false);
   const timeOriginRef = useRef("0");
@@ -791,9 +794,8 @@ export function AudioAutomationEnvelopePanel({
         cancelActivePointDrag();
         return;
       }
-      const focusedEsc = focusedEscapeHandlerRef.current;
-      if (focusedEsc?.()) {
-        focusedEscapeHandlerRef.current = null;
+      if (tryEscapeFocusedFieldRef.current()) {
+        focusedFieldRef.current = null;
         return;
       }
       setRecipesOpen(false);
@@ -807,9 +809,8 @@ export function AudioAutomationEnvelopePanel({
         cancelActivePointDrag();
         return;
       }
-      const focusedEsc = focusedEscapeHandlerRef.current;
-      if (focusedEsc?.()) {
-        focusedEscapeHandlerRef.current = null;
+      if (tryEscapeFocusedFieldRef.current()) {
+        focusedFieldRef.current = null;
         return;
       }
       setShareOpen(false);
@@ -931,6 +932,7 @@ export function AudioAutomationEnvelopePanel({
     setNoticeSafe(null, "ok");
     timeFocusedRef.current = false;
     gainFocusedRef.current = false;
+    focusedFieldRef.current = null;
     skipNextTimeBlurRef.current = false;
     skipNextGainBlurRef.current = false;
     skipNextRecipeNameBlurRef.current = false;
@@ -1383,7 +1385,7 @@ export function AudioAutomationEnvelopePanel({
   };
 
   const handleNumericInputBlur = (field: "time" | "gain") => {
-    focusedEscapeHandlerRef.current = null;
+    if (focusedFieldRef.current === field) focusedFieldRef.current = null;
     if (field === "time") {
       timeFocusedRef.current = false;
       if (skipNextTimeBlurRef.current) {
@@ -1465,6 +1467,64 @@ export function AudioAutomationEnvelopePanel({
         e.currentTarget.blur();
       }
     }
+  };
+
+  // Always read latest state when capture-phase Escape fires while an input is focused
+  tryEscapeFocusedFieldRef.current = () => {
+    const field = focusedFieldRef.current;
+    if (!field) return false;
+    const blurActive = () => {
+      if (typeof document !== "undefined") {
+        (document.activeElement as { blur?: () => void } | null)?.blur?.();
+      }
+    };
+    if (field === "time") {
+      timeFocusedRef.current = false;
+      skipNextTimeBlurRef.current = true;
+      revertNumericField("time");
+      blurActive();
+      return true;
+    }
+    if (field === "gain") {
+      gainFocusedRef.current = false;
+      skipNextGainBlurRef.current = true;
+      revertNumericField("gain");
+      blurActive();
+      return true;
+    }
+    if (field === "name") {
+      if (recipeNameError === null && recipeNameDraft.length === 0) return false;
+      skipNextRecipeNameBlurRef.current = true;
+      setRecipeNameDraft(recipeNameOriginRef.current);
+      setRecipeNameError(null);
+      blurActive();
+      return true;
+    }
+    if (field === "note") {
+      if (recipeNoteError === null && recipeNoteDraft.length === 0) return false;
+      skipNextRecipeNoteBlurRef.current = true;
+      setRecipeNoteDraft(recipeNoteOriginRef.current);
+      setRecipeNoteError(null);
+      blurActive();
+      return true;
+    }
+    if (field === "search") {
+      if (recipeSearchError === null && recipeSearchQuery.length === 0) return false;
+      skipNextRecipeSearchBlurRef.current = true;
+      setRecipeSearchQuery(recipeSearchOriginRef.current);
+      setEffectiveRecipeSearchQuery(recipeSearchOriginRef.current);
+      setRecipeSearchError(null);
+      blurActive();
+      return true;
+    }
+    if (field === "share") {
+      if (shareError === null) return false;
+      setShareText(shareTextOriginRef.current);
+      setShareError(null);
+      blurActive();
+      return true;
+    }
+    return false;
   };
 
   const handleShareTextareaKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -2395,22 +2455,10 @@ export function AudioAutomationEnvelopePanel({
                     onFocus={() => {
                       if (recipeSearchError === null)
                         recipeSearchOriginRef.current = recipeSearchQuery;
-                      focusedEscapeHandlerRef.current = () => {
-                        if (recipeSearchError !== null || recipeSearchQuery.length > 0) {
-                          skipNextRecipeSearchBlurRef.current = true;
-                          setRecipeSearchQuery(recipeSearchOriginRef.current);
-                          setEffectiveRecipeSearchQuery(recipeSearchOriginRef.current);
-                          setRecipeSearchError(null);
-                          if (typeof document !== "undefined") {
-                            (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                          }
-                          return true;
-                        }
-                        return false;
-                      };
+                      focusedFieldRef.current = "search";
                     }}
                     onBlur={() => {
-                      focusedEscapeHandlerRef.current = null;
+                      if (focusedFieldRef.current === "search") focusedFieldRef.current = null;
                       if (skipNextRecipeSearchBlurRef.current) {
                         skipNextRecipeSearchBlurRef.current = false;
                       }
@@ -2487,21 +2535,10 @@ export function AudioAutomationEnvelopePanel({
                 value={recipeNameDraft}
                 onFocus={() => {
                   if (recipeNameError === null) recipeNameOriginRef.current = recipeNameDraft;
-                  focusedEscapeHandlerRef.current = () => {
-                    if (recipeNameError !== null || recipeNameDraft.length > 0) {
-                      skipNextRecipeNameBlurRef.current = true;
-                      setRecipeNameDraft(recipeNameOriginRef.current);
-                      setRecipeNameError(null);
-                      if (typeof document !== "undefined") {
-                        (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                      }
-                      return true;
-                    }
-                    return false;
-                  };
+                  focusedFieldRef.current = "name";
                 }}
                 onBlur={() => {
-                  focusedEscapeHandlerRef.current = null;
+                  if (focusedFieldRef.current === "name") focusedFieldRef.current = null;
                   if (skipNextRecipeNameBlurRef.current) {
                     skipNextRecipeNameBlurRef.current = false;
                     return;
@@ -2543,21 +2580,10 @@ export function AudioAutomationEnvelopePanel({
                 value={recipeNoteDraft}
                 onFocus={() => {
                   if (recipeNoteError === null) recipeNoteOriginRef.current = recipeNoteDraft;
-                  focusedEscapeHandlerRef.current = () => {
-                    if (recipeNoteError !== null || recipeNoteDraft.length > 0) {
-                      skipNextRecipeNoteBlurRef.current = true;
-                      setRecipeNoteDraft(recipeNoteOriginRef.current);
-                      setRecipeNoteError(null);
-                      if (typeof document !== "undefined") {
-                        (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                      }
-                      return true;
-                    }
-                    return false;
-                  };
+                  focusedFieldRef.current = "note";
                 }}
                 onBlur={() => {
-                  focusedEscapeHandlerRef.current = null;
+                  if (focusedFieldRef.current === "note") focusedFieldRef.current = null;
                   if (skipNextRecipeNoteBlurRef.current) {
                     skipNextRecipeNoteBlurRef.current = false;
                     return;
@@ -2838,20 +2864,10 @@ export function AudioAutomationEnvelopePanel({
               value={shareText}
               onFocus={() => {
                 if (shareError === null) shareTextOriginRef.current = shareText;
-                focusedEscapeHandlerRef.current = () => {
-                  if (shareError !== null) {
-                    setShareText(shareTextOriginRef.current);
-                    setShareError(null);
-                    if (typeof document !== "undefined") {
-                      (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                    }
-                    return true;
-                  }
-                  return false;
-                };
+                focusedFieldRef.current = "share";
               }}
               onBlur={() => {
-                focusedEscapeHandlerRef.current = null;
+                if (focusedFieldRef.current === "share") focusedFieldRef.current = null;
               }}
               onChange={(e) => {
                 setShareText(e.target.value);
@@ -3130,15 +3146,7 @@ export function AudioAutomationEnvelopePanel({
                       timeFocusedRef.current = true;
                       if (timeError === null)
                         timeOriginRef.current = formatPointTimeDraft(selectedPoint);
-                      focusedEscapeHandlerRef.current = () => {
-                        timeFocusedRef.current = false;
-                        skipNextTimeBlurRef.current = true;
-                        revertNumericField("time");
-                        if (typeof document !== "undefined") {
-                          (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                        }
-                        return true;
-                      };
+                      focusedFieldRef.current = "time";
                     }}
                     onBlur={() => handleNumericInputBlur("time")}
                     onKeyDown={(e) => handleNumericInputKeyDown("time", e)}
@@ -3169,15 +3177,7 @@ export function AudioAutomationEnvelopePanel({
                       gainFocusedRef.current = true;
                       if (gainError === null)
                         gainOriginRef.current = formatPointGainDraft(selectedPoint);
-                      focusedEscapeHandlerRef.current = () => {
-                        gainFocusedRef.current = false;
-                        skipNextGainBlurRef.current = true;
-                        revertNumericField("gain");
-                        if (typeof document !== "undefined") {
-                          (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                        }
-                        return true;
-                      };
+                      focusedFieldRef.current = "gain";
                     }}
                     onBlur={() => handleNumericInputBlur("gain")}
                     onKeyDown={(e) => handleNumericInputKeyDown("gain", e)}

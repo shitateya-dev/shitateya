@@ -839,6 +839,25 @@ describe("Issue #1199: 色合わせ比較パネル＆音量オートメーショ
     expect(repBtnEv.preventDefault).toHaveBeenCalledTimes(1);
     expect(repBtnEv.stopPropagation).toHaveBeenCalledTimes(1);
 
+    // stale closure 回帰検証: 空の recipe-name にフォーカス → 49文字入力エラー → capture Escape でドロワーを閉じず入力復帰＆エラー解除
+    await act(async () => {
+      clickEl(h.container.findByTestId("automation-recipes-toggle-btn") as TestElement);
+    });
+    const recName = h.container.findByTestId("automation-recipe-name-input") as TestElement;
+    expect(recName.value).toBe("");
+    await act(async () => {
+      focusEl(recName);
+      setInputValue(recName, "あ".repeat(49));
+    });
+    expect(recName.getAttribute("aria-invalid")).toBe("true");
+    await act(async () => {
+      expect(invokeTopModalEscapeHandler()).toBe(true);
+    });
+    expect(recName.value).toBe("");
+    expect(recName.getAttribute("aria-invalid")).toBeNull();
+    expect(h.container.findByTestId("automation-recipes-drawer")).not.toBeNull();
+    expect(h.container.findByTestId("automation-share-drawer")).not.toBeNull();
+
     // 2. ColorMatchWipePanel: スポイト ON → 共有ドロワー開 の順でも capture 経路 Escape はスポイト解除が優先
     await h.render(
       createElement(ColorMatchWipePanel, {

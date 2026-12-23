@@ -742,7 +742,10 @@ export function ColorMatchWipePanel({
   const skipNextWpBlurRef = useRef<[boolean, boolean, boolean]>([false, false, false]);
   const wpOriginRef = useRef<[string, string, string]>(rgbDraftTuple(config.whitePointRgb));
   const eyedropperArmedRef = useRef(eyedropperArmed);
-  const focusedEscapeHandlerRef = useRef<(() => boolean) | null>(null);
+  const focusedFieldRef = useRef<
+    { kind: "wp"; channel: 0 | 1 | 2 } | { kind: "name" | "note" | "search" | "share" } | null
+  >(null);
+  const tryEscapeFocusedFieldRef = useRef<() => boolean>(() => false);
   const presetNameOriginRef = useRef("");
   const presetNoteOriginRef = useRef("");
   const searchOriginRef = useRef("");
@@ -895,9 +898,8 @@ export function ColorMatchWipePanel({
         setEyedropperArmed(false);
         return;
       }
-      const focusedEsc = focusedEscapeHandlerRef.current;
-      if (focusedEsc?.()) {
-        focusedEscapeHandlerRef.current = null;
+      if (tryEscapeFocusedFieldRef.current()) {
+        focusedFieldRef.current = null;
         return;
       }
       setShareDrawerOpen(false);
@@ -987,6 +989,7 @@ export function ColorMatchWipePanel({
       wpOriginRef.current = [...freshWp];
       wpFocusedRef.current = [false, false, false];
       skipNextWpBlurRef.current = [false, false, false];
+      focusedFieldRef.current = null;
       setWpDrafts(freshWp);
       setWpErrors([null, null, null]);
       setPresetNameInput("");
@@ -1194,21 +1197,17 @@ export function ColorMatchWipePanel({
   const handleWhitePointFocus = (channelIndex: 0 | 1 | 2) => {
     wpFocusedRef.current[channelIndex] = true;
     wpOriginRef.current[channelIndex] = String(clampByte(config.whitePointRgb[channelIndex]));
-    focusedEscapeHandlerRef.current = () => {
-      wpFocusedRef.current[channelIndex] = false;
-      skipNextWpBlurRef.current[channelIndex] = true;
-      revertWhitePointChannel(channelIndex);
-      if (typeof document !== "undefined") {
-        const el = document.activeElement as { blur?: () => void } | null;
-        el?.blur?.();
-      }
-      return true;
-    };
+    focusedFieldRef.current = { kind: "wp", channel: channelIndex };
   };
 
   const handleWhitePointBlur = (channelIndex: 0 | 1 | 2) => {
     wpFocusedRef.current[channelIndex] = false;
-    focusedEscapeHandlerRef.current = null;
+    if (
+      focusedFieldRef.current?.kind === "wp" &&
+      focusedFieldRef.current.channel === channelIndex
+    ) {
+      focusedFieldRef.current = null;
+    }
     if (skipNextWpBlurRef.current[channelIndex]) {
       skipNextWpBlurRef.current[channelIndex] = false;
       return;
@@ -1329,6 +1328,57 @@ export function ColorMatchWipePanel({
         event.currentTarget.blur();
       }
     }
+  };
+
+  // Always read latest state when capture-phase Escape fires while an input is focused
+  tryEscapeFocusedFieldRef.current = () => {
+    const field = focusedFieldRef.current;
+    if (!field) return false;
+    const blurActive = () => {
+      if (typeof document !== "undefined") {
+        (document.activeElement as { blur?: () => void } | null)?.blur?.();
+      }
+    };
+    if (field.kind === "wp") {
+      wpFocusedRef.current[field.channel] = false;
+      skipNextWpBlurRef.current[field.channel] = true;
+      revertWhitePointChannel(field.channel);
+      blurActive();
+      return true;
+    }
+    if (field.kind === "name") {
+      if (presetNameError === null && presetNameInput.length === 0) return false;
+      skipNextPresetNameBlurRef.current = true;
+      setPresetNameInput(presetNameOriginRef.current);
+      setPresetNameError(null);
+      blurActive();
+      return true;
+    }
+    if (field.kind === "note") {
+      if (presetNoteError === null && presetNoteInput.length === 0) return false;
+      skipNextPresetNoteBlurRef.current = true;
+      setPresetNoteInput(presetNoteOriginRef.current);
+      setPresetNoteError(null);
+      blurActive();
+      return true;
+    }
+    if (field.kind === "search") {
+      if (searchError === null && searchQuery.length === 0) return false;
+      skipNextSearchBlurRef.current = true;
+      setSearchQuery(searchOriginRef.current);
+      setEffectiveSearchQuery(searchOriginRef.current);
+      setSearchError(null);
+      blurActive();
+      return true;
+    }
+    if (field.kind === "share") {
+      if (shareError === null) return false;
+      setShareJsonText(shareJsonOriginRef.current);
+      setShareError(null);
+      blurActive();
+      return true;
+    }
+    return false;
   };
 
   const handleShareTextareaKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -2285,21 +2335,10 @@ export function ColorMatchWipePanel({
               disabled={disabled}
               onFocus={() => {
                 if (shareError === null) shareJsonOriginRef.current = shareJsonText;
-                focusedEscapeHandlerRef.current = () => {
-                  if (shareError !== null) {
-                    setShareJsonText(shareJsonOriginRef.current);
-                    setShareError(null);
-                    if (typeof document !== "undefined") {
-                      const el = document.activeElement as { blur?: () => void } | null;
-                      el?.blur?.();
-                    }
-                    return true;
-                  }
-                  return false;
-                };
+                focusedFieldRef.current = { kind: "share" };
               }}
               onBlur={() => {
-                focusedEscapeHandlerRef.current = null;
+                if (focusedFieldRef.current?.kind === "share") focusedFieldRef.current = null;
               }}
               onChange={(e) => {
                 setShareJsonText(e.currentTarget.value);
@@ -2925,21 +2964,10 @@ export function ColorMatchWipePanel({
             aria-errormessage={presetNameError ? `${baseId}-preset-name-err` : undefined}
             onFocus={() => {
               if (presetNameError === null) presetNameOriginRef.current = presetNameInput;
-              focusedEscapeHandlerRef.current = () => {
-                if (presetNameError !== null || presetNameInput.length > 0) {
-                  skipNextPresetNameBlurRef.current = true;
-                  setPresetNameInput(presetNameOriginRef.current);
-                  setPresetNameError(null);
-                  if (typeof document !== "undefined") {
-                    (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                  }
-                  return true;
-                }
-                return false;
-              };
+              focusedFieldRef.current = { kind: "name" };
             }}
             onBlur={() => {
-              focusedEscapeHandlerRef.current = null;
+              if (focusedFieldRef.current?.kind === "name") focusedFieldRef.current = null;
               if (skipNextPresetNameBlurRef.current) {
                 skipNextPresetNameBlurRef.current = false;
                 return;
@@ -2984,21 +3012,10 @@ export function ColorMatchWipePanel({
             aria-errormessage={presetNoteError ? `${baseId}-preset-note-err` : undefined}
             onFocus={() => {
               if (presetNoteError === null) presetNoteOriginRef.current = presetNoteInput;
-              focusedEscapeHandlerRef.current = () => {
-                if (presetNoteError !== null || presetNoteInput.length > 0) {
-                  skipNextPresetNoteBlurRef.current = true;
-                  setPresetNoteInput(presetNoteOriginRef.current);
-                  setPresetNoteError(null);
-                  if (typeof document !== "undefined") {
-                    (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                  }
-                  return true;
-                }
-                return false;
-              };
+              focusedFieldRef.current = { kind: "note" };
             }}
             onBlur={() => {
-              focusedEscapeHandlerRef.current = null;
+              if (focusedFieldRef.current?.kind === "note") focusedFieldRef.current = null;
               if (skipNextPresetNoteBlurRef.current) {
                 skipNextPresetNoteBlurRef.current = false;
                 return;
@@ -3068,22 +3085,10 @@ export function ColorMatchWipePanel({
                 aria-errormessage={searchError ? `${baseId}-preset-search-err` : undefined}
                 onFocus={() => {
                   if (searchError === null) searchOriginRef.current = searchQuery;
-                  focusedEscapeHandlerRef.current = () => {
-                    if (searchError !== null || searchQuery.length > 0) {
-                      skipNextSearchBlurRef.current = true;
-                      setSearchQuery(searchOriginRef.current);
-                      setEffectiveSearchQuery(searchOriginRef.current);
-                      setSearchError(null);
-                      if (typeof document !== "undefined") {
-                        (document.activeElement as { blur?: () => void } | null)?.blur?.();
-                      }
-                      return true;
-                    }
-                    return false;
-                  };
+                  focusedFieldRef.current = { kind: "search" };
                 }}
                 onBlur={() => {
-                  focusedEscapeHandlerRef.current = null;
+                  if (focusedFieldRef.current?.kind === "search") focusedFieldRef.current = null;
                   if (skipNextSearchBlurRef.current) {
                     skipNextSearchBlurRef.current = false;
                     return;
