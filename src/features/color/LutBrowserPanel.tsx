@@ -20,8 +20,19 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type FocusEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   applyLutToRgbaBuffer,
   buildStudioLutTestPlate,
@@ -114,6 +125,88 @@ export function clampLutIntensity(intensity: number): number {
   return Math.max(0, Math.min(1, Math.round(intensity * 100) / 100));
 }
 
+export interface LutPreviewSourceImage {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8ClampedArray;
+}
+
+/**
+ * 破損・空・非整数寸法・バイト長不足のプレビュー元画像を検出し、
+ * 安全にデフォルトプレートへフォールバックできるよう判定する。
+ */
+export function isValidLutPreviewSourceImage(
+  source: LutPreviewSourceImage | null | undefined,
+): source is LutPreviewSourceImage {
+  if (!source) return false;
+  if (!Number.isInteger(source.width) || !Number.isInteger(source.height)) return false;
+  if (source.width <= 0 || source.height <= 0) return false;
+  const expectedBytes = source.width * source.height * 4;
+  if (!Number.isSafeInteger(expectedBytes)) return false;
+  if (!source.data || typeof source.data.length !== "number") return false;
+  return source.data.length >= expectedBytes;
+}
+
+/**
+ * `.cube` ファイルダウンロード時の安全なファイル名幹を生成する。
+ */
+export function sanitizeLutDownloadFilename(rawId: string, extension = "cube"): string {
+  const withoutControls = Array.from(rawId.trim(), (ch) => (ch.charCodeAt(0) < 32 ? "_" : ch)).join(
+    "",
+  );
+  const cleaned = withoutControls
+    .replace(/[\\/:*?"<>|]+/g, "_")
+    .replace(/^\.+/, "")
+    .slice(0, 80);
+  const extSuffix = `.${extension.toLowerCase()}`;
+  const stem =
+    (cleaned.toLowerCase().endsWith(extSuffix) ? cleaned.slice(0, -extSuffix.length) : cleaned) ||
+    "lut";
+  return `${stem}.${extension}`;
+}
+
+/**
+ * `file.text()` を優先しつつ非対応環境では `FileReader` へフォールバックし、
+ * 同期例外・onerror・onabort・reject を一貫して失敗結果として返す。
+ */
+export async function readLutTextFileSafely(
+  file: Pick<File, "text"> & Partial<Blob>,
+): Promise<
+  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly message: string }
+> {
+  try {
+    if (typeof file.text === "function") {
+      const text = await file.text();
+      return { ok: true, text };
+    }
+    if (typeof FileReader !== "undefined" && file instanceof Blob) {
+      return await new Promise((resolve) => {
+        try {
+          const reader = new FileReader();
+          reader.onload = () => {
+            resolve({ ok: true, text: typeof reader.result === "string" ? reader.result : "" });
+          };
+          reader.onerror = () => {
+            resolve({ ok: false, message: "ファイルの読み取り中にエラーが発生しました。" });
+          };
+          reader.onabort = () => {
+            resolve({ ok: false, message: "ファイルの読み取りが中断されました。" });
+          };
+          reader.readAsText(file);
+        } catch {
+          resolve({ ok: false, message: "ファイルの読み取りを開始できませんでした。" });
+        }
+      });
+    }
+    return { ok: false, message: "この環境ではファイル内容を読み取れません。" };
+  } catch {
+    return {
+      ok: false,
+      message: "ファイルの読み取り中にエラーが発生しました。アクセス権限と形式を確認してください。",
+    };
+  }
+}
+
 export function createDefaultLutGradingState(): LutGradingState {
   return {
     selectedLutId: null,
@@ -193,6 +286,25 @@ function getLutDisplayLabel(lut: ParsedLut): string {
 const DISABLED_BTN_CLASS =
   "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
 
+const DISABLED_INPUT_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+/**
+ * フォーカス中かつ非 disabled 時のみ LIFO の Escape 先取りを登録し、
+ * blur・disabled 化・アンマウントで即座に解放する。
+ */
+function useFocusOnlyEscape(active: boolean, disabled: boolean, onEscape: () => void) {
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
+
+  useEffect(() => {
+    if (!active || disabled) return;
+    return registerModalEscapeHandler(() => {
+      onEscapeRef.current();
+    });
+  }, [active, disabled]);
+}
+
 export function LutBrowserPanel({
   selectedLutId,
   intensity,
@@ -224,6 +336,9 @@ export function LutBrowserPanel({
   const [copiedCollection, setCopiedCollection] = useState(false);
   const [localImportError, setLocalImportError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [focusedInput, setFocusedInput] = useState<"rename" | "note" | "search" | null>(null);
   const [hasClipboard, setHasClipboard] = useState(() => readLutSelectionFromClipboard() !== null);
   const [slotA, setSlotA] = useState<LutGradingState | null>(null);
   const [slotB, setSlotB] = useState<LutGradingState | null>(null);
@@ -231,16 +346,71 @@ export function LutBrowserPanel({
   const importError = localImportError ?? externalImportError ?? null;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const collectionFileInputRef = useRef<HTMLInputElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mountedRef = useRef(true);
+  const fileTokenRef = useRef(0);
+  const copyTokenRef = useRef(0);
+  const copiedTimerRef = useRef<number | null>(null);
+  const revokeTimersRef = useRef<Map<number, string>>(new Map());
+  const fileLockRef = useRef(false);
+  const copyLockRef = useRef(false);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const skipRenameBlurRef = useRef(false);
+  const skipNoteBlurRef = useRef(false);
   const lastEmittedSelectionRef = useRef<LutGradingState>({
     selectedLutId,
     intensity: clampLutIntensity(intensity),
     bypassed,
   });
   const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
+  const scopeKeyRef = useRef<string | undefined>(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const prevActiveLutIdRef = useRef<string | null>(null);
+
+  const clearCopiedTimer = useCallback(() => {
+    if (copiedTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearCopiedTimer();
+      if (typeof window !== "undefined") {
+        for (const [id, url] of revokeTimersRef.current) {
+          window.clearTimeout(id);
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // Ignore revoke failures on detached URLs
+          }
+        }
+        revokeTimersRef.current.clear();
+      }
+    };
+  }, [clearCopiedTimer]);
 
   useEffect(() => {
     lutPresetActions.ensureInitialized();
+  }, []);
+
+  // Refresh clipboard availability whenever window regains focus
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncClipboard = () => {
+      if (mountedRef.current) {
+        setHasClipboard(readLutSelectionFromClipboard() !== null);
+      }
+    };
+    window.addEventListener("focus", syncClipboard);
+    return () => window.removeEventListener("focus", syncClipboard);
   }, []);
 
   const normalizedIntensity = clampLutIntensity(intensity);
@@ -285,11 +455,28 @@ export function LutBrowserPanel({
     return allLuts.find((lut) => lut.id === selectedLutId) ?? null;
   }, [selectedLutId, allLuts]);
 
+  const activeLutId = activeLut?.id ?? null;
+
+  // Reset rename/note drafts only when switching active LUT id or scopeKey (do NOT clobber while typing on unrelated store updates)
   useEffect(() => {
-    setNoteDraft(activeLut ? (presetState.usageNotes[activeLut.id] ?? "") : "");
+    if (prevActiveLutIdRef.current === activeLutId) return;
+    prevActiveLutIdRef.current = activeLutId;
+    setNoteDraft(activeLutId ? (presetState.usageNotes[activeLutId] ?? "") : "");
     setRenameDraft(activeLut ? activeLut.title : "");
     setRenaming(false);
-  }, [activeLut, presetState.usageNotes]);
+    setFocusedInput((cur) => (cur === "rename" || cur === "note" ? null : cur));
+    skipRenameBlurRef.current = false;
+    skipNoteBlurRef.current = false;
+  }, [activeLutId, activeLut, presetState.usageNotes]);
+
+  // Auto-close rename & release focus guards if panel becomes disabled
+  useEffect(() => {
+    if (!disabled) return;
+    setRenaming(false);
+    setFocusedInput(null);
+    skipRenameBlurRef.current = false;
+    skipNoteBlurRef.current = false;
+  }, [disabled]);
 
   const collectionJsonPreview = useMemo(
     () =>
@@ -302,7 +489,7 @@ export function LutBrowserPanel({
   );
 
   const defaultPlate = useMemo(() => buildStudioLutTestPlate(192, 76), []);
-  const activePlate = sourceImage ?? defaultPlate;
+  const activePlate = isValidLutPreviewSourceImage(sourceImage) ? sourceImage : defaultPlate;
 
   const effectiveIntensity = activeLut && !bypassed ? normalizedIntensity : 0;
 
@@ -313,33 +500,37 @@ export function LutBrowserPanel({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const { width, height, data } = activePlate;
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-
-    const graded =
-      activeLut && effectiveIntensity > 0
-        ? applyLutToRgbaBuffer(data, activeLut, effectiveIntensity)
-        : data;
-
-    const splitX = Math.floor(width * 0.5);
-    const frame = ctx.createImageData(width, height);
-    const dst = frame.data;
-
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const idx = (y * width + x) * 4;
-        const src = x < splitX ? data : graded;
-        dst[idx] = src[idx];
-        dst[idx + 1] = src[idx + 1];
-        dst[idx + 2] = src[idx + 2];
-        dst[idx + 3] = src[idx + 3];
+    try {
+      const { width, height, data } = activePlate;
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
       }
-    }
 
-    ctx.putImageData(frame, 0, 0);
+      const graded =
+        activeLut && effectiveIntensity > 0
+          ? applyLutToRgbaBuffer(data, activeLut, effectiveIntensity)
+          : data;
+
+      const splitX = Math.floor(width * 0.5);
+      const frame = ctx.createImageData(width, height);
+      const dst = frame.data;
+
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const idx = (y * width + x) * 4;
+          const src = x < splitX ? data : graded;
+          dst[idx] = src[idx];
+          dst[idx + 1] = src[idx + 1];
+          dst[idx + 2] = src[idx + 2];
+          dst[idx + 3] = src[idx + 3];
+        }
+      }
+
+      ctx.putImageData(frame, 0, 0);
+    } catch {
+      // Ignore malformed frame / restricted canvas context errors safely
+    }
   }, [activePlate, activeLut, effectiveIntensity]);
 
   const emitChange = (patch: Partial<LutGradingState>) => {
@@ -363,13 +554,34 @@ export function LutBrowserPanel({
     [selectedLutId, normalizedIntensity, bypassed],
   );
 
-  // Reset A/B slots only on external scope switch or non-echo parent selection change
+  // Reset A/B slots and panel-local drafts/notices on external scope switch or non-echo parent selection change
   useEffect(() => {
     const scopeChanged = prevScopeKeyRef.current !== scopeKey;
     const externalChanged = !areLutSelectionsEqual(
       currentSelection,
       lastEmittedSelectionRef.current,
     );
+    if (scopeChanged) {
+      fileTokenRef.current += 1;
+      copyTokenRef.current += 1;
+      clearCopiedTimer();
+      setCopiedCollection(false);
+      setLocalImportError(null);
+      setExportNotice(null);
+      setRenaming(false);
+      setRenameDraft(activeLut ? activeLut.title : "");
+      setNoteDraft(activeLut ? (presetState.usageNotes[activeLut.id] ?? "") : "");
+      setImportJsonText("");
+      setCollectionOpen(false);
+      setFocusedInput(null);
+      setFileBusy(false);
+      setCopyBusy(false);
+      fileLockRef.current = false;
+      copyLockRef.current = false;
+      skipRenameBlurRef.current = false;
+      skipNoteBlurRef.current = false;
+      prevActiveLutIdRef.current = activeLut?.id ?? null;
+    }
     if (scopeChanged || externalChanged) {
       prevScopeKeyRef.current = scopeKey;
       lastEmittedSelectionRef.current = currentSelection;
@@ -377,7 +589,7 @@ export function LutBrowserPanel({
       setSlotB(null);
       setActiveSlot("B");
     }
-  }, [scopeKey, currentSelection]);
+  }, [scopeKey, currentSelection, activeLut, presetState.usageNotes, clearCopiedTimer]);
 
   const abDiffCount = useMemo(() => {
     if (!slotA) return 0;
@@ -458,6 +670,7 @@ export function LutBrowserPanel({
   };
 
   const handleClearAb = () => {
+    if (disabled) return;
     setSlotA(null);
     setSlotB(null);
     setActiveSlot("B");
@@ -500,15 +713,32 @@ export function LutBrowserPanel({
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    input.value = "";
-    if (!file || disabled) return;
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file || disabled || fileBusy || fileLockRef.current) return;
 
+    fileLockRef.current = true;
+    const token = ++fileTokenRef.current;
+    const startScope = scopeKeyRef.current;
+    setFileBusy(true);
     try {
-      const text = await file.text();
+      const read = await readLutTextFileSafely(file);
+      if (
+        !mountedRef.current ||
+        disabledRef.current ||
+        fileTokenRef.current !== token ||
+        scopeKeyRef.current !== startScope
+      ) {
+        return;
+      }
+      if (!read.ok) {
+        setExportNotice(null);
+        setLocalImportError(read.message);
+        return;
+      }
       const outcome = applyImportedCubeText(
-        text,
+        read.text,
         file.name,
         {
           selectedLutId,
@@ -532,31 +762,83 @@ export function LutBrowserPanel({
       lastEmittedSelectionRef.current = outcome.nextState;
       onChange(outcome.nextState);
     } catch {
+      if (
+        !mountedRef.current ||
+        fileTokenRef.current !== token ||
+        scopeKeyRef.current !== startScope
+      ) {
+        return;
+      }
       setLocalImportError(
         ".cube ファイルの読み取り中にエラーが発生しました。ファイルのアクセス権限と形式を確認してください。",
       );
+    } finally {
+      if (fileTokenRef.current === token) {
+        fileLockRef.current = false;
+      }
+      if (mountedRef.current && fileTokenRef.current === token) {
+        setFileBusy(false);
+      }
+    }
+  };
+
+  const triggerDeferredDownload = (
+    content: string,
+    filename: string,
+    mimeType: string,
+  ): boolean => {
+    if (
+      typeof window === "undefined" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      return false;
+    }
+    try {
+      const blob = new Blob([content], { type: mimeType });
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      anchor.click();
+      const timerId = window.setTimeout(() => {
+        revokeTimersRef.current.delete(timerId);
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Ignore revoke failures on detached URLs
+        }
+      }, 1000);
+      revokeTimersRef.current.set(timerId, objectUrl);
+      return true;
+    } catch {
+      return false;
     }
   };
 
   const handleExportActiveLut = () => {
     if (disabled || !activeLut) return;
-    const cubeText = serializeCubeLut(activeLut);
-    onExportLut?.(activeLut, cubeText);
-
-    if (typeof window !== "undefined" && typeof URL.createObjectURL === "function") {
-      try {
-        const blob = new Blob([cubeText], { type: "text/plain;charset=utf-8" });
-        const objectUrl = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = objectUrl;
-        anchor.download = `${activeLut.id}.cube`;
-        anchor.click();
-        URL.revokeObjectURL(objectUrl);
-      } catch {
-        // Ignore download trigger errors in non-interactive browser contexts
+    try {
+      const cubeText = serializeCubeLut(activeLut);
+      onExportLut?.(activeLut, cubeText);
+      const ok = triggerDeferredDownload(
+        cubeText,
+        sanitizeLutDownloadFilename(activeLut.id, "cube"),
+        "text/plain;charset=utf-8",
+      );
+      if (!ok) {
+        setExportNotice(null);
+        setLocalImportError(
+          "ファイルの書き出しを開始できませんでした。ブラウザ環境を確認してください。",
+        );
+        return;
       }
+      setLocalImportError(null);
+      setExportNotice(`${activeLut.title}.cube を書き出しました`);
+    } catch {
+      setExportNotice(null);
+      setLocalImportError("LUT の書き出し中にエラーが発生しました。");
     }
-    setExportNotice(`${activeLut.title}.cube を書き出しました`);
   };
 
   const handleSaveNote = () => {
@@ -566,10 +848,40 @@ export function LutBrowserPanel({
     setLocalImportError(null);
   };
 
+  const handleCancelRename = useCallback(() => {
+    skipRenameBlurRef.current = true;
+    setRenameDraft(activeLut ? activeLut.title : "");
+    setRenaming(false);
+    renameInputRef.current?.blur();
+  }, [activeLut]);
+
+  const handleCancelNote = useCallback(() => {
+    skipNoteBlurRef.current = true;
+    setNoteDraft(activeLut ? (presetState.usageNotes[activeLut.id] ?? "") : "");
+    noteInputRef.current?.blur();
+  }, [activeLut, presetState.usageNotes]);
+
+  const handleClearSearch = useCallback(() => {
+    setSearchQuery("");
+    searchInputRef.current?.blur();
+  }, []);
+
+  useFocusOnlyEscape(
+    focusedInput === "rename" &&
+      renaming &&
+      Boolean(activeLut) &&
+      !isBuiltinLutId(activeLut?.id ?? ""),
+    disabled,
+    handleCancelRename,
+  );
+  useFocusOnlyEscape(focusedInput === "note" && Boolean(activeLut), disabled, handleCancelNote);
+  useFocusOnlyEscape(focusedInput === "search", disabled, handleClearSearch);
+
   const handleCommitRename = () => {
     if (!activeLut || disabled) return;
     const outcome = lutPresetActions.renameCustomLut(activeLut.id, renameDraft, mergedCustomLuts);
     if (!outcome.ok) {
+      setExportNotice(null);
       setLocalImportError(outcome.message);
       return;
     }
@@ -578,10 +890,58 @@ export function LutBrowserPanel({
     setRenaming(false);
   };
 
+  const handleRenameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (disabled || isImeComposingStudioKey(event) || event.repeat) return;
+    const inputEl = event.currentTarget;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      skipRenameBlurRef.current = true;
+      handleCommitRename();
+      inputEl.blur();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      skipRenameBlurRef.current = true;
+      setRenameDraft(activeLut ? activeLut.title : "");
+      setRenaming(false);
+      inputEl.blur();
+    }
+  };
+
+  const handleNoteKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (disabled || isImeComposingStudioKey(event) || event.repeat) return;
+    const inputEl = event.currentTarget;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      skipNoteBlurRef.current = true;
+      handleSaveNote();
+      inputEl.blur();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      skipNoteBlurRef.current = true;
+      setNoteDraft(activeLut ? (presetState.usageNotes[activeLut.id] ?? "") : "");
+      inputEl.blur();
+    }
+  };
+
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (disabled || isImeComposingStudioKey(event) || event.repeat) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setSearchQuery("");
+      event.currentTarget.blur();
+    }
+  };
+
   const handleDuplicateActive = () => {
     if (!activeLut || disabled) return;
     const outcome = lutPresetActions.duplicateCustomLut(activeLut, mergedCustomLuts);
     if (!outcome.ok || !outcome.lut) {
+      setExportNotice(null);
       setLocalImportError(outcome.message);
       return;
     }
@@ -595,6 +955,7 @@ export function LutBrowserPanel({
     if (!activeLut || disabled) return;
     const outcome = lutPresetActions.deleteCustomLut(activeLut.id, mergedCustomLuts);
     if (!outcome.ok) {
+      setExportNotice(null);
       setLocalImportError(outcome.message);
       return;
     }
@@ -605,41 +966,113 @@ export function LutBrowserPanel({
   };
 
   const handleCopyCollection = async () => {
+    if (disabled || copyBusy || copyLockRef.current) return;
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setExportNotice(null);
+      setLocalImportError("クリップボード機能が利用できません。");
+      return;
+    }
+    copyLockRef.current = true;
+    const token = ++copyTokenRef.current;
+    const startScope = scopeKeyRef.current;
+    setCopyBusy(true);
     try {
       await navigator.clipboard.writeText(collectionJsonPreview);
+      if (
+        !mountedRef.current ||
+        disabledRef.current ||
+        copyTokenRef.current !== token ||
+        scopeKeyRef.current !== startScope
+      ) {
+        return;
+      }
       setCopiedCollection(true);
+      setLocalImportError(null);
       setExportNotice("LUT コレクション JSON をコピーしました");
-      window.setTimeout(() => setCopiedCollection(false), 1800);
+      clearCopiedTimer();
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedCollection(false);
+        }
+      }, 1800);
     } catch {
+      if (
+        !mountedRef.current ||
+        copyTokenRef.current !== token ||
+        scopeKeyRef.current !== startScope
+      ) {
+        return;
+      }
+      setExportNotice(null);
       setLocalImportError("クリップボードへのコピーに失敗しました。");
+    } finally {
+      if (copyTokenRef.current === token) {
+        copyLockRef.current = false;
+      }
+      if (mountedRef.current && copyTokenRef.current === token) {
+        setCopyBusy(false);
+      }
     }
   };
 
   const handleDownloadCollection = () => {
-    try {
-      const blob = new Blob([collectionJsonPreview], { type: "application/json;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "shitateya-lut-collection.json";
-      anchor.click();
-      URL.revokeObjectURL(url);
-      setExportNotice("LUT コレクション JSON を書き出しました");
-    } catch {
-      setLocalImportError("JSON ファイルの保存に失敗しました。");
+    if (disabled) return;
+    const ok = triggerDeferredDownload(
+      collectionJsonPreview,
+      "shitateya-lut-collection.json",
+      "application/json;charset=utf-8",
+    );
+    if (!ok) {
+      setExportNotice(null);
+      setLocalImportError("JSON ファイルの保存を開始できませんでした。");
+      return;
     }
+    setLocalImportError(null);
+    setExportNotice("LUT コレクション JSON を書き出しました");
   };
 
   const handleCollectionFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.currentTarget.files?.[0];
-    event.currentTarget.value = "";
-    if (!file) return;
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file || disabled || fileBusy) return;
+
+    const token = ++fileTokenRef.current;
+    const startScope = scopeKeyRef.current;
+    setFileBusy(true);
     try {
-      const text = await file.text();
-      setImportJsonText(text);
+      const read = await readLutTextFileSafely(file);
+      if (
+        !mountedRef.current ||
+        disabledRef.current ||
+        fileTokenRef.current !== token ||
+        scopeKeyRef.current !== startScope
+      ) {
+        return;
+      }
+      if (!read.ok) {
+        setExportNotice(null);
+        setLocalImportError(read.message);
+        return;
+      }
+      setImportJsonText(read.text);
+      setLocalImportError(null);
       setExportNotice(`「${file.name}」を読み込みました`);
     } catch {
+      if (
+        !mountedRef.current ||
+        fileTokenRef.current !== token ||
+        scopeKeyRef.current !== startScope
+      ) {
+        return;
+      }
+      setExportNotice(null);
       setLocalImportError("JSON ファイルの読み取りに失敗しました。");
+    } finally {
+      if (mountedRef.current && fileTokenRef.current === token) {
+        setFileBusy(false);
+      }
     }
   };
 
@@ -651,6 +1084,7 @@ export function LutBrowserPanel({
       mergedCustomLuts,
     );
     if (!outcome.ok) {
+      setExportNotice(null);
       setLocalImportError(outcome.message);
       return;
     }
@@ -671,7 +1105,7 @@ export function LutBrowserPanel({
       } ${className}`}
     >
       {/* Studio Panel Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] pb-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <Palette className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.75} />
           <h3 className="m-0 truncate text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
@@ -816,7 +1250,7 @@ export function LutBrowserPanel({
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-1/2 w-[1px] bg-[rgba(230,232,236,0.55)]"
+          className="pointer-events-none absolute inset-y-0 left-1/2 w-[1px] bg-[var(--canvas-hud-fg)]"
         />
         <span
           data-testid="lut-preview-before-badge"
@@ -864,6 +1298,7 @@ export function LutBrowserPanel({
           <input
             ref={fileInputRef}
             type="file"
+            disabled={disabled || fileBusy}
             accept=".cube,.CUBE,text/plain"
             data-testid="lut-file-input"
             aria-label=".cube LUT ファイルを選択"
@@ -872,13 +1307,16 @@ export function LutBrowserPanel({
           />
           <button
             type="button"
-            disabled={disabled}
+            disabled={disabled || fileBusy}
             data-testid="lut-import-button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              if (disabled || fileBusy) return;
+              fileInputRef.current?.click();
+            }}
             className={`flex flex-1 items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
           >
             <Upload className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={1.75} />
-            .cube 読み込み
+            {fileBusy ? "読込中..." : ".cube 読み込み"}
           </button>
 
           <button
@@ -925,6 +1363,8 @@ export function LutBrowserPanel({
 
       {exportNotice && (
         <div
+          role="status"
+          aria-live="polite"
           data-testid="lut-export-notice"
           className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--status-ok)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--status-ok)]"
         >
@@ -976,6 +1416,7 @@ export function LutBrowserPanel({
                   disabled={disabled}
                   data-testid="lut-rename-toggle-btn"
                   onClick={() => {
+                    if (disabled) return;
                     setRenameDraft(activeLut.title);
                     setRenaming((v) => !v);
                   }}
@@ -1011,18 +1452,29 @@ export function LutBrowserPanel({
           {renaming && !isBuiltinLutId(activeLut.id) && (
             <div className="flex items-center gap-1">
               <input
+                ref={renameInputRef}
                 type="text"
+                disabled={disabled}
                 data-testid="lut-rename-input"
                 aria-label="新しいルック名"
                 value={renameDraft}
+                onFocus={() => setFocusedInput("rename")}
                 onChange={(e) => setRenameDraft(e.target.value)}
-                className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                onKeyDown={handleRenameKeyDown}
+                onBlur={(_e: FocusEvent<HTMLInputElement>) => {
+                  setFocusedInput((cur) => (cur === "rename" ? null : cur));
+                  if (skipRenameBlurRef.current) {
+                    skipRenameBlurRef.current = false;
+                  }
+                }}
+                className={`h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_INPUT_CLASS}`}
               />
               <button
                 type="button"
+                disabled={disabled}
                 data-testid="lut-rename-save-btn"
                 onClick={handleCommitRename}
-                className="h-[24px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className={`h-[24px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 変更
               </button>
@@ -1031,20 +1483,30 @@ export function LutBrowserPanel({
 
           <div className="flex items-center gap-1">
             <input
+              ref={noteInputRef}
               type="text"
+              disabled={disabled}
               data-testid="lut-note-input"
               aria-label="用途メモ"
               placeholder="撮影素材・案件名などの用途メモ"
               value={noteDraft}
+              onFocus={() => setFocusedInput("note")}
               onChange={(e) => setNoteDraft(e.target.value)}
-              className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              onKeyDown={handleNoteKeyDown}
+              onBlur={(_e: FocusEvent<HTMLInputElement>) => {
+                setFocusedInput((cur) => (cur === "note" ? null : cur));
+                if (skipNoteBlurRef.current) {
+                  skipNoteBlurRef.current = false;
+                }
+              }}
+              className={`h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_INPUT_CLASS}`}
             />
             <button
               type="button"
               disabled={disabled}
               data-testid="lut-note-save-btn"
               onClick={handleSaveNote}
-              className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className={`h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               保存
             </button>
@@ -1054,28 +1516,34 @@ export function LutBrowserPanel({
 
       {/* Search, Sort, Favorites Filter & Collection Share Bar */}
       <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
-        <div className="flex items-center gap-1">
-          <div className="relative min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <div className="relative min-w-[120px] flex-1">
             <Search
               className="pointer-events-none absolute left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
               strokeWidth={1.75}
             />
             <input
+              ref={searchInputRef}
               type="search"
+              disabled={disabled}
               data-testid="lut-search-input"
               aria-label="ルック名や用途メモを検索"
               placeholder="名称・用途メモ検索"
               value={searchQuery}
+              onFocus={() => setFocusedInput("search")}
+              onBlur={() => setFocusedInput((cur) => (cur === "search" ? null : cur))}
+              onKeyDown={handleSearchKeyDown}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className={`h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_INPUT_CLASS}`}
             />
           </div>
           <select
             aria-label="ルック並び替え"
+            disabled={disabled}
             data-testid="lut-sort-select"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as LutSortMode)}
-            className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className={`h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_INPUT_CLASS}`}
           >
             <option value="default">既定順</option>
             <option value="name_asc">名前順</option>
@@ -1088,28 +1556,36 @@ export function LutBrowserPanel({
           <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
+              disabled={disabled}
               aria-pressed={onlyFavorites}
               data-testid="lut-filter-favorites-btn"
-              onClick={() => setOnlyFavorites((v) => !v)}
+              onClick={() => {
+                if (disabled) return;
+                setOnlyFavorites((v) => !v);
+              }}
               className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
                 onlyFavorites
                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
+              } ${DISABLED_BTN_CLASS}`}
             >
               <Star className={`h-2.5 w-2.5 ${onlyFavorites ? "fill-current" : ""}`} />
               <span>お気に入り ({favoriteIdSet.size})</span>
             </button>
             <button
               type="button"
+              disabled={disabled}
               aria-pressed={collectionOpen}
               data-testid="lut-collection-toggle-btn"
-              onClick={() => setCollectionOpen((v) => !v)}
+              onClick={() => {
+                if (disabled) return;
+                setCollectionOpen((v) => !v);
+              }}
               className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
                 collectionOpen
                   ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
+              } ${DISABLED_BTN_CLASS}`}
             >
               <FileJson className="h-2.5 w-2.5" />
               <span>共有</span>
@@ -1122,6 +1598,7 @@ export function LutBrowserPanel({
               data-testid="lut-undo-btn"
               disabled={disabled || presetState.historyPast.length === 0}
               onClick={() => {
+                if (disabled) return;
                 if (lutPresetActions.undo()) {
                   setExportNotice("直前の LUT 操作を元に戻しました");
                 }
@@ -1137,6 +1614,7 @@ export function LutBrowserPanel({
               data-testid="lut-redo-btn"
               disabled={disabled || presetState.historyFuture.length === 0}
               onClick={() => {
+                if (disabled) return;
                 if (lutPresetActions.redo()) {
                   setExportNotice("LUT 操作をやり直しました");
                 }
@@ -1155,31 +1633,39 @@ export function LutBrowserPanel({
             data-testid="lut-collection-panel"
             className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
           >
-            <div className="flex items-center justify-between gap-1">
+            <div className="flex flex-wrap items-center justify-between gap-1">
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  disabled={disabled}
                   data-testid="lut-collection-tab-export"
                   aria-pressed={collectionTab === "export"}
-                  onClick={() => setCollectionTab("export")}
+                  onClick={() => {
+                    if (disabled) return;
+                    setCollectionTab("export");
+                  }}
                   className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
                     collectionTab === "export"
                       ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
-                  }`}
+                  } ${DISABLED_BTN_CLASS}`}
                 >
                   JSON 書出
                 </button>
                 <button
                   type="button"
+                  disabled={disabled}
                   data-testid="lut-collection-tab-import"
                   aria-pressed={collectionTab === "import"}
-                  onClick={() => setCollectionTab("import")}
+                  onClick={() => {
+                    if (disabled) return;
+                    setCollectionTab("import");
+                  }}
                   className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
                     collectionTab === "import"
                       ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
-                  }`}
+                  } ${DISABLED_BTN_CLASS}`}
                 >
                   JSON 取込
                 </button>
@@ -1188,18 +1674,20 @@ export function LutBrowserPanel({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    disabled={disabled || copyBusy}
                     data-testid="lut-collection-copy-btn"
                     onClick={() => void handleCopyCollection()}
-                    className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                   >
                     <ClipboardCopy className="h-2.5 w-2.5" />
                     <span>{copiedCollection ? "済" : "コピー"}</span>
                   </button>
                   <button
                     type="button"
+                    disabled={disabled}
                     data-testid="lut-collection-download-btn"
                     onClick={handleDownloadCollection}
-                    className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                   >
                     <Download className="h-2.5 w-2.5" />
                     <span>保存</span>
@@ -1220,10 +1708,11 @@ export function LutBrowserPanel({
                 <div className="flex flex-wrap items-center gap-1">
                   <select
                     aria-label="重複ルックの扱い"
+                    disabled={disabled}
                     data-testid="lut-collection-duplicate-mode"
                     value={duplicateMode}
                     onChange={(e) => setDuplicateMode(e.target.value as LutCollectionDuplicateMode)}
-                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                    className={`h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] ${DISABLED_INPUT_CLASS}`}
                   >
                     <option value="skip">重複: スキップ</option>
                     <option value="overwrite">重複: 上書き</option>
@@ -1232,25 +1721,31 @@ export function LutBrowserPanel({
                   <input
                     ref={collectionFileInputRef}
                     type="file"
+                    disabled={disabled || fileBusy}
                     accept=".json,application/json"
                     onChange={(e) => void handleCollectionFileChange(e)}
                     className="sr-only"
                   />
                   <button
                     type="button"
+                    disabled={disabled || fileBusy}
                     data-testid="lut-collection-file-btn"
-                    onClick={() => collectionFileInputRef.current?.click()}
-                    className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      if (disabled || fileBusy) return;
+                      collectionFileInputRef.current?.click();
+                    }}
+                    className={`h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                   >
                     ファイル
                   </button>
                 </div>
                 <textarea
+                  disabled={disabled}
                   data-testid="lut-collection-import-textarea"
                   value={importJsonText}
                   onChange={(e) => setImportJsonText(e.target.value)}
                   placeholder="コレクション JSON を貼り付け"
-                  className="h-[58px] w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  className={`h-[58px] w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_INPUT_CLASS}`}
                 />
                 <button
                   type="button"
@@ -1287,12 +1782,15 @@ export function LutBrowserPanel({
               aria-selected={isSelected}
               data-lut-category={cat.id}
               disabled={disabled}
-              onClick={() => setCategoryFilter(cat.id)}
-              className={`flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              onClick={() => {
+                if (disabled) return;
+                setCategoryFilter(cat.id);
+              }}
+              className={`flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 isSelected
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
+              } ${DISABLED_BTN_CLASS}`}
             >
               <span>{cat.label}</span>
               <span className="tabular-nums text-[10px] text-[var(--text-muted)]">{count}</span>
@@ -1313,7 +1811,7 @@ export function LutBrowserPanel({
             activeLut === null
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
+          } ${DISABLED_BTN_CLASS}`}
         >
           <span className="text-[11px] font-medium">なし（元の色を維持）</span>
           {activeLut === null && (
@@ -1342,7 +1840,7 @@ export function LutBrowserPanel({
                 aria-pressed={isSelected}
                 onClick={() => handleSelectLut(lut.id)}
                 title={presetState.usageNotes[lut.id] || lut.description || lut.title}
-                className="flex w-full flex-col gap-1.5 text-left"
+                className={`flex w-full flex-col gap-1.5 rounded-[2px] border border-transparent text-left ${DISABLED_BTN_CLASS}`}
               >
                 {/* 6-chip live graded studio color swatch strip */}
                 <div
@@ -1391,13 +1889,14 @@ export function LutBrowserPanel({
                 data-testid={`lut-fav-${lut.id}`}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (disabled) return;
                   lutPresetActions.toggleFavorite(lut.id);
                 }}
                 className={`absolute bottom-1.5 right-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-[2px] border transition-colors ${
                   isFavorite
                     ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                     : "border-transparent bg-transparent text-[var(--text-muted)] hover:border-[var(--border-default)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
-                }`}
+                } ${DISABLED_BTN_CLASS}`}
               >
                 <Star className={`h-2.5 w-2.5 ${isFavorite ? "fill-current" : ""}`} />
               </button>
