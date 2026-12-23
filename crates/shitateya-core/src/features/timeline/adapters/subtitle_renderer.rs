@@ -319,7 +319,11 @@ fn has_drawn_text(group: &usvg::Group) -> bool {
 /// Places a rendered cue on `canvas` the way the export's `overlay` does:
 /// moved by the motion's offset and faded by its opacity.
 pub fn composite_subtitle(canvas: &mut RgbaImage, subtitle: &RgbaImage, motion: SubtitleMotion) {
-    let opacity = motion.opacity.clamp(0.0, 1.0);
+    let opacity = if motion.opacity.is_finite() {
+        motion.opacity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     if opacity <= 0.0 {
         return;
     }
@@ -329,7 +333,12 @@ pub fn composite_subtitle(canvas: &mut RgbaImage, subtitle: &RgbaImage, motion: 
             px.0[3] = (f64::from(px.0[3]) * opacity).round() as u8;
         }
     }
-    image::imageops::overlay(canvas, &faded, 0, motion.overlay_offset_y());
+    let offset_y = if motion.offset_y_px.is_finite() {
+        motion.overlay_offset_y()
+    } else {
+        0
+    };
+    image::imageops::overlay(canvas, &faded, 0, offset_y);
 }
 
 /// Represents how each subtitle cue is fed into FFmpeg during export:
