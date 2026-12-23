@@ -1053,7 +1053,7 @@ impl TimelineRenderPlan {
                 front_idx,
                 min_start_frame,
                 max_end_frame,
-                self.fps,
+                self.rational_fps(),
                 "particles_front",
             );
         }
@@ -1068,7 +1068,7 @@ impl TimelineRenderPlan {
                 trim_idx,
                 min_start_frame,
                 max_end_frame,
-                self.fps,
+                self.rational_fps(),
                 "trim_path",
             );
         }
@@ -1846,10 +1846,10 @@ fn append_rgba_fifo_overlay_filter(
     input_idx: usize,
     min_start_frame: u64,
     max_end_frame: u64,
-    fps: u32,
+    rate: RationalFps,
     tag: &str,
 ) {
-    let fps_f = f64::from(fps.max(1));
+    let fps_f = rate.as_f64();
     let start_sec = (min_start_frame as f64) / fps_f;
     let end_sec = (max_end_frame as f64) / fps_f;
     let half_frame = 0.5 / fps_f;
@@ -1979,7 +1979,7 @@ fn build_filter_graph(
                 behind_idx,
                 sf,
                 ef,
-                fps,
+                rate,
                 "particles_behind",
             );
         }
@@ -2742,7 +2742,7 @@ fn build_filter_graph(
                     behind_idx,
                     sf,
                     ef,
-                    fps,
+                    rate,
                     "particles_behind",
                 );
             }

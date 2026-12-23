@@ -549,7 +549,7 @@ impl FfmpegVideoExporter {
                 "-video_size".to_string(),
                 format!("{}x{}", plan.width, plan.height),
                 "-framerate".to_string(),
-                plan.fps.to_string(),
+                fps_rate.clone(),
                 "-i".to_string(),
                 fifo_path.to_string_lossy().to_string(),
             ]);
@@ -568,7 +568,7 @@ impl FfmpegVideoExporter {
                 "-video_size".to_string(),
                 format!("{}x{}", plan.width, plan.height),
                 "-framerate".to_string(),
-                plan.fps.to_string(),
+                fps_rate.clone(),
                 "-i".to_string(),
                 fifo_path.to_string_lossy().to_string(),
             ]);
@@ -669,6 +669,45 @@ impl FfmpegVideoExporter {
         args.push("+faststart".to_string());
         args.push(finish.output_path.to_string());
         args
+    }
+
+    /// テスト・診断用: 実書き出し引数構築関数をそのまま呼び、背面・前面パーティクル FIFO 入力の
+    /// `-framerate` 文字列を返す。
+    pub fn inspect_particle_fifo_framerates(
+        plan: &TimelineRenderPlan,
+        behind_fifo: &Path,
+        front_fifo: &Path,
+    ) -> (Option<String>, Option<String>) {
+        let encoding = ResolvedVideoEncoding::defaults_for(plan.fps);
+        let finish = OutputFinish {
+            output_path: "out.mp4",
+            encoding: &encoding,
+            audio_chain: None,
+            gop_frames: None,
+        };
+        let args = Self::build_unified_export_args_with_overrides(
+            plan,
+            &[],
+            &[],
+            OverlayFifoPaths {
+                trim_path: None,
+                particle_behind: Some(behind_fifo),
+                particle_front: Some(front_fifo),
+                depth_camera: None,
+            },
+            None,
+            &finish,
+        );
+        let find_rate = |needle: &Path| -> Option<String> {
+            let needle_str = needle.to_string_lossy();
+            let pos = args.iter().position(|a| a == needle_str.as_ref())?;
+            if pos >= 3 && args[pos - 3] == "-framerate" {
+                Some(args[pos - 2].clone())
+            } else {
+                None
+            }
+        };
+        (find_rate(behind_fifo), find_rate(front_fifo))
     }
 
     fn build_ffmpeg_args_with_finish(
