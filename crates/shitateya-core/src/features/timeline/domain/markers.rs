@@ -259,9 +259,9 @@ pub fn estimate_beats_from_mono_pcm(
 
     let max_abs = samples
         .iter()
-        .map(|&s| f64::from(s).abs())
+        .map(|&s| finite_sample(s).abs())
         .fold(0.0_f64, f64::max);
-    if max_abs < 1e-4 {
+    if !max_abs.is_finite() || max_abs < 1e-4 {
         return Ok(DetectedBeats::empty(source_path, analyzed_duration_ms));
     }
 
@@ -452,6 +452,16 @@ fn build_log_filterbank(fft_size: usize, sample_rate: u32) -> Vec<FilterBand> {
     bands
 }
 
+#[inline]
+fn finite_sample(sample: f32) -> f64 {
+    let v = f64::from(sample);
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
 fn extract_multiband_onset_features(
     samples: &[f32],
     sample_rate: u32,
@@ -493,7 +503,7 @@ fn extract_multiband_onset_features(
         for k in 0..fft_size {
             let sample_pos = win_start + k as isize;
             let s = if sample_pos >= 0 && (sample_pos as usize) < samples.len() {
-                let v = f64::from(samples[sample_pos as usize]) * inv_peak;
+                let v = finite_sample(samples[sample_pos as usize]) * inv_peak;
                 rms_sq += v * v;
                 rms_count += 1;
                 v
