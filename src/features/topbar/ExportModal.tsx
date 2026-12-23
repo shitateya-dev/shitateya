@@ -9,12 +9,18 @@ import {
   ListVideo,
   Play,
   Plus,
+  Redo2,
   RefreshCw,
   RotateCcw,
+  Search,
+  Share2,
   SlidersHorizontal,
   Sparkles,
   Square,
+  Star,
   Trash2,
+  Undo2,
+  Upload,
   Volume2,
   X,
   XCircle,
@@ -71,6 +77,32 @@ import {
   type VideoExportFormat,
 } from "./exportEstimator";
 import { useExportParityAudit } from "./exportParityAudit";
+import {
+  cloneExportSettings,
+  countExportSettingsDiff,
+  createExportHistory,
+  deleteExportRecipe,
+  EXPORT_HISTORY_LIMIT,
+  type ExportAbSlot,
+  type ExportDuplicatePolicy,
+  type ExportHistoryState,
+  type ExportSavedRecipe,
+  type ExportSettingsSnapshot,
+  type ExportSlotSnapshot,
+  exportDeliverySpecCsv,
+  exportDeliverySpecJson,
+  exportDeliverySpecMarkdown,
+  filterAndSortExportRecipes,
+  formatBytesCompact,
+  importExportRecipePack,
+  loadExportRecipesFromStorage,
+  pushExportHistory,
+  redoExportHistory,
+  saveExportRecipe,
+  saveExportRecipesToStorage,
+  toggleExportRecipeFavorite,
+  undoExportHistory,
+} from "./exportPresetsStore";
 import { RenderQueuePanel } from "./RenderQueuePanel";
 import {
   computeQueueTotals,
@@ -430,6 +462,66 @@ export function ExportModal({
   const cancelRequestedRef = useRef(false);
   const queueAbortRef = useRef<AbortController | null>(null);
 
+  const buildCurrentSettings = (): ExportSettingsSnapshot => ({
+    target: target === "photo" ? "photo" : "video",
+    photoFormat,
+    photoScalePercent,
+    photoQuality,
+    videoFormat,
+    videoResolutionId,
+    videoFps,
+    qualityPreset,
+    customBitrateKbps,
+    rangeMode,
+    loudnessTarget,
+    audioSampleRateHz,
+    mixPreset,
+    includeSubtitles,
+  });
+
+  const [savedRecipes, setSavedRecipes] = useState<readonly ExportSavedRecipe[]>(
+    () => loadExportRecipesFromStorage().recipes,
+  );
+  const [recipeDrawerOpen, setRecipeDrawerOpen] = useState(false);
+  const [recipeName, setRecipeName] = useState("");
+  const [recipeMemo, setRecipeMemo] = useState("");
+  const [recipeSearch, setRecipeSearch] = useState("");
+  const [recipeFavOnly, setRecipeFavOnly] = useState(false);
+  const [shareText, setShareText] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<ExportDuplicatePolicy>("skip");
+  const [toolFeedback, setToolFeedback] = useState<{ tone: "ok" | "warn"; text: string } | null>(
+    () =>
+      loadExportRecipesFromStorage().recovered
+        ? {
+            tone: "warn",
+            text: "保存データが壊れていたため、自作納品レシピを初期状態へ復旧しました。",
+          }
+        : null,
+  );
+  const [abSlot, setAbSlot] = useState<ExportAbSlot>("a");
+  const [slotA, setSlotA] = useState<ExportSlotSnapshot | null>(null);
+  const [slotB, setSlotB] = useState<ExportSlotSnapshot | null>(null);
+  const [historyState, setHistoryState] = useState<ExportHistoryState>(() =>
+    createExportHistory({
+      target: target === "photo" ? "photo" : "video",
+      photoFormat,
+      photoScalePercent,
+      photoQuality,
+      videoFormat,
+      videoResolutionId,
+      videoFps,
+      qualityPreset,
+      customBitrateKbps,
+      rangeMode,
+      loudnessTarget,
+      audioSampleRateHz,
+      mixPreset,
+      includeSubtitles,
+    }),
+  );
+  const applyingHistoryRef = useRef(false);
+  const prevOpenRef = useRef(studio.exportModalOpen);
+
   useEffect(() => {
     if (!studio.exportModalOpen) return;
     setTarget(initialTarget ?? (studio.workspace === "timeline" ? "video" : "photo"));
@@ -658,6 +750,97 @@ export function ExportModal({
   );
 
   const isModalVisible = studio.exportModalOpen && Boolean(studio.project);
+  const currentSettingsSnapshot = useMemo<ExportSettingsSnapshot>(
+    () => ({
+      target: target === "photo" ? "photo" : "video",
+      photoFormat,
+      photoScalePercent,
+      photoQuality,
+      videoFormat,
+      videoResolutionId,
+      videoFps,
+      qualityPreset,
+      customBitrateKbps,
+      rangeMode,
+      loudnessTarget,
+      audioSampleRateHz,
+      mixPreset,
+      includeSubtitles,
+    }),
+    [
+      audioSampleRateHz,
+      customBitrateKbps,
+      includeSubtitles,
+      loudnessTarget,
+      mixPreset,
+      photoFormat,
+      photoQuality,
+      photoScalePercent,
+      qualityPreset,
+      rangeMode,
+      target,
+      videoFormat,
+      videoFps,
+      videoResolutionId,
+    ],
+  );
+  const currentEstimatedBytes =
+    target === "photo" ? estimate.estimatedBytes : deliverEstimate.estimatedBytes;
+
+  useEffect(() => {
+    if (studio.exportModalOpen && !prevOpenRef.current) {
+      setHistoryState(createExportHistory(currentSettingsSnapshot));
+      setSlotA(null);
+      setSlotB(null);
+      setAbSlot("a");
+    }
+    prevOpenRef.current = studio.exportModalOpen;
+  }, [currentSettingsSnapshot, studio.exportModalOpen]);
+
+  useEffect(() => {
+    if (!studio.exportModalOpen) return;
+    if (applyingHistoryRef.current) {
+      applyingHistoryRef.current = false;
+      return;
+    }
+    setHistoryState((prev) =>
+      pushExportHistory(prev, currentSettingsSnapshot, EXPORT_HISTORY_LIMIT),
+    );
+  }, [currentSettingsSnapshot, studio.exportModalOpen]);
+
+  const applySettingsSnapshot = (snap: ExportSettingsSnapshot) => {
+    applyingHistoryRef.current = true;
+    setTarget(snap.target);
+    setPhotoFormat(snap.photoFormat);
+    setPhotoScalePercent(snap.photoScalePercent);
+    setPhotoQuality(snap.photoQuality);
+    setVideoFormat(snap.videoFormat);
+    setVideoResolutionId(snap.videoResolutionId);
+    setVideoFps(snap.videoFps);
+    setQualityPreset(snap.qualityPreset);
+    setCustomBitrateKbps(snap.customBitrateKbps);
+    setRangeMode(snap.rangeMode);
+    setLoudnessTarget(snap.loudnessTarget);
+    setAudioSampleRateHz(snap.audioSampleRateHz);
+    setMixPreset(snap.mixPreset);
+    setIncludeSubtitles(snap.includeSubtitles);
+  };
+
+  const filteredSavedRecipes = useMemo(
+    () =>
+      filterAndSortExportRecipes(savedRecipes, {
+        query: recipeSearch,
+        favoriteOnly: recipeFavOnly,
+      }),
+    [recipeFavOnly, recipeSearch, savedRecipes],
+  );
+
+  const abDiffCount = useMemo(() => {
+    if (!slotA || !slotB) return null;
+    const compareA = abSlot === "a" ? currentSettingsSnapshot : slotA.settings;
+    const compareB = abSlot === "b" ? currentSettingsSnapshot : slotB.settings;
+    return countExportSettingsDiff(compareA, compareB);
+  }, [abSlot, currentSettingsSnapshot, slotA, slotB]);
   const displayedProgress = exportProgress ?? localProgress;
   const isExportRunning = busy || queueRunning || displayedProgress?.status === "running";
 
@@ -1111,9 +1294,9 @@ export function ExportModal({
               <button
                 type="button"
                 onClick={onOpenProjectSettings}
-                className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
-                <SlidersHorizontal className="h-3 w-3" />
+                <SlidersHorizontal className="h-3 w-3 shrink-0" />
                 <span>プロジェクト設定</span>
               </button>
             )}
@@ -1124,7 +1307,7 @@ export function ExportModal({
                 if (!isExportRunningRef.current) studio.setExportModalOpen(false);
               }}
               aria-label="閉じる"
-              className="flex h-6 w-6 items-center justify-center rounded-[3px] border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[3px] border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1136,6 +1319,446 @@ export function ExportModal({
           data-testid="export-modal-body"
           className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5"
         >
+          <div
+            data-testid="export-ops-toolbar"
+            className="flex flex-wrap items-center justify-between gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1.5"
+          >
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="export-history-undo-btn"
+                disabled={historyState.past.length === 0 || isExportRunning}
+                onClick={() => {
+                  const res = undoExportHistory(historyState);
+                  if (!res) return;
+                  setHistoryState(res.history);
+                  applySettingsSnapshot(res.value);
+                  setToolFeedback({ tone: "ok", text: "1つ前の書き出し設定へ戻しました。" });
+                }}
+                className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Undo2 className="h-3 w-3 shrink-0" />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                data-testid="export-history-redo-btn"
+                disabled={historyState.future.length === 0 || isExportRunning}
+                onClick={() => {
+                  const res = redoExportHistory(historyState);
+                  if (!res) return;
+                  setHistoryState(res.history);
+                  applySettingsSnapshot(res.value);
+                  setToolFeedback({ tone: "ok", text: "戻した書き出し設定を進め直しました。" });
+                }}
+                className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Redo2 className="h-3 w-3 shrink-0" />
+                <span>進む</span>
+              </button>
+              <button
+                type="button"
+                data-testid="export-ab-a"
+                aria-pressed={abSlot === "a"}
+                onClick={() => {
+                  const cur: ExportSlotSnapshot = {
+                    settings: cloneExportSettings(currentSettingsSnapshot),
+                    estimatedBytes: currentEstimatedBytes,
+                  };
+                  if (abSlot === "a") {
+                    setSlotA(cur);
+                    setToolFeedback({ tone: "ok", text: "現在の条件を案Aへ記録しました。" });
+                    return;
+                  }
+                  setSlotB(cur);
+                  setAbSlot("a");
+                  if (slotA) applySettingsSnapshot(slotA.settings);
+                  setToolFeedback({ tone: "ok", text: "案Aへ切り替えました。" });
+                }}
+                className={`h-[22px] shrink-0 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                  abSlot === "a"
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                案A
+              </button>
+              <button
+                type="button"
+                data-testid="export-ab-b"
+                aria-pressed={abSlot === "b"}
+                onClick={() => {
+                  const cur: ExportSlotSnapshot = {
+                    settings: cloneExportSettings(currentSettingsSnapshot),
+                    estimatedBytes: currentEstimatedBytes,
+                  };
+                  if (abSlot === "b") {
+                    setSlotB(cur);
+                    setToolFeedback({ tone: "ok", text: "現在の条件を案Bへ記録しました。" });
+                    return;
+                  }
+                  setSlotA(cur);
+                  if (!slotB) {
+                    setSlotB(cur);
+                    setAbSlot("b");
+                    setToolFeedback({
+                      tone: "ok",
+                      text: "案A・案Bを保持しました。条件を変更して推定容量や差分を比較できます。",
+                    });
+                    return;
+                  }
+                  setAbSlot("b");
+                  applySettingsSnapshot(slotB.settings);
+                  setToolFeedback({ tone: "ok", text: "案Bへ切り替えました。" });
+                }}
+                className={`h-[22px] shrink-0 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                  abSlot === "b"
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                {slotB ? "案B" : "案B作成"}
+              </button>
+              {abDiffCount !== null && (
+                <span
+                  data-testid="export-ab-diff-badge"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--tone-blue-fg)] tabular-nums"
+                >
+                  差分 {abDiffCount}・
+                  {formatBytesCompact(
+                    abSlot === "a" ? currentEstimatedBytes : (slotA?.estimatedBytes ?? 0),
+                  )}{" "}
+                  /{" "}
+                  {formatBytesCompact(
+                    abSlot === "b" ? currentEstimatedBytes : (slotB?.estimatedBytes ?? 0),
+                  )}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="export-recipes-toggle-btn"
+              aria-expanded={recipeDrawerOpen}
+              onClick={() => setRecipeDrawerOpen((prev) => !prev)}
+              className={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                recipeDrawerOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Share2 className="h-3 w-3 shrink-0" />
+              <span>納品レシピ・共有</span>
+            </button>
+          </div>
+          {toolFeedback && (
+            <output
+              data-testid="export-tool-feedback"
+              className={`block rounded-[3px] border px-2.5 py-1.5 text-[10px] ${
+                toolFeedback.tone === "warn"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              }`}
+            >
+              {toolFeedback.text}
+            </output>
+          )}
+
+          {recipeDrawerOpen && (
+            <section
+              data-testid="export-recipes-drawer"
+              className="space-y-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="text"
+                  data-testid="export-recipe-name-input"
+                  aria-label="納品レシピ名"
+                  placeholder="レシピ名"
+                  value={recipeName}
+                  onChange={(e) => setRecipeName(e.target.value)}
+                  className="h-[24px] min-w-[120px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  data-testid="export-recipe-memo-input"
+                  aria-label="納品レシピメモ"
+                  placeholder="用途メモ（任意）"
+                  value={recipeMemo}
+                  onChange={(e) => setRecipeMemo(e.target.value)}
+                  className="h-[24px] min-w-[140px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="export-recipe-save-btn"
+                  onClick={() => {
+                    const res = saveExportRecipe(savedRecipes, {
+                      name: recipeName,
+                      memo: recipeMemo,
+                      settings: buildCurrentSettings(),
+                    });
+                    setToolFeedback({ tone: res.ok ? "ok" : "warn", text: res.message });
+                    if (!res.ok) return;
+                    setSavedRecipes(res.nextRecipes);
+                    saveExportRecipesToStorage(res.nextRecipes);
+                    setRecipeName("");
+                    setRecipeMemo("");
+                  }}
+                  className="h-[24px] shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                >
+                  保存
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="relative min-w-[150px] flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
+                  <input
+                    type="text"
+                    data-testid="export-recipe-search-input"
+                    aria-label="納品レシピ検索"
+                    placeholder="名前・メモで検索"
+                    value={recipeSearch}
+                    onChange={(e) => setRecipeSearch(e.target.value)}
+                    className="h-[22px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  data-testid="export-recipe-fav-filter-btn"
+                  aria-pressed={recipeFavOnly}
+                  onClick={() => setRecipeFavOnly((prev) => !prev)}
+                  className={`inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                    recipeFavOnly
+                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <Star className="h-2.5 w-2.5 shrink-0" />
+                  <span>のみ</span>
+                </button>
+                <span
+                  data-testid="export-recipe-count"
+                  className="shrink-0 whitespace-nowrap font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
+                >
+                  表示 {filteredSavedRecipes.length} / {savedRecipes.length} 件
+                </span>
+                {(recipeSearch.length > 0 || recipeFavOnly) && (
+                  <button
+                    type="button"
+                    data-testid="export-recipe-filter-clear-btn"
+                    onClick={() => {
+                      setRecipeSearch("");
+                      setRecipeFavOnly(false);
+                    }}
+                    className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    解除
+                  </button>
+                )}
+              </div>
+
+              {filteredSavedRecipes.length === 0 ? (
+                <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center text-[10px] text-[var(--text-muted)]">
+                  {savedRecipes.length === 0
+                    ? "保存済みの自作納品レシピはまだありません。"
+                    : "条件に一致するレシピはありません。"}
+                </div>
+              ) : (
+                <ul className="m-0 grid max-h-[110px] list-none grid-cols-1 gap-1 overflow-y-auto p-0 sm:grid-cols-2">
+                  {filteredSavedRecipes.map((r) => (
+                    <li
+                      key={r.id}
+                      data-testid="export-recipe-row"
+                      className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1"
+                    >
+                      <div className="flex min-w-0 items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={r.favorite ? "お気に入り解除" : "お気に入り登録"}
+                          aria-pressed={r.favorite}
+                          onClick={() => {
+                            const next = toggleExportRecipeFavorite(savedRecipes, r.id);
+                            setSavedRecipes(next);
+                            saveExportRecipesToStorage(next);
+                          }}
+                          className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border ${
+                            r.favorite
+                              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          <Star className="h-2.5 w-2.5" />
+                        </button>
+                        <div className="min-w-0">
+                          <div className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                            {r.name}
+                          </div>
+                          <div className="truncate text-[10px] text-[var(--text-muted)]">
+                            {r.memo || (r.settings.target === "photo" ? "静止画" : "動画")}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            applySettingsSnapshot(r.settings);
+                            setToolFeedback({
+                              tone: "ok",
+                              text: `納品レシピ「${r.name}」を適用しました。`,
+                            });
+                          }}
+                          className="h-[18px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                        >
+                          適用
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${r.name}を削除`}
+                          onClick={() => {
+                            const next = deleteExportRecipe(savedRecipes, r.id);
+                            setSavedRecipes(next);
+                            saveExportRecipesToStorage(next);
+                            setToolFeedback({
+                              tone: "ok",
+                              text: `納品レシピ「${r.name}」を削除しました。`,
+                            });
+                          }}
+                          className="flex h-[18px] w-[18px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
+                        >
+                          <Trash2 className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="export-spec-md-btn"
+                    onClick={() => {
+                      setShareText(
+                        exportDeliverySpecMarkdown({
+                          projectTitle: fileName || studio.project?.name || "書き出し仕様",
+                          currentSettings: currentSettingsSnapshot,
+                          estimatedBytes: currentEstimatedBytes,
+                          recipes: savedRecipes,
+                        }),
+                      );
+                      setToolFeedback({
+                        tone: "ok",
+                        text: "納品仕様書（Markdown・内部識別子と絶対パスなし）を書き出しました。",
+                      });
+                    }}
+                    className="inline-flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-2.5 w-2.5 shrink-0" />
+                    <span>MD書出</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="export-spec-csv-btn"
+                    onClick={() => {
+                      setShareText(
+                        exportDeliverySpecCsv({
+                          projectTitle: fileName || studio.project?.name || "書き出し仕様",
+                          currentSettings: currentSettingsSnapshot,
+                          estimatedBytes: currentEstimatedBytes,
+                          recipes: savedRecipes,
+                        }),
+                      );
+                      setToolFeedback({
+                        tone: "ok",
+                        text: "納品仕様書（CSV・UTF-8 BOM および数式対策付き）を書き出しました。",
+                      });
+                    }}
+                    className="inline-flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-2.5 w-2.5 shrink-0" />
+                    <span>CSV書出</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="export-spec-json-btn"
+                    onClick={() => {
+                      setShareText(
+                        exportDeliverySpecJson({
+                          projectTitle: fileName || studio.project?.name || "書き出し仕様",
+                          currentSettings: currentSettingsSnapshot,
+                          estimatedBytes: currentEstimatedBytes,
+                          recipes: savedRecipes,
+                        }),
+                      );
+                      setToolFeedback({
+                        tone: "ok",
+                        text: "共有パック（JSON・内部識別子と絶対パスなし）を書き出しました。",
+                      });
+                    }}
+                    className="inline-flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-2.5 w-2.5 shrink-0" />
+                    <span>JSON書出</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="export-spec-import-btn"
+                    onClick={() => {
+                      const res = importExportRecipePack(savedRecipes, shareText, duplicatePolicy);
+                      setToolFeedback({ tone: res.ok ? "ok" : "warn", text: res.message });
+                      if (!res.ok) return;
+                      setSavedRecipes(res.nextRecipes);
+                      saveExportRecipesToStorage(res.nextRecipes);
+                    }}
+                    className="inline-flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-2.5 w-2.5 shrink-0" />
+                    <span>JSON読込</span>
+                  </button>
+                </div>
+                <div className="flex items-center gap-1 text-[10px]">
+                  <span className="shrink-0 text-[var(--text-muted)]">重複時:</span>
+                  {(
+                    [
+                      { key: "skip", label: "スキップ" },
+                      { key: "overwrite", label: "上書き" },
+                      { key: "rename", label: "別名追加" },
+                    ] as const
+                  ).map((item) => {
+                    const active = duplicatePolicy === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        data-testid={`export-dup-${item.key}`}
+                        aria-pressed={active}
+                        onClick={() => setDuplicatePolicy(item.key)}
+                        className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] ${
+                          active
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--tone-blue-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <textarea
+                data-testid="export-spec-textarea"
+                aria-label="納品仕様書・共有JSONテキスト"
+                rows={3}
+                value={shareText}
+                onChange={(e) => setShareText(e.target.value)}
+                placeholder="書き出した納品仕様書・共有JSON、または受け取った共有JSONを貼り付け"
+                className="w-full resize-y rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </section>
+          )}
           {/* Output target switch */}
           <div className="grid grid-cols-3 gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
             <button
@@ -1314,7 +1937,7 @@ export function ExportModal({
                   type="button"
                   data-testid="export-open-sns-batch-btn"
                   onClick={() => setSnsBatchOpen(true)}
-                  className="flex w-full items-center justify-between gap-2 rounded-[3px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:brightness-110"
+                  className="flex w-full items-center justify-between gap-2 rounded-[3px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] enabled:hover:brightness-110"
                 >
                   <span className="flex items-center gap-1.5">
                     <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
@@ -1976,7 +2599,7 @@ export function ExportModal({
                     data-testid="export-retry-btn"
                     disabled={isExportRunning}
                     onClick={() => void handleRunExport()}
-                    className="border border-transparent inline-flex h-[24px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="border border-transparent inline-flex h-[24px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>再試行</span>
@@ -2174,7 +2797,7 @@ export function ExportModal({
                     data-testid="render-queue-start-btn"
                     disabled={queueTotals.queuedCount === 0}
                     onClick={() => void handleRunRenderQueue()}
-                    className="border border-transparent inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="border border-transparent inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Play className="h-3 w-3 fill-current" />
                     <span>すべて書き出し開始</span>
@@ -2209,7 +2832,7 @@ export function ExportModal({
                   type="button"
                   disabled={isExportRunning}
                   onClick={() => void handleRunExport()}
-                  className="border border-transparent whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="border border-transparent whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {primaryActionLabel}
                 </button>
