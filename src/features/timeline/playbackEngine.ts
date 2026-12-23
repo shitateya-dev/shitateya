@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { resolveMediaUrl } from "../../app/mediaUrl";
 import {
   buildDeterministicWaveform,
   frameCountForDurationMs,
@@ -309,6 +310,8 @@ export interface TimelineFrameCacheKeyParams {
   timeMs: number;
   maxWidth: number;
   frameIndex?: number;
+  format?: "png" | "jpeg";
+  quality?: number;
 }
 
 export function buildTimelineFrameCacheKey({
@@ -351,7 +354,9 @@ export function buildTimelineAudioChunkUri({
   const safeStart = Math.max(0, Math.floor(startFrame));
   const safeFrames = Math.max(1, Math.floor(frames));
   const presetParam = mixPreset ? `&preset=${mixPreset}` : "";
-  return `shitateya-media://localhost/timeline-audio/${projectId}?startFrame=${safeStart}&frames=${safeFrames}&rev=${revision}${presetParam}`;
+  return resolveMediaUrl(
+    `shitateya-media://localhost/timeline-audio/${projectId}?startFrame=${safeStart}&frames=${safeFrames}&rev=${revision}${presetParam}`,
+  );
 }
 
 export interface DecodedAudioChunkPacket {
@@ -432,6 +437,8 @@ export function buildTimelineFrameUri({
   timeMs,
   maxWidth,
   frameIndex,
+  format,
+  quality,
 }: TimelineFrameCacheKeyParams): string {
   const safeTime = Math.max(0, Math.round(timeMs));
   const safeWidth = Math.max(1, Math.round(maxWidth));
@@ -439,7 +446,14 @@ export function buildTimelineFrameUri({
     frameIndex !== undefined && Number.isFinite(frameIndex)
       ? `&frameIndex=${Math.max(0, Math.floor(frameIndex))}`
       : "";
-  return `shitateya-media://localhost/timeline-frame/${projectId}?timeMs=${safeTime}${frameParam}&rev=${revision}&maxWidth=${safeWidth}`;
+  const formatParam = format ? `&format=${format}` : "";
+  const qualityParam =
+    format === "jpeg" && quality !== undefined && Number.isFinite(quality)
+      ? `&quality=${Math.max(10, Math.min(95, Math.round(quality)))}`
+      : "";
+  return resolveMediaUrl(
+    `shitateya-media://localhost/timeline-frame/${projectId}?timeMs=${safeTime}${frameParam}&rev=${revision}&maxWidth=${safeWidth}${formatParam}${qualityParam}`,
+  );
 }
 
 export interface LookaheadPlanParams {
@@ -1279,8 +1293,17 @@ export function computeLiveAudioMeters(params: {
   isPlaying: boolean;
   mixerState: AudioMixerState;
   liveEngineMeter?: LiveEngineAudioMeter | null;
+  suppressFallbackMeter?: boolean;
 }): LiveAudioMeterSnapshot {
-  const { timeline, mediaAssets, playheadMs, isPlaying, mixerState, liveEngineMeter } = params;
+  const {
+    timeline,
+    mediaAssets,
+    playheadMs,
+    isPlaying,
+    mixerState,
+    liveEngineMeter,
+    suppressFallbackMeter = false,
+  } = params;
   const evaluation = evaluateTimelineAudioMixAtMs({ timeline, playheadMs, mixerState });
   const trackReadings: Record<string, TrackVuMeterReading> = {};
 
@@ -1357,6 +1380,32 @@ export function computeLiveAudioMeters(params: {
       duckingAttenuationDb: evalTrack.ducking.attenuationDb,
       fadeGain: evalTrack.fadeEnvelope,
       effectiveDb: evalTrack.effectiveDb,
+    };
+  }
+
+  // When native/unified audio fails or is unavailable in desktop runtime, strictly keep
+  // meters inactive (0 / -96 dB) instead of animating waveform estimates with no real sound.
+  if (suppressFallbackMeter && !(liveEngineMeter?.active && isPlaying)) {
+    const zeroTracks: Record<string, TrackVuMeterReading> = {};
+    for (const [trackId, reading] of Object.entries(trackReadings)) {
+      zeroTracks[trackId] = {
+        ...reading,
+        left: 0,
+        right: 0,
+        peakDb: MIN_MIXER_DB,
+        clipping: false,
+      };
+    }
+    return {
+      tracks: zeroTracks,
+      master: {
+        left: 0,
+        right: 0,
+        peakDb: MIN_MIXER_DB,
+        clipping: false,
+      },
+      activeDuckingCount: evaluation.activeDuckingCount,
+      maxDuckingAttenuationDb: evaluation.maxDuckingAttenuationDb,
     };
   }
 
@@ -1490,6 +1539,7 @@ export function createTimelineWebAudioEngine(options?: {
   createAudioContext?: () => AudioContext | null;
   fetchAudioChunk?: (uri: string) => Promise<ArrayBuffer>;
   onMeterUpdate?: (meter: LiveEngineAudioMeter) => void;
+  onError?: (message: string | null) => void;
 }): TimelineWebAudioEngine {
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
@@ -1521,6 +1571,10 @@ export function createTimelineWebAudioEngine(options?: {
     } else {
       setLiveEngineAudioMeter(meter);
     }
+  };
+
+  const publishError = (message: string | null): void => {
+    options?.onError?.(message);
   };
 
   const ensureInitialized = (): boolean => {
@@ -1711,12 +1765,13 @@ export function createTimelineWebAudioEngine(options?: {
           const packet = parseTimelineAudioChunkBinary(raw);
           if (!packet || packet.frameCount === 0) return;
 
+          publishError(null);
           publishMeter({
             peakLeft: packet.masterPeakLeft,
             peakRight: packet.masterPeakRight,
             clipping: packet.masterClipping,
             revision: packet.revision,
-            active: true,
+            active: localCtx.state === "running",
           });
 
           const audioBuf = localCtx.createBuffer(
@@ -1749,8 +1804,17 @@ export function createTimelineWebAudioEngine(options?: {
           };
           node.start(startWhen);
         })
-        .catch(() => {
-          // Non-fatal preview chunk fetch error
+        .catch((err: unknown) => {
+          if (generation !== streamGeneration) return;
+          const message = err instanceof Error ? err.message : String(err);
+          publishError(`音声チャンクの取得に失敗しました: ${message}`);
+          publishMeter({
+            peakLeft: 0,
+            peakRight: 0,
+            clipping: false,
+            revision: source.revision,
+            active: false,
+          });
         })
         .finally(() => {
           if (generation === streamGeneration) {
@@ -1762,13 +1826,44 @@ export function createTimelineWebAudioEngine(options?: {
 
   return {
     async resume(): Promise<void> {
-      if (!ensureInitialized() || !ctx) return;
+      if (!ensureInitialized() || !ctx) {
+        publishError("ブラウザの音声再生機能（Web Audio）が利用できません。");
+        publishMeter({
+          peakLeft: 0,
+          peakRight: 0,
+          clipping: false,
+          revision: 0,
+          active: false,
+        });
+        return;
+      }
       if (ctx.state === "suspended" && typeof ctx.resume === "function") {
         try {
           await ctx.resume();
-        } catch {
-          // Ignore browser autoplay rejection; fallback metering continues uninterrupted
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          publishError(`音声再生の再開に失敗しました: ${message}`);
+          publishMeter({
+            peakLeft: 0,
+            peakRight: 0,
+            clipping: false,
+            revision: 0,
+            active: false,
+          });
+          return;
         }
+      }
+      if (ctx.state !== "running") {
+        publishError("音声コンテキストが一時停止中のため、再生操作後に音が出ない場合があります。");
+        publishMeter({
+          peakLeft: 0,
+          peakRight: 0,
+          clipping: false,
+          revision: 0,
+          active: false,
+        });
+      } else {
+        publishError(null);
       }
     },
 

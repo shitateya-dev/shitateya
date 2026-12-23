@@ -122,6 +122,7 @@ import type {
   VideoVariantTargetSpecDto,
   WorkspaceModeDto,
 } from "../generated/bindings";
+import { setRuntimeMediaBaseUrl } from "./mediaUrl";
 import { createDefaultStudioClient, type ExtendedStudioClient } from "./studioClient";
 import {
   DEFAULT_CLIP_TRANSFORM,
@@ -150,6 +151,7 @@ const DEFAULT_APP_INFO: AppInfoDto = {
   name: "Shitateya",
   version: "0.0.1",
   mediaProtocolScheme: "shitateya-media",
+  mediaBaseUrl: null,
   workspaces: ["photo", "timeline"],
 };
 
@@ -2378,6 +2380,7 @@ export function useStudioState(
           client.getLaunchProjectPath().catch(() => null),
         ]);
         if (cancelled) return;
+        setRuntimeMediaBaseUrl(info.mediaBaseUrl ?? null);
         setAppInfo(info);
         setSyncStatus(bridgeStatus);
         setSyncEvents(events);

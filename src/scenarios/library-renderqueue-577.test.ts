@@ -220,7 +220,7 @@ describe("Issue #577: 共有素材ライブラリの音声試聴・一括取込�
     expect(audioHtml).toContain('data-testid="asset-library-audio-preview"');
     expect(audioHtml).toContain('data-testid="asset-library-audio-play-btn"');
     expect(audioHtml).toContain("試聴再生");
-    expect(audioHtml).toContain("0:00 / 0:06");
+    expect(audioHtml).toContain("--:-- / --:--");
 
     // 負の検証: 画像・3Dモデルには音声試聴バーを出さない
     const imageHtml = renderToStaticMarkup(

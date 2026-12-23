@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { buildLibraryMediaUrl } from "../../app/mediaUrl";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { AssetLibraryEntryDto_Serialize, AssetLibraryKindDto } from "../../generated/bindings";
@@ -1932,6 +1933,12 @@ export function SharedAssetLibraryModal({
                     <AudioAssetPreviewBar
                       entry={selectedEntry}
                       active={open && !state.registerFormOpen && state.inspectorMode === "detail"}
+                      sourceUrl={buildLibraryMediaUrl(
+                        selectedEntry.id,
+                        studio.appInfo.mediaBaseUrl,
+                        state.clientMode === "tauri",
+                      )}
+                      useNativeAudio={state.clientMode === "tauri"}
                     />
                   )}
 

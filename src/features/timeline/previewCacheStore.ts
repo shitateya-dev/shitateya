@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { resolveMediaUrl } from "../../app/mediaUrl";
 import type {
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
@@ -379,7 +380,9 @@ export function buildLocalPreviewCachePlan(params: {
       state,
       mediaUrl:
         state === "ready"
-          ? `shitateya-media://localhost/preview-cache/${timeline.projectId}/${hash}.mp4`
+          ? resolveMediaUrl(
+              `shitateya-media://localhost/preview-cache/${timeline.projectId}/${hash}.mp4`,
+            )
           : null,
     });
     index += 1;
