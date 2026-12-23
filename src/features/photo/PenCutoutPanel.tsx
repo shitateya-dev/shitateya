@@ -86,7 +86,7 @@ function PenCutoutSlider({
           data-testid={`${testId}-value`}
           onDoubleClick={() => onChange(0)}
           title="ダブルクリックで 0 に戻す"
-          className="min-w-[46px] shrink-0 cursor-pointer rounded-[2px] border-0 bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:opacity-45"
+          className="min-w-[46px] shrink-0 cursor-pointer rounded-[2px] border border-transparent bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           {formatPxValue(value, bipolar)}
         </button>
@@ -115,7 +115,7 @@ function PenCutoutSlider({
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
           onDoubleClick={() => onChange(0)}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>
@@ -184,7 +184,7 @@ export function PenCutoutPanel({
             aria-hidden="true"
             className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
               isActive || editActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -195,11 +195,11 @@ export function PenCutoutPanel({
           </span>
           <span
             data-testid="pen-cutout-status-badge"
-            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 py-0 text-[9px] font-medium tabular-nums ${
+            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 py-0 text-[10px] font-medium tabular-nums ${
               config.bypassed || !config.enabled
-                ? "bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+                ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : isActive || editActive
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                   : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -215,10 +215,10 @@ export function PenCutoutPanel({
           aria-label="ペン切り抜きの有効切替"
           title={config.enabled ? "ペン切り抜きを一時無効にする" : "ペン切り抜きを有効にする"}
           onClick={() => onChange(togglePenCutoutEnabled(config))}
-          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.enabled
               ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              : "border-[var(--status-warn)]/60 bg-[rgba(217,164,65,0.12)] text-[var(--status-warn)]"
+              : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
           }`}
         >
           {config.enabled ? <Eye className="h-2.5 w-2.5" /> : <EyeOff className="h-2.5 w-2.5" />}
@@ -233,7 +233,7 @@ export function PenCutoutPanel({
         data-testid="pen-cutout-edit-toggle"
         aria-pressed={editActive}
         onClick={onToggleEditActive}
-        className={`flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+        className={`flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
           editActive
             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/50"
             : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
@@ -253,7 +253,7 @@ export function PenCutoutPanel({
             disabled={controlsDisabled}
             data-testid="pen-cutout-reopen-btn"
             onClick={() => onChange(reopenPenCutoutPath(config))}
-            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <PenTool className="h-2.5 w-2.5 shrink-0" />
             <span>パスを開いて編集</span>
@@ -264,7 +264,7 @@ export function PenCutoutPanel({
             disabled={controlsDisabled || !canClose}
             data-testid="pen-cutout-close-btn"
             onClick={() => onChange(closePenCutoutPath(config))}
-            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               canClose
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -280,7 +280,7 @@ export function PenCutoutPanel({
           disabled={controlsDisabled || pointCount === 0}
           data-testid="pen-cutout-undo-point-btn"
           onClick={() => onChange(removeLastPenCutoutPoint(config))}
-          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <Undo2 className="h-2.5 w-2.5 shrink-0" />
           <span>最後の点を戻す</span>
@@ -290,7 +290,7 @@ export function PenCutoutPanel({
       {(config.bypassed || !config.enabled) && (
         <div
           data-testid="pen-cutout-bypass-banner"
-          className="rounded-[2px] border border-[var(--status-warn)] bg-[rgba(217,164,65,0.1)] px-2 py-1 text-[10px] text-[var(--status-warn)]"
+          className="rounded-[2px] border border-[var(--status-warn)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           {config.bypassed
             ? "元画像と比較中 — 切り抜き前の画素を表示しています"
@@ -313,7 +313,7 @@ export function PenCutoutPanel({
                 curveMode: e.target.value as PenCutoutCurveMode,
               })
             }
-            className="h-[22px] min-w-[136px] rounded-[2px] border px-1.5 text-[10px] font-medium disabled:opacity-45"
+            className="h-[22px] min-w-[136px] rounded-[2px] border px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <option value="polygon">直線（多角形パス）</option>
             <option value="smooth_bezier">滑らかな曲線（ベジェ）</option>
@@ -321,7 +321,7 @@ export function PenCutoutPanel({
         </label>
 
         <div className="space-y-1">
-          <div className="text-[9.5px] font-medium text-[var(--text-secondary)]">切り抜き範囲</div>
+          <div className="text-[10px] font-medium text-[var(--text-secondary)]">切り抜き範囲</div>
           <div className="grid grid-cols-2 gap-1">
             <button
               type="button"
@@ -329,7 +329,7 @@ export function PenCutoutPanel({
               data-testid="pen-cutout-keep-inside-btn"
               aria-pressed={!config.invert}
               onClick={() => onChange({ ...config, invert: false })}
-              className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 !config.invert
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -343,7 +343,7 @@ export function PenCutoutPanel({
               data-testid="pen-cutout-keep-outside-btn"
               aria-pressed={config.invert}
               onClick={() => onChange({ ...config, invert: true })}
-              className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 config.invert
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -357,7 +357,7 @@ export function PenCutoutPanel({
 
       {/* Feather & Edge Expand/Contract Sliders */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="text-[9.5px] font-semibold text-[var(--text-muted)]">境界の仕上げ</div>
+        <div className="text-[10px] font-semibold text-[var(--text-muted)]">境界の仕上げ</div>
         <PenCutoutSlider
           testId="pen-cutout-feather-slider"
           label="境界ぼかし（フェザー）"
@@ -385,7 +385,7 @@ export function PenCutoutPanel({
           <span className="font-medium text-[var(--text-secondary)]">切り抜きプリセット</span>
           <span
             data-testid="pen-cutout-active-preset"
-            className="truncate text-[9px] text-[var(--text-muted)]"
+            className="truncate text-[10px] text-[var(--text-muted)]"
           >
             {config.presetId ? "プリセット適用中" : isActive ? "カスタムパス" : "標準"}
           </span>
@@ -403,7 +403,7 @@ export function PenCutoutPanel({
                 data-testid={`pen-cutout-preset-${preset.id}`}
                 data-pen-cutout-preset={preset.id}
                 onClick={() => handleApplyPreset(preset.id)}
-                className={`flex w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`flex w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -411,7 +411,7 @@ export function PenCutoutPanel({
               >
                 <span className="truncate">{preset.label}</span>
                 {selected && (
-                  <span className="shrink-0 rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0 text-[9px] font-semibold text-[var(--accent-focus)]">
+                  <span className="shrink-0 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--bg-panel)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-blue-fg)]">
                     選択中
                   </span>
                 )}
@@ -432,7 +432,7 @@ export function PenCutoutPanel({
             disabled={controlsDisabled}
             checked={config.showPathOverlay}
             onChange={(e) => onChange({ ...config, showPathOverlay: e.target.checked })}
-            className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:opacity-45"
+            className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
         </label>
       </div>
@@ -444,14 +444,14 @@ export function PenCutoutPanel({
       >
         <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden">
           <span>頂点座標を数値で微調整 ({pointCount}点)</span>
-          <span className="text-[9px] text-[var(--text-muted)]">開閉</span>
+          <span className="text-[10px] text-[var(--text-muted)]">開閉</span>
         </summary>
         <div
           data-testid="pen-cutout-points-list"
-          className="max-h-36 space-y-1 overflow-y-auto border-t border-[var(--border-subtle)] p-1.5 font-mono text-[9px] tabular-nums"
+          className="max-h-36 space-y-1 overflow-y-auto border-t border-[var(--border-subtle)] p-1.5 font-mono text-[10px] tabular-nums"
         >
           {pointCount === 0 ? (
-            <p className="font-sans text-[9.5px] text-[var(--text-muted)]">
+            <p className="font-sans text-[10px] text-[var(--text-muted)]">
               「画面上で輪郭を描く」を押してキャンバス上をクリックすると頂点が追加されます。
             </p>
           ) : (
@@ -460,7 +460,7 @@ export function PenCutoutPanel({
                 key={pt.id}
                 className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5"
               >
-                <span className="w-5 shrink-0 font-sans text-[9px] font-semibold text-[var(--text-secondary)]">
+                <span className="w-5 shrink-0 font-sans text-[10px] font-semibold text-[var(--text-secondary)]">
                   #{index + 1}
                 </span>
                 <label className="flex min-w-0 flex-1 items-center gap-0.5">
@@ -475,7 +475,7 @@ export function PenCutoutPanel({
                     value={pt.x}
                     disabled={controlsDisabled}
                     onChange={(e) => handlePointCoordChange(pt.id, "x", e.target.value)}
-                    className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[9px] text-[var(--text-primary)] disabled:opacity-45"
+                    className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                 </label>
                 <label className="flex min-w-0 flex-1 items-center gap-0.5">
@@ -490,7 +490,7 @@ export function PenCutoutPanel({
                     value={pt.y}
                     disabled={controlsDisabled}
                     onChange={(e) => handlePointCoordChange(pt.id, "y", e.target.value)}
-                    className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[9px] text-[var(--text-primary)] disabled:opacity-45"
+                    className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                 </label>
                 <button
@@ -500,7 +500,7 @@ export function PenCutoutPanel({
                   aria-label={`頂点${index + 1}を削除`}
                   title="この頂点を削除"
                   onClick={() => onChange(removePenCutoutPoint(config, pt.id))}
-                  className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:opacity-40"
+                  className="shrink-0 rounded-[2px] border border-transparent p-0.5 text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                 </button>
@@ -518,9 +518,9 @@ export function PenCutoutPanel({
           data-testid="pen-cutout-bypass-btn"
           aria-pressed={config.bypassed}
           onClick={() => onChange(togglePenCutoutBypass(config))}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.bypassed
-              ? "border-[var(--status-warn)] bg-[rgba(217,164,65,0.16)] text-[var(--status-warn)]"
+              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -533,7 +533,7 @@ export function PenCutoutPanel({
           disabled={disabled || (isDefault && config.enabled && !config.bypassed)}
           data-testid="pen-cutout-reset-btn"
           onClick={handleReset}
-          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           <span>リセット</span>

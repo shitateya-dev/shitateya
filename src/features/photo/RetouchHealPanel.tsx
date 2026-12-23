@@ -67,10 +67,20 @@ function CompactRetouchSlider({
   return (
     <div className="space-y-0.5">
       <div className="flex items-center justify-between gap-2 text-[10px]">
-        <span className="truncate text-[var(--text-secondary)]">{label}</span>
+        <span
+          className={`truncate ${
+            disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-secondary)]"
+          }`}
+        >
+          {label}
+        </span>
         <span
           data-testid={`${testId}-value`}
-          className="min-w-[40px] shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
+          className={`min-w-[40px] shrink-0 rounded-[2px] border px-1 py-0 text-right font-mono text-[10px] tabular-nums ${
+            disabled
+              ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+              : "border-transparent bg-[var(--bg-panel)] text-[var(--text-primary)]"
+          }`}
         >
           {Math.round(value)}
           {suffix}
@@ -79,7 +89,9 @@ function CompactRetouchSlider({
       <div className="relative flex h-4 items-center">
         <div className="pointer-events-none relative h-[2px] w-full bg-[var(--border-default)]">
           <span
-            className="absolute top-0 left-0 h-[2px] bg-[var(--accent-focus)]"
+            className={`absolute top-0 left-0 h-[2px] ${
+              disabled ? "bg-[var(--select-border-disabled)]" : "bg-[var(--accent-focus)]"
+            }`}
             style={{ width: `${ratio * 100}%` }}
           />
         </div>
@@ -93,7 +105,7 @@ function CompactRetouchSlider({
           value={value}
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>
@@ -146,7 +158,7 @@ export function RetouchHealPanel({
             aria-hidden="true"
             className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
               isActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -161,12 +173,12 @@ export function RetouchHealPanel({
           </span>
           <span
             data-testid="retouch-heal-status-badge"
-            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 py-0 text-[9px] font-medium ${
+            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1 py-0 text-[10px] font-medium ${
               state.showBeforeOriginal || !state.enabled
-                ? "bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : isActive
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
-                  : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                  ? "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
             {statusText}
@@ -181,10 +193,10 @@ export function RetouchHealPanel({
           aria-label="レタッチの有効切替"
           title={state.enabled ? "レタッチを一時無効にする" : "レタッチを有効にする"}
           onClick={onToggleEnabled}
-          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.enabled
               ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              : "border-[var(--status-warn)]/60 bg-[rgba(217,164,65,0.12)] text-[var(--status-warn)]"
+              : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
           }`}
         >
           {state.enabled ? <Eye className="h-2.5 w-2.5" /> : <EyeOff className="h-2.5 w-2.5" />}
@@ -200,7 +212,7 @@ export function RetouchHealPanel({
           disabled={disabled}
           data-testid="retouch-mode-spot-heal"
           onClick={() => onSetMode("spot_heal")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.activeMode === "spot_heal"
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -215,7 +227,7 @@ export function RetouchHealPanel({
           disabled={disabled}
           data-testid="retouch-mode-clone-stamp"
           onClick={() => onSetMode("clone_stamp")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.activeMode === "clone_stamp"
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -235,10 +247,10 @@ export function RetouchHealPanel({
             data-testid="retouch-paint-toggle-btn"
             aria-pressed={paintActive}
             onClick={onTogglePaintActive}
-            className={`flex min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`flex min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               paintActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--bg-canvas)]"
-                : "border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] text-[var(--text-primary)] hover:opacity-90"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
             }`}
           >
             <Paintbrush className="h-3 w-3 shrink-0" strokeWidth={1.9} />
@@ -252,9 +264,9 @@ export function RetouchHealPanel({
               data-testid="retouch-pick-source-btn"
               aria-pressed={pickingCloneSource}
               onClick={onStartPickCloneSource}
-              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 pickingCloneSource
-                  ? "border-[#38bdf8] bg-[#38bdf8]/20 text-[var(--text-primary)]"
+                  ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -266,12 +278,12 @@ export function RetouchHealPanel({
 
         <div
           data-testid="retouch-mode-guide"
-          className="text-[9.5px] leading-snug text-[var(--text-muted)]"
+          className="text-[10px] leading-snug text-[var(--text-muted)]"
         >
           {state.activeMode === "spot_heal" ? (
             "写真上のゴミやシミをクリック・ドラッグして周囲の質感へなじませます。"
           ) : pickingCloneSource ? (
-            <span className="text-[#38bdf8]">
+            <span className="text-[var(--tone-cyan-fg)]">
               写真上のコピー元をクリックして基準点を決定してください。
             </span>
           ) : state.cloneSource ? (
@@ -326,7 +338,13 @@ export function RetouchHealPanel({
             onChange={(blendStrength) => onUpdateBrushParams({ blendStrength })}
           />
         ) : (
-          <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-[10px] text-[var(--text-secondary)]">
+          <label
+            className={`flex items-center justify-between gap-2 pt-0.5 text-[10px] ${
+              controlsDisabled
+                ? "cursor-not-allowed text-[var(--select-fg-disabled)]"
+                : "cursor-pointer text-[var(--text-secondary)]"
+            }`}
+          >
             <span>基準点を連動</span>
             <input
               type="checkbox"
@@ -334,7 +352,7 @@ export function RetouchHealPanel({
               checked={state.aligned}
               disabled={controlsDisabled}
               onChange={(e) => onUpdateBrushParams({ aligned: e.target.checked })}
-              className="h-3.5 w-3.5 accent-[var(--accent-focus)]"
+              className="h-3.5 w-3.5 accent-[var(--accent-focus)] disabled:cursor-not-allowed"
             />
           </label>
         )}
@@ -349,9 +367,9 @@ export function RetouchHealPanel({
             data-testid="retouch-compare-btn"
             aria-pressed={state.showBeforeOriginal}
             onClick={() => onToggleShowBeforeOriginal(!state.showBeforeOriginal)}
-            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.showBeforeOriginal
-                ? "border-[var(--status-warn)] bg-[rgba(217,164,65,0.16)] text-[var(--status-warn)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -364,7 +382,7 @@ export function RetouchHealPanel({
             disabled={disabled || strokeCount === 0}
             data-testid="retouch-undo-btn"
             onClick={onUndoLastStroke}
-            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Undo2 className="h-2.5 w-2.5 shrink-0" />
             <span>1つ戻す</span>
@@ -375,14 +393,14 @@ export function RetouchHealPanel({
             disabled={disabled || strokeCount === 0}
             data-testid="retouch-clear-btn"
             onClick={onClearStrokes}
-            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>すべて戻す</span>
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-1.5 text-[9.5px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between gap-1.5 text-[10px] text-[var(--text-muted)]">
           <span data-testid="retouch-stroke-summary" className="truncate tabular-nums">
             履歴: {strokeCount}件（修復 {spotHealCount} / 複製 {cloneStampCount}）
           </span>
@@ -392,7 +410,7 @@ export function RetouchHealPanel({
             data-testid="retouch-quick-heal-btn"
             onClick={onQuickDemoHeal}
             title="中央の写り込みをワンクリックでスポット修復"
-            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Sparkles className="h-2.5 w-2.5 shrink-0" />
             <span>中央を試し修復</span>

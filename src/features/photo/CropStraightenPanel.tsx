@@ -301,7 +301,7 @@ export function CropStraightenPanel({
             aria-hidden="true"
             className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
               isActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -312,7 +312,7 @@ export function CropStraightenPanel({
               <span className="truncate">切り抜き・傾き補正</span>
               <span
                 data-testid="crop-straighten-status-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[9px] text-[var(--text-secondary)]"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[10px] text-[var(--text-secondary)]"
               >
                 {!config.enabled ? "バイパス" : isActive ? "適用中" : "元のまま"}
               </span>
@@ -328,10 +328,10 @@ export function CropStraightenPanel({
           aria-label="切り抜き・傾き補正の有効切替"
           title={config.enabled ? "切り抜きを一時バイパスして元画像を表示" : "切り抜きを有効化"}
           onClick={handleToggleBypass}
-          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.enabled
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--status-warn)] bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+              : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
           }`}
         >
           {config.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
@@ -342,7 +342,7 @@ export function CropStraightenPanel({
       {!config.enabled && (
         <div
           data-testid="crop-straighten-bypass-banner"
-          className="rounded-[2px] border border-[var(--status-warn)] bg-[rgba(217,164,65,0.1)] px-2 py-1 text-[10px] text-[var(--status-warn)]"
+          className="rounded-[2px] border border-[var(--status-warn)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           非破壊バイパス中 — 元キャンバス（{canvasWidth} × {canvasHeight} px）を表示しています
         </div>
@@ -353,7 +353,7 @@ export function CropStraightenPanel({
         data-testid="crop-straighten-preview"
         className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2"
       >
-        <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>切り抜き枠プレビュー</span>
           <span
             data-testid="crop-output-dimensions"
@@ -417,7 +417,7 @@ export function CropStraightenPanel({
         </div>
 
         {/* Active Transform Readout Badges */}
-        <div className="flex flex-wrap items-center justify-between gap-1 text-[9px] text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
           <div className="flex flex-wrap items-center gap-1 font-mono tabular-nums">
             <span
               data-testid="crop-active-aspect-badge"
@@ -458,7 +458,7 @@ export function CropStraightenPanel({
                 data-crop-guide={overlay.id}
                 aria-pressed={selected}
                 onClick={() => handleGuideChange(overlay.id)}
-                className={`h-[20px] rounded-[2px] border px-1 text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                className={`h-[20px] rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -483,7 +483,7 @@ export function CropStraightenPanel({
             data-testid="crop-swap-orientation-button"
             onClick={handleSwapOrientation}
             title="切り抜き比率の縦横を入れ替える"
-            className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
             <span>横↔縦</span>
@@ -501,7 +501,7 @@ export function CropStraightenPanel({
                 data-crop-aspect-preset={preset.id}
                 aria-pressed={selected}
                 onClick={() => handleSelectPreset(preset.id)}
-                className={`h-[22px] rounded-[2px] border px-1 font-mono text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                className={`h-[22px] rounded-[2px] border px-1 font-mono text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -527,7 +527,7 @@ export function CropStraightenPanel({
               data-testid="crop-straighten-angle-value"
               onDoubleClick={handleStraightenReset}
               title="ダブルクリックで 0.0° へリセット"
-              className="min-w-[46px] cursor-pointer rounded-[2px] border-0 bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:opacity-45"
+              className="min-w-[46px] cursor-pointer rounded-[2px] border border-transparent bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               {formatStraightenDeg(config.straightenDeg)}
             </button>
@@ -538,7 +538,7 @@ export function CropStraightenPanel({
               onClick={handleStraightenReset}
               title="傾きを 0° に戻す"
               aria-label="傾き角度を 0° にリセット"
-              className="flex h-4 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="flex h-4 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               0°
             </button>
@@ -550,7 +550,7 @@ export function CropStraightenPanel({
           <div
             data-testid="crop-straighten-ruler"
             aria-hidden="true"
-            className="flex items-end justify-between px-0.5 font-mono text-[8px] text-[var(--text-muted)] tabular-nums"
+            className="flex items-end justify-between px-0.5 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
           >
             {STRAIGHTEN_RULER_TICKS.map((tick) => (
               <div key={tick} className="flex flex-col items-center gap-0.5">
@@ -590,7 +590,7 @@ export function CropStraightenPanel({
               disabled={controlsDisabled}
               onChange={(e) => handleStraightenChange(Number.parseFloat(e.target.value))}
               onDoubleClick={handleStraightenReset}
-              className="st-range absolute inset-0 h-full w-full opacity-95"
+              className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
             />
           </div>
         </div>
@@ -602,7 +602,7 @@ export function CropStraightenPanel({
           data-testid="crop-auto-inscribed-toggle"
           aria-pressed={config.autoConstrainedInscribed}
           onClick={handleToggleAutoInscribed}
-          className={`flex w-full items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-left text-[10px] transition-colors disabled:opacity-45 ${
+          className={`flex w-full items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-left text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.autoConstrainedInscribed
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -612,7 +612,7 @@ export function CropStraightenPanel({
             <ShieldCheck className="h-3 w-3 shrink-0" />
             <span className="truncate">自動内側収め（四隅の黒余白を防ぐ）</span>
           </span>
-          <span className="shrink-0 font-mono text-[9px] tabular-nums">
+          <span className="shrink-0 font-mono text-[10px] tabular-nums">
             {config.autoConstrainedInscribed ? `ON · ${inscribedCoveragePct}%` : "OFF"}
           </span>
         </button>
@@ -628,7 +628,7 @@ export function CropStraightenPanel({
             data-testid="crop-rotate-ccw-button"
             onClick={() => handleRotate90("ccw")}
             title="反時計回りに 90° 回転"
-            className="flex h-[26px] flex-col items-center justify-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            className="flex h-[26px] flex-col items-center justify-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-3 w-3" />
             <span>左90°</span>
@@ -639,7 +639,7 @@ export function CropStraightenPanel({
             data-testid="crop-rotate-cw-button"
             onClick={() => handleRotate90("cw")}
             title="時計回りに 90° 回転"
-            className="flex h-[26px] flex-col items-center justify-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            className="flex h-[26px] flex-col items-center justify-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCw className="h-3 w-3" />
             <span>右90°</span>
@@ -651,7 +651,7 @@ export function CropStraightenPanel({
             aria-pressed={config.flipHorizontal}
             onClick={() => handleFlip("horizontal")}
             title="左右反転（ミラー）"
-            className={`flex h-[26px] flex-col items-center justify-center gap-0.5 rounded-[2px] border px-1 text-[9px] transition-colors disabled:opacity-45 ${
+            className={`flex h-[26px] flex-col items-center justify-center gap-0.5 rounded-[2px] border px-1 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.flipHorizontal
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -667,7 +667,7 @@ export function CropStraightenPanel({
             aria-pressed={config.flipVertical}
             onClick={() => handleFlip("vertical")}
             title="上下反転"
-            className={`flex h-[26px] flex-col items-center justify-center gap-0.5 rounded-[2px] border px-1 text-[9px] transition-colors disabled:opacity-45 ${
+            className={`flex h-[26px] flex-col items-center justify-center gap-0.5 rounded-[2px] border px-1 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.flipVertical
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -687,7 +687,7 @@ export function CropStraightenPanel({
           data-testid="crop-apply-button"
           onClick={handleApply}
           title="現在の切り抜き・傾き補正を確定"
-          className="flex h-[26px] items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110 disabled:opacity-45"
+          className="flex h-[26px] items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <Check className="h-3 w-3 shrink-0" />
           <span>切り抜きを適用</span>
@@ -698,7 +698,7 @@ export function CropStraightenPanel({
           data-testid="crop-reset-button"
           onClick={handleReset}
           title="切り抜き・傾き・回転・反転をすべて初期状態へ戻す"
-          className="flex h-[26px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:opacity-45"
+          className="flex h-[26px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-3 w-3 shrink-0" />
           <span>リセット</span>

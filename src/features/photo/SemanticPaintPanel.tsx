@@ -240,7 +240,7 @@ export function SemanticPaintPanel({
           {layerRegionCount > 0 && (
             <span
               data-testid="semantic-paint-region-count"
-              className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 text-[9px] font-medium text-[var(--accent-focus)] tabular-nums"
+              className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] font-medium text-[var(--tone-blue-fg)] tabular-nums"
             >
               {layerRegionCount}領域
             </span>
@@ -257,7 +257,7 @@ export function SemanticPaintPanel({
             }}
             title="色指定・塗りを元に戻す"
             aria-label="色指定・塗りを元に戻す"
-            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Undo2 className="h-2.5 w-2.5" />
           </button>
@@ -271,7 +271,7 @@ export function SemanticPaintPanel({
             }}
             title="色指定・塗りをやり直す"
             aria-label="色指定・塗りをやり直す"
-            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Redo2 className="h-2.5 w-2.5" />
           </button>
@@ -285,7 +285,7 @@ export function SemanticPaintPanel({
                 semanticPaintActions.setLayerEnabled(layerId, !layerMap.enabled, projectId)
               }
               title={layerMap.enabled ? "この絵の塗りを一時非表示" : "この絵の塗りを表示"}
-              className="flex h-5 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="flex h-5 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               {layerMap.enabled ? (
                 <Eye className="h-2.5 w-2.5" />
@@ -305,10 +305,10 @@ export function SemanticPaintPanel({
           aria-pressed={storeState.bucketPaintActive}
           disabled={disabled || !layerId}
           onClick={() => semanticPaintActions.toggleBucketPaintActive()}
-          className={`flex w-full items-center justify-center gap-1.5 rounded-[2px] border px-2 py-1 text-[10.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex w-full items-center justify-center gap-1.5 rounded-[2px] border px-2 py-1 text-[10.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             storeState.bucketPaintActive
-              ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-white"
-              : "border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+              ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+              : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
           }`}
         >
           <PaintBucket className="h-3 w-3 shrink-0" />
@@ -321,11 +321,11 @@ export function SemanticPaintPanel({
 
         <div className="grid grid-cols-2 gap-1.5">
           <label className="space-y-0.5">
-            <div className="flex items-center justify-between text-[9.5px] text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
               <span className="truncate">線の隙間閉じ</span>
               <span
                 data-testid="semantic-paint-gap-value"
-                className="font-mono text-[9.5px] text-[var(--text-primary)] tabular-nums"
+                className="font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
               >
                 {resolvedProjectState.gapClosePx}px
               </span>
@@ -345,16 +345,16 @@ export function SemanticPaintPanel({
                   projectId,
                 )
               }
-              className="st-range h-3 w-full"
+              className="st-range h-3 w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
             />
           </label>
 
           <label className="space-y-0.5">
-            <div className="flex items-center justify-between text-[9.5px] text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
               <span className="truncate">縁の隙間拡張</span>
               <span
                 data-testid="semantic-paint-expand-value"
-                className="font-mono text-[9.5px] text-[var(--text-primary)] tabular-nums"
+                className="font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
               >
                 {resolvedProjectState.expandPx}px
               </span>
@@ -374,12 +374,12 @@ export function SemanticPaintPanel({
                   projectId,
                 )
               }
-              className="st-range h-3 w-full"
+              className="st-range h-3 w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
             />
           </label>
         </div>
 
-        <label className="flex cursor-pointer items-center gap-1.5 text-[9.5px] text-[var(--text-secondary)]">
+        <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
           <input
             type="checkbox"
             data-testid="semantic-paint-preserve-lines"
@@ -388,7 +388,7 @@ export function SemanticPaintPanel({
             onChange={(e) =>
               semanticPaintActions.setFillParams({ preserveLineArt: e.target.checked }, projectId)
             }
-            className="h-3 w-3 accent-[var(--accent-focus)]"
+            className="h-3 w-3 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
           <span className="truncate">主線を潰さずに塗る（線画保持）</span>
         </label>
@@ -400,7 +400,7 @@ export function SemanticPaintPanel({
           <span className="text-[10px] font-semibold text-[var(--text-primary)]">
             人物・部位ごとの色見本
           </span>
-          <span className="text-[9px] text-[var(--text-muted)]">色変更で同一部位を一括更新</span>
+          <span className="text-[10px] text-[var(--text-muted)]">色変更で同一部位を一括更新</span>
         </div>
 
         {/* グループ絞り込みチップ */}
@@ -414,7 +414,7 @@ export function SemanticPaintPanel({
                 data-testid={`semantic-group-filter-${group}`}
                 aria-pressed={active}
                 onClick={() => setSelectedGroup(group)}
-                className={`h-[19px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[9.5px] font-medium transition-colors ${
+                className={`h-[19px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -464,7 +464,7 @@ export function SemanticPaintPanel({
                       `「${swatch.group}・${swatch.part}」を ${e.target.value.toUpperCase()} へ一括更新`,
                     );
                   }}
-                  className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                  className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
                 />
                 <button
                   type="button"
@@ -475,15 +475,15 @@ export function SemanticPaintPanel({
                   <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
                     {swatch.group}・{swatch.part}
                   </span>
-                  <span className="flex items-center gap-1 font-mono text-[8.5px] text-[var(--text-muted)]">
+                  <span className="flex items-center gap-1 font-mono text-[10px] text-[var(--text-muted)]">
                     <span>{swatch.hex}</span>
                     {usage && usage.regionCount > 0 && (
-                      <span className="truncate font-sans text-[8.5px] text-[var(--text-secondary)]">
+                      <span className="truncate font-sans text-[10px] text-[var(--text-secondary)]">
                         {usage.layerIds.length}枚/{usage.regionCount}箇所
                       </span>
                     )}
                     {hasSpecialLayerColor && (
-                      <span className="rounded-[2px] bg-[rgba(217,164,65,0.16)] px-1 font-sans text-[8px] text-[var(--status-warn)]">
+                      <span className="rounded-[2px] bg-[var(--tone-amber-bg)] px-1 font-sans text-[10px] text-[var(--tone-amber-fg)]">
                         {effective.source === "cut_override" ? "個別色" : "固定中"}
                       </span>
                     )}
@@ -496,7 +496,7 @@ export function SemanticPaintPanel({
                     aria-label={`${swatch.group}・${swatch.part} を削除`}
                     disabled={disabled}
                     onClick={() => semanticPaintActions.removeSwatch(swatch.colorId, projectId)}
-                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Trash2 className="h-2.5 w-2.5" />
                   </button>
@@ -516,7 +516,7 @@ export function SemanticPaintPanel({
             value={newGroupDraft}
             disabled={disabled}
             onChange={(e) => setNewGroupDraft(e.target.value)}
-            className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
           <input
             type="text"
@@ -526,7 +526,7 @@ export function SemanticPaintPanel({
             value={newPartDraft}
             disabled={disabled}
             onChange={(e) => setNewPartDraft(e.target.value)}
-            className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
           <input
             type="color"
@@ -535,14 +535,14 @@ export function SemanticPaintPanel({
             value={newHexDraft}
             disabled={disabled}
             onChange={(e) => setNewHexDraft(e.target.value.toUpperCase())}
-            className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+            className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
           />
           <button
             type="button"
             data-testid="semantic-add-swatch-btn"
             disabled={disabled}
             onClick={handleAddSwatch}
-            className="flex h-5 shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="flex h-5 shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Plus className="h-2.5 w-2.5" />
             <span>追加</span>
@@ -557,7 +557,7 @@ export function SemanticPaintPanel({
             <ScanSearch className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span className="truncate">塗り残し検査</span>
           </span>
-          <span className="shrink-0 text-[8.5px] text-[var(--text-muted)]">書き出し非混入</span>
+          <span className="shrink-0 text-[10px] text-[var(--text-muted)]">書き出し非混入</span>
         </div>
 
         <div className="flex items-center gap-1">
@@ -566,9 +566,9 @@ export function SemanticPaintPanel({
             data-testid="semantic-inspect-run-btn"
             disabled={disabled || !layerId}
             onClick={handleRunInspection}
-            className="flex min-w-0 flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="flex min-w-0 flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
-            <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <Sparkles className="h-3 w-3 shrink-0" />
             <span className="truncate">未着色候補を検出</span>
           </button>
           {isInspectingCurrentLayer && (
@@ -576,7 +576,7 @@ export function SemanticPaintPanel({
               type="button"
               data-testid="semantic-inspect-close-btn"
               onClick={() => semanticPaintActions.clearInspection()}
-              className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
               枠を消す
             </button>
@@ -620,7 +620,7 @@ export function SemanticPaintPanel({
 
             {activeCandidate && (
               <>
-                <div className="text-[9.5px] text-[var(--text-muted)] tabular-nums">
+                <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
                   位置 ({activeCandidate.centroidX}, {activeCandidate.centroidY}) ・面積{" "}
                   {activeCandidate.pixelCount}px
                 </div>
@@ -630,7 +630,7 @@ export function SemanticPaintPanel({
                     data-testid="semantic-inspect-fill-btn"
                     disabled={disabled || !activeSwatch}
                     onClick={handleFillActiveCandidate}
-                    className="truncate rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1 text-[9.5px] font-medium text-[var(--text-primary)] hover:opacity-90 disabled:opacity-40"
+                    className="truncate rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     ここを塗る
                   </button>
@@ -639,7 +639,7 @@ export function SemanticPaintPanel({
                     data-testid="semantic-inspect-exclude-btn"
                     disabled={disabled}
                     onClick={handleExcludeActiveCandidate}
-                    className="truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    className="truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     透明として除外
                   </button>
@@ -651,7 +651,7 @@ export function SemanticPaintPanel({
 
         {excludedRegions.length > 0 && (
           <div className="space-y-1">
-            <div className="text-[9px] font-medium text-[var(--text-muted)]">
+            <div className="text-[10px] font-medium text-[var(--text-muted)]">
               意図した透明として除外 ({excludedRegions.length}件)
             </div>
             <div className="space-y-0.5">
@@ -659,7 +659,7 @@ export function SemanticPaintPanel({
                 <div
                   key={item.candidateId}
                   data-testid={`semantic-excluded-row-${item.candidateId}`}
-                  className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px]"
+                  className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px]"
                 >
                   <span className="truncate text-[var(--text-secondary)] tabular-nums">
                     {item.reason} ({item.centroidX},{item.centroidY})
@@ -677,7 +677,7 @@ export function SemanticPaintPanel({
                       );
                       setStatusNotice("除外を解除しました");
                     }}
-                    className="shrink-0 text-[9px] text-[var(--accent-focus)] hover:underline"
+                    className="shrink-0 rounded-[2px] border border-transparent px-1 text-[10px] text-[var(--tone-blue-fg)] hover:underline disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 disabled:no-underline"
                   >
                     復元
                   </button>
@@ -693,19 +693,19 @@ export function SemanticPaintPanel({
         data-testid="semantic-setting-protection-details"
         className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
       >
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-1.5 py-1 text-[9.5px] font-semibold text-[var(--text-secondary)] select-none hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-semibold text-[var(--text-secondary)] select-none hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden">
           <span className="flex min-w-0 items-center gap-1">
             <BookOpen className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span className="truncate">設定資料リンク・承認済み/回想保護</span>
           </span>
           {(isApproved || activeCutOverride || resolvedProjectState.palette.settingDocTitle) && (
-            <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1 text-[8.5px] text-[var(--accent-focus)]">
+            <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] text-[var(--tone-blue-fg)]">
               {isApproved ? "承認固定" : activeCutOverride ? activeCutOverride.label : "連携中"}
             </span>
           )}
         </summary>
 
-        <div className="space-y-2 border-t border-[var(--border-subtle)] p-1.5 text-[9.5px]">
+        <div className="space-y-2 border-t border-[var(--border-subtle)] p-1.5 text-[10px]">
           {/* レイヤー承認済み固定トグル */}
           <div className="flex items-center justify-between gap-1.5">
             <span className="truncate text-[var(--text-secondary)]">
@@ -729,9 +729,9 @@ export function SemanticPaintPanel({
                     : "この絵を承認済みとして固定しました（以後の色改訂から保護）",
                 );
               }}
-              className={`flex shrink-0 items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium disabled:opacity-40 ${
+              className={`flex shrink-0 items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 isApproved
-                  ? "border-[var(--status-warn)] bg-[rgba(217,164,65,0.16)] text-[var(--status-warn)]"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
               }`}
             >
@@ -743,7 +743,7 @@ export function SemanticPaintPanel({
           {/* 回想用などカット固有色上書き */}
           {activeSwatch && layerId && (
             <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
-              <div className="truncate text-[9px] text-[var(--text-muted)]">
+              <div className="truncate text-[10px] text-[var(--text-muted)]">
                 「{activeSwatch.group}・{activeSwatch.part}」のこの絵専用色（回想用など）
               </div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1">
@@ -751,17 +751,19 @@ export function SemanticPaintPanel({
                   type="text"
                   data-testid="semantic-cut-override-label"
                   aria-label="カット個別色の用途名"
+                  disabled={disabled}
                   value={cutOverrideLabelDraft}
                   onChange={(e) => setCutOverrideLabelDraft(e.target.value)}
-                  className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-primary)] outline-none"
+                  className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
                 <input
                   type="color"
                   data-testid="semantic-cut-override-hex"
                   aria-label="カット個別色"
+                  disabled={disabled}
                   value={activeCutOverride?.hex ?? cutOverrideHexDraft}
                   onChange={(e) => setCutOverrideHexDraft(e.target.value.toUpperCase())}
-                  className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                  className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
                 />
                 <button
                   type="button"
@@ -778,7 +780,7 @@ export function SemanticPaintPanel({
                       `この絵の「${activeSwatch.group}・${activeSwatch.part}」へ個別色を設定しました`,
                     );
                   }}
-                  className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   設定
                 </button>
@@ -796,7 +798,7 @@ export function SemanticPaintPanel({
                     );
                     setStatusNotice("この絵の個別色を解除しました");
                   }}
-                  className="text-[9px] text-[var(--accent-focus)] hover:underline"
+                  className="text-[10px] text-[var(--accent-focus)] hover:underline"
                 >
                   個別色「{activeCutOverride.label}」({activeCutOverride.hex}) を解除
                 </button>
@@ -806,7 +808,7 @@ export function SemanticPaintPanel({
 
           {/* 任意の設定資料採用版リンク */}
           <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
-            <div className="text-[9px] text-[var(--text-muted)]">
+            <div className="text-[10px] text-[var(--text-muted)]">
               作品設定資料の採用版リンク（任意・未連携でも利用可）
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_64px] gap-1">
@@ -814,17 +816,19 @@ export function SemanticPaintPanel({
                 type="text"
                 data-testid="semantic-setting-doc-input"
                 aria-label="設定資料名"
+                disabled={disabled}
                 value={settingDocDraft}
                 onChange={(e) => setSettingDocDraft(e.target.value)}
-                className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-primary)] outline-none"
+                className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
               <input
                 type="text"
                 data-testid="semantic-setting-rev-input"
                 aria-label="採用版ラベル"
+                disabled={disabled}
                 value={settingRevDraft}
                 onChange={(e) => setSettingRevDraft(e.target.value)}
-                className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-primary)] outline-none"
+                className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </div>
             <div className="flex items-center gap-1">
@@ -842,7 +846,7 @@ export function SemanticPaintPanel({
                     `設定資料「${settingDocDraft} (${settingRevDraft})」へ関連付けました`,
                   );
                 }}
-                className="flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 採用版を紐づけ
               </button>
@@ -855,7 +859,7 @@ export function SemanticPaintPanel({
                     semanticPaintActions.linkSettingDocument(null, null, projectId);
                     setStatusNotice("設定資料との連携を解除しました（単独パレットとして継続）");
                   }}
-                  className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   解除
                 </button>
@@ -866,7 +870,7 @@ export function SemanticPaintPanel({
       </details>
 
       {/* レイヤー塗りリセット・状態通知 */}
-      <div className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+      <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
         <span data-testid="semantic-paint-status-notice" className="truncate">
           {statusNotice ??
             (activeSwatch
@@ -882,7 +886,7 @@ export function SemanticPaintPanel({
               semanticPaintActions.clearLayerPaint(layerId, projectId);
               setStatusNotice("この絵の部位塗りをクリアしました");
             }}
-            className="flex shrink-0 items-center gap-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-transparent px-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5" />
             <span>塗りを消去</span>

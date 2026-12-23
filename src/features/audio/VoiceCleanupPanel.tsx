@@ -218,7 +218,7 @@ export function VoiceCleanupPanel({
           <span className="whitespace-nowrap text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             音声クリア化・ノイズ除去
           </span>
-          <span className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)] sm:inline">
+          <span className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-muted)] sm:inline">
             話し声強調 · 歯擦音低減 · 50/60Hzハム除去 · 風切り音
           </span>
         </div>
@@ -226,7 +226,7 @@ export function VoiceCleanupPanel({
         <div className="flex shrink-0 items-center gap-1.5">
           <span
             data-testid="voice-cleanup-status-badge"
-            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[9px] font-semibold ${statusBadgeClass}`}
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[10px] font-semibold ${statusBadgeClass}`}
           >
             {statusBadgeText}
           </span>
@@ -243,7 +243,7 @@ export function VoiceCleanupPanel({
             className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
             aria-label="音声クリア化プリセット"
           >
-            <span className="mr-0.5 flex items-center gap-1 whitespace-nowrap text-[9.5px] font-medium text-[var(--text-secondary)]">
+            <span className="mr-0.5 flex items-center gap-1 whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
               <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-emerald-fg)]" />
               プリセット
             </span>
@@ -258,11 +258,11 @@ export function VoiceCleanupPanel({
                   disabled={disabled}
                   title={preset.description}
                   onClick={() => handleSelectPreset(preset.id)}
-                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[9.5px] font-medium transition-colors ${
+                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
                     isSelected
                       ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  } disabled:cursor-not-allowed disabled:opacity-45`}
+                  } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
                 >
                   {preset.label}
                 </button>
@@ -277,11 +277,11 @@ export function VoiceCleanupPanel({
               aria-pressed={spec.enabled}
               disabled={disabled}
               onClick={handleToggleEnabled}
-              className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[9.5px] font-semibold transition-colors ${
+              className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
                 spec.enabled
                   ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              } disabled:cursor-not-allowed disabled:opacity-45`}
+              } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
             >
               <Power className="h-2.5 w-2.5 shrink-0" />
               <span>{spec.enabled ? "有効" : "切"}</span>
@@ -293,11 +293,11 @@ export function VoiceCleanupPanel({
               aria-pressed={bypassCompare}
               disabled={disabled}
               onClick={handleToggleBypassCompare}
-              className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[9.5px] font-semibold transition-colors ${
+              className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
                 bypassCompare
                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              } disabled:cursor-not-allowed disabled:opacity-45`}
+              } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
             >
               原音と比較
             </button>
@@ -307,7 +307,7 @@ export function VoiceCleanupPanel({
               data-testid="voice-cleanup-reset-btn"
               disabled={disabled}
               onClick={handleReset}
-              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5 shrink-0" />
               <span>初期値に戻す</span>
@@ -317,7 +317,7 @@ export function VoiceCleanupPanel({
 
         {/* Live Interactive SVG Frequency-Response Curve (20Hz–20kHz) */}
         <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[9px]">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[10px]">
             <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
               <span className="whitespace-nowrap font-semibold text-[var(--text-primary)]">
                 周波数応答プレビュー（20Hz〜20kHz）
@@ -331,7 +331,7 @@ export function VoiceCleanupPanel({
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2 font-timecode text-[9px]">
+            <div className="flex flex-wrap items-center gap-2 font-timecode text-[10px]">
               <span
                 data-testid="voice-cleanup-readout-rumble"
                 className="whitespace-nowrap text-[var(--text-secondary)]"
@@ -401,7 +401,7 @@ export function VoiceCleanupPanel({
                     x={x}
                     y={SVG_HEIGHT - 5}
                     textAnchor="middle"
-                    fontSize="8.5"
+                    fontSize="10"
                     fill="rgba(148, 163, 184, 0.72)"
                   >
                     {tick.label}
@@ -435,7 +435,7 @@ export function VoiceCleanupPanel({
                     x={PAD_LEFT - 4}
                     y={y + 3}
                     textAnchor="end"
-                    fontSize="8.5"
+                    fontSize="10"
                     fill="rgba(148, 163, 184, 0.72)"
                   >
                     {db > 0 ? `+${db}` : db}
@@ -553,13 +553,13 @@ export function VoiceCleanupPanel({
           {/* 1. 話し声強調 (Voice Isolation) */}
           <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2">
             <label className="block space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[9.5px]">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
                 <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
                   話し声強調
                 </span>
                 <span
                   data-testid="voice-cleanup-isolation-value"
-                  className="whitespace-nowrap font-timecode text-[9.5px] font-semibold text-[var(--tone-emerald-fg)]"
+                  className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-emerald-fg)]"
                 >
                   {spec.voiceIsolationPct}%
                 </span>
@@ -574,9 +574,9 @@ export function VoiceCleanupPanel({
                 value={spec.voiceIsolationPct}
                 disabled={disabled}
                 onChange={(e) => handleUpdate({ voiceIsolationPct: Number(e.currentTarget.value) })}
-                className="h-1.5 w-full cursor-pointer accent-[#4ad18d] disabled:cursor-not-allowed disabled:opacity-45"
+                className="h-1.5 w-full cursor-pointer accent-[#4ad18d] disabled:cursor-not-allowed disabled:opacity-100"
               />
-              <p className="text-[8.5px] text-[var(--text-muted)]">
+              <p className="text-[10px] text-[var(--text-muted)]">
                 250Hz〜3.8kHz の声帯域を保ち、空調・低音・高域ヒスを抑えます
               </p>
             </label>
@@ -584,13 +584,13 @@ export function VoiceCleanupPanel({
 
           {/* 2. 風切り音カット (Wind / Rumble HPF) */}
           <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2">
-            <div className="mb-1.5 flex items-center justify-between gap-2 text-[9.5px]">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px]">
               <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
                 風切り音カット
               </span>
               <span
                 data-testid="voice-cleanup-rumble-value"
-                className="whitespace-nowrap font-timecode text-[9.5px] font-semibold text-[var(--tone-cyan-fg)]"
+                className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-cyan-fg)]"
               >
                 {spec.rumbleCutHz === 0 ? "切" : `${spec.rumbleCutHz} Hz`}
               </span>
@@ -609,11 +609,11 @@ export function VoiceCleanupPanel({
                     aria-pressed={selected}
                     disabled={disabled}
                     onClick={() => handleUpdate({ rumbleCutHz: hz })}
-                    className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 font-timecode text-[9px] font-medium transition-colors ${
+                    className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 font-timecode text-[10px] font-medium transition-colors ${
                       selected
                         ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    } disabled:cursor-not-allowed disabled:opacity-45`}
+                    } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
                   >
                     {hz === 0 ? "切" : `${hz}Hz`}
                   </button>
@@ -624,13 +624,13 @@ export function VoiceCleanupPanel({
 
           {/* 3. 電源ハム除去 (50Hz / 60Hz AC Hum Notch) */}
           <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2">
-            <div className="mb-1.5 flex items-center justify-between gap-2 text-[9.5px]">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px]">
               <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
                 電源ハム除去
               </span>
               <span
                 data-testid="voice-cleanup-hum-value"
-                className="whitespace-nowrap font-timecode text-[9.5px] font-semibold text-[var(--tone-purple-fg)]"
+                className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-purple-fg)]"
               >
                 {HUM_REMOVAL_OPTIONS.find((opt) => opt.id === spec.humRemovalMode)?.label ?? "切"}
               </span>
@@ -649,11 +649,11 @@ export function VoiceCleanupPanel({
                     aria-pressed={selected}
                     disabled={disabled}
                     onClick={() => handleUpdate({ humRemovalMode: opt.id })}
-                    className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                    className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                       selected
                         ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    } disabled:cursor-not-allowed disabled:opacity-45`}
+                    } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
                   >
                     {opt.label}
                   </button>
@@ -665,13 +665,13 @@ export function VoiceCleanupPanel({
           {/* 4. 歯擦音低減 (De-Esser Reduction) */}
           <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2">
             <label className="block space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[9.5px]">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
                 <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
                   歯擦音低減
                 </span>
                 <span
                   data-testid="voice-cleanup-deesser-value"
-                  className="whitespace-nowrap font-timecode text-[9.5px] font-semibold text-[var(--tone-amber-fg)]"
+                  className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                 >
                   -{spec.deEsserReductionDb.toFixed(1)} dB
                 </span>
@@ -688,7 +688,7 @@ export function VoiceCleanupPanel({
                 onChange={(e) =>
                   handleUpdate({ deEsserReductionDb: Number(e.currentTarget.value) })
                 }
-                className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-45"
+                className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
           </div>
@@ -696,13 +696,13 @@ export function VoiceCleanupPanel({
           {/* 5. 対象帯域 (De-Esser Target Frequency) */}
           <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2">
             <label className="block space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[9.5px]">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
                 <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
                   対象帯域
                 </span>
                 <span
                   data-testid="voice-cleanup-deesser-freq-value"
-                  className="whitespace-nowrap font-timecode text-[9.5px] font-semibold text-[var(--tone-amber-fg)]"
+                  className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                 >
                   {formatFrequencyLabel(spec.deEsserFreqHz)}
                 </span>
@@ -717,7 +717,7 @@ export function VoiceCleanupPanel({
                 value={spec.deEsserFreqHz}
                 disabled={disabled}
                 onChange={(e) => handleUpdate({ deEsserFreqHz: Number(e.currentTarget.value) })}
-                className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-45"
+                className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
           </div>
@@ -725,13 +725,13 @@ export function VoiceCleanupPanel({
           {/* 6. 明瞭度 (Vocal Clarity Boost) */}
           <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2">
             <label className="block space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[9.5px]">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
                 <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
                   明瞭度
                 </span>
                 <span
                   data-testid="voice-cleanup-clarity-value"
-                  className="whitespace-nowrap font-timecode text-[9.5px] font-semibold text-[var(--tone-purple-fg)]"
+                  className="whitespace-nowrap font-timecode text-[10px] font-semibold text-[var(--tone-purple-fg)]"
                 >
                   +{spec.clarityBoostDb.toFixed(1)} dB
                 </span>
@@ -746,7 +746,7 @@ export function VoiceCleanupPanel({
                 value={spec.clarityBoostDb}
                 disabled={disabled}
                 onChange={(e) => handleUpdate({ clarityBoostDb: Number(e.currentTarget.value) })}
-                className="h-1.5 w-full cursor-pointer accent-[#a78bfa] disabled:cursor-not-allowed disabled:opacity-45"
+                className="h-1.5 w-full cursor-pointer accent-[#a78bfa] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
           </div>

@@ -233,13 +233,13 @@ function captureLiveViewportRgba(studio: StudioStateController): ExtractedRgbaSa
 function contrastBadgeClass(tone: ContrastReadabilityTone): string {
   switch (tone) {
     case "excellent":
-      return "border-emerald-500/50 bg-emerald-500/15 text-emerald-300";
+      return "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]";
     case "good":
-      return "border-sky-500/50 bg-sky-500/15 text-sky-200";
+      return "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]";
     case "large":
-      return "border-amber-500/50 bg-amber-500/15 text-amber-200";
+      return "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]";
     case "poor":
-      return "border-rose-500/50 bg-rose-500/15 text-rose-200";
+      return "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]";
   }
 }
 
@@ -394,14 +394,14 @@ export function ColorSwatchesPanel({
         <span className="flex shrink-0 items-center gap-1">
           <span
             aria-hidden="true"
-            className="inline-block h-3 w-3 rounded-[2px] border border-white/25"
+            className="inline-block h-3 w-3 rounded-[2px] border border-[var(--border-default)]"
             style={{ backgroundColor: store.activeColorHex }}
           />
-          <span className="font-mono text-[9px] text-[var(--text-muted)]">
+          <span className="font-mono text-[10px] text-[var(--text-muted)]">
             {store.activeColorHex}
           </span>
           <span
-            className={`rounded-[2px] border px-1 py-0 text-[9px] font-medium whitespace-nowrap ${contrastBadgeClass(contrast.tone)}`}
+            className={`rounded-[2px] border px-1 py-0 text-[10px] font-medium whitespace-nowrap ${contrastBadgeClass(contrast.tone)}`}
           >
             {contrast.grade}
           </span>
@@ -414,7 +414,7 @@ export function ColorSwatchesPanel({
       >
         {/* 適用先ターゲット選択 */}
         <div className="space-y-1">
-          <div className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+          <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
             <span className="whitespace-nowrap">クリック時の適用先</span>
             {layer && <span className="truncate text-[var(--text-secondary)]">{layer.name}</span>}
           </div>
@@ -429,7 +429,7 @@ export function ColorSwatchesPanel({
                   aria-pressed={active}
                   disabled={disabled && opt.id !== "contrast_bg" && opt.id !== "foreground"}
                   onClick={() => handleSelectTarget(opt.id)}
-                  className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                  className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     active
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -493,7 +493,7 @@ export function ColorSwatchesPanel({
                 ))}
               </select>
             </label>
-            <p className="text-[9px] leading-snug text-[var(--text-muted)]">
+            <p className="text-[10px] leading-snug text-[var(--text-muted)]">
               {activeBuiltinPalette.description}
             </p>
             <div className="grid grid-cols-4 gap-1">
@@ -516,10 +516,10 @@ export function ColorSwatchesPanel({
                   >
                     <span
                       aria-hidden="true"
-                      className="block h-5 w-full rounded-[1px] border border-white/15"
+                      className="block h-5 w-full rounded-[1px] border border-[var(--border-default)]"
                       style={{ backgroundColor: swatch.hex }}
                     />
-                    <span className="mt-0.5 truncate text-[8px] leading-tight text-[var(--text-secondary)]">
+                    <span className="mt-0.5 truncate text-[10px] leading-tight text-[var(--text-secondary)]">
                       {swatch.name}
                     </span>
                   </button>
@@ -555,7 +555,7 @@ export function ColorSwatchesPanel({
             </div>
 
             {store.customSwatches.length === 0 ? (
-              <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[9px] text-[var(--text-muted)]">
+              <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
                 「+ 今の色を保存」でブランド定番色を永続登録できます
               </div>
             ) : (
@@ -576,14 +576,14 @@ export function ColorSwatchesPanel({
                     >
                       <span
                         aria-hidden="true"
-                        className="h-4 w-4 shrink-0 rounded-[2px] border border-white/20"
+                        className="h-4 w-4 shrink-0 rounded-[2px] border border-[var(--border-default)]"
                         style={{ backgroundColor: swatch.hex }}
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[9px] font-medium text-[var(--text-primary)]">
+                        <span className="block truncate text-[10px] font-medium text-[var(--text-primary)]">
                           {swatch.name}
                         </span>
-                        <span className="block font-mono text-[8px] text-[var(--text-muted)]">
+                        <span className="block font-mono text-[10px] text-[var(--text-muted)]">
                           {swatch.hex}
                         </span>
                       </span>
@@ -594,7 +594,7 @@ export function ColorSwatchesPanel({
                       aria-label={`${swatch.name}を削除`}
                       title="ブランド色を削除"
                       onClick={() => colorSwatchesActions.removeCustomSwatch(swatch.id)}
-                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                     >
                       <Trash2 className="h-2.5 w-2.5" />
                     </button>
@@ -631,13 +631,13 @@ export function ColorSwatchesPanel({
             </div>
 
             {store.extractedPalette.length === 0 ? (
-              <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[9px] text-[var(--text-muted)]">
+              <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
                 ボタンを押すとキャンバス画像から主要 5〜6 色を自動抽出します
               </div>
             ) : (
               <div className="space-y-1">
                 {store.extractedSourceLabel && (
-                  <div className="truncate text-[9px] text-[var(--text-muted)]">
+                  <div className="truncate text-[10px] text-[var(--text-muted)]">
                     抽出元: {store.extractedSourceLabel}
                   </div>
                 )}
@@ -658,10 +658,10 @@ export function ColorSwatchesPanel({
                     >
                       <span
                         aria-hidden="true"
-                        className="block h-5 w-full rounded-[1px] border border-white/15"
+                        className="block h-5 w-full rounded-[1px] border border-[var(--border-default)]"
                         style={{ backgroundColor: swatch.hex }}
                       />
-                      <span className="mt-0.5 flex items-center justify-between gap-0.5 text-[8px]">
+                      <span className="mt-0.5 flex items-center justify-between gap-0.5 text-[10px]">
                         <span className="truncate font-mono text-[var(--text-primary)]">
                           {swatch.hex}
                         </span>
@@ -680,7 +680,7 @@ export function ColorSwatchesPanel({
         {/* 最近適用した色 */}
         {store.recentColors.length > 0 && (
           <div className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
-            <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+            <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
               履歴
             </span>
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
@@ -692,7 +692,7 @@ export function ColorSwatchesPanel({
                   title={`最近使った色 ${hex}`}
                   aria-label={`履歴の色 ${hex}`}
                   onClick={() => applySwatch(hex)}
-                  className="h-4 w-4 shrink-0 rounded-[2px] border border-white/20 hover:scale-105"
+                  className="h-4 w-4 shrink-0 rounded-[2px] border border-[var(--border-default)] hover:scale-105"
                   style={{ backgroundColor: hex }}
                 />
               ))}
@@ -705,17 +705,17 @@ export function ColorSwatchesPanel({
           data-testid="color-swatches-harmony-section"
           className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
         >
-          <div className="flex items-center justify-between gap-1 text-[9px]">
+          <div className="flex items-center justify-between gap-1 text-[10px]">
             <span className="font-semibold whitespace-nowrap text-[var(--text-secondary)]">
               配色提案（調和色）
             </span>
             <span className="font-mono text-[var(--text-muted)]">基準 {harmonies.baseHex}</span>
           </div>
 
-          <div className="grid grid-cols-3 gap-1 text-[9px]">
+          <div className="grid grid-cols-3 gap-1 text-[10px]">
             {/* 補色 */}
             <div className="space-y-0.5">
-              <div className="text-[8px] text-[var(--text-muted)]">補色</div>
+              <div className="text-[10px] text-[var(--text-muted)]">補色</div>
               <div className="flex items-center gap-1">
                 {harmonies.complementary.map((item) => (
                   <button
@@ -726,7 +726,7 @@ export function ColorSwatchesPanel({
                     title={`${item.label} (${item.hex})`}
                     aria-label={`補色 ${item.hex}`}
                     onClick={() => applySwatch(item.hex)}
-                    className="h-4 flex-1 rounded-[2px] border border-white/20"
+                    className="h-4 flex-1 rounded-[2px] border border-[var(--border-default)]"
                     style={{ backgroundColor: item.hex }}
                   />
                 ))}
@@ -735,7 +735,7 @@ export function ColorSwatchesPanel({
 
             {/* 類似色 */}
             <div className="space-y-0.5">
-              <div className="text-[8px] text-[var(--text-muted)]">類似色</div>
+              <div className="text-[10px] text-[var(--text-muted)]">類似色</div>
               <div className="flex items-center gap-1">
                 {harmonies.analogous.map((item, idx) => (
                   <button
@@ -746,7 +746,7 @@ export function ColorSwatchesPanel({
                     title={`${item.label} (${item.hex})`}
                     aria-label={`類似色 ${item.hex}`}
                     onClick={() => applySwatch(item.hex)}
-                    className="h-4 flex-1 rounded-[2px] border border-white/20"
+                    className="h-4 flex-1 rounded-[2px] border border-[var(--border-default)]"
                     style={{ backgroundColor: item.hex }}
                   />
                 ))}
@@ -755,7 +755,7 @@ export function ColorSwatchesPanel({
 
             {/* トライアド */}
             <div className="space-y-0.5">
-              <div className="text-[8px] text-[var(--text-muted)]">トライアド</div>
+              <div className="text-[10px] text-[var(--text-muted)]">トライアド</div>
               <div className="flex items-center gap-1">
                 {harmonies.triadic.map((item, idx) => (
                   <button
@@ -766,7 +766,7 @@ export function ColorSwatchesPanel({
                     title={`${item.label} (${item.hex})`}
                     aria-label={`トライアド ${item.hex}`}
                     onClick={() => applySwatch(item.hex)}
-                    className="h-4 flex-1 rounded-[2px] border border-white/20"
+                    className="h-4 flex-1 rounded-[2px] border border-[var(--border-default)]"
                     style={{ backgroundColor: item.hex }}
                   />
                 ))}
@@ -776,7 +776,7 @@ export function ColorSwatchesPanel({
 
           {/* 明暗バリエーション */}
           <div className="flex items-center gap-1">
-            <span className="shrink-0 whitespace-nowrap text-[8px] text-[var(--text-muted)]">
+            <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
               明暗
             </span>
             <div className="grid flex-1 grid-cols-4 gap-1">
@@ -789,7 +789,7 @@ export function ColorSwatchesPanel({
                   title={`${item.label} (${item.hex})`}
                   aria-label={`明暗バリエーション ${item.hex}`}
                   onClick={() => applySwatch(item.hex)}
-                  className="h-3.5 rounded-[2px] border border-white/20"
+                  className="h-3.5 rounded-[2px] border border-[var(--border-default)]"
                   style={{ backgroundColor: item.hex }}
                 />
               ))}
@@ -803,12 +803,12 @@ export function ColorSwatchesPanel({
           className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
         >
           <div className="flex items-center justify-between gap-1">
-            <span className="text-[9px] font-semibold whitespace-nowrap text-[var(--text-secondary)]">
+            <span className="text-[10px] font-semibold whitespace-nowrap text-[var(--text-secondary)]">
               読みやすさ判定
             </span>
             <span
               data-testid="color-swatches-contrast-result"
-              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums whitespace-nowrap ${contrastBadgeClass(contrast.tone)}`}
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums whitespace-nowrap ${contrastBadgeClass(contrast.tone)}`}
             >
               コントラスト比 {contrast.ratioLabel} · {contrast.summaryLabel}
             </span>
@@ -818,7 +818,7 @@ export function ColorSwatchesPanel({
           <div className="flex items-center gap-1.5">
             <div
               data-testid="color-swatches-contrast-preview"
-              className="flex h-[26px] min-w-[64px] shrink-0 items-center justify-center rounded-[2px] border border-white/15 px-2 text-[11px] font-bold"
+              className="flex h-[26px] min-w-[64px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] px-2 text-[11px] font-bold"
               style={{
                 color: contrast.foregroundHex,
                 backgroundColor: contrast.backgroundHex,
@@ -827,7 +827,7 @@ export function ColorSwatchesPanel({
               Aa 見出し
             </div>
 
-            <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px]">
+            <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px]">
               <span className="shrink-0 text-[var(--text-muted)]">文字</span>
               <input
                 type="color"
@@ -839,7 +839,7 @@ export function ColorSwatchesPanel({
               />
             </label>
 
-            <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px]">
+            <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px]">
               <span className="shrink-0 text-[var(--text-muted)]">背景</span>
               <input
                 type="color"
@@ -880,7 +880,7 @@ export function ColorSwatchesPanel({
         {statusNotice && (
           <div
             data-testid="color-swatches-status"
-            className="truncate text-[9px] text-[var(--text-muted)]"
+            className="truncate text-[10px] text-[var(--text-muted)]"
           >
             {statusNotice}
           </div>

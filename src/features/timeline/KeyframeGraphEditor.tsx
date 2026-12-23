@@ -454,7 +454,7 @@ export function KeyframeGraphEditor({
                 <span className="truncate whitespace-nowrap">{channel.label}</span>
               </span>
               {count > 0 && (
-                <span className="rounded-[2px] bg-[var(--bg-canvas)] px-1 text-[9px] tabular-nums text-[var(--text-muted)]">
+                <span className="rounded-[2px] bg-[var(--bg-canvas)] px-1 text-[10px] tabular-nums text-[var(--text-muted)]">
                   {count}
                 </span>
               )}
@@ -477,7 +477,7 @@ export function KeyframeGraphEditor({
                 type="button"
                 aria-pressed={active}
                 onClick={() => onSelectProperty(sub.id)}
-                className={`h-[18px] whitespace-nowrap rounded-[2px] text-[9px] font-medium ${
+                className={`h-[18px] whitespace-nowrap rounded-[2px] text-[10px] font-medium ${
                   active
                     ? "border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -524,7 +524,7 @@ export function KeyframeGraphEditor({
                 stroke="#222731"
                 strokeWidth="1"
               />
-              <text x={plotLeft - 4} y={tick.svgY + 3} textAnchor="end" fill="#767e8e" fontSize="8">
+              <text x={plotLeft - 4} y={tick.svgY + 3} textAnchor="end" fill="#94a3b8" fontSize="8">
                 {tick.label}
               </text>
             </g>
@@ -545,7 +545,7 @@ export function KeyframeGraphEditor({
                 x={tick.svgX}
                 y={viewport.height - 6}
                 textAnchor="middle"
-                fill="#767e8e"
+                fill="#94a3b8"
                 fontSize="8"
               >
                 {tick.label}
@@ -779,7 +779,7 @@ export function KeyframeGraphEditor({
         {nodes.length < 2 && (
           <div
             data-testid="keyframe-graph-hint-bar"
-            className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[9px] text-[var(--text-secondary)]"
+            className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
           >
             <span className="flex items-center gap-1">
               <Diamond className="h-2.5 w-2.5 text-[var(--status-warn)]" />
@@ -790,7 +790,7 @@ export function KeyframeGraphEditor({
             <button
               type="button"
               onClick={onQuickAddAtPlayhead}
-              className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
               <span>現在位置に打つ</span>
@@ -819,7 +819,7 @@ export function KeyframeGraphEditor({
                   "カスタム緩急")}
             </span>
           ) : (
-            <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">
               2点以上で有効
             </span>
           )}
@@ -846,7 +846,7 @@ export function KeyframeGraphEditor({
                     onApplySplinePreset(activeSegment.k0.id, preset.id);
                   }
                 }}
-                className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-40 ${
+                className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   isHoldPreset ? "col-span-2 justify-center" : ""
                 } ${
                   isActive
@@ -980,7 +980,7 @@ export function KeyframeGraphEditor({
                 data-testid="keyframe-copy-series-btn"
                 title="選択中プロパティのキーフレーム列をコピー"
                 onClick={onCopySeries}
-                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Copy className="h-2.5 w-2.5 shrink-0" />
                 コピー
@@ -997,7 +997,7 @@ export function KeyframeGraphEditor({
                     : "コピーしたキーフレーム列を貼り付け"
                 }
                 onClick={onPasteSeries}
-                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
                 貼付
@@ -1010,7 +1010,7 @@ export function KeyframeGraphEditor({
                 data-testid="keyframe-reverse-series-btn"
                 title="キーフレームの値と緩急を時間方向に反転（2点以上）"
                 onClick={onReverseSeries}
-                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
                 時間反転
@@ -1020,7 +1020,7 @@ export function KeyframeGraphEditor({
 
           {onScaleSeriesTime && (
             <div className="flex flex-wrap items-center gap-1">
-              <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
                 時間伸縮
               </span>
               {KEYFRAME_TIME_SCALE_PRESETS.map((scale) => (
@@ -1031,7 +1031,7 @@ export function KeyframeGraphEditor({
                   data-keyframe-scale={scale}
                   title={`先頭キーフレーム基準で間隔を ${scale} 倍に伸縮`}
                   onClick={() => onScaleSeriesTime(scale)}
-                  className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-mono text-[9px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {scale}x
                 </button>
@@ -1041,7 +1041,7 @@ export function KeyframeGraphEditor({
 
           {onShiftSeriesTime && (
             <div className="flex flex-wrap items-center gap-1">
-              <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
                 一括移動
               </span>
               <button
@@ -1049,7 +1049,7 @@ export function KeyframeGraphEditor({
                 disabled={nodes.length === 0}
                 data-testid="keyframe-shift-minus-btn"
                 onClick={() => onShiftSeriesTime(-250)}
-                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 font-mono text-[9px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 font-mono text-[10px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 -250ms
               </button>
@@ -1058,7 +1058,7 @@ export function KeyframeGraphEditor({
                 disabled={nodes.length === 0}
                 data-testid="keyframe-shift-plus-btn"
                 onClick={() => onShiftSeriesTime(250)}
-                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 font-mono text-[9px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 font-mono text-[10px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 +250ms
               </button>
@@ -1072,14 +1072,14 @@ export function KeyframeGraphEditor({
                   const parsed = Number.parseInt(e.target.value, 10);
                   if (Number.isFinite(parsed)) setShiftDeltaDraft(parsed);
                 }}
-                className="h-[20px] w-14 min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right font-mono text-[9px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                className="h-[20px] w-14 min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
               />
               <button
                 type="button"
                 disabled={nodes.length === 0}
                 data-testid="keyframe-shift-apply-btn"
                 onClick={() => onShiftSeriesTime(shiftDeltaDraft)}
-                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:opacity-40"
+                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 移動
               </button>
@@ -1090,7 +1090,7 @@ export function KeyframeGraphEditor({
             <p
               data-testid="keyframe-ops-status"
               aria-live="polite"
-              className="text-[9px] leading-snug text-[var(--text-secondary)]"
+              className="text-[10px] leading-snug text-[var(--text-secondary)]"
             >
               {opsStatusMessage}
             </p>
@@ -1104,7 +1104,7 @@ export function KeyframeGraphEditor({
           data-testid="keyframe-custom-presets"
           className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
         >
-          <div className="flex items-center justify-between gap-1 text-[9px]">
+          <div className="flex items-center justify-between gap-1 text-[10px]">
             <span className="font-medium text-[var(--text-secondary)]">カスタム緩急プリセット</span>
             <span className="tabular-nums text-[var(--text-muted)]">{customPresets.length} 件</span>
           </div>
@@ -1148,7 +1148,7 @@ export function KeyframeGraphEditor({
                   setCustomPresetStatus({ ok: res.ok, message: res.message });
                   if (res.ok) setCustomPresetName("");
                 }}
-                className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:opacity-40"
+                className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Save className="h-2.5 w-2.5" />
                 保存
@@ -1160,8 +1160,8 @@ export function KeyframeGraphEditor({
             <p
               data-testid="keyframe-custom-preset-status"
               aria-live="polite"
-              className={`text-[9px] leading-snug ${
-                customPresetStatus.ok ? "text-[var(--status-ok)]" : "text-[var(--status-danger)]"
+              className={`text-[10px] leading-snug ${
+                customPresetStatus.ok ? "text-[var(--status-ok)]" : "text-[var(--btn-danger-fg)]"
               }`}
             >
               {customPresetStatus.message}
@@ -1169,7 +1169,7 @@ export function KeyframeGraphEditor({
           )}
 
           {customPresets.length === 0 ? (
-            <p className="text-[9px] text-[var(--text-muted)]">
+            <p className="text-[10px] text-[var(--text-muted)]">
               調整したベジェ制御点に名前を付けて保存すると、ここに並びます。
             </p>
           ) : (
@@ -1196,7 +1196,7 @@ export function KeyframeGraphEditor({
                           });
                         }
                       }}
-                      className="flex min-w-0 items-center gap-1 whitespace-nowrap text-[10px] text-[var(--text-primary)] hover:text-[var(--accent-focus)] disabled:opacity-40"
+                      className="flex min-w-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent text-[10px] text-[var(--text-primary)] hover:text-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <svg
                         viewBox="0 0 18 18"
@@ -1225,7 +1225,7 @@ export function KeyframeGraphEditor({
                             message: `「${preset.name}」を削除しました。`,
                           });
                         }}
-                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                       >
                         <Trash2 className="h-2.5 w-2.5" />
                       </button>

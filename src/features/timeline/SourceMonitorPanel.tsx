@@ -489,14 +489,19 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       }`}
     >
       {/* Compact Source Header Strip (24px) */}
-      <div className="flex h-[24px] shrink-0 items-center justify-between gap-1 overflow-hidden border-b border-[var(--border-subtle)] bg-[#141920] px-1.5 text-[10px]">
+      <div className="flex h-[24px] shrink-0 items-center justify-between gap-1 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 text-[10px]">
         <div className="flex min-w-0 flex-1 items-center gap-1">
-          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-400" />
-          <span className="shrink-0 whitespace-nowrap font-semibold text-cyan-300">ソース</span>
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tone-cyan-border)]"
+          />
+          <span className="shrink-0 whitespace-nowrap font-semibold text-[var(--tone-cyan-fg)]">
+            ソース
+          </span>
           {hasLoadedAsset && (
             <span
               data-testid="source-asset-kind-badge"
-              className="shrink-0 whitespace-nowrap rounded-[2px] border border-cyan-400/40 bg-cyan-500/15 px-1 py-[0.5px] text-[8.5px] font-medium text-cyan-200"
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1 py-[0.5px] text-[10px] font-medium text-[var(--tone-cyan-fg)]"
             >
               {sourceAssetKindLabel(source.assetKind)}
             </span>
@@ -546,11 +551,11 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                     aria-pressed={active}
                     onClick={() => sourceMonitorStoreActions.setSourceDurationMs(presetMs)}
                     title={`静止画のソース尺を ${seconds} 秒へ設定`}
-                    className={`h-[18px] shrink-0 whitespace-nowrap font-timecode text-[9px] transition-colors ${
+                    className={`h-[18px] shrink-0 whitespace-nowrap font-timecode text-[10px] transition-colors ${
                       compactDual ? "px-1" : "px-1.5"
                     } ${idx > 0 ? "border-l border-[var(--border-subtle)]" : ""} ${
                       active
-                        ? "bg-cyan-500/25 font-semibold text-cyan-200"
+                        ? "bg-[var(--tone-cyan-bg)] font-semibold text-[var(--tone-cyan-fg)]"
                         : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -564,7 +569,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             <span
               data-testid="source-target-track-badge"
               title={`3点編集の配置先トラック: ${formatTrackDisplayName(targetTrack)}`}
-              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)]"
             >
               配置先 {formatTrackDisplayName(targetTrack, true)}
             </span>
@@ -577,9 +582,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
         {!hasLoadedAsset ? (
           <div
             data-testid="source-monitor-empty"
-            className="flex max-w-[340px] flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-default)] bg-[#0f1318] px-4 py-4 text-center"
+            className="flex max-w-[340px] flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-4 text-center"
           >
-            <Film className="h-6 w-6 text-cyan-400/70" strokeWidth={1.5} />
+            <Film className="h-6 w-6 text-[var(--tone-cyan-fg)]" strokeWidth={1.5} />
             <p className="text-[11px] font-medium text-[var(--text-primary)]">
               ソース素材が未選択です
             </p>
@@ -595,7 +600,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                     type="button"
                     data-testid={`source-quick-load-${item.id}`}
                     onClick={() => handleLoadMediaItem(item)}
-                    className="inline-flex max-w-[140px] items-center gap-1 truncate whitespace-nowrap rounded-[2px] border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] text-cyan-100 hover:bg-cyan-500/25"
+                    className="inline-flex max-w-[140px] items-center gap-1 truncate whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)]"
                   >
                     <Play className="h-2.5 w-2.5 shrink-0" />
                     <span className="truncate">{item.name}</span>
@@ -617,7 +622,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 <Music className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate font-medium">{source.assetName}</span>
               </div>
-              <span className="shrink-0 whitespace-nowrap font-timecode text-[9.5px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap font-timecode text-[10px] text-[var(--canvas-hud-muted)]">
                 総尺 {formatSourceDurationShort(source.durationMs)}
               </span>
             </div>
@@ -647,7 +652,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
               />
             </div>
 
-            <div className="flex items-center justify-between font-timecode text-[9.5px] text-[var(--text-muted)]">
+            <div className="flex items-center justify-between font-timecode text-[10px] text-[var(--canvas-hud-muted)]">
               <span>IN {formatTimecode(selectionRange.startMs, fps)}</span>
               <span>OUT {formatTimecode(selectionRange.endMs, fps)}</span>
             </div>
@@ -687,17 +692,17 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 {source.assetKind === "image" ? (
                   <ImageIcon className="h-7 w-7 text-[#c4a7ff]/80" strokeWidth={1.5} />
                 ) : (
-                  <Film className="h-7 w-7 text-cyan-400/80" strokeWidth={1.5} />
+                  <Film className="h-7 w-7 text-[var(--canvas-hud-muted)]" strokeWidth={1.5} />
                 )}
-                <span className="max-w-full truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                <span className="max-w-full truncate text-[12px] font-semibold text-[var(--canvas-hud-fg)]">
                   {source.assetName}
                 </span>
-                <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
+                <span className="font-timecode text-[10px] text-[var(--canvas-hud-muted)]">
                   {formatTimecode(source.playheadMs, fps)} /{" "}
                   {formatTimecode(source.durationMs, fps)}
                 </span>
                 {loadedMediaItem?.resolution && (
-                  <span className="text-[9.5px] text-[var(--text-muted)]">
+                  <span className="text-[10px] text-[var(--canvas-hud-muted)]">
                     {loadedMediaItem.resolution}
                   </span>
                 )}
@@ -708,14 +713,14 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1">
               <span
                 data-testid="source-overlay-badge"
-                className="rounded-[2px] border border-cyan-400/50 bg-[#0c1118]/85 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-200"
+                className="rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--canvas-hud-fg)]"
               >
                 ソース
               </span>
               {source.rangePlaybackActive && source.isPlaying && (
                 <span
                   data-testid="source-range-playing-badge"
-                  className="rounded-[2px] border border-amber-400/50 bg-[#1a150a]/85 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200"
+                  className="rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[#fde68a]"
                 >
                   範囲再生中
                 </span>
@@ -724,7 +729,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
 
             {/* Bottom-right Live Selection Badge */}
             {hasExplicitRange && (
-              <div className="pointer-events-none absolute bottom-2 right-2 rounded-[2px] border border-cyan-400/45 bg-[#0b141a]/85 px-1.5 py-0.5 font-timecode text-[9px] text-cyan-200">
+              <div className="pointer-events-none absolute bottom-2 right-2 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 font-timecode text-[10px] text-[var(--canvas-hud-fg)]">
                 IN {formatSourceDurationShort(selectionRange.startMs)} – OUT{" "}
                 {formatSourceDurationShort(selectionRange.endMs)}
               </div>
@@ -786,7 +791,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
           </span>
           <span
             data-testid="source-monitor-selection-duration"
-            className="whitespace-nowrap rounded-[2px] border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-[1px] text-[9.5px] font-semibold text-cyan-200"
+            className="whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 py-[1px] text-[10px] font-semibold text-[var(--tone-cyan-fg)]"
           >
             選択尺 {formatSourceDurationShort(selectionRange.durationMs)}
           </span>
@@ -806,9 +811,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             onClick={() => sourceMonitorStoreActions.togglePlaying()}
             title="ソースを再生 / 一時停止"
             aria-label={source.isPlaying ? "ソースを一時停止" : "ソースを再生"}
-            className={`inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border transition-colors disabled:opacity-40 ${
+            className={`inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               source.isPlaying
-                ? "border-cyan-400 bg-cyan-500/20 text-cyan-100"
+                ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
@@ -821,15 +826,15 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             disabled={!hasLoadedAsset}
             onClick={() => sourceMonitorStoreActions.playSelectionRange()}
             title="IN 点から OUT 点までの選択範囲だけを再生"
-            className={`inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:opacity-40 ${
+            className={`inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               compactDual ? "px-1" : "px-1.5"
             } ${
               source.isPlaying && source.rangePlaybackActive
-                ? "border-cyan-400 bg-cyan-500/20 font-semibold text-cyan-100"
+                ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] font-semibold text-[var(--tone-cyan-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {!compactDual && <Play className="h-2.5 w-2.5 shrink-0 text-cyan-300" />}
+            {!compactDual && <Play className="h-2.5 w-2.5 shrink-0" />}
             <span>範囲再生</span>
           </button>
 
@@ -841,9 +846,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             onClick={() => sourceMonitorStoreActions.toggleLoopRange()}
             title="範囲ループ再生の切替"
             aria-label="範囲ループ再生"
-            className={`inline-flex h-[24px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border transition-colors disabled:opacity-40 ${
+            className={`inline-flex h-[24px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               source.loopRange
-                ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-300"
+                ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -858,11 +863,11 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             disabled={!hasLoadedAsset}
             onClick={() => sourceMonitorStoreActions.markIn()}
             title="現在位置を開始点（IN）に設定 (I)"
-            className={`inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:opacity-40 ${
+            className={`inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               compactDual ? "px-1" : "px-1.5"
             } ${
               source.inMs !== null
-                ? "border-cyan-400/70 bg-cyan-500/20 font-semibold text-cyan-100"
+                ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] font-semibold text-[var(--tone-cyan-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -875,11 +880,11 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             disabled={!hasLoadedAsset}
             onClick={() => sourceMonitorStoreActions.markOut()}
             title="現在位置を終了点（OUT）に設定 (O)"
-            className={`inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:opacity-40 ${
+            className={`inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               compactDual ? "px-1" : "px-1.5"
             } ${
               source.outMs !== null
-                ? "border-cyan-400/70 bg-cyan-500/20 font-semibold text-cyan-100"
+                ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] font-semibold text-[var(--tone-cyan-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -892,7 +897,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             disabled={!hasLoadedAsset || !hasExplicitRange}
             onClick={() => sourceMonitorStoreActions.clearInOut()}
             title="IN / OUT の範囲指定を解除"
-            className={`inline-flex h-[24px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 ${
+            className={`inline-flex h-[24px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               compactDual ? "px-1" : "px-1.5"
             }`}
           >
@@ -905,10 +910,10 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       {/* Primary Three-Point Edit Action Bar (Ripple Insert F9 & Overwrite F10) */}
       <div
         data-testid="source-monitor-edit-row"
-        className="flex shrink-0 items-center justify-between gap-1.5 overflow-hidden border-t border-[var(--border-default)] bg-[#141920] px-2 py-1"
+        className="flex shrink-0 items-center justify-between gap-1.5 overflow-hidden border-t border-[var(--border-default)] bg-[var(--bg-subbar)] px-2 py-1"
       >
         {!compactDual && (
-          <div className="flex min-w-0 items-center gap-1.5 truncate font-timecode text-[9.5px] text-[var(--text-muted)]">
+          <div className="flex min-w-0 items-center gap-1.5 truncate font-timecode text-[10px] text-[var(--text-muted)]">
             <span className="whitespace-nowrap">
               IN {formatTimecode(selectionRange.startMs, fps)}
             </span>
@@ -928,9 +933,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             disabled={!hasLoadedAsset || !targetTrack}
             onClick={() => handleThreePointEdit("insert")}
             title="現在の再生ヘッド位置へ割り込み挿入（既存クリップを後ろへずらして差し込む · F9）"
-            className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-cyan-400/75 bg-cyan-500/20 px-2 text-[10px] font-semibold text-cyan-100 transition-colors hover:bg-cyan-500/30 disabled:opacity-40"
+            className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-semibold text-[var(--tone-cyan-fg)] transition-colors hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
-            <Scissors className="h-3 w-3 shrink-0 text-cyan-300" />
+            <Scissors className="h-3 w-3 shrink-0" />
             <span>割り込み挿入 (F9)</span>
           </button>
 
@@ -940,9 +945,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             disabled={!hasLoadedAsset || !targetTrack}
             onClick={() => handleThreePointEdit("overwrite")}
             title="現在の再生ヘッド位置へ上書き配置（後続クリップをずらさず区間を置き換える · F10）"
-            className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)]/80 bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/30 disabled:opacity-40"
+            className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/30 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
-            <ArrowDownToLine className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <ArrowDownToLine className="h-3 w-3 shrink-0" />
             <span>上書き配置 (F10)</span>
           </button>
         </div>
@@ -952,7 +957,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
 }
 
 export function SourceMonitorKindIcon({ kind }: { readonly kind: SourceAssetKind }) {
-  if (kind === "audio") return <Music className="h-3 w-3 text-[#59bf8f]" />;
-  if (kind === "image") return <Layers className="h-3 w-3 text-[#ab87e3]" />;
-  return <Film className="h-3 w-3 text-[#63a8eb]" />;
+  if (kind === "audio") return <Music className="h-3 w-3 text-[var(--tone-emerald-fg)]" />;
+  if (kind === "image") return <Layers className="h-3 w-3 text-[var(--tone-purple-icon)]" />;
+  return <Film className="h-3 w-3 text-[var(--tone-blue-fg)]" />;
 }
