@@ -181,9 +181,11 @@ import {
   useRetouchHealState,
 } from "../photo/retouchHealStore";
 import { SavedSelectionsPanel } from "../photo/SavedSelectionsPanel";
+import { ScreentonePanel } from "../photo/ScreentonePanel";
 import { type SemanticPaintLayerRgbaSample, SemanticPaintPanel } from "../photo/SemanticPaintPanel";
 import { SnsBatchExportModal } from "../photo/SnsBatchExportModal";
 import { useSavedSelectionProjectState } from "../photo/savedSelectionStore";
+import { useScreentoneProjectState } from "../photo/screentoneStore";
 import {
   resolveProjectSemanticPaint,
   semanticPaintActions,
@@ -572,6 +574,7 @@ export function PhotoInspector({
   const [perspectiveRulerOpen, setPerspectiveRulerOpen] = useState(
     initialPerspectiveRulerOpen ?? false,
   );
+  const [screentoneOpen, setScreentoneOpen] = useState(false);
   const [groundReflectionOpen, setGroundReflectionOpen] = useState(
     initialGroundReflectionOpen ?? false,
   );
@@ -1494,6 +1497,10 @@ export function PhotoInspector({
     activeCategory === "frameScopes" || allSectionsMode || perspectiveRulerOpen;
   const perspectiveRulerSnapshot = usePerspectiveRulerProjectState(project?.id ?? null);
   const perspectiveRulerActive = perspectiveRulerSnapshot.data.settings.enabled;
+  const screentoneVisible = activeCategory === "frameScopes" || allSectionsMode;
+  const screentoneSnapshot = useScreentoneProjectState(project?.id ?? null);
+  const screentoneActive =
+    screentoneSnapshot.data.enabled && screentoneSnapshot.data.layers.length > 0;
 
   const handlePenCutoutChange = (next: PenCutoutConfig) => {
     const targetLayerId = activePenCutoutLayerId;
@@ -3311,6 +3318,43 @@ export function PhotoInspector({
               canvasWidth={project?.canvas.width ?? 1920}
               canvasHeight={project?.canvas.height ?? 1080}
               disabled={!project || !perspectiveRulerOpen}
+            />
+          )}
+        </details>
+
+        {/* 網点スクリーントーン＆集中線／流線スタジオ（切り抜き・計器カテゴリ内、初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-screentone-section"
+          hidden={!screentoneVisible}
+          open={screentoneOpen}
+          onToggle={(e) => setScreentoneOpen(e.currentTarget.open)}
+          className={screentoneVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <summary
+            data-testid="photo-screentone-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {screentoneOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">網点トーン・集中線スタジオ</span>
+              {screentoneActive && (
+                <span
+                  aria-hidden="true"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </span>
+          </summary>
+          {screentoneVisible && (
+            <ScreentonePanel
+              projectId={project?.id ?? null}
+              canvasWidth={project?.canvas.width ?? 1920}
+              canvasHeight={project?.canvas.height ?? 1080}
+              disabled={!project || !screentoneOpen}
             />
           )}
         </details>
