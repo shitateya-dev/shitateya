@@ -226,15 +226,28 @@ pub fn blend_canvas_with_selection(
             continue;
         }
         if w >= 1.0 - 1e-6 {
-            *dst = *src;
+            *dst = LinearRgba::new(
+                sanitize_finite(src.r),
+                sanitize_finite(src.g),
+                sanitize_finite(src.b),
+                clamp_unit_finite(src.a),
+            );
             continue;
         }
         let inv = 1.0 - w;
+        let dr = sanitize_finite(dst.r);
+        let dg = sanitize_finite(dst.g);
+        let db = sanitize_finite(dst.b);
+        let da = clamp_unit_finite(dst.a);
+        let sr = sanitize_finite(src.r);
+        let sg = sanitize_finite(src.g);
+        let sb = sanitize_finite(src.b);
+        let sa = clamp_unit_finite(src.a);
         *dst = LinearRgba::new(
-            (dst.r * inv + src.r * w).max(0.0),
-            (dst.g * inv + src.g * w).max(0.0),
-            (dst.b * inv + src.b * w).max(0.0),
-            (dst.a * inv + src.a * w).clamp(0.0, 1.0),
+            sanitize_finite(dr * inv + sr * w).max(0.0),
+            sanitize_finite(dg * inv + sg * w).max(0.0),
+            sanitize_finite(db * inv + sb * w).max(0.0),
+            clamp_unit_finite(da * inv + sa * w),
         );
     }
 
@@ -291,7 +304,28 @@ pub fn apply_tone_curve_in_selection(
 }
 
 #[inline]
+fn sanitize_finite(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn clamp_unit_finite(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if !x.is_finite() || !edge0.is_finite() || !edge1.is_finite() || edge1 <= edge0 {
+        return 0.0;
+    }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
