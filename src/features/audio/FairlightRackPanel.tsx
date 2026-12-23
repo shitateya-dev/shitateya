@@ -25,8 +25,10 @@ import {
   Volume2,
 } from "lucide-react";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -37,6 +39,7 @@ import {
   attachActiveDragAbortListeners,
   isImeComposingKeyEvent,
   matchesActivePointerId,
+  normalizeNumericDraftText,
   releasePointerCaptureSafely,
   trySetPointerCapture,
 } from "../../app/pointerImeGuards";
@@ -189,6 +192,18 @@ export function haveEqBandsChanged(a: FairlightAudioChain, b: FairlightAudioChai
   return false;
 }
 
+function haveEqBandsWithTypeChanged(a: FairlightAudioChain, b: FairlightAudioChain): boolean {
+  if (haveEqBandsChanged(a, b)) return true;
+  for (let i = 0; i < a.eq.bands.length; i += 1) {
+    const ba = a.eq.bands[i];
+    const bb = b.eq.bands[i];
+    if (!ba || !bb || ba.filterType !== bb.filterType) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isEditableAudioShortcutTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -332,10 +347,10 @@ export interface FairlightRackPanelProps {
 
 const EQ_SVG_WIDTH = 520;
 const EQ_SVG_HEIGHT = 188;
-const EQ_PAD_LEFT = 30;
+const EQ_PAD_LEFT = 34;
 const EQ_PAD_RIGHT = 12;
 const EQ_PAD_TOP = 12;
-const EQ_PAD_BOTTOM = 22;
+const EQ_PAD_BOTTOM = 24;
 
 const COMP_SVG_SIZE = 132;
 const COMP_SVG_PAD = 10;
@@ -614,7 +629,17 @@ export function FairlightRackPanel({
   const peakClearRevision = useFairlightPeakClearRevision();
   const [customPresetName, setCustomPresetName] = useState("");
   const [selectedCustomPresetId, setSelectedCustomPresetId] = useState("");
-  const [audioOpsMessage, setAudioOpsMessage] = useState<string | null>(null);
+  const [audioOpsMessage, setAudioOpsMessage] = useState<{
+    text: string;
+    tone: "ok" | "error";
+  } | null>(null);
+  const [qDraftText, setQDraftText] = useState<string | null>(null);
+  const qDraftTextRef = useRef<string | null>(null);
+  const qEscapeCancelledRef = useRef(false);
+  const updateQDraftText = useCallback((next: string | null) => {
+    qDraftTextRef.current = next;
+    setQDraftText(next);
+  }, []);
   const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
     createDefaultFairlightChain,
   );
@@ -674,12 +699,23 @@ export function FairlightRackPanel({
     latestChain: FairlightAudioChain;
   } | null>(null);
   const eqAbortCleanupRef = useRef<(() => void) | null>(null);
+  const eqWindowCleanupRef = useRef<(() => void) | null>(null);
   const [draftEqChain, setDraftEqChain] = useState<FairlightAudioChain | null>(null);
   const audioEngineRef = useRef<FairlightWebAudioEngine | null>(null);
   const loudnessAccumulatorRef = useRef<RollingLoudnessAccumulator | null>(null);
   const rafIdRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const contextGenRef = useRef(0);
+  const ipcReqTokenRef = useRef(0);
+  const ipcBusyRef = useRef<"export" | "measure" | "pick" | null>(null);
+  const previewAttemptIdRef = useRef(0);
+  const prevContextKeyRef = useRef<string | null>(null);
 
   const chain = controlledChain ?? internalChain;
+  const chainRef = useRef<FairlightAudioChain>(chain);
+  chainRef.current = chain;
+  const chainBypassedRef = useRef<boolean>(!chain.enabled);
+  chainBypassedRef.current = !chain.enabled;
   const activeLoudnessStandardId: LoudnessStandardId =
     controlledLoudnessStandardId ?? internalLoudnessStandardId;
   const activeMasteringPresetId: FairlightMasteringPresetId | null =
@@ -723,11 +759,24 @@ export function FairlightRackPanel({
 
   const handleToggleIpcDrawer = () => {
     const next = !effectiveIpcDrawerOpen;
+    if (!next) {
+      setIpcResultSummary(null);
+      setIpcError(null);
+    }
     if (controlledIpcDrawerOpen === undefined) {
       setInternalIpcDrawerOpen(next);
     }
     onIpcDrawerOpenChange?.(next);
   };
+
+  const closeIpcDrawer = useCallback(() => {
+    setIpcResultSummary(null);
+    setIpcError(null);
+    if (controlledIpcDrawerOpen === undefined) {
+      setInternalIpcDrawerOpen(false);
+    }
+    onIpcDrawerOpenChange?.(false);
+  }, [controlledIpcDrawerOpen, onIpcDrawerOpenChange]);
 
   const handleSelectMixerStrip = (stripId: string) => {
     if (controlledSelectedMixerStripId === undefined) {
@@ -786,15 +835,81 @@ export function FairlightRackPanel({
     }
   };
 
+  // Track mount status & clean up async/preview guards on unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewAttemptIdRef.current += 1;
+      ipcBusyRef.current = null;
+    };
+  }, []);
+
   // 音声スタジオ専用 Undo/Redo ショートカット（キャプチャ段階で全体 Undo の二重発火を防止）
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposingKeyEvent(event)) return;
+      const lowerKey = event.key.toLowerCase();
+      const isUndoOrRedo =
+        ((event.ctrlKey || event.metaKey) && !event.altKey && lowerKey === "z") ||
+        (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && lowerKey === "y");
+      if (
+        isUndoOrRedo &&
+        !isEditableAudioShortcutTarget(event.target) &&
+        !getRecoveryState().pendingGuard &&
+        !getRecoveryState().shortcutsModalOpen &&
+        !hasOpenAudioModalDialog()
+      ) {
+        cancelEqBandDragRef.current();
+      }
       handleFairlightStudioKeyDown(event, projectId);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [projectId]);
+
+  // Reset stale transient feedback, IPC results, loudness accumulator & drafts when target/project changes
+  const contextKey = `${projectId}::${selectedTargetId ?? ""}`;
+  useEffect(() => {
+    if (prevContextKeyRef.current === null) {
+      prevContextKeyRef.current = contextKey;
+      return;
+    }
+    if (prevContextKeyRef.current === contextKey) return;
+    prevContextKeyRef.current = contextKey;
+    contextGenRef.current += 1;
+    ipcBusyRef.current = null;
+    setIpcBusyAction(null);
+    setAudioOpsMessage(null);
+    setIpcResultSummary(null);
+    setIpcMeasuredMetrics(null);
+    setIpcError(null);
+    setLiveSpectrumBars(initialSpectrumBars ?? []);
+    setLiveSpectrum31Bands(null);
+    setLivePhaseResult(null);
+    loudnessAccumulatorRef.current?.reset();
+    setLiveLoudness(null);
+    setPreviewError(null);
+    updateQDraftText(null);
+    cancelEqBandDragRef.current();
+  }, [contextKey, initialSpectrumBars, updateQDraftText]);
+
+  // Clear stale selectedCustomPresetId if preset was deleted or no longer exists
+  useEffect(() => {
+    if (
+      selectedCustomPresetId &&
+      !customDspPresets.some((preset) => preset.id === selectedCustomPresetId)
+    ) {
+      setSelectedCustomPresetId("");
+    }
+  }, [customDspPresets, selectedCustomPresetId]);
+
+  // Clear stale Q numeric draft when selected band / bypass / external chain changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset when band/bypass/chain identity changes
+  useEffect(() => {
+    updateQDraftText(null);
+  }, [selectedBandIndex, chain]);
 
   const effectiveCrossfade = controlledClipCrossfade ?? internalCrossfade;
   const commitCrossfade = (next: FairlightCrossfadeState, meta?: { immediate?: boolean }) => {
@@ -907,6 +1022,7 @@ export function FairlightRackPanel({
 
   const handleTogglePreviewPlayback = () => {
     if (isPreviewPlaying) {
+      previewAttemptIdRef.current += 1;
       audioEngineRef.current?.stopPreview();
       loudnessAccumulatorRef.current?.reset();
       setIsPreviewPlaying(false);
@@ -920,18 +1036,35 @@ export function FairlightRackPanel({
     setPreviewError(null);
     const engine = ensureAudioEngine();
     if (!engine) return;
-    engine.applyChain(chain);
+    const attemptId = ++previewAttemptIdRef.current;
+    engine.applyChain(chainRef.current);
     setIsPreviewPlaying(true);
-    void engine.startPreview(previewSourceId).catch(() => {
-      setIsPreviewPlaying(false);
-      setPreviewError("音声再生を開始できませんでした");
-    });
+    void engine
+      .startPreview(previewSourceId)
+      .then(() => {
+        if (!mountedRef.current || previewAttemptIdRef.current !== attemptId) {
+          engine.stopPreview();
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current || previewAttemptIdRef.current !== attemptId) {
+          return;
+        }
+        setIsPreviewPlaying(false);
+        setPreviewError("音声再生を開始できませんでした");
+      });
   };
 
   const handleSelectPreviewSource = (sourceId: FairlightPreviewSourceId) => {
     setPreviewSourceId(sourceId);
     if (isPreviewPlaying && audioEngineRef.current) {
-      void audioEngineRef.current.setPreviewSource(sourceId);
+      const attemptId = previewAttemptIdRef.current;
+      void audioEngineRef.current.setPreviewSource(sourceId).catch(() => {
+        if (!mountedRef.current || previewAttemptIdRef.current !== attemptId) {
+          return;
+        }
+        setPreviewError("試聴音源を切り替えできませんでした");
+      });
     }
   };
 
@@ -943,6 +1076,7 @@ export function FairlightRackPanel({
   };
 
   const handleApplyMasteringPresetAction = (presetId: FairlightMasteringPresetId) => {
+    cancelEqBandDragRef.current();
     if (onApplyMasteringPreset) {
       onApplyMasteringPreset(presetId);
       return;
@@ -960,6 +1094,7 @@ export function FairlightRackPanel({
   };
 
   const handleToggleMasteringAbCompareAction = () => {
+    cancelEqBandDragRef.current();
     if (onToggleMasteringAbCompare) {
       onToggleMasteringAbCompare();
       return;
@@ -970,6 +1105,7 @@ export function FairlightRackPanel({
   };
 
   const handleAutoLoudnessNormalizeAction = (measurement: LoudnessAnalysisResult) => {
+    cancelEqBandDragRef.current();
     if (onAutoLoudnessNormalize) {
       onAutoLoudnessNormalize(measurement);
       return;
@@ -998,7 +1134,11 @@ export function FairlightRackPanel({
   };
 
   const handlePickAudioInputPath = async () => {
-    if (!resolvedIpcBridge.pickOpenFilePath) return;
+    if (!resolvedIpcBridge.pickOpenFilePath || ipcBusyRef.current !== null) return;
+    const reqGen = contextGenRef.current;
+    const reqToken = ++ipcReqTokenRef.current;
+    ipcBusyRef.current = "pick";
+    setIpcBusyAction(null);
     try {
       const picked = await resolvedIpcBridge.pickOpenFilePath({
         title: "DSP 適用・計測する音声ファイルを選択",
@@ -1009,34 +1149,52 @@ export function FairlightRackPanel({
           },
         ],
       });
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       if (picked) {
         setIpcInputPath(picked);
         setIpcError(null);
       }
     } catch (error) {
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      if (ipcReqTokenRef.current === reqToken && reqGen === contextGenRef.current) {
+        ipcBusyRef.current = null;
+      }
     }
   };
 
   const handlePickAudioOutputPath = async () => {
-    if (!resolvedIpcBridge.pickSaveFilePath) return;
+    if (!resolvedIpcBridge.pickSaveFilePath || ipcBusyRef.current !== null) return;
+    const reqGen = contextGenRef.current;
+    const reqToken = ++ipcReqTokenRef.current;
+    ipcBusyRef.current = "pick";
     try {
       const picked = await resolvedIpcBridge.pickSaveFilePath({
         title: "DSP 適用後の音声書き出し先を選択",
         defaultName: "fairlight_dsp_output.wav",
         filters: [{ name: "Audio", extensions: ["wav", "flac", "mp3", "m4a"] }],
       });
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       if (picked) {
         setIpcOutputPath(picked);
         setIpcError(null);
       }
     } catch (error) {
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      if (ipcReqTokenRef.current === reqToken && reqGen === contextGenRef.current) {
+        ipcBusyRef.current = null;
+      }
     }
   };
 
   const handleRunAudioDspExport = async () => {
-    if (ipcBusyAction !== null) return;
+    if (ipcBusyRef.current !== null) return;
+    const reqGen = contextGenRef.current;
+    const reqToken = ++ipcReqTokenRef.current;
+    ipcBusyRef.current = "export";
     setIpcError(null);
     let inputPath = ipcInputPath.trim();
     let outputPath = ipcOutputPath.trim();
@@ -1052,6 +1210,7 @@ export function FairlightRackPanel({
             },
           ],
         });
+        if (!mountedRef.current || reqGen !== contextGenRef.current) return;
         if (!pickedIn) return;
         inputPath = pickedIn;
         setIpcInputPath(pickedIn);
@@ -1062,18 +1221,21 @@ export function FairlightRackPanel({
           defaultName: "fairlight_dsp_output.wav",
           filters: [{ name: "Audio", extensions: ["wav", "flac", "mp3", "m4a"] }],
         });
+        if (!mountedRef.current || reqGen !== contextGenRef.current) return;
         if (!pickedOut) return;
         outputPath = pickedOut;
         setIpcOutputPath(pickedOut);
       }
 
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       setIpcBusyAction("export");
       const result = await runFairlightDspExportWorkflow({
         bridge: resolvedIpcBridge,
-        chain,
+        chain: chainRef.current,
         inputPath,
         outputPath,
       });
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       setIpcMeasuredMetrics(result.metrics);
       const bars = spectrumAnalysisToFairlightBars(result.metrics);
       if (bars.length > 0) {
@@ -1087,14 +1249,23 @@ export function FairlightRackPanel({
         `書き出し完了: ${result.outputPath}（適用段数 ${result.activeStageCount} / RMS ${rmsLabel} / Peak ${peakLabel}）`,
       );
     } catch (error) {
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       setIpcError(formatAudio3dIpcError(error));
     } finally {
-      setIpcBusyAction(null);
+      if (ipcReqTokenRef.current === reqToken) {
+        ipcBusyRef.current = null;
+        if (mountedRef.current && reqGen === contextGenRef.current) {
+          setIpcBusyAction(null);
+        }
+      }
     }
   };
 
   const handleRunSpectrumMeasure = async () => {
-    if (ipcBusyAction !== null) return;
+    if (ipcBusyRef.current !== null) return;
+    const reqGen = contextGenRef.current;
+    const reqToken = ++ipcReqTokenRef.current;
+    ipcBusyRef.current = "measure";
     setIpcError(null);
     let inputPath = ipcInputPath.trim();
 
@@ -1109,17 +1280,20 @@ export function FairlightRackPanel({
             },
           ],
         });
+        if (!mountedRef.current || reqGen !== contextGenRef.current) return;
         if (!pickedIn) return;
         inputPath = pickedIn;
         setIpcInputPath(pickedIn);
       }
 
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       setIpcBusyAction("measure");
       const { analysis, spectrumBars: measuredBars } = await runFairlightSpectrumMeasureWorkflow({
         bridge: resolvedIpcBridge,
-        chain,
+        chain: chainRef.current,
         inputPath,
       });
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       setIpcMeasuredMetrics(analysis);
       if (measuredBars.length > 0) {
         setLiveSpectrumBars(measuredBars);
@@ -1134,9 +1308,15 @@ export function FairlightRackPanel({
         `実測スペクトラム取得完了（${analysis.sampleRateHz} Hz · ${analysis.channels}ch · RMS ${rmsLabel} · Peak ${peakLabel}${domLabel}）`,
       );
     } catch (error) {
+      if (!mountedRef.current || reqGen !== contextGenRef.current) return;
       setIpcError(formatAudio3dIpcError(error));
     } finally {
-      setIpcBusyAction(null);
+      if (ipcReqTokenRef.current === reqToken) {
+        ipcBusyRef.current = null;
+        if (mountedRef.current && reqGen === contextGenRef.current) {
+          setIpcBusyAction(null);
+        }
+      }
     }
   };
 
@@ -1380,7 +1560,32 @@ export function FairlightRackPanel({
     meta?: { immediate?: boolean },
   ) => {
     if (chainBypassed) return;
-    commitChain(applyInteractiveEqBandEdit(chain, selectedBandIndex, patch), meta);
+    const next = applyInteractiveEqBandEdit(chain, selectedBandIndex, patch);
+    if (!haveEqBandsWithTypeChanged(chain, next)) return;
+    commitChain(next, meta);
+  };
+
+  const commitQDraft = () => {
+    const raw = qDraftTextRef.current;
+    if (raw === null) return;
+    updateQDraftText(null);
+    if (chainBypassed) return;
+    const normalized = normalizeNumericDraftText(raw);
+    if (normalized.length === 0) return;
+    const parsed = Number.parseFloat(normalized);
+    if (!Number.isFinite(parsed)) return;
+    updateSelectedBand({ q: parsed, enabled: true }, { immediate: true });
+  };
+
+  const handleSaveCustomPreset = () => {
+    const targetKey = selectedTargetId?.trim() || "master";
+    fairlightStudioActions.setAudioChain(projectId, targetKey, chain);
+    const res = fairlightStudioActions.saveCustomDspPreset(projectId, customPresetName, targetKey);
+    setAudioOpsMessage({ text: res.message, tone: res.saved ? "ok" : "error" });
+    if (res.saved && res.preset) {
+      setSelectedCustomPresetId(res.preset.id);
+      setCustomPresetName("");
+    }
   };
 
   const clearEqAbortListeners = () => {
@@ -1389,11 +1594,18 @@ export function FairlightRackPanel({
     cleanup?.();
   };
 
+  const clearEqWindowListeners = () => {
+    const cleanup = eqWindowCleanupRef.current;
+    eqWindowCleanupRef.current = null;
+    cleanup?.();
+  };
+
   const cancelEqBandDrag = () => {
     const active = draggingBandRef.current;
     if (!active) return;
     draggingBandRef.current = null;
     clearEqAbortListeners();
+    clearEqWindowListeners();
     setDraftEqChain(null);
     releasePointerCaptureSafely(eqSvgRef.current, active.pointerId);
   };
@@ -1402,33 +1614,35 @@ export function FairlightRackPanel({
 
   useEffect(() => () => cancelEqBandDragRef.current(), []);
 
-  const hasEqBandChanged = haveEqBandsChanged;
+  const showEq = activeSection === "all" || activeSection === "eq";
 
-  const handleBandPointerDown = (e: ReactPointerEvent<SVGGElement>, bandIndex: number) => {
-    if (e.button !== 0 || chainBypassed || draggingBandRef.current) return;
-    e.stopPropagation();
-    setSelectedBandIndex(bandIndex);
-    draggingBandRef.current = {
-      pointerId: e.pointerId,
-      bandIndex,
-      startChain: chain,
-      latestChain: chain,
-    };
-    setDraftEqChain(chain);
-    trySetPointerCapture(eqSvgRef.current, e.pointerId);
-    eqAbortCleanupRef.current = attachActiveDragAbortListeners({
-      onCancel: () => cancelEqBandDragRef.current(),
-    });
-  };
+  // Cancel active EQ drag on bypass, view/section switch, or external chain replacement
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional cancel on context/view/chain transitions
+  useEffect(() => {
+    cancelEqBandDragRef.current();
+  }, [chainBypassed, activeView, showEq, chain]);
 
-  const handleEqSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+  const applyEqPointerMove = (pointerId: number, clientX: number, clientY: number) => {
     const active = draggingBandRef.current;
-    if (!active || !eqSvgRef.current || chainBypassed) return;
-    if (!matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    if (!active || !eqSvgRef.current) return;
+    if (chainBypassedRef.current) {
+      cancelEqBandDragRef.current();
+      return;
+    }
+    if (!matchesActivePointerId(active.pointerId, pointerId)) return;
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
     const band = active.latestChain.eq.bands[active.bandIndex];
     if (!band) return;
     const rect = eqSvgRef.current.getBoundingClientRect();
-    const coords = computeEqBandFromPointer(e.clientX, e.clientY, rect, band.filterType);
+    if (
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height) ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return;
+    }
+    const coords = computeEqBandFromPointer(clientX, clientY, rect, band.filterType);
     const nextChain = applyInteractiveEqBandEdit(active.latestChain, active.bandIndex, {
       enabled: true,
       frequencyHz: coords.frequencyHz,
@@ -1438,16 +1652,69 @@ export function FairlightRackPanel({
     setDraftEqChain(nextChain);
   };
 
-  const handleEqSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+  const finishEqPointerDrag = (pointerId: number) => {
     const active = draggingBandRef.current;
-    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    if (!active || !matchesActivePointerId(active.pointerId, pointerId)) return;
     draggingBandRef.current = null;
     clearEqAbortListeners();
+    clearEqWindowListeners();
     setDraftEqChain(null);
-    releasePointerCaptureSafely(e.currentTarget, active.pointerId);
-    if (hasEqBandChanged(active.startChain, active.latestChain)) {
+    releasePointerCaptureSafely(eqSvgRef.current, active.pointerId);
+    if (haveEqBandsWithTypeChanged(active.startChain, active.latestChain)) {
       commitChain(active.latestChain, { immediate: true });
     }
+  };
+
+  const handleBandPointerDown = (e: ReactPointerEvent<SVGGElement>, bandIndex: number) => {
+    if (e.button !== 0 || e.isPrimary === false || chainBypassed || draggingBandRef.current) return;
+    e.stopPropagation();
+    setSelectedBandIndex(bandIndex);
+    draggingBandRef.current = {
+      pointerId: e.pointerId,
+      bandIndex,
+      startChain: chain,
+      latestChain: chain,
+    };
+    setDraftEqChain(chain);
+    const captured = trySetPointerCapture(eqSvgRef.current, e.pointerId);
+    eqAbortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelEqBandDragRef.current(),
+    });
+    clearEqWindowListeners();
+    if (typeof window !== "undefined") {
+      const onWinMove = (ev: PointerEvent) => {
+        applyEqPointerMove(ev.pointerId, ev.clientX, ev.clientY);
+      };
+      const onWinUp = (ev: PointerEvent) => {
+        finishEqPointerDrag(ev.pointerId);
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        const active = draggingBandRef.current;
+        if (active && matchesActivePointerId(active.pointerId, ev.pointerId)) {
+          cancelEqBandDragRef.current();
+        }
+      };
+      if (!captured) {
+        window.addEventListener("pointermove", onWinMove);
+      }
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      eqWindowCleanupRef.current = () => {
+        if (!captured) {
+          window.removeEventListener("pointermove", onWinMove);
+        }
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+      };
+    }
+  };
+
+  const handleEqSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    applyEqPointerMove(e.pointerId, e.clientX, e.clientY);
+  };
+
+  const handleEqSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+    finishEqPointerDrag(e.pointerId);
   };
 
   const handleEqSvgPointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -1458,15 +1725,19 @@ export function FairlightRackPanel({
 
   const handleEqWheel = (e: ReactWheelEvent<SVGSVGElement>, targetBandIdx?: number) => {
     if (chainBypassed) return;
+    if (!Number.isFinite(e.deltaY) || e.deltaY === 0) return;
     e.preventDefault();
     const idx = targetBandIdx ?? selectedBandIndex;
     const band = chain.eq.bands[idx];
     if (!band) return;
     const nextQ = adjustEqBandQByWheel(band.q, e.deltaY);
-    commitChain(applyInteractiveEqBandEdit(chain, idx, { enabled: true, q: nextQ }));
+    const next = applyInteractiveEqBandEdit(chain, idx, { enabled: true, q: nextQ });
+    if (!haveEqBandsWithTypeChanged(chain, next)) return;
+    commitChain(next);
   };
 
   const handleResetAll = () => {
+    cancelEqBandDragRef.current();
     setInternalMasteringPresetId(null);
     setInternalMasteringAb(createInitialMasteringAbState());
     setInternalLastNormalizeDeltaDb(null);
@@ -1479,26 +1750,59 @@ export function FairlightRackPanel({
   const handleSelectReverbRoom = (roomId: ReverbRoomPresetId) => {
     const preset = REVERB_ROOM_PRESETS.find((r) => r.id === roomId);
     if (!preset) return;
-    commitChain({
-      ...chain,
-      activePresetId: null,
-      spatial: {
-        ...chain.spatial,
-        reverb: {
-          ...chain.spatial.reverb,
-          enabled: true,
-          backendPreset: roomPresetToBackendReverbPreset(preset.id),
-          roomPreset: preset.id,
-          roomSize: preset.roomSize,
-          decaySec: preset.decaySec,
-          preDelayMs: preset.preDelayMs,
-          damping: preset.damping,
+    const rev = chain.spatial.reverb;
+    const backendPreset = roomPresetToBackendReverbPreset(preset.id);
+    if (
+      rev.enabled &&
+      rev.roomPreset === preset.id &&
+      rev.backendPreset === backendPreset &&
+      Math.abs(rev.roomSize - preset.roomSize) < 1e-6 &&
+      Math.abs(rev.decaySec - preset.decaySec) < 1e-6 &&
+      Math.abs(rev.preDelayMs - preset.preDelayMs) < 1e-6 &&
+      Math.abs(rev.damping - preset.damping) < 1e-6
+    ) {
+      return;
+    }
+    commitChain(
+      {
+        ...chain,
+        activePresetId: null,
+        spatial: {
+          ...chain.spatial,
+          reverb: {
+            ...rev,
+            enabled: true,
+            backendPreset,
+            roomPreset: preset.id,
+            roomSize: preset.roomSize,
+            decaySec: preset.decaySec,
+            preDelayMs: preset.preDelayMs,
+            damping: preset.damping,
+          },
         },
       },
-    });
+      { immediate: true },
+    );
   };
 
-  const showEq = activeSection === "all" || activeSection === "eq";
+  const handlePanelEscapeKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.key !== "Escape" || isImeComposingKeyEvent(e)) return;
+    if (draggingBandRef.current) return;
+    if (isEditableAudioShortcutTarget(e.target)) {
+      if (e.target instanceof HTMLElement && typeof e.target.blur === "function") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.target.blur();
+      }
+      return;
+    }
+    if (activeView === "dsp" && effectiveIpcDrawerOpen && ipcBusyRef.current === null) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeIpcDrawer();
+    }
+  };
+
   const showDynamics = activeSection === "all" || activeSection === "dynamics";
   const showFx = activeSection === "all" || activeSection === "fx";
   const showPitchAuto = activeSection === "all" || activeSection === "pitch_auto";
@@ -1527,6 +1831,7 @@ export function FairlightRackPanel({
       data-active-view={activeView}
       data-chain-bypassed={chainBypassed ? "true" : "false"}
       data-active-preset={chain.activePresetId ?? activeMasteringPresetId ?? ""}
+      onKeyDown={handlePanelEscapeKeyDown}
       className={`flex min-h-0 flex-col overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${
         compact ? "text-[11px]" : "text-[12px]"
       } ${className}`}
@@ -1540,9 +1845,9 @@ export function FairlightRackPanel({
         {/* Row 1: Studio Identity · Target Selector · DSP/Mixer Switcher · Live Telemetry · Global Actions */}
         <header
           data-testid="fairlight-header-row-1"
-          className="flex min-h-[34px] items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1"
+          className="flex min-h-[34px] flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] px-2.5 py-1"
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
             <AudioWaveform className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
             <span className="shrink-0 text-[11px] font-semibold tracking-[0.05em] text-[var(--text-primary)]">
               FAIRLIGHT DSP
@@ -1554,7 +1859,7 @@ export function FairlightRackPanel({
                 aria-label="Fairlight 編集対象トラック・クリップ"
                 value={selectedTargetId ?? targetOptions[0]?.id ?? ""}
                 onChange={(e) => onSelectTargetId(e.target.value)}
-                className="h-[22px] max-w-[200px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                className="h-[22px] min-w-0 max-w-full truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] sm:max-w-[200px]"
               >
                 {targetOptions.map((target) => (
                   <option key={target.id} value={target.id}>
@@ -1563,7 +1868,7 @@ export function FairlightRackPanel({
                 ))}
               </select>
             ) : (
-              <span className="max-w-[200px] truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+              <span className="min-w-0 max-w-full truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] sm:max-w-[200px]">
                 {targetLabel}
               </span>
             )}
@@ -1572,7 +1877,7 @@ export function FairlightRackPanel({
               role="tablist"
               aria-label="Fairlight ビュー切替"
               data-testid="fairlight-view-switcher"
-              className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+              className="flex max-w-full flex-wrap items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
             >
               {FAIRLIGHT_WORKSPACE_VIEWS.map((viewTab) => {
                 const active = activeView === viewTab.id;
@@ -1611,7 +1916,7 @@ export function FairlightRackPanel({
           </div>
 
           {/* Right: Sample Rate + Live Telemetry Readout + Global Bypass / Reset / Advanced Drawer Toggle */}
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
             {sampleRateLabel && (
               <span
                 title={mixPresetLabel ? `ミックス: ${mixPresetLabel}` : undefined}
@@ -1624,7 +1929,7 @@ export function FairlightRackPanel({
             <div
               data-testid="fairlight-telemetry-bar"
               data-meter-active={headerMeterActive ? "true" : "false"}
-              className="flex items-center gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-timecode text-[10px]"
+              className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-timecode text-[10px]"
             >
               <span className="text-[var(--text-muted)]">
                 LUFS{" "}
@@ -1665,7 +1970,7 @@ export function FairlightRackPanel({
                 </strong>
               </span>
               <div className="flex w-9 flex-col gap-[2px]" aria-hidden="true">
-                <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[var(--bg-surface)]">
+                <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[var(--meter-track-bg)]">
                   <div
                     data-testid="fairlight-vu-left"
                     className={
@@ -1674,7 +1979,7 @@ export function FairlightRackPanel({
                     style={{ width: `${Math.round(headerTelemetry.vuRatioLeft * 100)}%` }}
                   />
                 </div>
-                <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[var(--bg-surface)]">
+                <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[var(--meter-track-bg)]">
                   <div
                     data-testid="fairlight-vu-right"
                     className={
@@ -1746,14 +2051,14 @@ export function FairlightRackPanel({
         {/* Row 2: Unified Preview Transport + Active Mastering Status + Rack Section Switcher */}
         <div
           data-testid="fairlight-header-row-2"
-          className="flex min-h-[32px] items-center justify-between gap-2 bg-[var(--bg-subbar)] px-2.5 py-1"
+          className="flex min-h-[32px] flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-[var(--bg-subbar)] px-2.5 py-1"
         >
           {/* Compact Real-Time Web Audio Preview Group */}
           <div
             data-testid="fairlight-preview-bar"
             data-preview-playing={isPreviewPlaying ? "true" : "false"}
             data-ab-bypass={effectiveMasteringAbMode === "original" ? "true" : "false"}
-            className="flex shrink-0 items-center gap-1"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1"
           >
             <button
               type="button"
@@ -1781,7 +2086,7 @@ export function FairlightRackPanel({
             </button>
 
             <fieldset
-              className="m-0 flex items-center gap-0.5 border-0 p-0"
+              className="m-0 flex min-w-0 max-w-full flex-wrap items-center gap-0.5 border-0 p-0"
               aria-label="試聴テスト音源選択"
             >
               {FAIRLIGHT_PREVIEW_SOURCES.map((source) => {
@@ -1808,7 +2113,7 @@ export function FairlightRackPanel({
 
             <div
               data-testid="fairlight-preview-status"
-              className="flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 font-timecode text-[10px] text-[var(--text-secondary)]"
+              className="flex min-h-[20px] max-w-full items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 font-timecode text-[10px] text-[var(--text-secondary)]"
             >
               <Volume2
                 className={`h-2.5 w-2.5 shrink-0 ${
@@ -1816,19 +2121,23 @@ export function FairlightRackPanel({
                 }`}
               />
               {previewError ? (
-                <span className="text-[var(--status-danger)]">{previewError}</span>
+                <span role="alert" className="text-[var(--status-danger)]">
+                  {previewError}
+                </span>
               ) : isPreviewPlaying && liveMeter ? (
-                <span>
+                <span className="whitespace-nowrap">
                   PK {formatSignedDb(liveMeter.peakDb)} · RMS {formatSignedDb(liveMeter.rmsDb)}
                 </span>
               ) : (
-                <span>{effectiveMasteringAbMode === "original" ? "原音(B)待機" : "FFT待機"}</span>
+                <span className="whitespace-nowrap">
+                  {effectiveMasteringAbMode === "original" ? "原音(B)待機" : "FFT待機"}
+                </span>
               )}
             </div>
           </div>
 
           {/* Bound Clip Live-Sync Status Pill Badge */}
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
             <span
               data-testid="fairlight-clip-sync-badge"
               data-sync-mode={boundClipSyncStatus?.mode ?? "local"}
@@ -1838,7 +2147,7 @@ export function FairlightRackPanel({
                   ? `対象クリップ: ${boundClipSyncStatus.clipName}${boundClipSyncStatus.trackName ? ` (${boundClipSyncStatus.trackName})` : ""} · 作品へ自動同期`
                   : "タイムラインに音声クリップが未配置のためローカル試聴モードです"
               }
-              className={`inline-flex h-[20px] min-w-0 max-w-[300px] items-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium ${
+              className={`inline-flex h-[20px] min-w-0 max-w-full items-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium sm:max-w-[300px] ${
                 boundClipSyncStatus?.clipName
                   ? "border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-subbar)] text-[var(--text-muted)]"
@@ -1878,7 +2187,7 @@ export function FairlightRackPanel({
                 <div
                   role="tablist"
                   aria-label="Fairlight ラック表示切替"
-                  className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+                  className="flex max-w-full flex-wrap items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
                 >
                   {RACK_SECTION_TABS.map((tab) => {
                     const active = activeSection === tab.id;
@@ -1927,7 +2236,7 @@ export function FairlightRackPanel({
                 aria-label="音声スタジオの操作を元に戻す"
                 onClick={() => {
                   if (fairlightStudioActions.undo(projectId)) {
-                    setAudioOpsMessage("直前の操作を元に戻しました");
+                    setAudioOpsMessage({ text: "直前の操作を元に戻しました", tone: "ok" });
                   }
                 }}
                 className="border border-transparent flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1947,7 +2256,7 @@ export function FairlightRackPanel({
                 aria-label="音声スタジオの操作をやり直す"
                 onClick={() => {
                   if (fairlightStudioActions.redo(projectId)) {
-                    setAudioOpsMessage("操作をやり直しました");
+                    setAudioOpsMessage({ text: "操作をやり直しました", tone: "ok" });
                   }
                 }}
                 className="border border-transparent flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1965,7 +2274,10 @@ export function FairlightRackPanel({
                   const targetKey = selectedTargetId?.trim() || "master";
                   fairlightStudioActions.setAudioChain(projectId, targetKey, chain);
                   fairlightStudioActions.copyDspChain(projectId, targetKey);
-                  setAudioOpsMessage(`「${targetLabel ?? targetKey}」の DSP 設定をコピーしました`);
+                  setAudioOpsMessage({
+                    text: `「${targetLabel ?? targetKey}」の DSP 設定をコピーしました`,
+                    tone: "ok",
+                  });
                 }}
                 className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
@@ -1988,11 +2300,20 @@ export function FairlightRackPanel({
                   const targetKey = selectedTargetId?.trim() || "master";
                   const res = fairlightStudioActions.pasteDspChain(projectId, targetKey);
                   if (res.applied) {
-                    setAudioOpsMessage(
-                      `「${dspClipboardStatus.sourceLabel ?? "コピー元"}」の DSP 設定を貼り付けました`,
-                    );
+                    setAudioOpsMessage({
+                      text: `「${dspClipboardStatus.sourceLabel ?? "コピー元"}」の DSP 設定を貼り付けました`,
+                      tone: "ok",
+                    });
                   } else if (res.reason === "same_target") {
-                    setAudioOpsMessage("コピー元とは別のトラック・バスを選んで貼り付けてください");
+                    setAudioOpsMessage({
+                      text: "コピー元とは別のトラック・バスを選んで貼り付けてください",
+                      tone: "error",
+                    });
+                  } else {
+                    setAudioOpsMessage({
+                      text: "先に別のトラック・バスから DSP 設定をコピーしてください",
+                      tone: "error",
+                    });
                   }
                 }}
                 className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -2011,10 +2332,16 @@ export function FairlightRackPanel({
           <div className="flex flex-wrap items-center gap-1">
             {audioOpsMessage && (
               <span
+                role={audioOpsMessage.tone === "error" ? "alert" : "status"}
                 data-testid="fairlight-audio-ops-message"
-                className="mr-1 max-w-[220px] truncate rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-emerald-fg)]"
+                data-tone={audioOpsMessage.tone}
+                className={`mr-1 max-w-[220px] truncate rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
+                  audioOpsMessage.tone === "error"
+                    ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                    : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                }`}
               >
-                {audioOpsMessage}
+                {audioOpsMessage.text}
               </span>
             )}
             <input
@@ -2024,25 +2351,24 @@ export function FairlightRackPanel({
               placeholder="自作プリセット名..."
               value={customPresetName}
               onChange={(e) => setCustomPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleSaveCustomPreset();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                }
+              }}
               className="h-[22px] w-[124px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
             />
             <button
               type="button"
               data-testid="fairlight-custom-preset-save-btn"
-              onClick={() => {
-                const targetKey = selectedTargetId?.trim() || "master";
-                fairlightStudioActions.setAudioChain(projectId, targetKey, chain);
-                const res = fairlightStudioActions.saveCustomDspPreset(
-                  projectId,
-                  customPresetName,
-                  targetKey,
-                );
-                setAudioOpsMessage(res.message);
-                if (res.saved && res.preset) {
-                  setSelectedCustomPresetId(res.preset.id);
-                  setCustomPresetName("");
-                }
-              }}
+              onClick={handleSaveCustomPreset}
               className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-semibold text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
             >
               <Save className="h-2.5 w-2.5 shrink-0" />
@@ -2075,7 +2401,15 @@ export function FairlightRackPanel({
                 );
                 if (ok) {
                   const p = customDspPresets.find((item) => item.id === selectedCustomPresetId);
-                  setAudioOpsMessage(`「${p?.name ?? "カスタム"}」を適用しました`);
+                  setAudioOpsMessage({
+                    text: `「${p?.name ?? "カスタム"}」を適用しました`,
+                    tone: "ok",
+                  });
+                } else {
+                  setAudioOpsMessage({
+                    text: "選択したカスタムプリセットを適用できませんでした",
+                    tone: "error",
+                  });
                 }
               }}
               className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -2091,7 +2425,15 @@ export function FairlightRackPanel({
                 const p = customDspPresets.find((item) => item.id === selectedCustomPresetId);
                 if (fairlightStudioActions.deleteCustomDspPreset(selectedCustomPresetId)) {
                   setSelectedCustomPresetId("");
-                  setAudioOpsMessage(`「${p?.name ?? "カスタム"}」を削除しました`);
+                  setAudioOpsMessage({
+                    text: `「${p?.name ?? "カスタム"}」を削除しました`,
+                    tone: "ok",
+                  });
+                } else {
+                  setAudioOpsMessage({
+                    text: "選択したカスタムプリセットを削除できませんでした",
+                    tone: "error",
+                  });
                 }
               }}
               className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -2182,8 +2524,8 @@ export function FairlightRackPanel({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="flex items-center gap-1">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                <div className="flex min-w-0 max-w-full flex-1 items-center gap-1 sm:flex-initial">
                   <input
                     type="text"
                     data-testid="fairlight-ipc-input-path"
@@ -2192,7 +2534,15 @@ export function FairlightRackPanel({
                     value={ipcInputPath}
                     disabled={ipcBusyAction !== null}
                     onChange={(e) => setIpcInputPath(e.target.value)}
-                    className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 sm:w-[148px]"
                   />
                   {resolvedIpcBridge.pickOpenFilePath && (
                     <button
@@ -2201,14 +2551,14 @@ export function FairlightRackPanel({
                       aria-label="入力音声ファイルを参照"
                       disabled={ipcBusyAction !== null}
                       onClick={() => void handlePickAudioInputPath()}
-                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className="flex h-[22px] shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <FolderOpen className="h-3 w-3" />
                     </button>
                   )}
                 </div>
 
-                <div className="flex items-center gap-1">
+                <div className="flex min-w-0 max-w-full flex-1 items-center gap-1 sm:flex-initial">
                   <input
                     type="text"
                     data-testid="fairlight-ipc-output-path"
@@ -2217,7 +2567,15 @@ export function FairlightRackPanel({
                     value={ipcOutputPath}
                     disabled={ipcBusyAction !== null}
                     onChange={(e) => setIpcOutputPath(e.target.value)}
-                    className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 sm:w-[148px]"
                   />
                   {resolvedIpcBridge.pickSaveFilePath && (
                     <button
@@ -2226,7 +2584,7 @@ export function FairlightRackPanel({
                       aria-label="書き出し先音声ファイルを参照"
                       disabled={ipcBusyAction !== null}
                       onClick={() => void handlePickAudioOutputPath()}
-                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className="flex h-[22px] shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <FolderOpen className="h-3 w-3" />
                     </button>
@@ -2238,14 +2596,14 @@ export function FairlightRackPanel({
                   data-testid="fairlight-ipc-export-btn"
                   disabled={ipcBusyAction !== null}
                   onClick={() => void handleRunAudioDspExport()}
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-semibold text-[var(--tone-emerald-fg)] transition-colors hover:bg-[var(--tone-emerald-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="flex min-h-[22px] max-w-full items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-0.5 text-left text-[10px] font-semibold text-[var(--tone-emerald-fg)] transition-colors hover:bg-[var(--tone-emerald-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {ipcBusyAction === "export" ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
                   ) : (
-                    <Download className="h-3 w-3" />
+                    <Download className="h-3 w-3 shrink-0" />
                   )}
-                  <span>
+                  <span className="min-w-0">
                     {ipcBusyAction === "export"
                       ? "DSP 書き出し中..."
                       : "実音声ファイルへ DSP 適用書き出し"}
@@ -2257,14 +2615,14 @@ export function FairlightRackPanel({
                   data-testid="fairlight-ipc-measure-btn"
                   disabled={ipcBusyAction !== null}
                   onClick={() => void handleRunSpectrumMeasure()}
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="flex min-h-[22px] max-w-full items-center gap-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-0.5 text-left text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {ipcBusyAction === "measure" ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
                   ) : (
-                    <Activity className="h-3 w-3" />
+                    <Activity className="h-3 w-3 shrink-0" />
                   )}
-                  <span>
+                  <span className="min-w-0">
                     {ipcBusyAction === "measure"
                       ? "スペクトラム計測中..."
                       : "実音声スペクトラム計測"}
@@ -2275,15 +2633,16 @@ export function FairlightRackPanel({
 
             {ipcResultSummary && (
               <div
+                role="status"
                 data-testid="fairlight-ipc-result"
                 className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
               >
-                <span className="flex items-center gap-1.5">
+                <span className="flex min-w-0 items-center gap-1.5">
                   <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
-                  <span>{ipcResultSummary}</span>
+                  <span className="min-w-0 break-all">{ipcResultSummary}</span>
                 </span>
                 {ipcMeasuredMetrics && ipcMeasuredMetrics.spectrumBands.length > 0 && (
-                  <span className="font-mono text-[10px] text-[var(--tone-emerald-fg)]">
+                  <span className="min-w-0 break-words font-mono text-[10px] text-[var(--tone-emerald-fg)]">
                     {ipcMeasuredMetrics.spectrumBands
                       .slice(0, 4)
                       .map(
@@ -2300,11 +2659,11 @@ export function FairlightRackPanel({
               <div
                 role="alert"
                 data-testid="fairlight-ipc-error"
-                className="flex items-center justify-between gap-2 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
               >
-                <span className="flex items-center gap-1.5">
+                <span className="flex min-w-0 items-center gap-1.5">
                   <AlertCircle className="h-3 w-3 shrink-0" />
-                  <span>{ipcError}</span>
+                  <span className="min-w-0 break-all">{ipcError}</span>
                 </span>
                 <button
                   type="button"
@@ -2397,8 +2756,8 @@ export function FairlightRackPanel({
                 data-eq-bypassed={eqBypassed ? "true" : "false"}
                 className="shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                  <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <Sliders
                       className={`h-3 w-3 shrink-0 ${
                         eqBypassed ? "text-[var(--text-muted)]" : "text-[var(--accent-focus)]"
@@ -2420,11 +2779,12 @@ export function FairlightRackPanel({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       aria-label="EQ をフラットへ初期化"
-                      onClick={() =>
+                      onClick={() => {
+                        cancelEqBandDragRef.current();
                         commitChain(
                           {
                             ...chain,
@@ -2432,8 +2792,8 @@ export function FairlightRackPanel({
                             eq: { ...chain.eq, bands: createDefaultEqBands() },
                           },
                           { immediate: true },
-                        )
-                      }
+                        );
+                      }}
                       className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       フラット
@@ -2443,7 +2803,8 @@ export function FairlightRackPanel({
                       data-testid="fairlight-eq-toggle"
                       aria-label="6バンド EQ 有効切替"
                       aria-pressed={chain.eq.enabled}
-                      onClick={() =>
+                      onClick={() => {
+                        cancelEqBandDragRef.current();
                         commitChain(
                           {
                             ...chain,
@@ -2451,8 +2812,8 @@ export function FairlightRackPanel({
                             eq: { ...chain.eq, enabled: !chain.eq.enabled },
                           },
                           { immediate: true },
-                        )
-                      }
+                        );
+                      }}
                       className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold ${
                         chain.eq.enabled
                           ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
@@ -2520,10 +2881,10 @@ export function FairlightRackPanel({
                           />
                           <text
                             x={x}
-                            y={EQ_SVG_HEIGHT - 6}
+                            y={EQ_SVG_HEIGHT - 7}
                             textAnchor="middle"
-                            fill="#788091"
-                            fontSize="8.5"
+                            fill="var(--text-muted)"
+                            fontSize="10"
                             fontFamily="JetBrains Mono, ui-monospace, monospace"
                           >
                             {tick.label}
@@ -2555,11 +2916,11 @@ export function FairlightRackPanel({
                             strokeDasharray={isZero ? undefined : "2 3"}
                           />
                           <text
-                            x={EQ_PAD_LEFT - 4}
-                            y={y + 3}
+                            x={EQ_PAD_LEFT - 5}
+                            y={y + 3.5}
                             textAnchor="end"
-                            fill={isZero ? "#aeb6c5" : "#6b7280"}
-                            fontSize="8"
+                            fill={isZero ? "var(--text-primary)" : "var(--text-muted)"}
+                            fontSize="10"
                             fontFamily="JetBrains Mono, ui-monospace, monospace"
                           >
                             {db > 0 ? `+${db}` : db}
@@ -2662,33 +3023,40 @@ export function FairlightRackPanel({
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             if (chainBypassed) return;
-                            commitChain(
-                              applyInteractiveEqBandEdit(chain, band.index, { gainDb: 0 }),
-                              { immediate: true },
+                            const isPassFilter =
+                              band.filterType === "high_pass" || band.filterType === "low_pass";
+                            const next = applyInteractiveEqBandEdit(
+                              chain,
+                              band.index,
+                              isPassFilter ? { enabled: true } : { enabled: true, gainDb: 0 },
                             );
+                            if (!haveEqBandsWithTypeChanged(chain, next)) return;
+                            commitChain(next, { immediate: true });
                           }}
                           onKeyDown={(e) => {
                             if (chainBypassed || isImeComposingKeyEvent(e)) return;
+                            const isPassFilter =
+                              band.filterType === "high_pass" || band.filterType === "low_pass";
                             if (e.key === "ArrowUp" || e.key === "ArrowDown") {
                               e.preventDefault();
-                              const delta = e.key === "ArrowUp" ? 1 : -1;
-                              commitChain(
-                                applyInteractiveEqBandEdit(chain, band.index, {
-                                  enabled: true,
-                                  gainDb: band.gainDb + delta,
-                                }),
-                                { immediate: true },
-                              );
+                              const patch = isPassFilter
+                                ? { enabled: true }
+                                : {
+                                    enabled: true,
+                                    gainDb: band.gainDb + (e.key === "ArrowUp" ? 1 : -1),
+                                  };
+                              const next = applyInteractiveEqBandEdit(chain, band.index, patch);
+                              if (!haveEqBandsWithTypeChanged(chain, next)) return;
+                              commitChain(next, { immediate: true });
                             } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                               e.preventDefault();
                               const factor = e.key === "ArrowRight" ? 1.08 : 1 / 1.08;
-                              commitChain(
-                                applyInteractiveEqBandEdit(chain, band.index, {
-                                  enabled: true,
-                                  frequencyHz: Math.round(band.frequencyHz * factor),
-                                }),
-                                { immediate: true },
-                              );
+                              const next = applyInteractiveEqBandEdit(chain, band.index, {
+                                enabled: true,
+                                frequencyHz: Math.round(band.frequencyHz * factor),
+                              });
+                              if (!haveEqBandsWithTypeChanged(chain, next)) return;
+                              commitChain(next, { immediate: true });
                             }
                           }}
                           className="cursor-grab outline-none active:cursor-grabbing"
@@ -2697,7 +3065,7 @@ export function FairlightRackPanel({
                             <circle
                               cx={cx}
                               cy={cy}
-                              r={11}
+                              r={12}
                               fill="none"
                               stroke={band.colorHex}
                               strokeOpacity="0.45"
@@ -2707,7 +3075,7 @@ export function FairlightRackPanel({
                           <circle
                             cx={cx}
                             cy={cy}
-                            r={isSelected ? 7.5 : 6.5}
+                            r={isSelected ? 8.5 : 7.5}
                             fill={active ? band.colorHex : "#25282e"}
                             stroke={isSelected ? "#ffffff" : band.colorHex}
                             strokeWidth={isSelected ? "1.8" : "1.2"}
@@ -2715,10 +3083,10 @@ export function FairlightRackPanel({
                           />
                           <text
                             x={cx}
-                            y={cy + 3}
+                            y={cy + 3.5}
                             textAnchor="middle"
                             fill={active ? "#101216" : "#9aa0ad"}
-                            fontSize="8"
+                            fontSize="10"
                             fontWeight="700"
                             className="pointer-events-none"
                           >
@@ -2784,12 +3152,12 @@ export function FairlightRackPanel({
                                 { immediate: true },
                               );
                             }}
-                            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 text-[10px] font-semibold ${
+                            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-semibold disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                               bandEffectivelyActive
-                                ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
+                                ? "border-transparent bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
                                 : band.enabled && eqBypassed
-                                  ? "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
-                                  : "bg-[var(--bg-subbar)] text-[var(--text-muted)]"
+                                  ? "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                                  : "border-transparent bg-[var(--bg-subbar)] text-[var(--text-muted)]"
                             }`}
                           >
                             {bandEffectivelyActive
@@ -2855,10 +3223,10 @@ export function FairlightRackPanel({
                                 { immediate: true },
                               )
                             }
-                            className={`whitespace-nowrap rounded-[2px] py-1 text-[10px] font-semibold ${
+                            className={`whitespace-nowrap rounded-[2px] border py-1 text-[10px] font-semibold disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                               active
-                                ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
-                                : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                ? "border-transparent bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                           >
                             {opt.shortLabel}
@@ -2939,20 +3307,41 @@ export function FairlightRackPanel({
                     <label className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
                       <span>Q 直接入力</span>
                       <input
-                        type="number"
-                        min={MIN_EQ_Q}
-                        max={MAX_EQ_Q}
-                        step={0.1}
+                        type="text"
+                        inputMode="decimal"
                         aria-label="選択バンドの Q 値数値入力"
                         disabled={chainBypassed}
-                        value={selectedBand.q}
-                        onChange={(e) => {
-                          const parsed = Number.parseFloat(e.target.value);
-                          if (!Number.isNaN(parsed)) {
-                            updateSelectedBand({ q: parsed, enabled: true }, { immediate: true });
+                        value={qDraftText ?? String(selectedBand.q)}
+                        onFocus={(e) => {
+                          qEscapeCancelledRef.current = false;
+                          updateQDraftText(String(selectedBand.q));
+                          e.currentTarget.select();
+                        }}
+                        onChange={(e) => updateQDraftText(e.target.value)}
+                        onBlur={() => {
+                          if (qEscapeCancelledRef.current) {
+                            qEscapeCancelledRef.current = false;
+                            updateQDraftText(null);
+                            return;
+                          }
+                          commitQDraft();
+                        }}
+                        onKeyDown={(e) => {
+                          if (isImeComposingKeyEvent(e)) return;
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            commitQDraft();
+                            e.currentTarget.blur();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            qEscapeCancelledRef.current = true;
+                            updateQDraftText(null);
+                            e.currentTarget.blur();
                           }
                         }}
-                        className="w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                        className="w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       />
                     </label>
                   </div>
@@ -3081,7 +3470,7 @@ export function FairlightRackPanel({
                         <span className="font-timecode text-[8px] font-semibold text-[var(--status-warn)]">
                           GR
                         </span>
-                        <div className="relative my-1 flex w-2.5 flex-1 flex-col justify-start overflow-hidden rounded-[1px] bg-[var(--bg-surface)]">
+                        <div className="relative my-1 flex w-2.5 flex-1 flex-col justify-start overflow-hidden rounded-[1px] bg-[var(--meter-track-bg)]">
                           <div
                             data-testid="fairlight-gr-bar"
                             className="w-full bg-[var(--status-warn)] transition-[height] duration-75"
@@ -3095,7 +3484,7 @@ export function FairlightRackPanel({
                     </div>
 
                     {/* Compressor Sliders */}
-                    <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5">
+                    <div className="grid grid-cols-1 gap-x-2.5 gap-y-0.5 sm:grid-cols-2">
                       <PrecisionSlider
                         label="しきい値"
                         value={chain.dynamics.compressor.thresholdDb}
@@ -3332,18 +3721,38 @@ export function FairlightRackPanel({
                         precision={1}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              compressor: {
-                                ...chain.dynamics.compressor,
-                                enabled: true,
-                                kneeDb: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  kneeDb: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  kneeDb: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                     </div>
@@ -3374,7 +3783,7 @@ export function FairlightRackPanel({
                         })
                       }
                     />
-                    <div className="grid grid-cols-2 gap-x-2.5 p-2">
+                    <div className="grid grid-cols-1 gap-x-2.5 gap-y-0.5 p-2 sm:grid-cols-2">
                       <PrecisionSlider
                         label="ピーク上限"
                         value={chain.dynamics.limiter.ceilingDb}
@@ -3386,18 +3795,38 @@ export function FairlightRackPanel({
                         precision={1}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              limiter: {
-                                ...chain.dynamics.limiter,
-                                enabled: true,
-                                ceilingDb: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                limiter: {
+                                  ...chain.dynamics.limiter,
+                                  enabled: true,
+                                  ceilingDb: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                limiter: {
+                                  ...chain.dynamics.limiter,
+                                  enabled: true,
+                                  ceilingDb: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                       <PrecisionSlider
@@ -3411,18 +3840,38 @@ export function FairlightRackPanel({
                         precision={0}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              limiter: {
-                                ...chain.dynamics.limiter,
-                                enabled: true,
-                                releaseMs: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                limiter: {
+                                  ...chain.dynamics.limiter,
+                                  enabled: true,
+                                  releaseMs: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                limiter: {
+                                  ...chain.dynamics.limiter,
+                                  enabled: true,
+                                  releaseMs: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                     </div>
@@ -3450,7 +3899,7 @@ export function FairlightRackPanel({
                         })
                       }
                     />
-                    <div className="grid grid-cols-3 gap-x-2 p-2">
+                    <div className="grid grid-cols-1 gap-x-2 gap-y-0.5 p-2 sm:grid-cols-3">
                       <PrecisionSlider
                         label="しきい値"
                         value={chain.dynamics.noiseGate.thresholdDb}
@@ -3462,18 +3911,38 @@ export function FairlightRackPanel({
                         precision={1}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              noiseGate: {
-                                ...chain.dynamics.noiseGate,
-                                enabled: true,
-                                thresholdDb: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                noiseGate: {
+                                  ...chain.dynamics.noiseGate,
+                                  enabled: true,
+                                  thresholdDb: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                noiseGate: {
+                                  ...chain.dynamics.noiseGate,
+                                  enabled: true,
+                                  thresholdDb: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                       <PrecisionSlider
@@ -3487,18 +3956,38 @@ export function FairlightRackPanel({
                         precision={0}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              noiseGate: {
-                                ...chain.dynamics.noiseGate,
-                                enabled: true,
-                                holdMs: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                noiseGate: {
+                                  ...chain.dynamics.noiseGate,
+                                  enabled: true,
+                                  holdMs: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                noiseGate: {
+                                  ...chain.dynamics.noiseGate,
+                                  enabled: true,
+                                  holdMs: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                       <PrecisionSlider
@@ -3512,18 +4001,38 @@ export function FairlightRackPanel({
                         precision={0}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              noiseGate: {
-                                ...chain.dynamics.noiseGate,
-                                enabled: true,
-                                releaseMs: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                noiseGate: {
+                                  ...chain.dynamics.noiseGate,
+                                  enabled: true,
+                                  releaseMs: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                noiseGate: {
+                                  ...chain.dynamics.noiseGate,
+                                  enabled: true,
+                                  releaseMs: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                     </div>
@@ -3615,10 +4124,10 @@ export function FairlightRackPanel({
                                   { immediate: true },
                                 )
                               }
-                              className={`whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[10px] font-medium ${
+                              className={`whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                                 active
-                                  ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                                  : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                  ? "border-transparent bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                               }`}
                             >
                               {opt.label}
@@ -3700,10 +4209,10 @@ export function FairlightRackPanel({
                               aria-pressed={active}
                               disabled={chainBypassed}
                               onClick={() => handleSelectReverbRoom(room.id)}
-                              className={`rounded-[2px] py-1 text-[10px] font-medium ${
+                              className={`rounded-[2px] border py-1 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                                 active
-                                  ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                                  : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                  ? "border-transparent bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                               }`}
                             >
                               {room.label}
@@ -3723,18 +4232,38 @@ export function FairlightRackPanel({
                       precision={0}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          spatial: {
-                            ...chain.spatial,
-                            reverb: {
-                              ...chain.spatial.reverb,
-                              enabled: true,
-                              wetMix: next / 100,
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              reverb: {
+                                ...chain.spatial.reverb,
+                                enabled: true,
+                                wetMix: next / 100,
+                              },
                             },
                           },
-                        })
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              reverb: {
+                                ...chain.spatial.reverb,
+                                enabled: true,
+                                wetMix: next / 100,
+                              },
+                            },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <PrecisionSlider
@@ -3748,18 +4277,38 @@ export function FairlightRackPanel({
                       precision={2}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          spatial: {
-                            ...chain.spatial,
-                            reverb: {
-                              ...chain.spatial.reverb,
-                              enabled: true,
-                              decaySec: next,
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              reverb: {
+                                ...chain.spatial.reverb,
+                                enabled: true,
+                                decaySec: next,
+                              },
                             },
                           },
-                        })
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              reverb: {
+                                ...chain.spatial.reverb,
+                                enabled: true,
+                                decaySec: next,
+                              },
+                            },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <PrecisionSlider
@@ -3773,18 +4322,38 @@ export function FairlightRackPanel({
                       precision={0}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          spatial: {
-                            ...chain.spatial,
-                            reverb: {
-                              ...chain.spatial.reverb,
-                              enabled: true,
-                              preDelayMs: next,
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              reverb: {
+                                ...chain.spatial.reverb,
+                                enabled: true,
+                                preDelayMs: next,
+                              },
                             },
                           },
-                        })
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              reverb: {
+                                ...chain.spatial.reverb,
+                                enabled: true,
+                                preDelayMs: next,
+                              },
+                            },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                   </div>
@@ -3824,18 +4393,38 @@ export function FairlightRackPanel({
                       precision={0}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          spatial: {
-                            ...chain.spatial,
-                            delay: {
-                              ...chain.spatial.delay,
-                              enabled: true,
-                              delayMs: next,
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              delay: {
+                                ...chain.spatial.delay,
+                                enabled: true,
+                                delayMs: next,
+                              },
                             },
                           },
-                        })
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              delay: {
+                                ...chain.spatial.delay,
+                                enabled: true,
+                                delayMs: next,
+                              },
+                            },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <PrecisionSlider
@@ -3849,18 +4438,38 @@ export function FairlightRackPanel({
                       precision={0}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          spatial: {
-                            ...chain.spatial,
-                            delay: {
-                              ...chain.spatial.delay,
-                              enabled: true,
-                              feedback: next / 100,
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              delay: {
+                                ...chain.spatial.delay,
+                                enabled: true,
+                                feedback: next / 100,
+                              },
                             },
                           },
-                        })
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              delay: {
+                                ...chain.spatial.delay,
+                                enabled: true,
+                                feedback: next / 100,
+                              },
+                            },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <PrecisionSlider
@@ -3874,18 +4483,38 @@ export function FairlightRackPanel({
                       precision={0}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          spatial: {
-                            ...chain.spatial,
-                            delay: {
-                              ...chain.spatial.delay,
-                              enabled: true,
-                              wetMix: next / 100,
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              delay: {
+                                ...chain.spatial.delay,
+                                enabled: true,
+                                wetMix: next / 100,
+                              },
                             },
                           },
-                        })
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            spatial: {
+                              ...chain.spatial,
+                              delay: {
+                                ...chain.spatial.delay,
+                                enabled: true,
+                                wetMix: next / 100,
+                              },
+                            },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <div className="flex items-center justify-between pt-0.5">
@@ -3912,10 +4541,10 @@ export function FairlightRackPanel({
                             },
                           })
                         }
-                        className={`shrink-0 whitespace-nowrap rounded-[2px] px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-semibold disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                           chain.spatial.delay.pingPong
-                            ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
-                            : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                            ? "border-transparent bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                         }`}
                       >
                         {chain.spatial.delay.pingPong ? "左右交互 有効" : "左右交互 無効"}
@@ -3963,11 +4592,32 @@ export function FairlightRackPanel({
                       precision={0}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          pitchTime: { ...chain.pitchTime, enabled: true, pitchSemitones: next },
-                        })
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            pitchTime: {
+                              ...chain.pitchTime,
+                              enabled: true,
+                              pitchSemitones: next,
+                            },
+                          },
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            pitchTime: {
+                              ...chain.pitchTime,
+                              enabled: true,
+                              pitchSemitones: next,
+                            },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <PrecisionSlider
@@ -3982,11 +4632,24 @@ export function FairlightRackPanel({
                       precision={0}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          pitchTime: { ...chain.pitchTime, enabled: true, pitchCents: next },
-                        })
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            pitchTime: { ...chain.pitchTime, enabled: true, pitchCents: next },
+                          },
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            pitchTime: { ...chain.pitchTime, enabled: true, pitchCents: next },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <PrecisionSlider
@@ -4000,11 +4663,24 @@ export function FairlightRackPanel({
                       precision={2}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          pitchTime: { ...chain.pitchTime, enabled: true, timeStretch: next },
-                        })
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            pitchTime: { ...chain.pitchTime, enabled: true, timeStretch: next },
+                          },
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            pitchTime: { ...chain.pitchTime, enabled: true, timeStretch: next },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <div className="flex items-center justify-between pt-0.5">
@@ -4027,10 +4703,10 @@ export function FairlightRackPanel({
                             },
                           })
                         }
-                        className={`shrink-0 whitespace-nowrap rounded-[2px] px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-semibold disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                           chain.pitchTime.preservePitch
-                            ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)] ring-1 ring-inset ring-[var(--status-ok)]/60"
-                            : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                            ? "border-transparent bg-[var(--status-ok)]/20 text-[var(--status-ok)] ring-1 ring-inset ring-[var(--status-ok)]/60"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                         }`}
                       >
                         {chain.pitchTime.preservePitch ? "ピッチ維持 有効" : "ピッチ連動"}
