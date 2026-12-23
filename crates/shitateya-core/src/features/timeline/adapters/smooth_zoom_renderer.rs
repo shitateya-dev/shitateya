@@ -1456,7 +1456,7 @@ fn feed_layer_to_fifo(
     if is_model3d || is_image_sequence {
         // Rendered frame-by-frame via `model3d_renderer` or `ImageSequenceClipSpec`
     } else if layer.is_still_image {
-        let img = image::open(&layer.source_path)
+        let img = crate::shared::image_io::decode_image_file(Path::new(&layer.source_path))
             .map_err(|err| {
                 format!(
                     "静止画素材 '{}' を開けませんでした: {err}",
@@ -1538,13 +1538,14 @@ fn feed_layer_to_fifo(
                             .as_ref()
                             .is_none_or(|(cached_path, _, _)| cached_path != frame_path);
                         if needs_load {
-                            let loaded = image::open(frame_path)
-                                .map_err(|err| {
-                                    format!(
+                            let loaded =
+                                crate::shared::image_io::decode_image_file(Path::new(frame_path))
+                                    .map_err(|err| {
+                                        format!(
                                         "連番PNGフレーム '{frame_path}' を開けませんでした: {err}"
                                     )
-                                })?
-                                .to_rgba8();
+                                    })?
+                                    .to_rgba8();
                             let opaque = loaded.pixels().all(|px| px[3] == 255);
                             cached_seq_img = Some((frame_path.to_string(), loaded, opaque));
                         }

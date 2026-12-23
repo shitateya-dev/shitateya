@@ -1868,21 +1868,23 @@ export function ExportModal({
               <div className="space-y-1.5">
                 <span className="text-[11px] text-[var(--text-secondary)]">画像フォーマット</span>
                 <div className="grid grid-cols-3 gap-1">
-                  {(["png", "jpeg", "webp"] as ImageExportFormatDto[]).map((fmt) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      data-export-format={fmt}
-                      onClick={() => setPhotoFormat(fmt)}
-                      className={`rounded-[3px] border py-1 text-[11px] font-medium uppercase ${
-                        photoFormat === fmt
-                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                      }`}
-                    >
-                      {fmt}
-                    </button>
-                  ))}
+                  {(["png", "jpeg", "webp"] as Exclude<ImageExportFormatDto, "avif">[]).map(
+                    (fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        data-export-format={fmt}
+                        onClick={() => setPhotoFormat(fmt)}
+                        className={`rounded-[3px] border py-1 text-[11px] font-medium uppercase ${
+                          photoFormat === fmt
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        {fmt}
+                      </button>
+                    ),
+                  )}
                 </div>
                 <button
                   type="button"

@@ -4,6 +4,7 @@ pub mod color_space;
 pub mod compositor;
 pub mod curves;
 pub mod effects;
+pub mod export_compare;
 pub mod histogram;
 pub mod levels_hsl;
 pub mod presets;
@@ -32,6 +33,13 @@ pub use curves::{
 pub use effects::{
     apply_alpha_mask, apply_drop_shadow, apply_gaussian_blur, apply_rounded_mask_in_transform,
     apply_stroke_border, AlphaMaskSpec, LayerEffectSpec,
+};
+pub use export_compare::{
+    candidate_file_stem, crop_rgba8, default_export_candidates, encode_base64_standard,
+    evaluate_roundtrip_metrics, savings_vs_png_percent, select_recommended_candidate,
+    CompareCropRect, ExportCandidateMetrics, ExportCandidateSpec, ExportComparisonRequest,
+    ExportComparisonResult, RoundtripMetrics, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED,
+    DEFAULT_JPEG_QUALITY, MAX_FINITE_PSNR_DB,
 };
 pub use histogram::{compute_rgb_histogram, compute_rgb_histogram_from_rgba8, RgbHistogram};
 pub use levels_hsl::{
@@ -88,14 +96,20 @@ pub enum ImageExportFormat {
     Png,
     Jpeg,
     Webp,
+    Avif,
 }
 
-/// Optional encoding quality and output resize settings for still image export.
+/// Optional encoding quality, speed, and output resize settings for still image export.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub struct ImageExportOptions {
-    /// Lossy compression quality (`1..=100`, honored by JPEG). `None` defaults to `90`.
+    /// Lossy compression quality (`1..=100`, honored by JPEG and AVIF).
+    /// `None` defaults to `90` for JPEG and `80` for AVIF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<u8>,
+    /// Encoder speed (`1..=10`, honored by AVIF; 1 = slowest/best, 10 = fastest).
+    /// `None` defaults to `6` for AVIF. Ignored by PNG/WebP/JPEG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<u8>,
     /// Uniform output scale multiplier (e.g. `0.5`, `1.0`, `2.0`).
     /// Ignored when explicit `output_width` or `output_height` is provided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +128,13 @@ impl ImageExportOptions {
             if !(1..=100).contains(&q) {
                 return Err(RenderError::InvalidRequest(format!(
                     "Image export quality must be between 1 and 100 (got {q})"
+                )));
+            }
+        }
+        if let Some(speed) = self.speed {
+            if !(1..=10).contains(&speed) {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Image export speed must be between 1 and 10 (got {speed})"
                 )));
             }
         }

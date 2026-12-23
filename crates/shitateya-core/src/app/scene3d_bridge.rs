@@ -116,7 +116,9 @@ impl Scene3dRenderBridge {
             .unwrap_or("model3d");
 
         let decode_img = |img_bytes: &[u8]| -> Option<MeshTexture3D> {
-            let decoded = image::load_from_memory(img_bytes).ok()?.to_rgba8();
+            let decoded = crate::shared::image_io::decode_image_bytes(img_bytes)
+                .ok()?
+                .to_rgba8();
             let (w, h) = decoded.dimensions();
             Some(MeshTexture3D {
                 width: w,
@@ -695,6 +697,7 @@ impl MediaProbePort for Scene3dAwareMediaProbe {
                 fps: None,
                 waveform_peaks: Vec::new(),
                 file_size_bytes: meta.len(),
+                has_alpha: None,
             });
         }
         self.inner.probe_media(path)

@@ -65,7 +65,7 @@ Usage:\n\
   shitateya mcp [options]                          Run headless stdio MCP server (JSON-RPC 2.0, default: compact 10 tools)\n\
 \n\
 MCP options:\n\
-  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 143 tools\n\
+  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 144 tools\n\
   --toolset <csv>                                  Expose 3 discovery meta-tools + selected domain toolset(s)\n\
                                                    (core, video, project, photo, timeline, color, audio, subtitles,\n\
                                                     mograph, scene3d, keying_tracking, presets, library, timesheet,\n\
@@ -75,14 +75,15 @@ MCP options:\n\
 CLI subcommands:\n\
   shitateya cli info                               Print engine capabilities as JSON\n\
   shitateya cli tools                              List available MCP tool descriptors as JSON\n\
-  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 140 operations (0 MCP tokens)\n\
+  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 141 operations (0 MCP tokens)\n\
   shitateya cli describe-op <name> [--json]        Show inputSchema & accepted keys for one operation\n\
   shitateya cli create [name_or_file] [options]    Create a .sht project in the default projects folder
   shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file at a path\n\
   shitateya cli inspect <project.sht>              Inspect canvas, media pool, layers, and timeline\n\
   shitateya cli apply <project.sht> <op> [json]    Execute an edit operation and persist .sht\n\
   shitateya cli render-frame <project.sht> <ms> <out.png>  Render timeline preview frame PNG\n\
-  shitateya cli export-image <project.sht> <out>   Export rendered still image (png/jpeg/webp)\n\
+  shitateya cli export-image <project.sht> <out>   Export rendered still image (png/jpeg/webp/avif)\n\
+  shitateya cli compare-export-candidates <project.sht> [options]  Compare export candidates\n\
   shitateya cli export-psd <project.sht> <out.psd> Export Photoshop multi-layer .psd document\n\
   shitateya cli export-video <project.sht> <out>   Export timeline video via FFmpeg (mp4)\n\
   shitateya cli bundle-projects --output <dir> --projects <a.sht> [...] [--exclude-non-redistributable <p> ...]\n\
@@ -505,7 +506,7 @@ pub fn mcp_usage_text() -> &'static str {
     "Usage: shitateya mcp [--tool-exposure compact|full] [--toolset <csv>]\n\
 \n\
 Options:\n\
-  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (143 tools)\n\
+  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (144 tools)\n\
   --toolset <csv>                 Expose 3 discovery meta-tools + selected toolset(s)\n\
                                   Valid: core, video, project, photo, timeline, color, audio,\n\
                                   subtitles, mograph, scene3d, keying_tracking, presets,\n\

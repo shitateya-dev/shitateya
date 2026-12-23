@@ -72,7 +72,9 @@ fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
         }
     }
 
-    let img = image::open(path).ok()?.to_rgba8();
+    let img = crate::shared::image_io::decode_image_file(path)
+        .ok()?
+        .to_rgba8();
     let is_opaque = img.pixels().all(|px| px[3] == 255);
     let arc_img = Arc::new(img);
     if let Ok(mut guard) = STILL_IMAGE_CACHE.lock() {
@@ -1182,7 +1184,9 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
     }
 
     if layer.is_still_image {
-        return image::open(path).ok().map(|img| img.to_rgba8());
+        return crate::shared::image_io::decode_image_file(path)
+            .ok()
+            .map(|img| img.to_rgba8());
     }
 
     let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg).ok()?;

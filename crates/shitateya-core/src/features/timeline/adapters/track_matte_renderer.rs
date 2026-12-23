@@ -192,7 +192,7 @@ impl ExportTrackMatteEvaluator {
             if ml.is_model3d() {
                 // Rendered per-frame via model3d_renderer
             } else if ml.is_still_image {
-                let img = image::open(&ml.source_path)
+                let img = crate::shared::image_io::decode_image_file(Path::new(&ml.source_path))
                     .map_err(|err| {
                         format!(
                             "マット源の静止画 '{}' を開けませんでした: {err}",

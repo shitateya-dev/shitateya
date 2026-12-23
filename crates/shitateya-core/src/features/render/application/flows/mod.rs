@@ -4,12 +4,15 @@ use crate::features::render::application::ports::{
 use crate::features::render::domain::brush::BrushStrokeSpec;
 use crate::features::render::domain::effects::LayerEffectSpec;
 use crate::features::render::domain::{
-    build_retouch_psd_document_from_sources, composite_pro_scene, composite_retouch_layers,
-    composite_scene, compute_rgb_histogram, export_psd_bytes, format_missing_layer_images_error,
-    DecodedLayerImage, ImageExportFormat, ImageExportOptions, ImageExportResult, LinearCanvas,
-    ProImageExportResult, ProRenderRequest, ProRenderedBuffer, ProRenderedPreview, PsdExportResult,
-    RenderError, RenderRequest, RenderedPreview, RetouchLayerSource, RetouchRenderRequest,
-    RgbHistogram, TextCoverageMask, VectorContentSpec, VectorPlacement,
+    build_retouch_psd_document_from_sources, candidate_file_stem, composite_pro_scene,
+    composite_retouch_layers, composite_scene, compute_rgb_histogram, crop_rgba8,
+    encode_base64_standard, evaluate_roundtrip_metrics, export_psd_bytes,
+    format_missing_layer_images_error, savings_vs_png_percent, select_recommended_candidate,
+    DecodedLayerImage, ExportCandidateMetrics, ExportComparisonRequest, ExportComparisonResult,
+    ImageExportFormat, ImageExportOptions, ImageExportResult, LinearCanvas, ProImageExportResult,
+    ProRenderRequest, ProRenderedBuffer, ProRenderedPreview, PsdExportResult, RenderError,
+    RenderRequest, RenderedPreview, RetouchLayerSource, RetouchRenderRequest, RgbHistogram,
+    TextCoverageMask, VectorContentSpec, VectorPlacement,
 };
 
 pub struct RenderFlows<'a> {
@@ -367,12 +370,13 @@ impl<'a> RenderFlows<'a> {
             None
         };
         let rgba8 = canvas.to_rgba8();
-        let bytes = self.renderer.encode_image_with_options(
+        let bytes = self.renderer.encode_image_with_quality_and_speed(
             width,
             height,
             &rgba8,
             format,
             options.quality,
+            options.speed,
             target_dims,
         )?;
         self.renderer.write_exported_bytes(output_path, &bytes)?;
@@ -388,6 +392,175 @@ impl<'a> RenderFlows<'a> {
                 byte_size,
             },
             histogram,
+        })
+    }
+
+    /// Evaluates a Photo project once, encodes every requested export candidate, decodes each
+    /// encoded artifact back to RGBA8, computes round-trip quality/alpha/size metrics over the
+    /// full canvas or requested crop region, optionally writes artifacts atomically to `out_dir`,
+    /// and selects the recommended candidate index.
+    pub fn compare_retouch_export_candidates(
+        &self,
+        request: &RetouchRenderRequest,
+        compare_req: &ExportComparisonRequest,
+    ) -> Result<ExportComparisonResult, RenderError> {
+        request.validate()?;
+        let out_dir_opt = compare_req
+            .out_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if compare_req.out_dir.is_some() && out_dir_opt.is_none() {
+            return Err(RenderError::InvalidRequest(
+                "Export comparison out_dir must not be blank".to_string(),
+            ));
+        }
+
+        if let Some(out_dir) = out_dir_opt {
+            self.renderer.validate_output_directory(out_dir)?;
+        }
+
+        let canvas = self.evaluate_retouch_scene_for_export(request)?;
+        let width = canvas.width();
+        let height = canvas.height();
+        let (candidate_specs, crop) = compare_req.resolve_and_validate_candidates(width, height)?;
+        let src_rgba = canvas.to_rgba8();
+        let src_crop = crop_rgba8(&src_rgba, width, height, crop)?;
+        let source_has_alpha = src_crop.as_chunks::<4>().0.iter().any(|px| px[3] < 255);
+        let require_alpha_effective = compare_req.require_alpha.unwrap_or(source_has_alpha);
+
+        // Always encode one real PNG baseline so savings_vs_png_percent stays well-defined
+        // even when custom candidate lists omit PNG.
+        let baseline_png_bytes = self
+            .renderer
+            .encode_image_with_quality_and_speed(
+                width,
+                height,
+                &src_rgba,
+                ImageExportFormat::Png,
+                None,
+                None,
+                None,
+            )?
+            .len() as u64;
+
+        let mut candidates = Vec::with_capacity(candidate_specs.len());
+        let mut pending_writes: Vec<(String, Vec<u8>)> = Vec::new();
+        for (index, spec) in candidate_specs.iter().enumerate() {
+            let label = spec.resolved_label();
+            let encoded_bytes = self.renderer.encode_image_with_quality_and_speed(
+                width,
+                height,
+                &src_rgba,
+                spec.format,
+                spec.quality,
+                spec.speed,
+                None,
+            )?;
+            let decoded = self.renderer.decode_image_bytes(&encoded_bytes)?;
+            if decoded.width != width || decoded.height != height {
+                return Err(RenderError::Backend(format!(
+                    "Round-trip decoded dimensions for candidate '{label}' ({}x{}) do not match source ({width}x{height})",
+                    decoded.width, decoded.height
+                )));
+            }
+            let dec_crop = crop_rgba8(&decoded.rgba8, decoded.width, decoded.height, crop)?;
+            let metrics =
+                evaluate_roundtrip_metrics(&src_crop, &dec_crop, crop.width, crop.height)?;
+            let byte_size = encoded_bytes.len() as u64;
+            let savings = savings_vs_png_percent(byte_size, baseline_png_bytes);
+            let within_target_budget = compare_req
+                .target_max_bytes
+                .is_none_or(|budget| byte_size <= budget);
+
+            let preview_png_bytes = if compare_req.include_preview_base64 || out_dir_opt.is_some() {
+                Some(self.renderer.encode_image_with_quality_and_speed(
+                    crop.width,
+                    crop.height,
+                    &dec_crop,
+                    ImageExportFormat::Png,
+                    None,
+                    None,
+                    None,
+                )?)
+            } else {
+                None
+            };
+
+            let preview_png_base64 = if compare_req.include_preview_base64 {
+                preview_png_bytes.as_deref().map(encode_base64_standard)
+            } else {
+                None
+            };
+
+            let (output_path, preview_output_path) = if let Some(out_dir) = out_dir_opt {
+                let stem = candidate_file_stem(index, &label);
+                let base_dir = std::path::Path::new(out_dir);
+                let out_path = base_dir
+                    .join(format!("{stem}.{}", spec.format_extension()))
+                    .to_string_lossy()
+                    .into_owned();
+                pending_writes.push((out_path.clone(), encoded_bytes));
+                let preview_path = if let Some(preview_bytes) = preview_png_bytes {
+                    let path = base_dir
+                        .join(format!("{stem}.preview.png"))
+                        .to_string_lossy()
+                        .into_owned();
+                    pending_writes.push((path.clone(), preview_bytes));
+                    Some(path)
+                } else {
+                    None
+                };
+                (Some(out_path), preview_path)
+            } else {
+                (None, None)
+            };
+
+            candidates.push(ExportCandidateMetrics {
+                index,
+                label,
+                format: spec.format,
+                quality: spec.quality,
+                speed: spec.speed,
+                quality_applied: spec.quality_applied(),
+                speed_applied: spec.speed_applied(),
+                byte_size,
+                savings_vs_png_percent: savings,
+                within_target_budget,
+                psnr_db: metrics.psnr_db,
+                ssim: metrics.ssim,
+                max_pixel_error: metrics.max_pixel_error,
+                source_has_alpha: metrics.source_has_alpha,
+                alpha_match_rate: metrics.alpha_match_rate,
+                alpha_lost: metrics.alpha_lost,
+                preview_png_base64,
+                output_path,
+                preview_output_path,
+            });
+        }
+
+        // Persist artifacts only after every candidate succeeds encoding and round-trip decoding.
+        for (path, bytes) in pending_writes {
+            self.renderer.write_exported_bytes(&path, &bytes)?;
+        }
+
+        let recommended_index = select_recommended_candidate(
+            &candidates,
+            require_alpha_effective,
+            compare_req.target_max_bytes,
+        );
+        self.store_full_res_frame_if_enabled(request, width, height, src_rgba);
+
+        Ok(ExportComparisonResult {
+            width,
+            height,
+            compared_region: crop,
+            source_has_alpha,
+            require_alpha_effective,
+            target_max_bytes: compare_req.target_max_bytes,
+            baseline_png_bytes,
+            recommended_index,
+            candidates,
         })
     }
 
@@ -1054,5 +1227,6 @@ fn mime_type_for(format: ImageExportFormat) -> &'static str {
         ImageExportFormat::Png => "image/png",
         ImageExportFormat::Jpeg => "image/jpeg",
         ImageExportFormat::Webp => "image/webp",
+        ImageExportFormat::Avif => "image/avif",
     }
 }
