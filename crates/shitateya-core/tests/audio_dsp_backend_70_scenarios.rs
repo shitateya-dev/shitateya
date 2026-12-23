@@ -898,9 +898,14 @@ fn scenario_6_sht_persistence_backwards_compat_split_remove_and_undo() {
         .expect("split clip");
     let left_dsp = split_seq.clip_audio_dsp("voice_1");
     let right_dsp = split_seq.clip_audio_dsp(&right_id);
-    assert_eq!(left_dsp.volume_keyframes.len(), 2);
-    assert_eq!(right_dsp.volume_keyframes.len(), 1);
-    assert_eq!(right_dsp.volume_keyframes[0].time_ms, 1_000);
+    // Issue #695: boundary interpolated keyframe (-3.0 dB at 2000ms midpoint) is preserved on both halves.
+    assert_eq!(left_dsp.volume_keyframes.len(), 3);
+    assert_eq!(right_dsp.volume_keyframes.len(), 2);
+    assert_eq!(left_dsp.volume_keyframes[2].time_ms, 2_000);
+    assert_eq!(right_dsp.volume_keyframes[0].time_ms, 0);
+    assert_eq!(right_dsp.volume_keyframes[1].time_ms, 1_000);
+    assert!((left_dsp.volume_keyframes[2].gain_db - (-3.0)).abs() < 1e-6);
+    assert!((right_dsp.volume_keyframes[0].gain_db - (-3.0)).abs() < 1e-6);
     assert_eq!(left_dsp.eq, expected_dsp.eq);
     assert_eq!(right_dsp.eq, expected_dsp.eq);
     assert_eq!(left_dsp.crossfade_out_ms, 0);
