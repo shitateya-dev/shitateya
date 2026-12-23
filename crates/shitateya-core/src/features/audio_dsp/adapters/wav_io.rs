@@ -1,0 +1,232 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::features::audio_dsp::application::flows::{PendingStemArtifact, StemExportIoPort};
+use crate::features::audio_dsp::domain::{
+    decode_wav_pcm, validate_safe_filename, AudioDspError, StereoPcmBuffer, RIFF_MAX_FILE_BYTES,
+};
+
+use super::{reserve_temp_audio_path, TempOutputFileGuard};
+
+/// Concrete filesystem adapter implementing WAV decoding, path/symlink/hardlink safety checks,
+/// and 2-phase atomic batch commits with rollback on partial failure.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FsStemExportPort;
+
+fn is_same_file_identity(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        if ca == cb {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) {
+            if ma.dev() == mb.dev() && ma.ino() == mb.ino() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ensure_path_contained_in_dir(base_canon: &Path, candidate: &Path) -> Result<(), AudioDspError> {
+    if let Ok(meta) = fs::symlink_metadata(candidate) {
+        if meta.file_type().is_symlink() {
+            let resolved = fs::canonicalize(candidate).map_err(|err| {
+                AudioDspError::InvalidConfig(format!(
+                    "target path is a broken or unresolvable symlink '{}': {err}",
+                    candidate.display()
+                ))
+            })?;
+            if !resolved.starts_with(base_canon) {
+                return Err(AudioDspError::InvalidConfig(
+                    "target symlink escapes designated output directory".to_string(),
+                ));
+            }
+        }
+        if meta.is_dir() {
+            return Err(AudioDspError::InvalidConfig(format!(
+                "target output path '{}' is an existing directory",
+                candidate.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl StemExportIoPort for FsStemExportPort {
+    fn read_wav_file(
+        &self,
+        path: &Path,
+        max_buffer_bytes: u64,
+    ) -> Result<StereoPcmBuffer, AudioDspError> {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if ext != "wav" {
+            return Err(AudioDspError::InvalidConfig(format!(
+                "unsupported audio input extension '.{ext}' (Part 2 supports WAV only)"
+            )));
+        }
+        let meta = fs::metadata(path).map_err(|err| {
+            AudioDspError::InvalidConfig(format!("cannot read WAV input metadata: {err}"))
+        })?;
+        if !meta.is_file() {
+            return Err(AudioDspError::InvalidConfig(
+                "WAV input path is not a regular file".to_string(),
+            ));
+        }
+        if meta.len() > RIFF_MAX_FILE_BYTES {
+            return Err(AudioDspError::InvalidConfig(
+                "WAV input file exceeds 4 GiB RIFF size limit".to_string(),
+            ));
+        }
+        let bytes = fs::read(path).map_err(|err| {
+            AudioDspError::ProcessingFailed(format!("failed to read WAV input file: {err}"))
+        })?;
+        decode_wav_pcm(&bytes, max_buffer_bytes)
+    }
+
+    fn validate_output_targets(
+        &self,
+        output_dir: &Path,
+        input_paths: &[PathBuf],
+        target_names: &[String],
+    ) -> Result<Vec<PathBuf>, AudioDspError> {
+        if output_dir.as_os_str().is_empty() {
+            return Err(AudioDspError::InvalidConfig(
+                "output_dir must not be empty".to_string(),
+            ));
+        }
+        if !output_dir.exists() {
+            fs::create_dir_all(output_dir).map_err(|err| {
+                AudioDspError::ProcessingFailed(format!("failed to create output_dir: {err}"))
+            })?;
+        }
+        let dir_meta = fs::metadata(output_dir).map_err(|err| {
+            AudioDspError::InvalidConfig(format!("cannot inspect output_dir: {err}"))
+        })?;
+        if !dir_meta.is_dir() {
+            return Err(AudioDspError::InvalidConfig(
+                "output_dir is not a directory".to_string(),
+            ));
+        }
+        let base_canon = fs::canonicalize(output_dir).map_err(|err| {
+            AudioDspError::InvalidConfig(format!("failed to canonicalize output_dir: {err}"))
+        })?;
+
+        let mut resolved_targets = Vec::with_capacity(target_names.len());
+        for raw_name in target_names {
+            let safe_name = validate_safe_filename(raw_name)?;
+            let target_path = base_canon.join(&safe_name);
+            ensure_path_contained_in_dir(&base_canon, &target_path)?;
+            for input in input_paths {
+                if is_same_file_identity(input, &target_path) {
+                    return Err(AudioDspError::InvalidConfig(format!(
+                        "output target '{safe_name}' resolves to the same file as an input WAV"
+                    )));
+                }
+            }
+            resolved_targets.push(target_path);
+        }
+        Ok(resolved_targets)
+    }
+
+    fn commit_artifacts(
+        &self,
+        _output_dir: &Path,
+        artifacts: &[PendingStemArtifact],
+    ) -> Result<Vec<PathBuf>, AudioDspError> {
+        // Phase 1: Stage and sync_all every artifact while holding TempOutputFileGuard for all of them.
+        // If any artifact fails in Phase 1, Drop cleans up EVERY staged temp file without touching targets.
+        let mut staged: Vec<(PathBuf, TempOutputFileGuard)> = Vec::with_capacity(artifacts.len());
+        for artifact in artifacts {
+            let guard = reserve_temp_audio_path(&artifact.target_path)?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&guard.path)
+                .map_err(|err| {
+                    AudioDspError::ProcessingFailed(format!(
+                        "failed to open staged temp file for '{}': {err}",
+                        artifact.file_name
+                    ))
+                })?;
+            file.write_all(&artifact.bytes).map_err(|err| {
+                AudioDspError::ProcessingFailed(format!(
+                    "failed to write staged artifact '{}': {err}",
+                    artifact.file_name
+                ))
+            })?;
+            file.sync_all().map_err(|err| {
+                AudioDspError::ProcessingFailed(format!(
+                    "failed to sync staged artifact '{}': {err}",
+                    artifact.file_name
+                ))
+            })?;
+            drop(file);
+            staged.push((artifact.target_path.clone(), guard));
+        }
+
+        // Phase 2: Back up existing targets and atomically rename staged files; roll back everything on failure.
+        let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut committed: Vec<PathBuf> = Vec::new();
+
+        let rollback = |committed: &[PathBuf], backups: &[(PathBuf, PathBuf)]| {
+            for target in committed {
+                let had_backup = backups.iter().any(|(orig, _)| orig == target);
+                if !had_backup {
+                    let _ = fs::remove_file(target);
+                }
+            }
+            for (orig, bak) in backups.iter().rev() {
+                if bak.exists() {
+                    let _ = fs::rename(bak, orig);
+                }
+            }
+        };
+
+        for (target, guard) in &mut staged {
+            if target.exists() {
+                let mut bak_guard = match reserve_temp_audio_path(target) {
+                    Ok(g) => g,
+                    Err(err) => {
+                        rollback(&committed, &backups);
+                        return Err(err);
+                    }
+                };
+                if let Err(err) = fs::rename(&*target, &bak_guard.path) {
+                    rollback(&committed, &backups);
+                    return Err(AudioDspError::ProcessingFailed(format!(
+                        "failed to back up existing output file: {err}"
+                    )));
+                }
+                bak_guard.disarm();
+                backups.push((target.clone(), bak_guard.path.clone()));
+            }
+            if let Err(err) = fs::rename(&guard.path, &*target) {
+                rollback(&committed, &backups);
+                return Err(AudioDspError::ProcessingFailed(format!(
+                    "failed to commit output artifact: {err}"
+                )));
+            }
+            guard.disarm();
+            committed.push(target.clone());
+        }
+
+        // Remove backups only after every target is committed.
+        for (_, bak_path) in backups {
+            let _ = fs::remove_file(bak_path);
+        }
+
+        Ok(committed)
+    }
+}

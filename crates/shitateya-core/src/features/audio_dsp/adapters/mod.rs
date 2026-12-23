@@ -1,8 +1,12 @@
+mod wav_io;
+
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+pub use wav_io::FsStemExportPort;
 
 use crate::features::audio_dsp::application::ports::{
     AudioAnalysisReport, AudioAnalysisWindow, AudioProcessRequest, AudioProcessorPort,
@@ -16,8 +20,8 @@ use crate::media_binaries::{is_media_binary_available, media_command, MediaBinar
 static TEMP_AUDIO_OUT_SEQ: AtomicU64 = AtomicU64::new(1);
 const MAX_EXCLUSIVE_TEMP_ATTEMPTS: usize = 1024;
 
-struct TempOutputFileGuard {
-    path: PathBuf,
+pub(super) struct TempOutputFileGuard {
+    pub(super) path: PathBuf,
     armed: bool,
 }
 
@@ -26,7 +30,7 @@ impl TempOutputFileGuard {
         Self { path, armed: true }
     }
 
-    fn disarm(&mut self) {
+    pub(super) fn disarm(&mut self) {
         self.armed = false;
     }
 }
@@ -57,7 +61,7 @@ fn reject_same_input_and_output(input: &Path, output: &Path) -> Result<(), Audio
     Ok(())
 }
 
-fn reserve_temp_audio_path(output: &Path) -> Result<TempOutputFileGuard, AudioDspError> {
+pub(super) fn reserve_temp_audio_path(output: &Path) -> Result<TempOutputFileGuard, AudioDspError> {
     let parent = match output.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),

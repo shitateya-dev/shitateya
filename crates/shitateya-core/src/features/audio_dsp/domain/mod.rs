@@ -1,6 +1,7 @@
 mod filter_chain;
 mod frequency_response;
 mod presets;
+mod stem_export;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -13,6 +14,24 @@ pub use frequency_response::{
 pub use presets::{
     builtin_audio_dsp_presets, find_audio_dsp_preset_by_slug, find_builtin_audio_dsp_preset,
     AudioDspPreset, AudioDspPresetId,
+};
+pub use stem_export::{
+    apply_lufs_and_true_peak_limiter, builtin_stem_delivery_presets, check_pcm_buffer_budget,
+    check_riff_wav_byte_limit, classify_track_role, decode_wav_pcm, encode_wav_pcm,
+    evaluate_ducking_gain, find_stem_delivery_preset, format_csv_number, is_track_active,
+    linear_stereo_pan_gains, measure_stereo_loudness, measure_true_peak_4x_linear,
+    mix_stem_role_pcm, ms_to_frames_checked, normalize_neg_zero_f32, normalize_neg_zero_f64,
+    redact_checksheet_for_export, redact_local_paths, render_checksheet_csv,
+    render_checksheet_json, render_checksheet_markdown, resample_stereo_linear,
+    resolve_and_validate_filenames, sanitize_csv_cell, sanitize_markdown_cell,
+    validate_safe_filename, validate_sample_rate, validate_stem_export_config, LoudnessMeasurement,
+    ResolvedStemFilenames, StemBitDepth, StemCheckSheet, StemCheckSheetFormat, StemClipInput,
+    StemDeliveryPreset, StemDuckingMode, StemDuckingWindow, StemExportConfig, StemMixContext,
+    StemPresetId, StemRenderReport, StemRole, StemSoloPolicy, StemTrackInput, StereoPcmBuffer,
+    TrackClassification, DEFAULT_CHECKSHEET_BASE_NAME, DEFAULT_FADER_CUTOFF_DB,
+    DEFAULT_LUFS_TOLERANCE_DB, DEFAULT_MAX_STEM_BUFFER_BYTES, DEFAULT_SILENCE_PEAK_THRESHOLD,
+    DEFAULT_STEM_FILENAME_TEMPLATE, DEFAULT_STEM_SAMPLE_RATE_HZ, RIFF_HEADER_AFTER_RIFF_SIZE,
+    RIFF_MAX_DATA_BYTES, RIFF_MAX_FILE_BYTES, STEM_CHECKSHEET_SCHEMA_VERSION,
 };
 
 pub const DEFAULT_SAMPLE_RATE_HZ: u32 = 48_000;
