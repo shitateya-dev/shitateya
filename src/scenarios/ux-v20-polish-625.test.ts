@@ -295,11 +295,9 @@ describe("Issue #625: 自動編集履歴・設定小窓・演出/色調パネル
     // PhotoLevelsHslPanel 外枠に opacity-55 二重減光が残っていないこと
     expect(readSrc("src/features/inspector/PhotoLevelsHslPanel.tsx")).not.toContain("opacity-55");
 
-    // CanvasSizeModal 選択中プリセット寸法に text-muted 固定が残っていないこと
+    // CanvasSizeModal 選択中・非選択中ともプリセット寸法に text-muted 固定が残っていないこと
     const canvasSrc = readSrc("src/features/photo/CanvasSizeModal.tsx");
-    expect(canvasSrc).toContain(
-      'selected ? "text-[var(--text-secondary)]" : "text-[var(--text-muted)]"',
-    );
+    expect(canvasSrc).not.toContain("text-[var(--text-muted)]");
   });
 
   it("シナリオ3 & 4: 未定義 CSS 変数ゼロ・低コントラストハードコード解消・低 opacity 無効ボタン解消", () => {
