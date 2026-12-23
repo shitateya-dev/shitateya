@@ -2,6 +2,7 @@ pub mod blend_modes;
 pub mod brush;
 pub mod color_space;
 pub mod compositor;
+pub mod content_aware_fill;
 pub mod curves;
 pub mod effects;
 pub mod export_compare;
@@ -26,6 +27,11 @@ pub use color_space::{linear_to_srgb, parse_hex_rgba, srgb_to_linear, LinearRgba
 pub use compositor::{
     composite_pro_scene, composite_retouch_layers, composite_retouch_scene, composite_scene,
     LinearCanvas, RetouchLayerSource,
+};
+pub use content_aware_fill::{
+    content_aware_fill_rgba8, ContentAwareFillConfig, ContentAwareFillResult,
+    COARSE_TO_FINE_CANDIDATE_THRESHOLD, MAX_CONTENT_AWARE_FILL_PIXELS, MAX_FEATHER_PX,
+    MAX_PATCH_RADIUS, MAX_SEARCH_RADIUS, MIN_PATCH_RADIUS, MIN_SEARCH_RADIUS,
 };
 pub use curves::{
     apply_tone_curve, build_channel_lut, build_tone_curve_luts, CurvePoint, ToneCurveLuts,
