@@ -1,16 +1,70 @@
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::features::project::application::ports::AssetFileStorePort;
 use crate::features::project::domain::asset_links::normalize_lexically;
 use crate::features::project::domain::ProjectError;
 
+static GLOBAL_ASSET_COPY_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_ASSET_COPY_ATTEMPTS: usize = 32;
+
+struct StagingCopyGuard {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for StagingCopyGuard {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_unique_staging_file(target: &Path) -> Result<(fs::File, StagingCopyGuard), ProjectError> {
+    let file_name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "asset".to_string());
+    let pid = std::process::id();
+    for _ in 0..MAX_ASSET_COPY_ATTEMPTS {
+        let seq = GLOBAL_ASSET_COPY_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging = target.with_file_name(format!(".{file_name}.shitateya-copy-{pid}-{seq}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)
+        {
+            Ok(file) => {
+                return Ok((
+                    file,
+                    StagingCopyGuard {
+                        path: staging,
+                        published: false,
+                    },
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(ProjectError::Storage(format!(
+                    "Create staging file '{}' failed: {err}",
+                    staging.display()
+                )));
+            }
+        }
+    }
+    Err(ProjectError::Storage(format!(
+        "Failed to allocate a unique staging copy path for '{}'",
+        target.display()
+    )))
+}
+
 /// 手元のファイルシステム上の素材ファイル。
 #[derive(Default)]
 pub struct LocalAssetFileStore {
-    copy_seq: AtomicU32,
+    _private: (),
 }
 
 impl AssetFileStorePort for LocalAssetFileStore {
@@ -73,30 +127,26 @@ impl AssetFileStorePort for LocalAssetFileStore {
                 ))
             })?;
         }
-        let file_name = target
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "asset".to_string());
-        let seq = self.copy_seq.fetch_add(1, Ordering::Relaxed);
-        let staging = target.with_file_name(format!(
-            ".{file_name}.shitateya-copy-{}-{seq}",
-            std::process::id()
-        ));
-        let result = fs::copy(from, &staging).and_then(|copied| {
-            let source_len = fs::metadata(from)?.len();
+        let (mut dst_file, mut guard) = create_unique_staging_file(target)?;
+        let result = (|| -> io::Result<()> {
+            let mut src_file = fs::File::open(from)?;
+            let source_len = src_file.metadata()?.len();
+            let copied = io::copy(&mut src_file, &mut dst_file)?;
             if copied != source_len {
                 return Err(io::Error::other(format!(
                     "copied {copied} of {source_len} bytes"
                 )));
             }
-            fs::rename(&staging, target)
-        });
+            dst_file.flush()?;
+            drop(dst_file);
+            fs::rename(&guard.path, target)
+        })();
         if let Err(err) = result {
-            let _ = fs::remove_file(&staging);
             return Err(ProjectError::Storage(format!(
                 "Copy '{from}' to '{to}' failed: {err}"
             )));
         }
+        guard.published = true;
         Ok(())
     }
 
@@ -183,5 +233,35 @@ mod tests {
         assert!(store.list_files(root.to_str().unwrap(), 3).is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_file_cleans_up_staging_on_rename_failure() {
+        let root = std::env::temp_dir().join(format!(
+            "shitateya_copy_rename_fail_916_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("src.bin");
+        let dst_dir = root.join("dst");
+        let blocking_target = dst_dir.join("target.bin");
+        fs::create_dir_all(&blocking_target).unwrap();
+        fs::write(&src, b"payload").unwrap();
+
+        let store = LocalAssetFileStore::default();
+        let res = store.copy_file(src.to_str().unwrap(), blocking_target.to_str().unwrap());
+        let leftovers: Vec<String> = fs::read_dir(&dst_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".shitateya-copy-"))
+            .collect();
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(res.is_err(), "rename onto directory must fail");
+        assert!(
+            leftovers.is_empty(),
+            "staging copy files must be removed on rename failure: {leftovers:?}"
+        );
     }
 }

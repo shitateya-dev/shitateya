@@ -4,9 +4,9 @@ pub use overlay_renderer::render_scene_overlays_png;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
 use crate::features::presets::application::ports::{PresetStorePort, ScenePresetStorePort};
@@ -16,6 +16,87 @@ use crate::features::presets::domain::{
 
 const PRESET_FILE_SUFFIX: &str = ".preset.json";
 const SCENE_PRESET_FILE_SUFFIX: &str = ".json";
+
+static GLOBAL_PRESET_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_PRESET_TMP_ATTEMPTS: usize = 32;
+
+struct PresetTempFileGuard {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for PresetTempFileGuard {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn write_preset_json_atomically(
+    root_dir: &Path,
+    target: &Path,
+    id: &str,
+    suffix: &str,
+    json: &str,
+    kind_label: &str,
+) -> Result<(), PresetError> {
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..MAX_PRESET_TMP_ATTEMPTS {
+        let seq = GLOBAL_PRESET_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = root_dir.join(format!(".{id}{suffix}.shitateya-tmp-{pid}-{seq}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                opened = Some((
+                    file,
+                    PresetTempFileGuard {
+                        path: tmp_path,
+                        published: false,
+                    },
+                ));
+                break;
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(PresetError::Storage(format!(
+                    "Failed to create temporary {kind_label} '{}': {err}",
+                    tmp_path.display()
+                )));
+            }
+        }
+    }
+    let (mut file, mut guard) = opened.ok_or_else(|| {
+        PresetError::Storage(format!(
+            "Failed to allocate a unique temporary {kind_label} path for '{id}'"
+        ))
+    })?;
+    file.write_all(json.as_bytes()).map_err(|err| {
+        PresetError::Storage(format!(
+            "Failed to write temporary {kind_label} '{}': {err}",
+            guard.path.display()
+        ))
+    })?;
+    file.flush().map_err(|err| {
+        PresetError::Storage(format!(
+            "Failed to flush temporary {kind_label} '{}': {err}",
+            guard.path.display()
+        ))
+    })?;
+    drop(file);
+    fs::rename(&guard.path, target).map_err(|err| {
+        PresetError::Storage(format!(
+            "Atomic rename failed for {kind_label} '{}': {err}",
+            target.display()
+        ))
+    })?;
+    guard.published = true;
+    Ok(())
+}
 
 /// Thread-safe in-memory store for custom user presets and macros.
 #[derive(Default)]
@@ -67,14 +148,12 @@ impl PresetStorePort for InMemoryPresetStore {
 /// or custom macro as `<id>.preset.json`.
 pub struct JsonFilePresetStore {
     root_dir: PathBuf,
-    write_seq: AtomicU32,
 }
 
 impl JsonFilePresetStore {
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
         Self {
             root_dir: root_dir.into(),
-            write_seq: AtomicU32::new(1),
         }
     }
 
@@ -120,29 +199,14 @@ impl PresetStorePort for JsonFilePresetStore {
             PresetError::Storage(format!("Failed to serialize preset '{}': {err}", stored.id))
         })?;
 
-        let seq = self.write_seq.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(
-            ".{}{PRESET_FILE_SUFFIX}.shitateya-tmp-{}-{seq}",
-            stored.id,
-            std::process::id()
-        );
-        let tmp_path = self.root_dir.join(tmp_name);
-
-        if let Err(err) = fs::write(&tmp_path, json) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(PresetError::Storage(format!(
-                "Failed to write temporary preset '{}': {err}",
-                tmp_path.display()
-            )));
-        }
-        if let Err(err) = fs::rename(&tmp_path, &target) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(PresetError::Storage(format!(
-                "Atomic rename failed for preset '{}': {err}",
-                target.display()
-            )));
-        }
-        Ok(())
+        write_preset_json_atomically(
+            &self.root_dir,
+            &target,
+            &stored.id,
+            PRESET_FILE_SUFFIX,
+            &json,
+            "preset",
+        )
     }
 
     fn load_preset(&self, id: &str) -> Result<Option<CreativePreset>, PresetError> {
@@ -252,14 +316,12 @@ impl ScenePresetStorePort for InMemoryScenePresetStore {
 /// `SceneCompositionPreset` as `<scenes_dir>/<id>.json`.
 pub struct JsonFileScenePresetStore {
     root_dir: PathBuf,
-    write_seq: AtomicU32,
 }
 
 impl JsonFileScenePresetStore {
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
         Self {
             root_dir: root_dir.into(),
-            write_seq: AtomicU32::new(1),
         }
     }
 
@@ -313,29 +375,14 @@ impl ScenePresetStorePort for JsonFileScenePresetStore {
             ))
         })?;
 
-        let seq = self.write_seq.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(
-            ".{}{SCENE_PRESET_FILE_SUFFIX}.shitateya-tmp-{}-{seq}",
-            stored.id,
-            std::process::id()
-        );
-        let tmp_path = self.root_dir.join(tmp_name);
-
-        if let Err(err) = fs::write(&tmp_path, json) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(PresetError::Storage(format!(
-                "Failed to write temporary scene preset '{}': {err}",
-                tmp_path.display()
-            )));
-        }
-        if let Err(err) = fs::rename(&tmp_path, &target) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(PresetError::Storage(format!(
-                "Atomic rename failed for scene preset '{}': {err}",
-                target.display()
-            )));
-        }
-        Ok(())
+        write_preset_json_atomically(
+            &self.root_dir,
+            &target,
+            &stored.id,
+            SCENE_PRESET_FILE_SUFFIX,
+            &json,
+            "scene preset",
+        )
     }
 
     fn load_scene_preset(&self, id: &str) -> Result<Option<SceneCompositionPreset>, PresetError> {
