@@ -460,7 +460,7 @@ impl Scene3D {
                 || !kf.fov_y_deg.is_finite()
                 || !(1.0..=175.0).contains(&kf.fov_y_deg)
                 || !kf.roll_deg.is_finite()
-                || (kf.target - kf.position).length_sq() <= 1e-10
+                || !has_valid_camera_separation(kf.position, kf.target)
             {
                 return Err(Scene3DError::InvalidConfig(format!(
                     "camera keyframe #{i} contains invalid values"
@@ -474,6 +474,13 @@ impl Scene3D {
         }
         Ok(())
     }
+}
+
+fn has_valid_camera_separation(position: Vec3, target: Vec3) -> bool {
+    let dx = f64::from(target.x) - f64::from(position.x);
+    let dy = f64::from(target.y) - f64::from(position.y);
+    let dz = f64::from(target.z) - f64::from(position.z);
+    dx * dx + dy * dy + dz * dz > 1e-10
 }
 
 pub fn validate_camera(camera: &Camera3D) -> Result<(), Scene3DError> {
@@ -501,7 +508,7 @@ pub fn validate_camera(camera: &Camera3D) -> Result<(), Scene3DError> {
             camera.near, camera.far
         )));
     }
-    if (camera.target - camera.position).length_sq() <= 1e-10 {
+    if !has_valid_camera_separation(camera.position, camera.target) {
         return Err(Scene3DError::InvalidConfig(
             "camera position and target must not coincide".to_string(),
         ));

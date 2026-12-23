@@ -3,6 +3,26 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+/// Interpolates between finite `f32` endpoints in `f64` so extreme spans never overflow
+/// `b - a` into `NaN`/`Inf`, while preserving finite overshoot extrapolation.
+#[inline]
+pub(crate) fn lerp_f32_safe(a: f32, b: f32, t: f32) -> f32 {
+    if t.is_nan() || t == f32::NEG_INFINITY {
+        return a;
+    }
+    if t == f32::INFINITY {
+        return b;
+    }
+    if t == 0.0 {
+        return a;
+    }
+    if t == 1.0 {
+        return b;
+    }
+    let tf = f64::from(t);
+    (f64::from(a) * (1.0 - tf) + f64::from(b) * tf) as f32
+}
+
 /// 2D vector used for texture coordinates and 2D screen-space math.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Vec2 {
@@ -132,9 +152,9 @@ impl Vec3 {
     #[inline]
     pub fn lerp(self, other: Self, t: f32) -> Self {
         Self::new(
-            self.x + (other.x - self.x) * t,
-            self.y + (other.y - self.y) * t,
-            self.z + (other.z - self.z) * t,
+            lerp_f32_safe(self.x, other.x, t),
+            lerp_f32_safe(self.y, other.y, t),
+            lerp_f32_safe(self.z, other.z, t),
         )
     }
 
@@ -212,10 +232,10 @@ impl Vec4 {
 
     pub fn lerp(self, other: Self, t: f32) -> Self {
         Self::new(
-            self.x + (other.x - self.x) * t,
-            self.y + (other.y - self.y) * t,
-            self.z + (other.z - self.z) * t,
-            self.w + (other.w - self.w) * t,
+            lerp_f32_safe(self.x, other.x, t),
+            lerp_f32_safe(self.y, other.y, t),
+            lerp_f32_safe(self.z, other.z, t),
+            lerp_f32_safe(self.w, other.w, t),
         )
     }
 }
@@ -334,10 +354,10 @@ impl ColorRgba {
 
     pub fn lerp(self, other: Self, t: f32) -> Self {
         Self::new(
-            self.r + (other.r - self.r) * t,
-            self.g + (other.g - self.g) * t,
-            self.b + (other.b - self.b) * t,
-            self.a + (other.a - self.a) * t,
+            lerp_f32_safe(self.r, other.r, t),
+            lerp_f32_safe(self.g, other.g, t),
+            lerp_f32_safe(self.b, other.b, t),
+            lerp_f32_safe(self.a, other.a, t),
         )
     }
 
@@ -540,7 +560,8 @@ impl Mat4 {
         if !rad.is_finite() {
             return Self::IDENTITY;
         }
-        let (s, c) = rad.sin_cos();
+        let (s, c) = f64::from(rad).rem_euclid(std::f64::consts::TAU).sin_cos();
+        let (s, c) = (s as f32, c as f32);
         Self::from_cols([
             [1.0, 0.0, 0.0, 0.0],
             [0.0, c, s, 0.0],
@@ -553,7 +574,8 @@ impl Mat4 {
         if !rad.is_finite() {
             return Self::IDENTITY;
         }
-        let (s, c) = rad.sin_cos();
+        let (s, c) = f64::from(rad).rem_euclid(std::f64::consts::TAU).sin_cos();
+        let (s, c) = (s as f32, c as f32);
         Self::from_cols([
             [c, 0.0, -s, 0.0],
             [0.0, 1.0, 0.0, 0.0],
@@ -566,13 +588,22 @@ impl Mat4 {
         if !rad.is_finite() {
             return Self::IDENTITY;
         }
-        let (s, c) = rad.sin_cos();
+        let (s, c) = f64::from(rad).rem_euclid(std::f64::consts::TAU).sin_cos();
+        let (s, c) = (s as f32, c as f32);
         Self::from_cols([
             [c, s, 0.0, 0.0],
             [-s, c, 0.0, 0.0],
             [0.0, 0.0, 1.0, 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ])
+    }
+
+    fn deg_sin_cos(deg: f32) -> (f32, f32) {
+        if !deg.is_finite() {
+            return (0.0, 1.0);
+        }
+        let (s, c) = f64::from(deg).rem_euclid(360.0).to_radians().sin_cos();
+        (s as f32, c as f32)
     }
 
     /// Builds a rotation matrix from quaternion `[x, y, z, w]` (glTF node convention).
@@ -614,9 +645,27 @@ impl Mat4 {
     /// Builds a TRS transform matrix `T * Rz * Ry * Rx * S` from Euler angles in degrees.
     pub fn from_trs(position: Vec3, rotation_deg: Vec3, scale: Vec3) -> Self {
         let t = Self::from_translation(position);
-        let rx = Self::from_rotation_x(rotation_deg.x.to_radians());
-        let ry = Self::from_rotation_y(rotation_deg.y.to_radians());
-        let rz = Self::from_rotation_z(rotation_deg.z.to_radians());
+        let (sx, cx) = Self::deg_sin_cos(rotation_deg.x);
+        let rx = Self::from_cols([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, cx, sx, 0.0],
+            [0.0, -sx, cx, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        let (sy, cy) = Self::deg_sin_cos(rotation_deg.y);
+        let ry = Self::from_cols([
+            [cy, 0.0, -sy, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [sy, 0.0, cy, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        let (sz, cz) = Self::deg_sin_cos(rotation_deg.z);
+        let rz = Self::from_cols([
+            [cz, sz, 0.0, 0.0],
+            [-sz, cz, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
         let s = Self::from_scale(scale);
         t.mul_mat4(rz).mul_mat4(ry).mul_mat4(rx).mul_mat4(s)
     }
@@ -629,7 +678,23 @@ impl Mat4 {
         } else {
             safe_eye + Vec3::new(0.0, 0.0, -1.0)
         };
-        let forward = (safe_target - safe_eye).normalize_or(Vec3::new(0.0, 0.0, -1.0));
+        let dx = f64::from(safe_target.x) - f64::from(safe_eye.x);
+        let dy = f64::from(safe_target.y) - f64::from(safe_eye.y);
+        let dz = f64::from(safe_target.z) - f64::from(safe_eye.z);
+        let d_max = dx.abs().max(dy.abs()).max(dz.abs());
+        let forward = if d_max.is_finite() && d_max > 0.0 {
+            let sx = dx / d_max;
+            let sy = dy / d_max;
+            let sz = dz / d_max;
+            let len = (sx * sx + sy * sy + sz * sz).sqrt();
+            if len.is_finite() && len > 0.0 {
+                Vec3::new((sx / len) as f32, (sy / len) as f32, (sz / len) as f32)
+            } else {
+                Vec3::new(0.0, 0.0, -1.0)
+            }
+        } else {
+            Vec3::new(0.0, 0.0, -1.0)
+        };
         let fallback_up = if forward.y.abs() > 0.98 {
             Vec3::UNIT_Z
         } else {
@@ -663,8 +728,21 @@ impl Mat4 {
             ],
         ]);
 
-        if roll_deg.is_finite() && roll_deg.abs() > 1e-6 {
-            Self::from_rotation_z(-roll_deg.to_radians()).mul_mat4(look)
+        if roll_deg.is_finite() {
+            let reduced_roll = f64::from(roll_deg).rem_euclid(360.0);
+            if reduced_roll > 1e-6 && (360.0 - reduced_roll) > 1e-6 {
+                let (sr, cr) = (-reduced_roll.to_radians()).sin_cos();
+                let (sr, cr) = (sr as f32, cr as f32);
+                let roll_mat = Self::from_cols([
+                    [cr, sr, 0.0, 0.0],
+                    [-sr, cr, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ]);
+                roll_mat.mul_mat4(look)
+            } else {
+                look
+            }
         } else {
             look
         }

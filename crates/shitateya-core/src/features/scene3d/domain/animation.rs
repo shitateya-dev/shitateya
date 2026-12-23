@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::features::scene3d::domain::math::{Mat4, Vec3};
+use crate::features::scene3d::domain::math::{lerp_f32_safe, Mat4, Vec3};
 
 /// Interpolation curve applied between two keyframes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -328,6 +328,15 @@ pub fn evaluate_camera_at_time(
         let a = pair[0];
         let b = pair[1];
         if time_sec >= a.time_sec && time_sec < b.time_sec {
+            if a.hold {
+                return Camera3D {
+                    position: a.position,
+                    target: a.target,
+                    fov_y_deg: a.fov_y_deg,
+                    roll_deg: a.roll_deg,
+                    ..*base
+                };
+            }
             let Some(linear_t) = normalized_segment_progress(time_sec, a.time_sec, b.time_sec)
             else {
                 return Camera3D {
@@ -338,21 +347,12 @@ pub fn evaluate_camera_at_time(
                     ..*base
                 };
             };
-            if a.hold {
-                return Camera3D {
-                    position: a.position,
-                    target: a.target,
-                    fov_y_deg: a.fov_y_deg,
-                    roll_deg: a.roll_deg,
-                    ..*base
-                };
-            }
             let eased_t = evaluate_easing(b.easing, linear_t);
             return Camera3D {
                 position: a.position.lerp(b.position, eased_t),
                 target: a.target.lerp(b.target, eased_t),
-                fov_y_deg: a.fov_y_deg + (b.fov_y_deg - a.fov_y_deg) * eased_t,
-                roll_deg: a.roll_deg + (b.roll_deg - a.roll_deg) * eased_t,
+                fov_y_deg: lerp_f32_safe(a.fov_y_deg, b.fov_y_deg, eased_t),
+                roll_deg: lerp_f32_safe(a.roll_deg, b.roll_deg, eased_t),
                 ..*base
             };
         }

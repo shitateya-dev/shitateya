@@ -78,10 +78,14 @@ fn split_first_token_preserve_rest(input: &str) -> Option<(&str, &str)> {
     Some((&trimmed[..end], &trimmed[end..]))
 }
 
+fn strip_utf8_bom(s: &str) -> &str {
+    s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
 /// Extracts referenced `.mtl` library paths declared via `mtllib` lines in an OBJ source.
 pub fn extract_obj_mtllibs(source: &str) -> Vec<String> {
     let mut libs = Vec::new();
-    for raw_line in source.lines() {
+    for raw_line in strip_utf8_bom(source).lines() {
         let line = raw_line.trim_start();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -108,7 +112,7 @@ pub fn parse_mtl_str(source: &str) -> BTreeMap<String, MeshMaterial3D> {
     let mut current_mat = MeshMaterial3D::default();
     let mut has_explicit_roughness = false;
 
-    for raw_line in source.lines() {
+    for raw_line in strip_utf8_bom(source).lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
@@ -207,7 +211,7 @@ pub fn extract_mtl_map_kd_paths(source: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut current_name: Option<String> = None;
 
-    for raw_line in source.lines() {
+    for raw_line in strip_utf8_bom(source).lines() {
         let line = raw_line.trim_start();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -378,7 +382,7 @@ pub fn parse_obj_str_with_materials_and_textures(
     let mut active_material: Option<u32> = None;
     let mut mesh_name = default_name.to_string();
 
-    for (line_idx, raw_line) in source.lines().enumerate() {
+    for (line_idx, raw_line) in strip_utf8_bom(source).lines().enumerate() {
         let line_no = line_idx + 1;
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -714,12 +718,13 @@ fn read_stl_vec3(
 pub fn parse_ascii_stl_str(source: &str, default_name: &str) -> Result<Mesh3D, Scene3DError> {
     let mut mesh_name = default_name.to_string();
     let mut saw_solid = false;
+    let mut in_facet = false;
     let mut vertices: Vec<Vertex3D> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut current_normal: Option<Vec3> = None;
     let mut facet_verts: Vec<Vec3> = Vec::with_capacity(3);
 
-    for (line_idx, raw_line) in source.lines().enumerate() {
+    for (line_idx, raw_line) in strip_utf8_bom(source).lines().enumerate() {
         let line_no = line_idx + 1;
         let line = raw_line.trim();
         if line.is_empty() {
@@ -741,6 +746,12 @@ pub fn parse_ascii_stl_str(source: &str, default_name: &str) -> Result<Mesh3D, S
                 }
             }
         } else if head.eq_ignore_ascii_case("facet") {
+            if in_facet {
+                return Err(Scene3DError::ParseError(format!(
+                    "ASCII STL line {line_no}: nested 'facet' before 'endfacet'"
+                )));
+            }
+            in_facet = true;
             facet_verts.clear();
             current_normal = None;
             if tokens
@@ -756,11 +767,21 @@ pub fn parse_ascii_stl_str(source: &str, default_name: &str) -> Result<Mesh3D, S
                 }
             }
         } else if head.eq_ignore_ascii_case("vertex") {
+            if !in_facet {
+                return Err(Scene3DError::ParseError(format!(
+                    "ASCII STL line {line_no}: 'vertex' encountered outside 'facet' block"
+                )));
+            }
             let x = parse_stl_ascii_f32(tokens.next(), "vertex x", line_no)?;
             let y = parse_stl_ascii_f32(tokens.next(), "vertex y", line_no)?;
             let z = parse_stl_ascii_f32(tokens.next(), "vertex z", line_no)?;
             facet_verts.push(Vec3::new(x, y, z));
         } else if head.eq_ignore_ascii_case("endfacet") {
+            if !in_facet {
+                return Err(Scene3DError::ParseError(format!(
+                    "ASCII STL line {line_no}: 'endfacet' without matching 'facet'"
+                )));
+            }
             if facet_verts.len() < 3 {
                 return Err(Scene3DError::ParseError(format!(
                     "ASCII STL line {line_no}: facet has fewer than 3 vertices"
@@ -780,7 +801,14 @@ pub fn parse_ascii_stl_str(source: &str, default_name: &str) -> Result<Mesh3D, S
             }
             facet_verts.clear();
             current_normal = None;
+            in_facet = false;
         }
+    }
+
+    if in_facet {
+        return Err(Scene3DError::ParseError(
+            "ASCII STL file ended with unclosed 'facet' block".to_string(),
+        ));
     }
 
     if !saw_solid || vertices.is_empty() || indices.is_empty() {
@@ -847,14 +875,16 @@ fn compute_crease_smooth_normals(
 
     let cos_crease = crease_angle_deg.to_radians().cos();
     let eps_sq = epsilon * epsilon;
-    let cell_size = (epsilon * 10.0).max(1e-4_f32);
+    let cell_size = f64::from(epsilon * 10.0).max(1e-4);
     let inv_cell = 1.0 / cell_size;
+    // Cap per-cell neighbor scans to prevent O(N^2) stalls on singular vertex pileups.
+    const MAX_WELD_BUCKET_ENTRIES: usize = 256;
 
     let quantize = |p: Vec3| -> (i64, i64, i64) {
         (
-            (p.x * inv_cell).clamp(-1e12, 1e12).floor() as i64,
-            (p.y * inv_cell).clamp(-1e12, 1e12).floor() as i64,
-            (p.z * inv_cell).clamp(-1e12, 1e12).floor() as i64,
+            (f64::from(p.x) * inv_cell).clamp(-1e15, 1e15).floor() as i64,
+            (f64::from(p.y) * inv_cell).clamp(-1e15, 1e15).floor() as i64,
+            (f64::from(p.z) * inv_cell).clamp(-1e15, 1e15).floor() as i64,
         )
     };
 
@@ -909,6 +939,9 @@ fn compute_crease_smooth_normals(
                         let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) else {
                             continue;
                         };
+                        if bucket.len() > MAX_WELD_BUCKET_ENTRIES {
+                            continue;
+                        }
                         for entry in bucket {
                             let d = vertices[entry.vertex_idx].position - pos;
                             if d.length_sq() <= eps_sq
@@ -1117,9 +1150,13 @@ where
     FB: FnMut(&str) -> Result<Vec<u8>, Scene3DError>,
     FT: FnMut(&[u8]) -> Option<MeshTexture3D>,
 {
-    let json_str = std::str::from_utf8(bytes)
-        .map_err(|err| Scene3DError::ParseError(format!("glTF JSON is not valid UTF-8: {err}")))?
-        .trim_end_matches('\0');
+    let json_str = strip_utf8_bom(
+        std::str::from_utf8(bytes)
+            .map_err(|err| {
+                Scene3DError::ParseError(format!("glTF JSON is not valid UTF-8: {err}"))
+            })?
+            .trim_end_matches('\0'),
+    );
     let doc: GltfDocument = serde_json::from_str(json_str)
         .map_err(|err| Scene3DError::ParseError(format!("glTF JSON parse failed: {err}")))?;
 
@@ -1233,9 +1270,13 @@ where
     let json_bytes = json_chunk.ok_or_else(|| {
         Scene3DError::ParseError("GLB file is missing required JSON chunk".to_string())
     })?;
-    let json_str = std::str::from_utf8(json_bytes)
-        .map_err(|err| Scene3DError::ParseError(format!("GLB JSON chunk is invalid UTF-8: {err}")))?
-        .trim_end_matches('\0');
+    let json_str = strip_utf8_bom(
+        std::str::from_utf8(json_bytes)
+            .map_err(|err| {
+                Scene3DError::ParseError(format!("GLB JSON chunk is invalid UTF-8: {err}"))
+            })?
+            .trim_end_matches('\0'),
+    );
     let doc: GltfDocument = serde_json::from_str(json_str)
         .map_err(|err| Scene3DError::ParseError(format!("GLB JSON parse failed: {err}")))?;
     let bin = bin_chunk.ok_or_else(|| {
@@ -1539,10 +1580,7 @@ where
                 None => None,
             };
             let raw_colors = match prim.attributes.color_0 {
-                Some(idx) => {
-                    has_any_vertex_colors = true;
-                    Some(read_gltf_color_accessor(doc, buffers, idx)?)
-                }
+                Some(idx) => Some(read_gltf_color_accessor(doc, buffers, idx)?),
                 None => None,
             };
 
@@ -1553,6 +1591,9 @@ where
             let tri_indices = expand_gltf_primitive_indices(mode, &raw_indices)?;
             if tri_indices.is_empty() {
                 continue;
+            }
+            if raw_colors.is_some() {
+                has_any_vertex_colors = true;
             }
 
             let prim_mat_idx = prim
@@ -1565,6 +1606,11 @@ where
             let local_vcount = raw_positions.len();
             for (v_i, &pos) in raw_positions.iter().enumerate() {
                 let world_pos = world_mat.transform_point(pos);
+                if !world_pos.is_finite() {
+                    return Err(Scene3DError::ParseError(format!(
+                        "glTF primitive vertex #{v_i} world position overflowed to non-finite values"
+                    )));
+                }
                 let world_norm = match &raw_normals {
                     Some(norms) => {
                         let n = norms.get(v_i).copied().unwrap_or(Vec3::UNIT_Z);
@@ -1830,6 +1876,11 @@ fn collect_gltf_node_placements<'a>(
     let node = &nodes[node_idx];
     let local = gltf_node_matrix(node, node_idx)?;
     let world = parent_mat.mul_mat4(local);
+    if world.cols.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(Scene3DError::ParseError(format!(
+            "glTF node {node_idx} world transform overflowed to non-finite values"
+        )));
+    }
     if let Some(mesh_idx) = node.mesh {
         if out.len() >= MAX_GLTF_NODE_PLACEMENTS {
             return Err(Scene3DError::ParseError(format!(
@@ -1888,7 +1939,13 @@ fn gltf_node_matrix(node: &GltfNode, node_idx: usize) -> Result<Mat4, Scene3DErr
         }
         None => Mat4::IDENTITY,
     };
-    Ok(t.mul_mat4(r).mul_mat4(s))
+    let out = t.mul_mat4(r).mul_mat4(s);
+    if out.cols.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(Scene3DError::ParseError(format!(
+            "glTF node {node_idx} TRS transform overflowed to non-finite values"
+        )));
+    }
+    Ok(out)
 }
 
 fn resolve_accessor_slice<'a>(
@@ -2208,8 +2265,13 @@ fn recompute_normals_for_range(vertices: &mut [Vertex3D], indices: &[u32], start
 }
 
 fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, Scene3DError> {
+    let end = offset.checked_add(4).ok_or_else(|| {
+        Scene3DError::ParseError(format!(
+            "offset overflow reading u32 from 3D binary buffer at offset {offset}"
+        ))
+    })?;
     let slice: [u8; 4] = bytes
-        .get(offset..offset + 4)
+        .get(offset..end)
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| {
             Scene3DError::ParseError(format!(
@@ -2220,8 +2282,13 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, Scene3DError> {
 }
 
 fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, Scene3DError> {
+    let end = offset.checked_add(4).ok_or_else(|| {
+        Scene3DError::ParseError(format!(
+            "offset overflow reading f32 from 3D binary buffer at offset {offset}"
+        ))
+    })?;
     let slice: [u8; 4] = bytes
-        .get(offset..offset + 4)
+        .get(offset..end)
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| {
             Scene3DError::ParseError(format!(
