@@ -219,6 +219,393 @@ pub struct ExecuteIdempotentTransactionOutcome {
     pub conflicted: bool,
 }
 
+fn has_forbidden_control_chars(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}'))
+}
+
+fn sanitize_single_line_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}'))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn reject_forbidden_control_chars(field_label: &str, value: &str) -> Result<(), TimelineError> {
+    if has_forbidden_control_chars(value) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{field_label} に制御文字または不可視区切り文字を含めることはできません"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_non_empty_single_line<'a>(
+    field_label: &str,
+    value: &'a str,
+) -> Result<&'a str, TimelineError> {
+    reject_forbidden_control_chars(field_label, value)?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{field_label} を空にはできません"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[derive(Debug)]
+struct NonFiniteOrSerError;
+
+impl std::fmt::Display for NonFiniteOrSerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("non-finite float or serialization error")
+    }
+}
+
+impl std::error::Error for NonFiniteOrSerError {}
+
+impl serde::ser::Error for NonFiniteOrSerError {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        Self
+    }
+}
+
+/// Zero-allocation `serde::Serializer` that detects any non-finite `f32`/`f64`
+/// (which `serde_json` would otherwise silently collapse to `null`).
+struct NonFiniteProbe;
+
+impl serde::Serializer for NonFiniteProbe {
+    type Ok = ();
+    type Error = NonFiniteOrSerError;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, _v: bool) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_i8(self, _v: i8) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_i16(self, _v: i16) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_i32(self, _v: i32) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_i64(self, _v: i64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_u8(self, _v: u8) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_u16(self, _v: u16) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_u32(self, _v: u32) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_u64(self, _v: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_f32(self, v: f32) -> Result<(), Self::Error> {
+        if v.is_finite() {
+            Ok(())
+        } else {
+            Err(NonFiniteOrSerError)
+        }
+    }
+    fn serialize_f64(self, v: f64) -> Result<(), Self::Error> {
+        if v.is_finite() {
+            Ok(())
+        } else {
+            Err(NonFiniteOrSerError)
+        }
+    }
+    fn serialize_char(self, _v: char) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_str(self, _v: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_bytes(self, _v: &[u8]) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), Self::Error> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(self)
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+        Ok(self)
+    }
+    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        Ok(self)
+    }
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+        Ok(self)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        Ok(self)
+    }
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        Ok(self)
+    }
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStruct, Self::Error> {
+        Ok(self)
+    }
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        Ok(self)
+    }
+}
+
+impl serde::ser::SerializeSeq for NonFiniteProbe {
+    type Ok = ();
+    type Error = NonFiniteOrSerError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        value.serialize(NonFiniteProbe)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTuple for NonFiniteProbe {
+    type Ok = ();
+    type Error = NonFiniteOrSerError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        value.serialize(NonFiniteProbe)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTupleStruct for NonFiniteProbe {
+    type Ok = ();
+    type Error = NonFiniteOrSerError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        value.serialize(NonFiniteProbe)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTupleVariant for NonFiniteProbe {
+    type Ok = ();
+    type Error = NonFiniteOrSerError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        value.serialize(NonFiniteProbe)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeMap for NonFiniteProbe {
+    type Ok = ();
+    type Error = NonFiniteOrSerError;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
+        key.serialize(NonFiniteProbe)
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        value.serialize(NonFiniteProbe)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeStruct for NonFiniteProbe {
+    type Ok = ();
+    type Error = NonFiniteOrSerError;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        _key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(NonFiniteProbe)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeStructVariant for NonFiniteProbe {
+    type Ok = ();
+    type Error = NonFiniteOrSerError;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        _key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(NonFiniteProbe)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn canonical_json_or_debug<T: Serialize + std::fmt::Debug>(value: &T) -> String {
+    // serde_json encodes NaN/±Inf as JSON `null`, which would collide across distinct values.
+    if value.serialize(NonFiniteProbe).is_err() {
+        return format!("__unserializable__:{value:?}");
+    }
+    serde_json::to_string(value).unwrap_or_else(|_| format!("__unserializable__:{value:?}"))
+}
+
+fn validate_request_strings(
+    req: &ExecuteIdempotentTransactionRequest,
+) -> Result<(), TimelineError> {
+    if let Some(ref key) = req.idempotency_key {
+        reject_forbidden_control_chars("依頼識別子", key)?;
+    }
+    if let Some(ref pid) = req.expected_project_id {
+        reject_forbidden_control_chars("想定作品識別子", pid)?;
+    }
+    for target_key in req.expected_target_hashes.keys() {
+        reject_forbidden_control_chars("競合検査キー", target_key)?;
+    }
+    for step in &req.steps {
+        match step {
+            EditTransactionStep::RenameClip {
+                target_clip_id,
+                target_name_hint,
+                new_name,
+            } => {
+                if let Some(ref cid) = target_clip_id {
+                    reject_forbidden_control_chars("対象クリップ識別子", cid)?;
+                }
+                if let Some(ref hint) = target_name_hint {
+                    reject_forbidden_control_chars("対象場面名ヒント", hint)?;
+                }
+                validate_non_empty_single_line("変更後の場面名", new_name)?;
+            }
+            EditTransactionStep::UpdateClipAdjustment {
+                target_clip_id,
+                target_name_hint,
+                ..
+            }
+            | EditTransactionStep::UpdateClipTransform {
+                target_clip_id,
+                target_name_hint,
+                ..
+            } => {
+                if let Some(ref cid) = target_clip_id {
+                    reject_forbidden_control_chars("対象クリップ識別子", cid)?;
+                }
+                if let Some(ref hint) = target_name_hint {
+                    reject_forbidden_control_chars("対象場面名ヒント", hint)?;
+                }
+            }
+            EditTransactionStep::UpdateClipSceneSettings {
+                target_clip_id,
+                target_name_hint,
+                expected_project_id,
+                scene_settings,
+            } => {
+                if let Some(ref cid) = target_clip_id {
+                    reject_forbidden_control_chars("対象クリップ識別子", cid)?;
+                }
+                if let Some(ref hint) = target_name_hint {
+                    reject_forbidden_control_chars("対象場面名ヒント", hint)?;
+                }
+                if let Some(ref pid) = expected_project_id {
+                    reject_forbidden_control_chars("想定作品識別子", pid)?;
+                }
+                for ch_id in &scene_settings.character_ids {
+                    reject_forbidden_control_chars("場面設定キャラクター識別子", ch_id)?;
+                }
+                if let Some(ref loc) = scene_settings.location_id {
+                    reject_forbidden_control_chars("場面設定ロケーション識別子", loc)?;
+                }
+                if let Some(ref cos) = scene_settings.costume_id {
+                    reject_forbidden_control_chars("場面設定衣装識別子", cos)?;
+                }
+                if let Some(ref ver) = scene_settings.setting_version {
+                    reject_forbidden_control_chars("場面設定バージョン", ver)?;
+                }
+                if let Some(ref ov) = scene_settings.costume_override {
+                    reject_forbidden_control_chars("場面設定衣装上書き", ov)?;
+                }
+            }
+            EditTransactionStep::RenameCompoundClip {
+                compound_id,
+                new_name,
+            } => {
+                validate_non_empty_single_line("複合クリップ識別子", compound_id)?;
+                validate_non_empty_single_line("変更後の複合クリップ名", new_name)?;
+            }
+            EditTransactionStep::EnsureClipOnTrack { track_id, clip } => {
+                reject_forbidden_control_chars("トラック識別子", track_id)?;
+                reject_forbidden_control_chars("クリップ識別子", &clip.id)?;
+                reject_forbidden_control_chars("クリップ名", &clip.name)?;
+                reject_forbidden_control_chars("クリップ素材パス", &clip.source_path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn fnv1a_hex(parts: &[&str]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
@@ -241,11 +628,11 @@ pub fn compute_clip_state_hash(seq: &TimelineSequence, clip_id: &str) -> Option<
         .iter()
         .flat_map(|t| t.clips.iter())
         .find(|c| c.id == clip_id)?;
-    let clip_json = serde_json::to_string(clip).unwrap_or_default();
+    let clip_json = canonical_json_or_debug(clip);
     let settings_json = seq
         .clip_scene_settings
         .get(clip_id)
-        .map(|s| serde_json::to_string(s).unwrap_or_default())
+        .map(canonical_json_or_debug)
         .unwrap_or_default();
 
     let mut extras: Vec<(&str, String)> = Vec::new();
@@ -259,96 +646,90 @@ pub fn compute_clip_state_hash(seq: &TimelineSequence, clip_id: &str) -> Option<
         "depth_plane",
         seq.clip_depth_planes
             .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "blend_mode",
         seq.clip_blend_modes
             .get(clip_id)
             .filter(|m| **m != super::TimelineBlendMode::Normal)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "audio_dsp",
-        seq.clip_audio_dsp
-            .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+        seq.clip_audio_dsp.get(clip_id).map(canonical_json_or_debug),
     );
     push_json(
         "model3d",
-        seq.clip_model3d
-            .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+        seq.clip_model3d.get(clip_id).map(canonical_json_or_debug),
     );
     push_json(
         "scene_overlays",
         seq.clip_scene_overlays
             .get(clip_id)
             .filter(|v| !v.is_empty())
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "advanced_color",
         seq.clip_advanced_color
             .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "keyer",
-        seq.clip_keyers
-            .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+        seq.clip_keyers.get(clip_id).map(canonical_json_or_debug),
     );
     push_json(
         "motion_tracking",
         seq.clip_motion_tracking
             .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "transform_hierarchy",
         seq.clip_transform_hierarchy
             .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "track_matte",
         seq.clip_track_mattes
             .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "image_sequence",
         seq.clip_image_sequences
             .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "source_fps",
         seq.clip_source_fps
             .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "compound_instance_meta",
         seq.compound_instance_metadata
             .get(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "audio_split_edit",
         seq.audio_split_edit_for_clip(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "speed_ramp",
         seq.speed_ramp_for_clip(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
     push_json(
         "styled_transition",
         seq.styled_transition_for_clip(clip_id)
-            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+            .map(canonical_json_or_debug),
     );
 
     if extras.is_empty() {
@@ -369,18 +750,19 @@ pub fn compute_clip_state_hash(seq: &TimelineSequence, clip_id: &str) -> Option<
 /// Computes a deterministic content fingerprint for a compound clip definition.
 pub fn compute_compound_state_hash(seq: &TimelineSequence, compound_id: &str) -> Option<String> {
     let def = seq.compound_definitions.get(compound_id)?;
-    let json = serde_json::to_string(def).unwrap_or_default();
+    let json = canonical_json_or_debug(def);
     Some(fnv1a_hex(&["compound", compound_id, &json]))
 }
 
 fn compute_request_digest(req: &ExecuteIdempotentTransactionRequest) -> String {
-    let steps_json = serde_json::to_string(&req.steps).unwrap_or_default();
+    let steps_json = canonical_json_or_debug(&req.steps);
     let exp_proj = req
         .expected_project_id
         .as_deref()
         .map(str::trim)
         .unwrap_or("");
-    fnv1a_hex(&[exp_proj, req.label.trim(), &steps_json])
+    let clean_label = sanitize_single_line_text(&req.label);
+    fnv1a_hex(&[exp_proj, &clean_label, &steps_json])
 }
 
 /// Resolves a single target clip strictly:
@@ -427,7 +809,7 @@ fn resolve_unique_clip_indices(
     }
 }
 
-fn next_tx_id(seq: &TimelineSequence) -> String {
+fn next_tx_id(seq: &TimelineSequence) -> Result<String, TimelineError> {
     let mut max_num = 0_u64;
     for rec in &seq.edit_transactions {
         if let Some(rest) = rec.tx_id.strip_prefix("tx_") {
@@ -436,7 +818,10 @@ fn next_tx_id(seq: &TimelineSequence) -> String {
             }
         }
     }
-    format!("tx_{}", max_num + 1)
+    let next_num = max_num.checked_add(1).ok_or_else(|| {
+        TimelineError::InvalidSpec("自動編集履歴の識別番号が上限に達しました".to_string())
+    })?;
+    Ok(format!("tx_{next_num}"))
 }
 
 fn trim_tx_history(seq: &mut TimelineSequence) {
@@ -462,6 +847,7 @@ pub fn execute_idempotent_transaction(
             "実行する自動編集ステップが 0 件です".to_string(),
         ));
     }
+    validate_request_strings(&req)?;
     if let Some(ref exp_pid) = req.expected_project_id {
         if !exp_pid.trim().is_empty() && exp_pid.trim() != seq.project_id {
             return Err(TimelineError::InvalidSpec(format!(
@@ -470,6 +856,19 @@ pub fn execute_idempotent_transaction(
             )));
         }
     }
+
+    let clean_label = sanitize_single_line_text(&req.label);
+    let record_label = if clean_label.is_empty() {
+        "自動編集".to_string()
+    } else {
+        clean_label
+    };
+    let clean_source = sanitize_single_line_text(&req.source_label);
+    let record_source_label = if clean_source.is_empty() {
+        "CLI / MCP".to_string()
+    } else {
+        clean_source
+    };
 
     let request_digest = compute_request_digest(&req);
     let idempotency_key = req
@@ -516,21 +915,13 @@ pub fn execute_idempotent_transaction(
                 "依頼の作成後に人が対象場面を手直ししています。自動上書きせず停止しました。"
                     .to_string()
             };
-            let tx_id = next_tx_id(seq);
+            let tx_id = next_tx_id(seq)?;
             let rec = EditTransactionRecord {
                 tx_id,
                 idempotency_key,
                 request_digest,
-                label: if req.label.trim().is_empty() {
-                    "自動編集".to_string()
-                } else {
-                    req.label.trim().to_string()
-                },
-                source_label: if req.source_label.trim().is_empty() {
-                    "CLI / MCP".to_string()
-                } else {
-                    req.source_label.trim().to_string()
-                },
+                label: record_label,
+                source_label: record_source_label,
                 status: EditTransactionStatus::Conflicted,
                 step_count: req.steps.len(),
                 target_ids: vec![target_key.clone()],
@@ -723,26 +1114,20 @@ pub fn execute_idempotent_transaction(
         }
     }
 
+    // Pre-validate tx_id allocation before mutating `seq` to keep commits atomic on overflow.
+    let tx_id = next_tx_id(seq)?;
+
     // Commit staged changes atomically.
     seq.tracks = working.tracks;
     seq.compound_definitions = working.compound_definitions;
     seq.clip_scene_settings = working.clip_scene_settings;
 
-    let tx_id = next_tx_id(seq);
     let rec = EditTransactionRecord {
         tx_id,
         idempotency_key,
         request_digest,
-        label: if req.label.trim().is_empty() {
-            "自動編集".to_string()
-        } else {
-            req.label.trim().to_string()
-        },
-        source_label: if req.source_label.trim().is_empty() {
-            "CLI / MCP".to_string()
-        } else {
-            req.source_label.trim().to_string()
-        },
+        label: record_label,
+        source_label: record_source_label,
         status: EditTransactionStatus::Applied,
         step_count: req.steps.len(),
         target_ids,
@@ -787,7 +1172,16 @@ pub fn undo_edit_transaction(
     }
 
     if !force {
-        for (tid, recorded_after_hash) in &seq.edit_transactions[idx].after_target_hashes {
+        let rec = &seq.edit_transactions[idx];
+        for tid in &rec.target_ids {
+            if !rec.after_target_hashes.contains_key(tid) {
+                return Err(TimelineError::InvalidSpec(
+                    "取り消し対象の事後状態識別値が欠損しているため、手直し保護のため一括取り消しを停止しました。"
+                        .to_string(),
+                ));
+            }
+        }
+        for (tid, recorded_after_hash) in &rec.after_target_hashes {
             let live_hash = if let Some(cid) = tid.strip_prefix("compound:") {
                 compute_compound_state_hash(seq, cid)
             } else {
