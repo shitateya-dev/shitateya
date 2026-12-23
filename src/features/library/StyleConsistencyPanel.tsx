@@ -5,19 +5,25 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Copy,
+  Download,
   Eye,
   FileText,
   Layers,
   Lock,
+  Redo2,
   RotateCcw,
+  Search,
   Send,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   SplitSquareHorizontal,
+  Undo2,
+  Upload,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { BibleVersionDocument } from "../bible/bibleVersionEngine";
 import type { ShotCastingDocument } from "../bible/shotCastingEngine";
 import type { WorldBibleContext, WorldBibleEntry } from "../bible/worldBibleEngine";
@@ -43,7 +49,19 @@ import {
   SCENE_CATEGORY_META,
   type SceneConsistencyCategory,
   type SceneStyleTarget,
+  type StyleConsistencyDocument,
 } from "./styleConsistencyEngine";
+import {
+  applyStyleConsistencyImport,
+  cloneStyleDocument,
+  exportStyleConsistencyCsv,
+  exportStyleConsistencyJson,
+  exportStyleConsistencyMarkdown,
+  filterStyleScenes,
+  STYLE_CONSISTENCY_UNDO_LIMIT,
+  type StyleImportDuplicatePolicy,
+  type StyleSceneFilterStatus,
+} from "./styleConsistencyExport";
 import {
   type StyleConsistencySectionTab,
   styleConsistencyActions,
@@ -126,6 +144,17 @@ function formatDeltaSign(value: number, unit: string): string {
   return `${value > 0 ? "+" : ""}${value}${unit}`;
 }
 
+interface PanelHistorySnapshot {
+  readonly document: StyleConsistencyDocument;
+  readonly selectedSceneKey: string;
+  readonly activeSection: StyleConsistencySectionTab;
+  readonly compareMode: CompareViewMode;
+  readonly consentAgreed: boolean;
+}
+
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
 export function StyleConsistencyPanel({
   bibleEntries = [],
   bibleVersionDoc = null,
@@ -136,6 +165,79 @@ export function StyleConsistencyPanel({
   const state = useStyleConsistencyState();
   const [adoptionReasonInput, setAdoptionReasonInput] = useState("");
   const [copiedReport, setCopiedReport] = useState(false);
+
+  // Scene search/status filter, dedicated Undo/Redo & 3-format export/share drawer
+  const [sceneSearchQuery, setSceneSearchQuery] = useState("");
+  const [sceneStatusFilter, setSceneStatusFilter] = useState<StyleSceneFilterStatus>("all");
+  const [undoStack, setUndoStack] = useState<PanelHistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<PanelHistorySnapshot[]>([]);
+  const selfMutationPendingRef = useRef(0);
+  const prevRevisionRef = useRef(state.revision);
+  const prevDocRef = useRef(state.document);
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [exchangeText, setExchangeText] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<StyleImportDuplicatePolicy>("skip");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  const captureSnapshot = (): PanelHistorySnapshot => ({
+    document: cloneStyleDocument(state.document),
+    selectedSceneKey: state.selectedSceneKey,
+    activeSection: state.activeSection,
+    compareMode: state.compareMode,
+    consentAgreed: state.consentAgreed,
+  });
+
+  const pushHistoryBeforeAction = () => {
+    const snap = captureSnapshot();
+    selfMutationPendingRef.current += 1;
+    setUndoStack((prev) => [...prev.slice(-(STYLE_CONSISTENCY_UNDO_LIMIT - 1)), snap]);
+    setRedoStack([]);
+  };
+
+  const applySnapshot = (snap: PanelHistorySnapshot) => {
+    selfMutationPendingRef.current += 1;
+    styleConsistencyActions.resetStore(cloneStyleDocument(snap.document));
+    styleConsistencyActions.setActiveSection(snap.activeSection);
+    styleConsistencyActions.selectScene(snap.selectedSceneKey);
+    styleConsistencyActions.setCompareMode(snap.compareMode);
+    styleConsistencyActions.setConsentAgreed(snap.consentAgreed);
+  };
+
+  useEffect(() => {
+    if (prevDocRef.current !== state.document || prevRevisionRef.current !== state.revision) {
+      prevDocRef.current = state.document;
+      prevRevisionRef.current = state.revision;
+      if (selfMutationPendingRef.current > 0) {
+        selfMutationPendingRef.current -= 1;
+      } else {
+        setUndoStack([]);
+        setRedoStack([]);
+      }
+    }
+  }, [state.document, state.revision]);
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const target = undoStack[undoStack.length - 1];
+    const current = captureSnapshot();
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-(STYLE_CONSISTENCY_UNDO_LIMIT - 1)), current]);
+    applySnapshot(target);
+    setExchangeFeedback({ kind: "ok", text: "直前の検品・採否操作を元に戻しました。" });
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const target = redoStack[redoStack.length - 1];
+    const current = captureSnapshot();
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-(STYLE_CONSISTENCY_UNDO_LIMIT - 1)), current]);
+    applySnapshot(target);
+    setExchangeFeedback({ kind: "ok", text: "取り消した検品・採否操作をやり直しました。" });
+  };
 
   // Evaluation form local state
   const [evalCategory, setEvalCategory] = useState<SceneConsistencyCategory>("character_flashback");
@@ -227,7 +329,54 @@ export function StyleConsistencyPanel({
     window.setTimeout(() => setCopiedReport(false), 2000);
   };
 
+  const filteredScenes = useMemo(
+    () => filterStyleScenes(resolvedScenes, sceneSearchQuery, sceneStatusFilter),
+    [resolvedScenes, sceneSearchQuery, sceneStatusFilter],
+  );
+  const isSceneFiltering = sceneSearchQuery.trim().length > 0 || sceneStatusFilter !== "all";
+
+  const handleClearSceneFilters = () => {
+    setSceneSearchQuery("");
+    setSceneStatusFilter("all");
+  };
+
+  const handleExportMarkdown = () => {
+    setExchangeText(exportStyleConsistencyMarkdown(state.document, resolvedScenes));
+    setExchangeFeedback({ kind: "ok", text: "検品レポート（Markdown）を書き出しました。" });
+  };
+
+  const handleExportCsv = () => {
+    setExchangeText(exportStyleConsistencyCsv(state.document, resolvedScenes));
+    setExchangeFeedback({
+      kind: "ok",
+      text: "一覧表（CSV・UTF-8 BOM付・数式防御済）を書き出しました。",
+    });
+  };
+
+  const handleExportJson = () => {
+    setExchangeText(exportStyleConsistencyJson(state.document, resolvedScenes));
+    setExchangeFeedback({
+      kind: "ok",
+      text: "共有データ（JSON・内部識別子なし）を書き出しました。",
+    });
+  };
+
+  const handleImportJson = () => {
+    const res = applyStyleConsistencyImport(state.document, exchangeText, duplicatePolicy);
+    if (res.error) {
+      setExchangeFeedback({ kind: "error", text: res.error });
+      return;
+    }
+    pushHistoryBeforeAction();
+    styleConsistencyActions.resetStore(res.nextDocument);
+    styleConsistencyActions.setActiveSection(state.activeSection);
+    styleConsistencyActions.selectScene(state.selectedSceneKey);
+    styleConsistencyActions.setCompareMode(state.compareMode);
+    setExchangeFeedback({ kind: "ok", text: `取込完了: ${res.summary}` });
+  };
+
   const handleSubmitEvaluation = () => {
+    pushHistoryBeforeAction();
     styleConsistencyActions.addEvaluationRecord({
       category: evalCategory,
       sceneTitle: evalSceneTitle,
@@ -260,40 +409,182 @@ export function StyleConsistencyPanel({
           </span>
           <span
             data-testid="style-consistency-protection-badge"
-            className={`inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${toneBadgeClass("emerald")}`}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass("emerald")}`}
           >
             <Lock className="h-2.5 w-2.5" />
             <span>原画・承認済み保護</span>
           </span>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="見本統一・評価セクション"
-          className="flex flex-wrap items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-[2px]"
-        >
-          {SECTION_TABS.map((tab) => {
-            const active = state.activeSection === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`style-consistency-tab-${tab.id}`}
-                onClick={() => styleConsistencyActions.setActiveSection(tab.id)}
-                className={`h-[24px] shrink-0 whitespace-nowrap rounded-[3px] px-2 text-[10.5px] font-medium transition-colors ${
-                  active
-                    ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {tab.labelJa}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={undoStack.length === 0}
+              data-testid="style-undo-btn"
+              onClick={handleUndo}
+              title="直前の検品・採否操作を元に戻す"
+              className={`flex h-[24px] items-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+            >
+              <Undo2 className="h-3 w-3 shrink-0" />
+              <span>戻す</span>
+            </button>
+            <button
+              type="button"
+              disabled={redoStack.length === 0}
+              data-testid="style-redo-btn"
+              onClick={handleRedo}
+              title="取り消した検品・採否操作をやり直す"
+              className={`flex h-[24px] items-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+            >
+              <Redo2 className="h-3 w-3 shrink-0" />
+              <span>進む</span>
+            </button>
+            <button
+              type="button"
+              data-testid="style-exchange-toggle-btn"
+              aria-expanded={exchangeOpen}
+              onClick={() => setExchangeOpen((v) => !v)}
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                exchangeOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Share2 className="h-3 w-3 shrink-0" />
+              <span>書出・共有</span>
+            </button>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="見本統一・評価セクション"
+            className="flex flex-wrap items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-[2px]"
+          >
+            {SECTION_TABS.map((tab) => {
+              const active = state.activeSection === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`style-consistency-tab-${tab.id}`}
+                  onClick={() => styleConsistencyActions.setActiveSection(tab.id)}
+                  className={`h-[24px] shrink-0 whitespace-nowrap rounded-[3px] px-2 text-[10.5px] font-medium transition-colors ${
+                    active
+                      ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {tab.labelJa}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
+
+      {/* Collapsible 3-Format Export & Safe JSON Import Drawer */}
+      {exchangeOpen && (
+        <div
+          data-testid="style-exchange-drawer"
+          className="shrink-0 space-y-1.5 border-b border-[var(--border-default)] bg-[var(--bg-subbar)] px-3 py-2 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="style-export-md-btn"
+                onClick={handleExportMarkdown}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-2.5 w-2.5 shrink-0" />
+                <span>MD書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="style-export-csv-btn"
+                onClick={handleExportCsv}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-2.5 w-2.5 shrink-0" />
+                <span>CSV書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="style-export-json-btn"
+                onClick={handleExportJson}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-2.5 w-2.5 shrink-0" />
+                <span>JSON書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="style-import-json-btn"
+                onClick={handleImportJson}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+              >
+                <Upload className="h-2.5 w-2.5 shrink-0" />
+                <span>JSON読込</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[10px] text-[var(--text-secondary)]">重複時:</span>
+              {(
+                [
+                  { id: "skip", label: "スキップ" },
+                  { id: "overwrite", label: "上書き" },
+                  { id: "rename", label: "別名追加" },
+                ] as const
+              ).map((opt) => {
+                const selected = duplicatePolicy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`style-dup-policy-${opt.id}`}
+                    aria-pressed={selected}
+                    onClick={() => setDuplicatePolicy(opt.id)}
+                    className={`h-[20px] whitespace-nowrap rounded-[3px] border px-1.5 text-[10px] font-medium ${
+                      selected
+                        ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {exchangeFeedback && (
+            <output
+              data-testid="style-exchange-feedback"
+              className={`block rounded-[3px] border px-2 py-1 text-[10px] ${
+                exchangeFeedback.kind === "error"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
+              }`}
+            >
+              {exchangeFeedback.text}
+            </output>
+          )}
+
+          <textarea
+            data-testid="style-exchange-textarea"
+            aria-label="検品レポート共有データ（Markdown / CSV / JSON）"
+            value={exchangeText}
+            onChange={(e) => setExchangeText(e.currentTarget.value)}
+            placeholder="書き出し結果、または取り込む JSON 共有データを貼り付け"
+            rows={4}
+            className="w-full resize-y rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+        </div>
+      )}
 
       {/* Inline Status / Guard Banner */}
       {state.statusBanner && (
@@ -313,7 +604,7 @@ export function StyleConsistencyPanel({
           <button
             type="button"
             onClick={() => styleConsistencyActions.clearStatusBanner()}
-            className="shrink-0 rounded-[3px] border border-current/30 px-1.5 py-0.5 text-[9.5px] opacity-85 hover:opacity-100"
+            className="shrink-0 rounded-[3px] border border-current/30 px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
           >
             閉じる
           </button>
@@ -336,55 +627,136 @@ export function StyleConsistencyPanel({
               {activeScene.episodeCutLabel}
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {resolvedScenes.map((scene) => {
-              const selected = scene.sceneKey === activeScene.sceneKey;
-              const statusBadge = adoptionStatusBadge(scene);
-              const catMeta = SCENE_CATEGORY_META[scene.category];
-              return (
-                <button
-                  key={scene.sceneKey}
-                  type="button"
-                  data-testid={`style-scene-btn-${scene.category}`}
-                  aria-pressed={selected}
-                  onClick={() => styleConsistencyActions.selectScene(scene.sceneKey)}
-                  className={`flex min-w-0 flex-col gap-1 rounded-[5px] border px-2.5 py-1.5 text-left transition-colors ${
-                    selected
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                      : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span
-                      className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${toneBadgeClass(
-                        scene.subjectKind === "character" ? "purple" : "blue",
-                      )}`}
-                    >
-                      {catMeta.shortLabelJa}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {scene.cutExceptions.length > 0 && (
-                        <span
-                          className={`rounded-[3px] border px-1 py-0.5 text-[9px] font-semibold ${toneBadgeClass("amber")}`}
-                        >
-                          例外 {scene.cutExceptions.length}
-                        </span>
-                      )}
-                      <span
-                        data-testid={`style-scene-status-${scene.category}`}
-                        className={`rounded-[3px] border px-1.5 py-0.5 text-[9px] font-semibold ${toneBadgeClass(statusBadge.tone)}`}
-                      >
-                        {statusBadge.labelJa}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
-                    {scene.sceneTitle}
-                  </div>
-                </button>
-              );
-            })}
+          {/* Scene Search & Status Filter Bar */}
+          <div
+            data-testid="style-scene-filter-bar"
+            className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px]"
+          >
+            <div className="relative min-w-[160px] flex-1">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-1.5 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
+              />
+              <input
+                type="search"
+                data-testid="style-scene-search-input"
+                aria-label="場面名・採用理由・評価メモを検索"
+                value={sceneSearchQuery}
+                onChange={(e) => setSceneSearchQuery(e.currentTarget.value)}
+                placeholder="場面名・対象・採用理由・例外・メモで検索"
+                className="h-[22px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+            <div className="flex shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
+              {(
+                [
+                  { id: "all", label: "すべて" },
+                  { id: "adopted", label: "採用済み" },
+                  { id: "pending", label: "未採用" },
+                  { id: "has_exceptions", label: "例外あり" },
+                ] as const
+              ).map((opt) => {
+                const active = sceneStatusFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`style-scene-filter-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => setSceneStatusFilter(opt.id)}
+                    className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span
+              data-testid="style-scene-filter-count"
+              className="shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              表示 {filteredScenes.length} / {resolvedScenes.length} 件
+            </span>
+            <button
+              type="button"
+              disabled={!isSceneFiltering}
+              data-testid="style-scene-filter-clear-btn"
+              onClick={handleClearSceneFilters}
+              className={`h-[22px] shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              解除
+            </button>
           </div>
+
+          {filteredScenes.length === 0 ? (
+            <div
+              data-testid="style-scene-filter-empty"
+              className="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10px] text-[var(--text-secondary)]"
+            >
+              <span>条件に一致する場面が見つかりませんでした。</span>
+              <button
+                type="button"
+                onClick={handleClearSceneFilters}
+                className="shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                絞り込みを解除
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-1.5">
+              {filteredScenes.map((scene) => {
+                const selected = scene.sceneKey === activeScene.sceneKey;
+                const statusBadge = adoptionStatusBadge(scene);
+                const catMeta = SCENE_CATEGORY_META[scene.category];
+                return (
+                  <button
+                    key={scene.sceneKey}
+                    type="button"
+                    data-testid={`style-scene-btn-${scene.category}`}
+                    aria-pressed={selected}
+                    onClick={() => styleConsistencyActions.selectScene(scene.sceneKey)}
+                    className={`flex min-w-0 flex-col gap-1 rounded-[5px] border px-2.5 py-1.5 text-left transition-colors ${
+                      selected
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(
+                          scene.subjectKind === "character" ? "purple" : "blue",
+                        )}`}
+                      >
+                        {catMeta.shortLabelJa}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {scene.cutExceptions.length > 0 && (
+                          <span
+                            className={`rounded-[3px] border px-1 py-0.5 text-[10px] font-semibold ${toneBadgeClass("amber")}`}
+                          >
+                            例外 {scene.cutExceptions.length}
+                          </span>
+                        )}
+                        <span
+                          data-testid={`style-scene-status-${scene.category}`}
+                          className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(statusBadge.tone)}`}
+                        >
+                          {statusBadge.labelJa}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
+                      {scene.sceneTitle}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -628,7 +1000,7 @@ export function StyleConsistencyPanel({
                       <div
                         key={aspectKey}
                         style={{ left: `${hint.markerX}%`, top: `${hint.markerY}%` }}
-                        className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-1.5 py-0.5 text-[9.5px] font-bold shadow ${toneBadgeClass(tone)}`}
+                        className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-1.5 py-0.5 text-[10px] font-bold shadow ${toneBadgeClass(tone)}`}
                       >
                         {index + 1}. {CONSISTENCY_ASPECT_META[aspectKey].shortLabelJa}
                       </div>
@@ -660,7 +1032,7 @@ export function StyleConsistencyPanel({
                             {index + 1}. {CONSISTENCY_ASPECT_META[aspectKey].labelJa}
                           </span>
                           <span
-                            className={`rounded-[3px] border px-1.5 py-0.5 text-[9px] font-semibold ${toneBadgeClass(tone)}`}
+                            className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(tone)}`}
                           >
                             {label}
                           </span>
@@ -691,7 +1063,7 @@ export function StyleConsistencyPanel({
                   type="button"
                   data-testid="style-open-consent-gate-btn"
                   onClick={() => styleConsistencyActions.setActiveSection("inspect_consent")}
-                  className="inline-flex h-[24px] items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:opacity-90"
+                  className="inline-flex h-[24px] items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                 >
                   <Send className="h-3 w-3" />
                   <span>外部持ち出し同意ゲートへ</span>
@@ -740,7 +1112,7 @@ export function StyleConsistencyPanel({
                           {meta.labelJa}
                         </span>
                         <span
-                          className={`rounded-[3px] border px-1.5 py-0.5 text-[9px] font-semibold ${toneBadgeClass(verdictMeta.tone)}`}
+                          className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(verdictMeta.tone)}`}
                         >
                           {verdictMeta.labelJa}
                         </span>
@@ -749,14 +1121,15 @@ export function StyleConsistencyPanel({
                         aria-label={`${meta.labelJa}の判定`}
                         data-testid={`style-aspect-verdict-${aspectKey}`}
                         value={check.verdict}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          pushHistoryBeforeAction();
                           styleConsistencyActions.updateAspectCheck({
                             sceneKey: activeScene.sceneKey,
                             aspect: aspectKey,
                             verdict: event.target.value as AspectVerdict,
                             note: check.note,
-                          })
-                        }
+                          });
+                        }}
                         className="h-[26px] w-full rounded-[4px] border px-2 text-[10.5px]"
                       >
                         {VERDICT_OPTIONS.map((v) => (
@@ -770,14 +1143,15 @@ export function StyleConsistencyPanel({
                         aria-label={`${meta.labelJa}の確認メモ`}
                         data-testid={`style-aspect-note-${aspectKey}`}
                         value={check.note}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          pushHistoryBeforeAction();
                           styleConsistencyActions.updateAspectCheck({
                             sceneKey: activeScene.sceneKey,
                             aspect: aspectKey,
                             verdict: check.verdict,
                             note: event.target.value,
-                          })
-                        }
+                          });
+                        }}
                         placeholder="確認結果・修正メモを入力"
                         className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                       />
@@ -821,6 +1195,7 @@ export function StyleConsistencyPanel({
                     type="button"
                     data-testid="style-adopt-scene-btn"
                     onClick={() => {
+                      pushHistoryBeforeAction();
                       styleConsistencyActions.adoptScene({
                         sceneKey: activeScene.sceneKey,
                         candidateId: activeCandidate.candidateId,
@@ -828,7 +1203,7 @@ export function StyleConsistencyPanel({
                       });
                       setAdoptionReasonInput("");
                     }}
-                    className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:opacity-90"
+                    className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>この場面のみ候補を採用</span>
@@ -838,13 +1213,14 @@ export function StyleConsistencyPanel({
                     data-testid="style-rollback-scene-btn"
                     disabled={activeScene.adoptionState.status !== "adopted"}
                     onClick={() => {
+                      pushHistoryBeforeAction();
                       styleConsistencyActions.rollbackScene({
                         sceneKey: activeScene.sceneKey,
                         reason: adoptionReasonInput,
                       });
                       setAdoptionReasonInput("");
                     }}
-                    className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                    className={`inline-flex h-[28px] shrink-0 items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>この場面だけ取り消す</span>
@@ -866,7 +1242,7 @@ export function StyleConsistencyPanel({
                     onClick={() =>
                       styleConsistencyActions.attemptProtectedOverwrite(activeScene.sceneKey)
                     }
-                    className="rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     保護ロック状態を確認
                   </button>
@@ -886,7 +1262,7 @@ export function StyleConsistencyPanel({
                 </span>
                 <span
                   data-testid="style-consent-gate-status"
-                  className={`rounded-[3px] border px-2 py-0.5 text-[9.5px] font-semibold ${toneBadgeClass(
+                  className={`rounded-[3px] border px-2 py-0.5 text-[10px] font-semibold ${toneBadgeClass(
                     handoffPreflight.canProceedWithConsent ? "emerald" : "danger",
                   )}`}
                 >
@@ -918,7 +1294,7 @@ export function StyleConsistencyPanel({
                         <div className="truncate font-semibold text-[var(--text-primary)]">
                           {meta.labelJa}
                         </div>
-                        <div className="mt-0.5 truncate text-[9.5px] text-[var(--text-secondary)]">
+                        <div className="mt-0.5 truncate text-[10px] text-[var(--text-secondary)]">
                           {meta.transportLabelJa}
                         </div>
                       </button>
@@ -950,7 +1326,7 @@ export function StyleConsistencyPanel({
                         />
                         <span>{extra.displayName}</span>
                         <span
-                          className={`rounded-[3px] border px-1 py-0.5 text-[9px] font-semibold ${toneBadgeClass(
+                          className={`rounded-[3px] border px-1 py-0.5 text-[10px] font-semibold ${toneBadgeClass(
                             licenseTone(extra.licenseStatus),
                           )}`}
                         >
@@ -978,12 +1354,12 @@ export function StyleConsistencyPanel({
                         <div className="truncate font-semibold text-[var(--text-primary)]">
                           {item.displayName}
                         </div>
-                        <div className="truncate text-[9.5px] text-[var(--text-secondary)]">
+                        <div className="truncate text-[10px] text-[var(--text-secondary)]">
                           {item.roleLabelJa} · <span className="font-mono">{item.filename}</span>
                         </div>
                       </div>
                       <span
-                        className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${toneBadgeClass(
+                        className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(
                           licenseTone(item.licenseStatus),
                         )}`}
                       >
@@ -1012,9 +1388,10 @@ export function StyleConsistencyPanel({
                     data-testid="style-consent-checkbox"
                     disabled={!handoffPreflight.canProceedWithConsent}
                     checked={state.consentAgreed}
-                    onChange={(event) =>
-                      styleConsistencyActions.setConsentAgreed(event.target.checked)
-                    }
+                    onChange={(event) => {
+                      pushHistoryBeforeAction();
+                      styleConsistencyActions.setConsentAgreed(event.target.checked);
+                    }}
                   />
                   <span>
                     送信先・送信対象・利用許可ステータスを確認し、外部送信／持ち出しに明示的に同意します
@@ -1026,7 +1403,7 @@ export function StyleConsistencyPanel({
                   onClick={handleExecuteHandoff}
                   className={`inline-flex h-[28px] shrink-0 items-center gap-1.5 rounded-[4px] px-3 text-[11px] font-semibold transition-colors ${
                     handoffPreflight.canProceedWithConsent && state.consentAgreed
-                      ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)] hover:opacity-90"
+                      ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                       : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
@@ -1051,7 +1428,7 @@ export function StyleConsistencyPanel({
                       <span>
                         {rec.destinationLabelJa} ／ {rec.sceneTitle}（{rec.itemTitles.length} 件）
                       </span>
-                      <span className="font-mono text-[9.5px] text-[var(--text-secondary)]">
+                      <span className="font-mono text-[10px] text-[var(--text-secondary)]">
                         {rec.consentedAtIso.slice(0, 16).replace("T", " ")}
                       </span>
                     </div>
@@ -1076,7 +1453,7 @@ export function StyleConsistencyPanel({
                     通常制作との比較評価＆採用範囲判定
                   </span>
                   <span
-                    className={`rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${toneBadgeClass("emerald")}`}
+                    className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass("emerald")}`}
                   >
                     使用許可済み素材のみ対象（{benchmarkSummary.licensedCaseCount} 件）
                   </span>
@@ -1181,7 +1558,7 @@ export function StyleConsistencyPanel({
                           {cat.labelJa}（{cat.caseCount} 件）
                         </span>
                         <span
-                          className={`rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${toneBadgeClass(vMeta.tone)}`}
+                          className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(vMeta.tone)}`}
                         >
                           {vMeta.labelJa}
                         </span>
@@ -1362,7 +1739,7 @@ export function StyleConsistencyPanel({
                   type="button"
                   data-testid="style-eval-submit-btn"
                   onClick={handleSubmitEvaluation}
-                  className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:opacity-90"
+                  className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                 >
                   <span>評価記録を追加して再判定</span>
                 </button>
