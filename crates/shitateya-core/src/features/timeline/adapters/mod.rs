@@ -45,7 +45,9 @@ pub use preview_cache_renderer::{
     measure_current_process_rss_mb, PreviewCacheManager, PreviewCachePruneOutcome,
 };
 pub use smooth_zoom_renderer::build_video_decoder_retime_filter;
-pub use subtitle_renderer::{resolve_subtitle_font, resolve_subtitle_font_with_weight};
+pub use subtitle_renderer::{
+    composite_subtitle, resolve_subtitle_font, resolve_subtitle_font_with_weight,
+};
 
 #[cfg(unix)]
 pub(super) fn create_exclusive_temp_dir(
