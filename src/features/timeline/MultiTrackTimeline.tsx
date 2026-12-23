@@ -4208,7 +4208,7 @@ export function MultiTrackTimeline({
             disabled={proEdits.detectingBeats}
             onClick={handleDetectBeatsToolbar}
             title="BGM からビートマーカーを自動検出"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border transition-colors ${
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             } ${
               beatMarkerCount > 0

@@ -101,7 +101,9 @@ function StudioBipolarSlider({
         <div className="pointer-events-none relative h-[2px] w-full bg-[var(--border-default)]">
           <span className="absolute top-[-3px] left-1/2 h-[8px] w-[1px] bg-[var(--text-muted)]" />
           <span
-            className={`absolute top-0 h-[2px] ${trackAccentClass}`}
+            className={`absolute top-0 h-[2px] ${
+              disabled ? "bg-[var(--select-fg-disabled)]" : trackAccentClass
+            }`}
             style={{ left: `${fillLeftPct}%`, width: `${fillWidthPct}%` }}
           />
         </div>
@@ -116,7 +118,7 @@ function StudioBipolarSlider({
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
           onDoubleClick={() => onChange(0)}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>

@@ -178,12 +178,12 @@ export function InspectorSlider({
             onClick={handleReset}
             title={`${label}を既定値 (${defaultValue}) に戻す`}
             aria-label={`${label}をリセット`}
-            className={`flex h-4 w-4 items-center justify-center rounded-[2px] border border-transparent transition-opacity ${
+            className={`flex h-4 w-4 items-center justify-center rounded-[2px] border transition-opacity ${
               isModified
                 ? disabled
                   ? "cursor-not-allowed border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)] opacity-100"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                : "pointer-events-none opacity-0"
+                  : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                : "pointer-events-none border-transparent opacity-0"
             }`}
           >
             <RotateCcw className="h-2.5 w-2.5" strokeWidth={1.75} />

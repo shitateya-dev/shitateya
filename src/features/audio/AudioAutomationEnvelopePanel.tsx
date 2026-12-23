@@ -456,7 +456,7 @@ export function AudioAutomationEnvelopePanel({
             className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${
               activeLaneEnabled
                 ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
-                : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
           >
             <Power className="h-2.5 w-2.5" />
@@ -869,7 +869,7 @@ export function AudioAutomationEnvelopePanel({
                   points: buildPanPresetPoints("flat", safeDurationMs),
                 })
               }
-              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               中央固定
             </button>
@@ -882,7 +882,7 @@ export function AudioAutomationEnvelopePanel({
                   points: buildPanPresetPoints("sweep", safeDurationMs),
                 })
               }
-              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               L → R パン移動
             </button>

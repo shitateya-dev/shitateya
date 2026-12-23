@@ -373,13 +373,17 @@ export function LayerStylesPanel({
       {/* Classic 6-Style Checklist */}
       <div
         data-testid="layer-styles-checklist"
-        className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 transition-opacity ${
+        className={`rounded-[2px] border p-1 transition-colors ${
           config.enabled
-            ? ""
+            ? "border-[var(--border-default)] bg-[var(--bg-panel)]"
             : "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
         }`}
       >
-        <div className="px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+        <div
+          className={`px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide ${
+            config.enabled ? "text-[var(--text-muted)]" : "text-[var(--select-fg-disabled)]"
+          }`}
+        >
           スタイル一覧 (fx)
         </div>
         <div className="space-y-0.5">
@@ -393,9 +397,13 @@ export function LayerStylesPanel({
                 data-layer-style-row={item.key}
                 data-layer-style-enabled={isChecked ? "true" : "false"}
                 className={`flex items-center gap-1.5 rounded-[2px] px-1.5 py-1 transition-colors ${
-                  isSelected
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                    : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+                  !config.enabled
+                    ? isSelected
+                      ? "bg-[var(--bg-active)] text-[var(--select-fg-disabled)]"
+                      : "text-[var(--select-fg-disabled)] hover:bg-[var(--bg-hover)]"
+                    : isSelected
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                      : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
                 }`}
               >
                 <input
@@ -405,7 +413,7 @@ export function LayerStylesPanel({
                   data-layer-style-checkbox={item.key}
                   aria-label={`${item.label} を有効化`}
                   onChange={() => handleToggleSubStyle(item.key)}
-                  className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-focus)]"
+                  className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                 />
                 <button
                   type="button"
@@ -413,16 +421,26 @@ export function LayerStylesPanel({
                   data-layer-style-select={item.key}
                   aria-current={isSelected ? "true" : undefined}
                   onClick={() => setActiveStyle(item.key)}
-                  className="flex min-w-0 flex-1 items-center justify-between gap-1 text-left"
+                  className="flex min-w-0 flex-1 items-center justify-between gap-1 text-left disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <span
                     className={`truncate text-[11px] ${
-                      isChecked ? "font-medium text-[var(--text-primary)]" : ""
+                      !config.enabled
+                        ? "text-[var(--select-fg-disabled)]"
+                        : isChecked
+                          ? "font-medium text-[var(--text-primary)]"
+                          : ""
                     }`}
                   >
                     {item.label}
                   </span>
-                  <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                  <span
+                    className={`shrink-0 font-mono text-[10px] ${
+                      config.enabled && !disabled
+                        ? "text-[var(--text-muted)]"
+                        : "text-[var(--select-fg-disabled)]"
+                    }`}
+                  >
                     {item.englishLabel}
                   </span>
                 </button>

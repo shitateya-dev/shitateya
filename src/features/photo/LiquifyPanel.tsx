@@ -122,7 +122,11 @@ function CompactLiquifySlider({
         <span className="truncate text-[var(--text-secondary)]">{label}</span>
         <span
           data-testid={`${testId}-value`}
-          className="min-w-[38px] shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
+          className={`min-w-[38px] shrink-0 rounded-[2px] px-1 py-0 text-right font-mono text-[10px] tabular-nums ${
+            disabled
+              ? "bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+              : "bg-[var(--bg-panel)] text-[var(--text-primary)]"
+          }`}
         >
           {Math.round(value)}
           {suffix}
@@ -131,7 +135,9 @@ function CompactLiquifySlider({
       <div className="relative flex h-4 items-center">
         <div className="pointer-events-none relative h-[2px] w-full bg-[var(--border-default)]">
           <span
-            className="absolute top-0 left-0 h-[2px] bg-[var(--accent-focus)]"
+            className={`absolute top-0 left-0 h-[2px] ${
+              disabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
+            }`}
             style={{ width: `${ratio * 100}%` }}
           />
         </div>
@@ -145,7 +151,7 @@ function CompactLiquifySlider({
           value={value}
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>
@@ -527,10 +533,10 @@ export function LiquifyPanel({
             dragAnchorRef.current = null;
             setCursorNorm(null);
           }}
-          className={`relative h-[96px] w-full select-none overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--meter-well-bg)] touch-none ${
+          className={`relative h-[96px] w-full select-none overflow-hidden rounded-[2px] border bg-[var(--meter-well-bg)] touch-none ${
             controlsDisabled
               ? "cursor-not-allowed border-[var(--select-border-disabled)] opacity-100"
-              : "cursor-crosshair"
+              : "cursor-crosshair border-[var(--border-default)]"
           }`}
         >
           <canvas

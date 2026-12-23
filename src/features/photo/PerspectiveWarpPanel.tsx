@@ -80,7 +80,9 @@ function PerspectiveKeystoneSlider({
             className="absolute top-[-3px] left-1/2 h-[8px] w-[1px] -translate-x-1/2 bg-[var(--text-muted)]"
           />
           <span
-            className="absolute top-0 h-[2px] bg-[var(--accent-focus)]"
+            className={`absolute top-0 h-[2px] ${
+              disabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
+            }`}
             style={{ left: `${fillLeftPct}%`, width: `${fillWidthPct}%` }}
           />
         </div>
@@ -95,7 +97,7 @@ function PerspectiveKeystoneSlider({
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
           onDoubleClick={() => onChange(0)}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>

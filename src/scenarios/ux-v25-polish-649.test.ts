@@ -5,9 +5,11 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
+import type { StudioStateController } from "../app/useStudioState";
 import { WindowControlButtons } from "../app/WindowChrome";
 import { AudioAutomationEnvelopePanel } from "../features/audio/AudioAutomationEnvelopePanel";
 import { createEmptyBibleVersionDocument } from "../features/bible/bibleVersionEngine";
+import { bibleVersionActions } from "../features/bible/bibleVersionStore";
 import { StoryTimelinePanel } from "../features/bible/StoryTimelinePanel";
 import {
   CASTING_EXCLUDED_BADGE_CLASS,
@@ -15,11 +17,20 @@ import {
   CASTING_UNSET_BADGE_CLASS,
   createEmptyShotCastingDocument,
 } from "../features/bible/shotCastingEngine";
+import { shotCastingActions } from "../features/bible/shotCastingStore";
+import { applyFlashbackStoryTimelineDemo } from "../features/bible/storyTimelinePresets";
+import { storyTimelineActions } from "../features/bible/storyTimelineStore";
 import { WorldBibleWorkspace } from "../features/bible/WorldBibleWorkspace";
-import { WORLD_BIBLE_KIND_META, type WorldBibleContext } from "../features/bible/worldBibleEngine";
+import {
+  isEntryVisibleInContext,
+  WORLD_BIBLE_KIND_META,
+  type WorldBibleContext,
+} from "../features/bible/worldBibleEngine";
+import { getWorldBibleState, worldBibleActions } from "../features/bible/worldBibleStore";
+import { worldGraphMapActions } from "../features/bible/worldGraphMapStore";
 import { InspectorSlider } from "../features/inspector/InspectorSlider";
 import { GroundReflectionPanel } from "../features/photo/GroundReflectionPanel";
-import { createDefaultGroundReflectionConfig } from "../features/photo/groundReflectionEngine";
+import { applyGroundReflectionPreset } from "../features/photo/groundReflectionEngine";
 import { LayerStylesPanel } from "../features/photo/LayerStylesPanel";
 import { LensPerspectivePanel } from "../features/photo/LensPerspectivePanel";
 import { LiquifyPanel } from "../features/photo/LiquifyPanel";
@@ -34,8 +45,13 @@ import {
 } from "../features/photo/perspectiveWarpEngine";
 import { createPhotoDetailSpecFromPreset } from "../features/photo/photoDetailDehazeEngine";
 import { AudioMixerPanel } from "../features/timeline/AudioMixerPanel";
+import { MultiTrackTimeline } from "../features/timeline/MultiTrackTimeline";
 import { resetAudioMixerState, toggleMixerMasterMute } from "../features/timeline/playbackEngine";
+import { proEditsStoreActions, resetProEditsState } from "../features/timeline/proEditsStore";
+import { timelineEditingStoreActions } from "../features/timeline/timelineEditingMath";
 import type {
+  ProjectSnapshotDto_Serialize,
+  TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
 } from "../generated/bindings";
@@ -143,13 +159,39 @@ function readRel(relPath: string): string {
   return fs.readFileSync(path.join(ROOT, relPath), "utf8");
 }
 
+function makeClip(overrides: Partial<TimelineClipDto_Serialize> = {}): TimelineClipDto_Serialize {
+  return {
+    id: "clip-1",
+    name: "クリップ1",
+    sourcePath: "/tmp/clip.mp4",
+    assetId: "asset-1",
+    startMs: 0,
+    durationMs: 5000,
+    sourceOffsetMs: 0,
+    speed: 1,
+    volumeDb: 0,
+    audioGainDb: 0,
+    muted: false,
+    fadeInMs: 0,
+    fadeOutMs: 0,
+    opacity: 1,
+    effects: [],
+    keyframes: [],
+    transform: { scale: 1, x: 0, y: 0, rotationDeg: 0, crop: null },
+    adjustment: null,
+    transitionIn: null,
+    transitionOut: null,
+    ...overrides,
+  } as unknown as TimelineClipDto_Serialize;
+}
+
 function makeTestTrack(
   overrides: Partial<TimelineTrackDto_Serialize> = {},
 ): TimelineTrackDto_Serialize {
   return {
     id: "a_bgm",
     kind: "audio_bgm",
-    name: "BGM",
+    name: "A1 BGM",
     height: 44,
     muted: false,
     solo: false,
@@ -162,21 +204,190 @@ function makeTestTrack(
     duckingAttackMs: 120,
     duckingReleaseMs: 320,
     clips: [],
+    subtitleCues: [],
     ...overrides,
   } as unknown as TimelineTrackDto_Serialize;
 }
 
-function makeTimeline(tracks: TimelineTrackDto_Serialize[]): TimelineSnapshotDto_Serialize {
+function makeTimeline(
+  tracks: TimelineTrackDto_Serialize[],
+  overrides: Partial<TimelineSnapshotDto_Serialize> = {},
+): TimelineSnapshotDto_Serialize {
   return {
     durationMs: 12000,
+    totalDurationMs: 12000,
+    width: 1920,
+    height: 1080,
     fps: 30,
-    activeMixPreset: "standard",
+    fpsNum: 30,
+    fpsDen: 1,
+    dropFrame: false,
+    activeMixPreset: "full_mix",
     tracks,
     adjustmentLayers: [],
     duckingRules: [],
     markers: [],
     beatConfig: { enabled: false, bpm: 120, offsetMs: 0, snapEnabled: false },
+    ...overrides,
   } as unknown as TimelineSnapshotDto_Serialize;
+}
+
+function makeMockStudio(
+  timeline: TimelineSnapshotDto_Serialize,
+  overrides: Partial<StudioStateController> = {},
+): StudioStateController {
+  const noop = () => {};
+  const asyncNoop = async () => {};
+  const project = {
+    id: "proj-v25",
+    name: "テスト案件",
+    revision: 1,
+    filePath: null,
+    mediaPool: [],
+    photoCanvas: { width: 1920, height: 1080, layers: [] },
+  } as unknown as ProjectSnapshotDto_Serialize;
+  return {
+    clientMode: "browser",
+    appInfo: {
+      name: "Shitateya",
+      version: "0.0.31",
+      mediaProtocolScheme: "shitateya-media",
+      workspaces: ["photo", "timeline"],
+    },
+    project,
+    timeline,
+    workspace: "timeline",
+    density: "desktop",
+    viewportWidth: 1366,
+    statusMessage: "準備完了",
+    lastError: null,
+    isDirty: false,
+    projectFilePath: null,
+    syncStatus: {
+      mcpReady: false,
+      cliReady: false,
+      liveSyncEnabled: false,
+      connectedProjectId: null,
+      lastRevision: 1,
+      recentEventCount: 0,
+    },
+    syncEvents: [],
+    exportModalOpen: false,
+    setExportModalOpen: noop,
+    presetsPanelOpen: false,
+    setPresetsPanelOpen: noop,
+    togglePresetsPanel: noop,
+    applyCreativePreset: asyncNoop,
+    setTrackAudioMix: asyncNoop,
+    setClipAudioMix: asyncNoop,
+    setClipMuted: asyncNoop,
+    lastExportSummary: null,
+    activeTool: "select",
+    setActiveTool: noop,
+    zoom: 1,
+    setZoom: noop,
+    fitMode: true,
+    setFitMode: noop,
+    zoomIn: noop,
+    zoomOut: noop,
+    zoomFit: noop,
+    zoomActual: noop,
+    showSafeGuides: false,
+    setShowSafeGuides: noop,
+    showRulers: true,
+    setShowRulers: noop,
+    compareBefore: false,
+    setCompareBefore: noop,
+    docksHidden: false,
+    setDocksHidden: noop,
+    selectedLayerId: null,
+    setSelectedLayerId: noop,
+    histogram: null,
+    setHistogram: noop,
+    cursorInfo: null,
+    setCursorInfo: noop,
+    loadedImages: new Map(),
+    timelineTool: "select",
+    setTimelineTool: noop,
+    snapEnabled: true,
+    setSnapEnabled: noop,
+    playheadMs: 1200,
+    setPlayheadMs: noop,
+    isPlaying: false,
+    setIsPlaying: noop,
+    togglePlayback: noop,
+    stepFrames: noop,
+    loopPlayback: true,
+    setLoopPlayback: noop,
+    timelineZoom: 1,
+    setTimelineZoom: noop,
+    monitorAspectId: "landscape_16_9",
+    setMonitorAspectId: noop,
+    previewScale: "half",
+    setPreviewScale: noop,
+    selectedTrackId: null,
+    selectedClipId: null,
+    selectClip: noop,
+    clearClipSelection: noop,
+    selectedSubtitleCueId: null,
+    setSelectedSubtitleCueId: noop,
+    mediaAssets: [],
+    mediaPool: [],
+    mediaThumbUrls: new Map(),
+    compactDrawer: "inspector",
+    setCompactDrawer: noop,
+    createNewProject: asyncNoop,
+    openProject: asyncNoop,
+    openExistingProject: asyncNoop,
+    saveProject: asyncNoop,
+    saveProjectAs: asyncNoop,
+    saveCurrentProject: asyncNoop,
+    switchWorkspace: asyncNoop,
+    addMediaAssetsViaDialog: asyncNoop,
+    addMediaAssetsFromPaths: asyncNoop,
+    addMediaAssetsFromFiles: asyncNoop,
+    removeMediaAsset: asyncNoop,
+    addImageFromFile: asyncNoop,
+    addImageViaDialog: asyncNoop,
+    addLayerOfKind: asyncNoop,
+    importPsdViaDialog: asyncNoop,
+    importPsdFromFile: asyncNoop,
+    updateLayer: asyncNoop,
+    moveLayerOrder: asyncNoop,
+    applyMasterAdjustment: asyncNoop,
+    applyCrop: asyncNoop,
+    undo: asyncNoop,
+    redo: asyncNoop,
+    exportPhotoImage: async () => null,
+    exportPhotoPsd: async () => null,
+    addMediaItemToTimeline: asyncNoop,
+    appendMediaClipsToTimeline: asyncNoop,
+    addTrack: asyncNoop,
+    toggleTrackMute: noop,
+    toggleTrackSolo: noop,
+    toggleTrackVisible: asyncNoop,
+    moveTimelineClip: asyncNoop,
+    trimTimelineClip: asyncNoop,
+    splitTimelineClip: asyncNoop,
+    splitClipAtPlayhead: asyncNoop,
+    removeTimelineClip: asyncNoop,
+    removeSelectedTimelineClip: asyncNoop,
+    updateSelectedClipTransform: asyncNoop,
+    updateSelectedClipAdjustment: asyncNoop,
+    setSelectedClipTransition: asyncNoop,
+    upsertClipKeyframe: asyncNoop,
+    removeClipKeyframe: asyncNoop,
+    addClipEffect: asyncNoop,
+    removeClipEffect: asyncNoop,
+    upsertDuckingRule: asyncNoop,
+    setAudioMixPreset: asyncNoop,
+    upsertSubtitleCue: asyncNoop,
+    removeSubtitleCue: asyncNoop,
+    importSubtitlesSrt: asyncNoop,
+    exportSubtitlesSrt: async () => null,
+    exportTimelineVideo: async () => null,
+    ...overrides,
+  } as unknown as StudioStateController;
 }
 
 const TEST_CONTEXT: WorldBibleContext = {
@@ -188,7 +399,14 @@ const TEST_CONTEXT: WorldBibleContext = {
 
 describe("Issue #649: 設定集・音声調整・タイムライン・写真補正・窓操作の視認性と無効状態の明確化", () => {
   afterEach(() => {
+    timelineEditingStoreActions.resetTimelineEditingSession();
     resetAudioMixerState();
+    resetProEditsState();
+    storyTimelineActions.resetAllForTests();
+    worldGraphMapActions.resetAllForTests();
+    bibleVersionActions.resetAllForTests();
+    shotCastingActions.resetAllForTests();
+    worldBibleActions.resetAllForTests();
   });
 
   it("最小文字サイズ: DB_SCALE_TICKS（AudioMixerPanel の aria-hidden VU 目盛り）以外に 10px 未満 UI 文字が残っていないこと", () => {
@@ -211,45 +429,53 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     expect(violations).toEqual([]);
   });
 
-  it("無効減衰・低コントラスト強調・固定暗背景・危険文字色の残存が 0 件であること", () => {
+  it("無効減衰・低コントラスト強調・固定暗背景・危険文字色の残存が 0 件であること（複数行 className も走査）", () => {
     const violations: string[] = [];
-    const rules: Array<[string, RegExp]> = [
+    const jsxClassRe = /className=(?:"([^"]*)"|\{`([^`]*)`\})/gs;
+    const singleLineRules: Array<[string, RegExp]> = [
       ["disabled:opacity-<100", /disabled:opacity-(?:[0-9]|[1-9][0-9])(?![0-9])/],
-      ["bg-[var(--accent-focus)]/20", /bg-\[var\(--accent-focus\)\]/],
-      [
-        "accent-tint+accent-focus",
-        /(?:bg-\[var\(--accent-tint\)\][^\n]{0,120}text-\[var\(--accent-focus\)\]|text-\[var\(--accent-focus\)\][^\n]{0,120}bg-\[var\(--accent-tint\)\])/,
-      ],
-      [
-        "danger-or-accent+text-white",
-        /(?:bg-\[var\(--(?:status-danger|accent-focus)\)\][^\n]{0,120}text-white|text-white[^\n]{0,120}bg-\[var\(--(?:status-danger|accent-focus)\)\])/,
-      ],
-      ["status-warn+hex-dark-text", /bg-\[var\(--status-warn\)\][^\n]{0,120}text-\[#141518\]/],
+      ["bg-[var(--accent-focus)]/20", /bg-\[var\(--accent-focus\)\]\/20/],
       ["text-[var(--status-danger)]", /text-\[var\(--status-danger\)\]/],
       ["rgba(217,164,65,...)", /rgba\(217,\s*164,\s*65/],
     ];
 
     for (const rel of TARGET_TS_FILES) {
-      const lines = readRel(rel).split("\n");
+      const src = readRel(rel);
+      const lines = src.split("\n");
       lines.forEach((line, idx) => {
-        for (const [name, rx] of rules) {
-          if (name === "bg-[var(--accent-focus)]/20") {
-            if (!line.includes("bg-[var(--accent-focus)]/20")) continue;
-          } else if (name === "rgba(217,164,65,...)") {
-            // SVG fill overlay on timeline clip bars is excluded per scenario
-            if (
-              rel.endsWith("MultiTrackTimeline.tsx") &&
-              line.includes('fill="rgba(217, 164, 65')
-            ) {
-              continue;
-            }
-            if (!rx.test(line)) continue;
-          } else if (!rx.test(line)) {
-            continue;
+        for (const [name, rx] of singleLineRules) {
+          if (name === "rgba(217,164,65,...)" && rel.endsWith("MultiTrackTimeline.tsx")) {
+            if (line.includes('fill="rgba(217, 164, 65')) continue;
           }
-          violations.push(`[${name}] ${rel}:${idx + 1}: ${line.trim()}`);
+          if (rx.test(line)) {
+            violations.push(`[${name}] ${rel}:${idx + 1}: ${line.trim()}`);
+          }
         }
       });
+
+      // Multiline className block pair checks (catches split templates across lines)
+      if (rel.endsWith(".tsx")) {
+        for (const m of src.matchAll(jsxClassRe)) {
+          const cls = m[1] ?? m[2] ?? "";
+          const lineNo = src.slice(0, m.index ?? 0).split("\n").length;
+          if (
+            cls.includes("bg-[var(--accent-tint)]") &&
+            cls.includes("text-[var(--accent-focus)]")
+          ) {
+            violations.push(`[accent-tint+accent-focus] ${rel}:${lineNo}`);
+          }
+          if (
+            (cls.includes("bg-[var(--status-danger)]") ||
+              cls.includes("bg-[var(--accent-focus)]")) &&
+            cls.includes("text-white")
+          ) {
+            violations.push(`[solid-danger-or-accent+text-white] ${rel}:${lineNo}`);
+          }
+          if (cls.includes("bg-[var(--status-warn)]") && cls.includes("text-[#141518]")) {
+            violations.push(`[status-warn+hex-dark-text] ${rel}:${lineNo}`);
+          }
+        }
+      }
     }
 
     // Fixed dark hex panel backgrounds removed from AudioMixerPanel, LensPerspectivePanel, LiquifyPanel
@@ -260,7 +486,6 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     ]) {
       const src = readRel(rel);
       expect(src).not.toMatch(/bg-\[#(?:101216|141517|181a1e|202329|d9a441)\]/);
-      // AudioMixerPanel:272 has hardware fader cap notch line only, not UI container background
       const bad141518 = src
         .split("\n")
         .filter((l) => l.includes("bg-[#141518]") && !l.includes("h-[1px] w-3 bg-[#141518]"));
@@ -305,7 +530,6 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
         if (cls.includes("disabled:border-") && !hasBaseBorder) {
           violations.push(`[disabled-no-border] ${rel}:${lineNo}: ${cls.trim().slice(0, 120)}`);
         }
-        // Only check solid interactive buttons (exclude thin 1px/2px indicator bars)
         const isSolidButton =
           /(?:^|\s)bg-\[var\(--(?:accent-focus|status-danger|status-warn|status-ok)\)\]/.test(
             cls,
@@ -334,7 +558,6 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
       const panelBg = parseColor(vars["--bg-panel"]);
       const surfaceBg = parseColor(vars["--bg-surface"]);
 
-      // All 12 WorldBible entry kinds + 5 casting scopes + excluded + unset
       const badgeClasses = [
         ...Object.values(WORLD_BIBLE_KIND_META).map((m) => `kind:${m.kind}|${m.badgeClass}`),
         ...Object.values(CASTING_SCOPE_META).map((m) => `scope:${m.level}|${m.badgeClass}`),
@@ -359,7 +582,6 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
         }
       }
 
-      // Solid semantic button pairs
       expect(
         contrastRatio(
           parseColor(vars["--status-danger-on-solid"]),
@@ -378,8 +600,6 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
         contrastRatio(parseColor(vars["--status-ok-on-solid"]), parseColor(vars["--status-ok"])),
         `${themeName} status-ok-on-solid`,
       ).toBeGreaterThanOrEqual(4.5);
-
-      // Accent tint / tone blue / amber / danger fg / meter well / disabled tokens
       expect(
         contrastRatio(
           parseColor(vars["--tone-blue-fg"]),
@@ -425,7 +645,6 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
       ).toBeGreaterThanOrEqual(4.5);
     }
 
-    // WorldBibleEngine must use semantic tokens (no Tailwind sky-/amber-/emerald- palette leaks)
     for (const meta of Object.values(WORLD_BIBLE_KIND_META)) {
       expect(meta.badgeClass).not.toMatch(
         /\b(?:sky|teal|blue|fuchsia|amber|violet|emerald|cyan|rose|indigo)-500/,
@@ -436,24 +655,57 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     }
   });
 
-  it("条件付き renderToStaticMarkup: 全対象コンポーネントが無効・警告・ミュート・プリセット一致状態で正しく描画されること", () => {
-    // 1. WorldBibleWorkspace
+  it("条件付き renderToStaticMarkup: 全対象コンポーネントが無効・警告・ミュート・DUCK・プリセット除外・バイパス・J/L カット状態で正しく描画されること", () => {
+    // 1. WorldBibleWorkspace (seeded with events/entries + missing sample badge)
+    applyFlashbackStoryTimelineDemo(TEST_CONTEXT);
+    const missingEntry = worldBibleActions.addEntry({
+      kind: "product",
+      title: "欠損テスト商品",
+      summary: "見本未検出バッジの表示確認用。",
+    });
+    worldBibleActions.linkSample(missingEntry.entryId, {
+      asset: {
+        id: "missing-asset-99",
+        title: "欠損見本画像",
+        name: "missing.png",
+        kind: "image",
+        fileName: "missing.png",
+        relativePath: "missing.png",
+        path: "/tmp/missing.png",
+        tags: [],
+        durationMs: null,
+        width: 100,
+        height: 100,
+        sampleRate: null,
+        channels: null,
+      } as unknown as Parameters<typeof worldBibleActions.linkSample>[1]["asset"],
+      roleLabel: "欠損見本",
+      note: "テスト",
+    });
     const bibleHtml = renderToStaticMarkup(
-      createElement(WorldBibleWorkspace, { context: TEST_CONTEXT, initialTab: "articles" }),
+      createElement(WorldBibleWorkspace, {
+        context: TEST_CONTEXT,
+        initialTab: "articles",
+        timeline: makeTimeline([]),
+      }),
     );
     expect(bibleHtml).toContain("world-bible-undo-btn");
+    expect(bibleHtml).toContain("world-bible-tab-timeline");
     expect(bibleHtml).toContain("disabled:border-[var(--select-border-disabled)]");
     expect(bibleHtml).not.toContain("disabled:opacity-35");
     expect(bibleHtml).not.toContain("text-[9px]");
 
-    // 2. StoryTimelinePanel (empty state)
+    // 2. StoryTimelinePanel (populated state)
+    const visibleEntries = getWorldBibleState().entries.filter((e) =>
+      isEntryVisibleInContext(e, TEST_CONTEXT),
+    );
     const storyHtml = renderToStaticMarkup(
       createElement(StoryTimelinePanel, {
         context: TEST_CONTEXT,
-        visibleEntries: [],
+        visibleEntries,
         castingDocument: createEmptyShotCastingDocument(),
         versionDocument: createEmptyBibleVersionDocument(),
-        timeline: null,
+        timeline: makeTimeline([]),
         onJumpToArticle: () => {},
         onJumpToCastingCut: () => {},
         onJumpToVersions: () => {},
@@ -461,8 +713,9 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     );
     expect(storyHtml).not.toContain("text-[9.5px]");
     expect(storyHtml).not.toContain("text-[9px]");
+    expect(storyHtml).not.toMatch(/disabled:opacity-(?:[0-9]|[1-9][0-9])(?![0-9])/);
 
-    // 3. InspectorSlider (disabled + modified vs enabled)
+    // 3. InspectorSlider (disabled + isModified: reset button border-transparent must NOT clash)
     const sliderDisabledHtml = renderToStaticMarkup(
       createElement(InspectorSlider, {
         label: "露出",
@@ -478,6 +731,10 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     expect(sliderDisabledHtml).not.toContain("opacity-50");
     expect(sliderDisabledHtml).toContain("disabled:bg-[var(--select-bg-disabled)]");
     expect(sliderDisabledHtml).toContain("bg-[var(--select-fg-disabled)]");
+    const resetBtnMatch = sliderDisabledHtml.match(/<button[^>]*aria-label="露出をリセット"[^>]*>/);
+    expect(resetBtnMatch).not.toBeNull();
+    expect(resetBtnMatch?.[0]).toContain("border-[var(--select-border-disabled)]");
+    expect(resetBtnMatch?.[0]).not.toContain("border-transparent");
 
     const sliderEnabledHtml = renderToStaticMarkup(
       createElement(InspectorSlider, {
@@ -507,28 +764,129 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     );
     expect(chromeHtml).not.toContain("hover:text-white");
 
-    // 5. AudioMixerPanel (muted + solo + master muted + no clip -> disabled IN/OUT)
+    // 5. AudioMixerPanel (muted + solo + master muted + excludedByPreset + ducked + non-null & null clip)
     toggleMixerMasterMute();
-    const mixerStudio = {
-      timeline: makeTimeline([
-        makeTestTrack({ id: "a_bgm", name: "A1 BGM", muted: true, solo: false }),
-        makeTestTrack({ id: "a_vo", kind: "audio_sfx", name: "A2 声", muted: false, solo: true }),
-      ]),
-      selectedClipId: null,
-      selectedTrackId: null,
-      toggleTrackMute: () => {},
-      toggleTrackSolo: () => {},
-      updateTrack: async () => {},
-      updateClip: async () => {},
-    } as unknown as Parameters<typeof AudioMixerPanel>[0]["studio"];
-    const mixerHtml = renderToStaticMarkup(createElement(AudioMixerPanel, { studio: mixerStudio }));
+    const bgmClip = makeClip({ id: "bgm-c1", name: "BGMクリップ", startMs: 0, durationMs: 6000 });
+    const voClip = makeClip({ id: "vo-c1", name: "声クリップ", startMs: 0, durationMs: 4000 });
+    const mixerTimeline = makeTimeline(
+      [
+        makeTestTrack({
+          id: "a_bgm",
+          kind: "audio_bgm",
+          name: "A1 BGM",
+          muted: false,
+          clips: [bgmClip],
+        }),
+        makeTestTrack({
+          id: "a_vo",
+          kind: "audio_bgm",
+          name: "A2 ナレーション",
+          muted: false,
+          clips: [voClip],
+        }),
+        makeTestTrack({
+          id: "a_sfx",
+          kind: "audio_sfx",
+          name: "A3 効果音",
+          muted: true,
+          solo: true,
+          clips: [],
+        }),
+      ],
+      {
+        activeMixPreset: "full_mix",
+        duckingRules: [
+          {
+            id: "d1",
+            enabled: true,
+            triggerTrackId: "a_vo",
+            targetTrackId: "a_bgm",
+            attenuationDb: -12,
+            attackMs: 50,
+            releaseMs: 100,
+          },
+        ] as unknown as TimelineSnapshotDto_Serialize["duckingRules"],
+      },
+    );
+    const mixerHtml = renderToStaticMarkup(
+      createElement(AudioMixerPanel, {
+        studio: makeMockStudio(mixerTimeline, { selectedClipId: "bgm-c1" }),
+      }),
+    );
     expect(mixerHtml).toContain("bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]");
     expect(mixerHtml).toContain("bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]");
+    expect(mixerHtml).toContain("DUCK");
+    expect(mixerHtml).toContain("L/R STEREO");
+    expect(mixerHtml).toContain("w-[92px]");
     expect(mixerHtml).not.toContain("bg-[#181a1e]");
     expect(mixerHtml).not.toContain("text-[8px]");
-    expect(mixerHtml).toContain("disabled:border-[var(--select-border-disabled)]");
+    expect(mixerHtml).not.toContain('disabled="" aria-label="選択オーディオクリップのフェードイン');
 
-    // 6. AudioAutomationEnvelopePanel (enabled & disabled)
+    // music_only preset excludes SFX strip (opaque disabled) + null audio clip -> IN/OUT disabled
+    const mixerEmptyHtml = renderToStaticMarkup(
+      createElement(AudioMixerPanel, {
+        studio: makeMockStudio(
+          makeTimeline(
+            [
+              makeTestTrack({ id: "a_bgm", kind: "audio_bgm", clips: [] }),
+              makeTestTrack({ id: "a_sfx", kind: "audio_sfx", name: "A2 効果音", clips: [] }),
+            ],
+            { activeMixPreset: "music_only" },
+          ),
+          { selectedClipId: null },
+        ),
+      }),
+    );
+    expect(mixerEmptyHtml).toContain("bg-[var(--select-bg-disabled)]");
+    expect(mixerEmptyHtml).toContain("disabled:border-[var(--select-border-disabled)]");
+
+    // 6. MultiTrackTimeline (muted/solo/excludedByPreset/J-L cut bar/delete btn/detect-beats btn)
+    const vClip = makeClip({ id: "v-c1", name: "映像クリップ", startMs: 1000, durationMs: 4000 });
+    proEditsStoreActions.setAudioSplitEdit({
+      clipId: "v-c1",
+      audioLeadInMs: 300,
+      audioTrailOutMs: 250,
+      detached: false,
+      detachedStartMs: null,
+      detachedDurationMs: null,
+      audioGainDb: 0,
+      muted: false,
+    });
+    const mtTimeline = makeTimeline(
+      [
+        makeTestTrack({ id: "v1", kind: "video", name: "V1 映像", clips: [vClip] }),
+        makeTestTrack({
+          id: "a_bgm",
+          kind: "audio_bgm",
+          name: "A1 BGM",
+          muted: true,
+          solo: true,
+          clips: [bgmClip],
+        }),
+        makeTestTrack({
+          id: "a_sfx",
+          kind: "audio_sfx",
+          name: "A2 効果音",
+          visible: false,
+          clips: [],
+        }),
+      ],
+      { activeMixPreset: "music_only" },
+    );
+    const mtHtml = renderToStaticMarkup(
+      createElement(MultiTrackTimeline, {
+        studio: makeMockStudio(mtTimeline, { selectedTrackId: "v1", selectedClipId: "v-c1" }),
+      }),
+    );
+    expect(mtHtml).toContain("bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]");
+    expect(mtHtml).toContain("bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]");
+    expect(mtHtml).toContain("bg-[var(--select-bg-disabled)]");
+    expect(mtHtml).toContain("J -300ms");
+    expect(mtHtml).toContain("L +250ms");
+    expect(mtHtml).toContain("detect-beats-btn");
+    expect(mtHtml).not.toContain("text-[7px]");
+
+    // 7. AudioAutomationEnvelopePanel (enabled & disabled + pan lane buttons)
     const autoOnHtml = renderToStaticMarkup(
       createElement(AudioAutomationEnvelopePanel, {
         durationMs: 10000,
@@ -555,7 +913,7 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     );
     expect(autoDisabledHtml).not.toContain("disabled:opacity-40");
 
-    // 7. Photo 6 panels (disabled + preset-matched / bypassed states)
+    // 8. Photo 6 panels (disabled + preset-matched + bypass banners + mutually exclusive borders)
     const pWarpHtml = renderToStaticMarkup(
       createElement(PerspectiveWarpPanel, {
         config: applyPerspectiveWarpPreset(
@@ -574,7 +932,10 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
 
     const reflHtml = renderToStaticMarkup(
       createElement(GroundReflectionPanel, {
-        config: { ...createDefaultGroundReflectionConfig(), enabled: true },
+        config: {
+          ...applyGroundReflectionPreset("studio_product"),
+          enabled: false,
+        },
         disabled: true,
         onChange: () => {},
       }),
@@ -596,30 +957,40 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     expect(lensHtml).not.toMatch(/disabled:opacity-(?:[0-9]|[1-9][0-9])(?![0-9])/);
     expect(lensHtml).toContain("disabled:opacity-100");
 
+    const bypassStyleCfg = createDefaultLayerStyleConfig();
+    bypassStyleCfg.enabled = false;
+    bypassStyleCfg.dropShadow.enabled = true;
     const stylesHtml = renderToStaticMarkup(
       createElement(LayerStylesPanel, {
-        config: { ...createDefaultLayerStyleConfig(), enabled: false },
-        disabled: false,
-        onChange: () => {},
-      }),
-    );
-    expect(stylesHtml).not.toContain("opacity-60");
-    expect(stylesHtml).toContain("bg-[var(--select-bg-disabled)]");
-
-    const liquifyHtml = renderToStaticMarkup(
-      createElement(LiquifyPanel, {
-        config: createDefaultLiquifyConfig(),
+        config: bypassStyleCfg,
         disabled: true,
         onChange: () => {},
       }),
     );
-    expect(liquifyHtml).not.toContain("opacity-50");
-    expect(liquifyHtml).not.toContain("bg-[#141517]");
+    expect(stylesHtml).toContain("layer-styles-bypass-banner");
+    expect(stylesHtml).not.toContain("opacity-60");
+    expect(stylesHtml).toContain("bg-[var(--select-bg-disabled)]");
+    expect(stylesHtml).toContain("disabled:text-[var(--select-fg-disabled)]");
+
+    const liquifyBypassHtml = renderToStaticMarkup(
+      createElement(LiquifyPanel, {
+        config: { ...createDefaultLiquifyConfig(), enabled: false },
+        disabled: true,
+        onChange: () => {},
+      }),
+    );
+    expect(liquifyBypassHtml).not.toContain("opacity-50");
+    expect(liquifyBypassHtml).not.toContain("bg-[#141517]");
+    const padMatch = liquifyBypassHtml.match(/<div[^>]*data-testid="liquify-warp-pad"[^>]*>/);
+    if (padMatch) {
+      expect(padMatch[0]).toContain("border-[var(--select-border-disabled)]");
+      expect(padMatch[0]).not.toContain("border-[var(--border-default)]");
+    }
 
     const dehazeHtml = renderToStaticMarkup(
       createElement(PhotoDetailDehazePanel, {
         spec: createPhotoDetailSpecFromPreset("product_crisp_sharp"),
-        disabled: false,
+        disabled: true,
         onUpdateParams: () => {},
         onApplyPreset: () => {},
         onToggleEnabled: () => {},
@@ -629,6 +1000,7 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
     );
     expect(dehazeHtml).not.toContain("bg-[var(--accent-focus)]/20");
     expect(dehazeHtml).not.toContain("text-[9px]");
+    expect(dehazeHtml).toContain("bg-[var(--select-fg-disabled)]");
   });
 
   it("CI 独立: 一時ディレクトリへ vite build した実 CSS の Tailwind v4 カスケード順と .st-range:disabled を検証する", () => {
@@ -664,7 +1036,6 @@ describe("Issue #649: 設定集・音声調整・タイムライン・写真補�
       expect(accentOnSolidIdx).toBeGreaterThan(-1);
       expect(disabledTextIdx).toBeGreaterThan(accentOnSolidIdx);
 
-      // Verify .st-range:disabled styling compiled into output CSS (LightningCSS may unquote [type=range])
       expect(css).toMatch(/input\[type=["']?range["']?\]\.st-range:disabled/);
       expect(css).toContain("select-border-disabled");
     } finally {

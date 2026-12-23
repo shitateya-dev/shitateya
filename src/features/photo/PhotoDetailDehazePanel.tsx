@@ -80,7 +80,11 @@ function CompactDetailSlider({
         <span className="truncate text-[var(--text-secondary)]">{label}</span>
         <span
           data-testid={`${testId}-value`}
-          className="min-w-[44px] shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
+          className={`min-w-[44px] shrink-0 rounded-[2px] px-1 py-0 text-right font-mono text-[10px] tabular-nums ${
+            disabled
+              ? "bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+              : "bg-[var(--bg-panel)] text-[var(--text-primary)]"
+          }`}
         >
           {formatted}
           {suffix}
@@ -95,7 +99,9 @@ function CompactDetailSlider({
             />
           )}
           <span
-            className="absolute top-0 h-[2px] bg-[var(--accent-focus)]"
+            className={`absolute top-0 h-[2px] ${
+              disabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
+            }`}
             style={{ left: `${fillLeftPct}%`, width: `${fillWidthPct}%` }}
           />
         </div>
@@ -109,7 +115,7 @@ function CompactDetailSlider({
           value={value}
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>
