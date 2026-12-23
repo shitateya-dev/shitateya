@@ -1,5 +1,16 @@
-import { Check, GripVertical, Search, SlidersHorizontal, X } from "lucide-react";
-import { type DragEvent, useMemo, useState } from "react";
+import {
+  Check,
+  Copy,
+  Download,
+  GripVertical,
+  Search,
+  SlidersHorizontal,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { type ChangeEvent, type DragEvent, useMemo, useRef, useState } from "react";
 import {
   clearActiveTimelineDragSession,
   inferTransitionStyleFromCreativePreset,
@@ -21,6 +32,25 @@ import {
   type PresetWorkspaceMode,
 } from "./presetCatalog";
 import { listAllPresetsFromState, presetStoreActions, usePresetLibraryState } from "./presetStore";
+import {
+  exportPresetsCsv,
+  exportPresetsJson,
+  exportPresetsMarkdown,
+  formatPresetImportSummary,
+  loadPresetFavoriteNames,
+  loadPresetNotesByName,
+  loadSavedPresetPacks,
+  PRESET_SORT_OPTIONS,
+  type PresetExportFormat,
+  type PresetImportConflictPolicy,
+  type PresetSavedPackSnapshot,
+  type PresetSortMode,
+  planPresetCatalogImport,
+  savePresetFavoriteNames,
+  savePresetNotesByName,
+  saveSavedPresetPacks,
+  sortPresetsFavoritesFirst,
+} from "./presetsBrowserStore";
 import { SceneCompositionPresetsPanel } from "./SceneCompositionPresetsPanel";
 
 export type PresetBrowserScope = "single" | "scene";
@@ -70,7 +100,27 @@ export function PresetsBrowserPanel({
   const [scope, setScope] = useState<PresetBrowserScope>(initialScope);
   const [applicableOnly, setApplicableOnly] = useState(false);
   const [draggingPresetId, setDraggingPresetId] = useState<string | null>(null);
+  const [favoriteNames, setFavoriteNames] = useState<string[]>(() => loadPresetFavoriteNames());
+  const [notesByName, setNotesByName] = useState<Record<string, string>>(() =>
+    loadPresetNotesByName(),
+  );
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [sortMode, setSortMode] = useState<PresetSortMode>("recommended");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<PresetExportFormat>("markdown");
+  const [copiedExport, setCopiedExport] = useState(false);
+  const [importPolicy, setImportPolicy] = useState<PresetImportConflictPolicy>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [savedPacks, setSavedPacks] = useState<PresetSavedPackSnapshot[]>(() =>
+    loadSavedPresetPacks(),
+  );
+  const [shareFeedback, setShareFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const allPresets = useMemo(() => listAllPresetsFromState(storeState), [storeState]);
+  const favoriteSet = useMemo(() => new Set(favoriteNames), [favoriteNames]);
 
   const handleScopeChange = (next: PresetBrowserScope) => {
     setScope(next);
@@ -103,13 +153,145 @@ export function PresetsBrowserPanel({
       tab: storeState.activeTab,
       text: storeState.searchText,
     });
-    if (!applicableOnly || !activeStudioMode || activeStudioMode === "timeline") {
-      return base;
+    const compatFiltered =
+      !applicableOnly || !activeStudioMode || activeStudioMode === "timeline"
+        ? base
+        : base.filter(
+            (preset) => evaluatePresetWorkspaceCompatibility(preset, activeStudioMode).applicable,
+          );
+    const favFiltered = favoritesOnly
+      ? compatFiltered.filter((preset) => favoriteSet.has(preset.name))
+      : compatFiltered;
+    return sortPresetsFavoritesFirst(favFiltered, favoriteSet, sortMode);
+  }, [
+    activeStudioMode,
+    allPresets,
+    applicableOnly,
+    favoriteSet,
+    favoritesOnly,
+    sortMode,
+    storeState.activeTab,
+    storeState.searchText,
+  ]);
+
+  const exportText = useMemo(() => {
+    if (exportFormat === "csv") {
+      return exportPresetsCsv(filteredPresets, favoriteSet, notesByName);
     }
-    return base.filter(
-      (preset) => evaluatePresetWorkspaceCompatibility(preset, activeStudioMode).applicable,
+    if (exportFormat === "json") {
+      return exportPresetsJson(filteredPresets, favoriteSet, notesByName);
+    }
+    return exportPresetsMarkdown(filteredPresets, favoriteSet, notesByName);
+  }, [exportFormat, favoriteSet, filteredPresets, notesByName]);
+
+  const hasActiveFilters =
+    storeState.searchText.trim().length > 0 ||
+    storeState.activeTab !== "all" ||
+    favoritesOnly ||
+    applicableOnly;
+
+  const handleToggleFavorite = (presetName: string) => {
+    setFavoriteNames((prev) => {
+      const next = prev.includes(presetName)
+        ? prev.filter((name) => name !== presetName)
+        : [...prev, presetName];
+      savePresetFavoriteNames(next);
+      return next;
+    });
+  };
+
+  const handleClearFilters = () => {
+    presetStoreActions.setSearchText("");
+    presetStoreActions.setActiveTab("all");
+    setFavoritesOnly(false);
+    setApplicableOnly(false);
+  };
+
+  const handleCopyExport = async () => {
+    try {
+      await navigator.clipboard.writeText(exportText);
+      setCopiedExport(true);
+      setShareFeedback({
+        tone: "ok",
+        text: `${
+          exportFormat === "csv"
+            ? "CSV（UTF-8 BOM）"
+            : exportFormat === "json"
+              ? "共有用 JSON"
+              : "Markdown カタログ"
+        }をコピーしました。`,
+      });
+      window.setTimeout(() => setCopiedExport(false), 1600);
+    } catch {
+      setCopiedExport(false);
+    }
+  };
+
+  const handleDownloadExport = () => {
+    const ext = exportFormat === "csv" ? "csv" : exportFormat === "json" ? "json" : "md";
+    const mime =
+      exportFormat === "csv"
+        ? "text/csv;charset=utf-8"
+        : exportFormat === "json"
+          ? "application/json;charset=utf-8"
+          : "text/markdown;charset=utf-8";
+    try {
+      const blob = new Blob([exportText], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `preset-catalog.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Download may be blocked in headless environments.
+    }
+    setShareFeedback({ tone: "ok", text: `${ext.toUpperCase()} ファイルを保存しました。` });
+  };
+
+  const applyImportText = (rawJson: string) => {
+    const res = planPresetCatalogImport(
+      rawJson,
+      allPresets,
+      favoriteNames,
+      notesByName,
+      savedPacks,
+      importPolicy,
     );
-  }, [activeStudioMode, allPresets, applicableOnly, storeState.activeTab, storeState.searchText]);
+    if (!res.ok) {
+      setShareFeedback({ tone: "error", text: res.error });
+      return;
+    }
+    setFavoriteNames(res.nextFavoriteNames);
+    setNotesByName(res.nextNotesByName);
+    setSavedPacks(res.savedPacks);
+    savePresetFavoriteNames(res.nextFavoriteNames);
+    savePresetNotesByName(res.nextNotesByName);
+    saveSavedPresetPacks(res.savedPacks);
+    setShareFeedback({ tone: "ok", text: formatPresetImportSummary(res.stats) });
+  };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      applyImportText(text);
+    } catch {
+      setShareFeedback({ tone: "error", text: "ファイルの読み込みに失敗しました。" });
+    }
+  };
+
+  const handleDeleteSavedPack = (titleJa: string) => {
+    const next = savedPacks.filter((pack) => pack.titleJa !== titleJa);
+    setSavedPacks(next);
+    saveSavedPresetPacks(next);
+    setShareFeedback({ tone: "ok", text: `カタログ案「${titleJa}」を削除しました。` });
+  };
 
   const workspaceBannerMessage =
     activeStudioMode === "audio"
@@ -152,10 +334,10 @@ export function PresetsBrowserPanel({
     <section
       data-testid="presets-browser-panel"
       aria-label="プリセットブラウザ"
-      className={`flex min-h-0 flex-col bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
+      className={`flex w-full min-w-0 max-w-full flex-col overflow-hidden bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2 py-2">
         <div className="flex items-center gap-1.5">
           <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           <h2 className="text-[11px] font-semibold tracking-[0.02em] text-[var(--text-primary)]">
@@ -258,12 +440,66 @@ export function PresetsBrowserPanel({
                   }`}
                 >
                   <span>{tab.label}</span>
-                  <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+                  <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
                     {tabCounts[tab.id]}
                   </span>
                 </button>
               );
             })}
+          </div>
+
+          {/* Favorites Filter, Sort, Match Count & 1-Click Reset */}
+          <div
+            data-testid="presets-controls-bar"
+            className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="presets-favorites-only-btn"
+                aria-pressed={favoritesOnly}
+                onClick={() => setFavoritesOnly((prev) => !prev)}
+                className={`inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                  favoritesOnly
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span>★のみ</span>
+                <span className="tabular-nums">{favoriteNames.length}</span>
+              </button>
+              <select
+                data-testid="presets-sort-select"
+                aria-label="プリセット並び替え"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as PresetSortMode)}
+                className="h-[22px] min-w-0 max-w-full rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
+              >
+                {PRESET_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <span
+                data-testid="presets-match-count"
+                className="whitespace-nowrap font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
+              >
+                表示 {filteredPresets.length} / {allPresets.length} 件
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  data-testid="presets-filter-clear-btn"
+                  onClick={handleClearFilters}
+                  className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  解除
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Workspace Applicability Context Banner */}
@@ -279,7 +515,7 @@ export function PresetsBrowserPanel({
                   data-testid="presets-applicable-only-toggle"
                   aria-pressed={applicableOnly}
                   onClick={() => setApplicableOnly((prev) => !prev)}
-                  className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                  className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                     applicableOnly
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -292,7 +528,7 @@ export function PresetsBrowserPanel({
           )}
 
           {/* Preset List */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          <div className="min-h-0 min-w-0 max-w-full flex-1 overflow-x-hidden overflow-y-auto p-2">
             {filteredPresets.length === 0 ? (
               <div
                 data-testid="presets-empty-state"
@@ -303,7 +539,7 @@ export function PresetsBrowserPanel({
                   : "条件に一致するプリセットが見つかりませんでした。"}
               </div>
             ) : (
-              <ul className="space-y-1.5" aria-label="プリセット一覧">
+              <ul className="min-w-0 max-w-full space-y-1.5" aria-label="プリセット一覧">
                 {filteredPresets.map((preset) => {
                   const selected = storeState.selectedPresetId === preset.id;
                   const paramCount = Object.keys(preset.parameters).length;
@@ -320,7 +556,7 @@ export function PresetsBrowserPanel({
                       title="タイムラインのクリップへドラッグ＆ドロップで直接適用"
                       onDragStart={(e) => handlePresetDragStart(e, preset)}
                       onDragEnd={handlePresetDragEnd}
-                      className={`cursor-grab rounded-[2px] border p-2 transition-colors active:cursor-grabbing ${
+                      className={`min-w-0 max-w-full cursor-grab overflow-hidden rounded-[2px] border p-2 transition-colors active:cursor-grabbing ${
                         isDraggingThis
                           ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] opacity-75"
                           : selected
@@ -331,12 +567,27 @@ export function PresetsBrowserPanel({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <span
-                          aria-hidden="true"
-                          className="mt-0.5 shrink-0 text-[var(--text-muted)]/60"
-                        >
-                          <GripVertical className="h-3 w-3" />
-                        </span>
+                        <div className="flex flex-col items-center gap-1 pt-0.5">
+                          <span aria-hidden="true" className="shrink-0 text-[var(--text-muted)]/60">
+                            <GripVertical className="h-3 w-3" />
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="preset-favorite-btn"
+                            aria-label={`${preset.name} をお気に入り切替`}
+                            aria-pressed={favoriteSet.has(preset.name)}
+                            onClick={() => handleToggleFavorite(preset.name)}
+                            className="flex h-[18px] w-[18px] items-center justify-center rounded-[2px] hover:bg-[var(--bg-hover)]"
+                          >
+                            <Star
+                              className={`h-3 w-3 ${
+                                favoriteSet.has(preset.name)
+                                  ? "fill-current text-[var(--tone-amber-fg)]"
+                                  : "text-[var(--text-muted)]"
+                              }`}
+                            />
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleSelect(preset)}
@@ -348,7 +599,7 @@ export function PresetsBrowserPanel({
                             </span>
                             <span
                               data-preset-badge={preset.is_builtin ? "builtin" : "custom"}
-                              className={`rounded-[2px] border px-1 py-0 text-[9px] font-semibold ${
+                              className={`rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${
                                 preset.is_builtin
                                   ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                                   : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -356,7 +607,7 @@ export function PresetsBrowserPanel({
                             >
                               {preset.is_builtin ? "標準" : "独自"}
                             </span>
-                            <span className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]">
+                            <span className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)]">
                               {formatCategoryLabel(preset.category)}
                             </span>
                           </div>
@@ -365,7 +616,7 @@ export function PresetsBrowserPanel({
                             {preset.description}
                           </p>
 
-                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[9px] text-[var(--text-muted)] tabular-nums">
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)] tabular-nums">
                             {preset.duration_ms !== null && <span>{preset.duration_ms}ms</span>}
                             <span>パラメータ {paramCount}</span>
                             {effectCount > 0 && <span>エフェクト {effectCount}</span>}
@@ -374,10 +625,16 @@ export function PresetsBrowserPanel({
                             )}
                           </div>
 
+                          {notesByName[preset.name] && (
+                            <div className="mt-1 truncate text-[10px] text-[var(--tone-blue-fg)]">
+                              メモ: {notesByName[preset.name]}
+                            </div>
+                          )}
+
                           {!compat.applicable && compat.reasonJa && (
                             <div
                               data-testid="preset-card-workspace-hint"
-                              className="mt-1.5 inline-flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]"
+                              className="mt-1.5 inline-flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
                             >
                               {compat.reasonJa}
                             </div>
@@ -398,7 +655,7 @@ export function PresetsBrowserPanel({
                                 : `${preset.name} (${compat.reasonJa ?? "適用不可"})`
                             }
                             onClick={() => handleApply(preset)}
-                            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[var(--border-default)] disabled:hover:bg-[var(--bg-panel)]"
+                            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             <Check className="h-2.5 w-2.5" />
                             <span>適用</span>
@@ -411,6 +668,163 @@ export function PresetsBrowserPanel({
               </ul>
             )}
           </div>
+
+          {/* Collapsible 3-Format Catalog Export & JSON Share Drawer */}
+          <details
+            open={shareOpen || undefined}
+            onToggle={(e) => setShareOpen((e.currentTarget as HTMLDetailsElement).open)}
+            data-testid="presets-share-drawer"
+            className="min-w-0 max-w-full shrink-0 overflow-hidden border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+          >
+            <summary className="flex min-w-0 cursor-pointer list-none items-center justify-between gap-2 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+              <span className="truncate">カタログ書出・共有（{savedPacks.length}件）</span>
+              <span className="shrink-0 font-normal text-[var(--text-muted)]">開閉</span>
+            </summary>
+            <div className="min-w-0 max-w-full space-y-1.5 overflow-hidden border-t border-[var(--border-subtle)] p-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: "markdown", label: "Markdown" },
+                      { id: "csv", label: "CSV" },
+                      { id: "json", label: "JSON" },
+                    ] as const
+                  ).map((fmt) => (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      data-testid={`presets-export-format-${fmt.id}`}
+                      aria-pressed={exportFormat === fmt.id}
+                      onClick={() => setExportFormat(fmt.id)}
+                      className={`h-[22px] shrink-0 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                        exportFormat === fmt.id
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {fmt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="presets-export-copy-btn"
+                    onClick={() => void handleCopyExport()}
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Copy className="h-2.5 w-2.5" />
+                    <span>{copiedExport ? "コピー済" : "コピー"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="presets-export-download-btn"
+                    onClick={handleDownloadExport}
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-2.5 w-2.5" />
+                    <span>保存</span>
+                  </button>
+                </div>
+              </div>
+              <pre
+                data-testid="presets-export-preview"
+                className="m-0 max-h-[88px] w-full min-w-0 max-w-full overflow-auto break-all rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
+              >
+                {exportText}
+              </pre>
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+                <label className="inline-flex min-w-0 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                  <span className="shrink-0">重複時</span>
+                  <select
+                    data-testid="presets-import-policy"
+                    value={importPolicy}
+                    onChange={(e) => setImportPolicy(e.target.value as PresetImportConflictPolicy)}
+                    className="h-[22px] min-w-0 max-w-full rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
+                  >
+                    <option value="skip">スキップ</option>
+                    <option value="overwrite">上書き</option>
+                    <option value="rename">別名追加</option>
+                  </select>
+                </label>
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleImportFile(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    data-testid="presets-import-file-btn"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-2.5 w-2.5" />
+                    <span>ファイル</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="presets-import-apply-btn"
+                    onClick={() => applyImportText(importJsonText)}
+                    className="inline-flex h-[22px] shrink-0 items-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    読込
+                  </button>
+                </div>
+              </div>
+              <textarea
+                data-testid="presets-import-textarea"
+                aria-label="共有 JSON"
+                rows={2}
+                value={importJsonText}
+                onChange={(e) => setImportJsonText(e.target.value)}
+                placeholder="shitateya-preset-catalog-pack v1 の JSON…"
+                className="w-full min-w-0 max-w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              {savedPacks.length > 0 && (
+                <div data-testid="presets-saved-packs-list" className="space-y-1">
+                  {savedPacks.map((pack) => (
+                    <div
+                      key={pack.titleJa}
+                      className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-[var(--text-primary)]">
+                          {pack.titleJa}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
+                          {pack.itemCount}件 / ★{pack.favoriteCount}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`${pack.titleJa} を削除`}
+                        onClick={() => handleDeleteSavedPack(pack.titleJa)}
+                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {shareFeedback && (
+                <div
+                  data-testid="presets-share-feedback"
+                  role={shareFeedback.tone === "error" ? "alert" : "status"}
+                  className={`rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+                    shareFeedback.tone === "error"
+                      ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                      : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                  }`}
+                >
+                  {shareFeedback.text}
+                </div>
+              )}
+            </div>
+          </details>
         </>
       )}
     </section>
