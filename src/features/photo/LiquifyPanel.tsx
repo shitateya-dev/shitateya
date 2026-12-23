@@ -206,10 +206,13 @@ export function LiquifyPanel({
   const activeModeRef = useRef(activeMode);
   const brushRadiusRef = useRef(brushRadius);
   const brushStrengthRef = useRef(brushStrength);
+  const safeConfigRef = useRef(safeConfig);
   const onChangeRef = useRef(onChange);
+  const lastMoveEventRef = useRef<Event | null>(null);
   activeModeRef.current = activeMode;
   brushRadiusRef.current = brushRadius;
   brushStrengthRef.current = brushStrength;
+  safeConfigRef.current = safeConfig;
   onChangeRef.current = onChange;
 
   const dragControllerRef = useRef<StudioDragSessionController<
@@ -350,6 +353,7 @@ export function LiquifyPanel({
         draft.config.strokes.length !== origin.strokes.length ||
         draft.config.strokes.some((stroke, idx) => stroke.id !== origin.strokes[idx]?.id),
       onWindowPointerMove: (event, session) => {
+        if (event === lastMoveEventRef.current) return;
         stepDraftStroke(
           event.pointerId,
           event.clientX,
@@ -429,6 +433,7 @@ export function LiquifyPanel({
       return;
     }
     if (controlsDisabled || active.pointerId !== e.pointerId) return;
+    lastMoveEventRef.current = e.nativeEvent;
     stepDraftStroke(e.pointerId, e.clientX, e.clientY, active.origin, active.draft);
   };
 
@@ -751,8 +756,8 @@ export function LiquifyPanel({
             safeConfig.intensity,
             undefined,
             (val) =>
-              onChange({
-                ...safeConfig,
+              onChangeRef.current({
+                ...safeConfigRef.current,
                 intensity: clampLiquifyIntensity(val),
               }),
           )}

@@ -5,12 +5,20 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   attachActiveDragWindowGuards,
+  createBackdropCloseGuardController,
+  createRangeSliderDraftController,
   createStudioDragSessionController,
   isImeComposingStudioKey,
   isPrimaryPointerEvent,
   tryReleasePointerCaptureSafe,
   trySetPointerCaptureSafe,
 } from "../app/studioCanvasPointerGuards";
+import {
+  handleStudioPriorityShortcutKeyDown,
+  hasActiveModalEscapeHandler,
+  registerModalEscapeHandler,
+} from "../app/useStudioShortcuts";
+import type { StudioStateController } from "../app/useStudioState";
 import {
   ColorMatchWipePanel,
   createDefaultColorMatchWipeConfig,
@@ -432,6 +440,213 @@ describe("Issue #692: 共通ポインター・IME ガード & ドラッグセッ
     cleanup(); // idempotent
     expect(win.count("pointermove")).toBe(0);
     expect(win.count("keydown", true)).toBe(0);
+  });
+
+  it("先行 useStudioShortcuts 登録下でもモーダル内ドラッグ中 Escape がドラッグだけを取り消し、次の非ドラッグ Escape でモーダルを閉じる", () => {
+    const win = makeFakeWindowTarget();
+    const modalClosed = vi.fn();
+    const dragCancelled = vi.fn();
+    const unregisterModal = registerModalEscapeHandler(modalClosed);
+    const mockStudio = { exportModalOpen: false } as unknown as StudioStateController;
+
+    const sliderCtrl = createRangeSliderDraftController({
+      windowTarget: win as unknown as Window,
+      registerModalEscape: registerModalEscapeHandler,
+    });
+    const onCommit = vi.fn();
+
+    sliderCtrl.beginDrag({
+      key: "cam.pos.0",
+      pointerId: 10,
+      button: 0,
+      originValue: 0,
+      extra: undefined,
+      onCommit,
+    });
+    sliderCtrl.change({
+      key: "cam.pos.0",
+      value: 1.5,
+      originValue: 0,
+      extra: undefined,
+      onCommit,
+    });
+
+    // Simulate useStudioShortcuts capture handler firing FIRST (same as real App.tsx mount order)
+    const handledWhileDragging = handleStudioPriorityShortcutKeyDown(
+      {
+        key: "Escape",
+        code: "Escape",
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        target: null,
+        preventDefault: () => {},
+        stopImmediatePropagation: () => {},
+      },
+      mockStudio,
+    );
+    expect(handledWhileDragging).toBe(true);
+    expect(modalClosed).toHaveBeenCalledTimes(0);
+    expect(sliderCtrl.isAnyDragging()).toBe(false);
+    expect(onCommit).toHaveBeenCalledTimes(0);
+
+    // Trailing onChange after Escape is suppressed until fresh pointerdown / pointerup / keydown
+    expect(sliderCtrl.isKeySuppressed("cam.pos.0")).toBe(true);
+    sliderCtrl.change({
+      key: "cam.pos.0",
+      value: 2.0,
+      originValue: 0,
+      extra: undefined,
+      onCommit,
+    });
+    expect(onCommit).toHaveBeenCalledTimes(0);
+
+    // Capture pointerdown clears suppression so subsequent interactions never stall
+    win.dispatch("pointerdown", { pointerId: 11 });
+    expect(sliderCtrl.isKeySuppressed("cam.pos.0")).toBe(false);
+
+    // Next Escape (not dragging) closes the modal!
+    const handledAfterDrag = handleStudioPriorityShortcutKeyDown(
+      {
+        key: "Escape",
+        code: "Escape",
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        target: null,
+        preventDefault: () => {},
+        stopImmediatePropagation: () => {},
+      },
+      mockStudio,
+    );
+    expect(handledAfterDrag).toBe(true);
+    expect(modalClosed).toHaveBeenCalledTimes(1);
+
+    // Eyedropper standby (preemptModalEscape: false) must NOT falsely activate modal Escape stack
+    unregisterModal();
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    const cleanupEyedropper = attachActiveDragWindowGuards({
+      windowTarget: win as unknown as Window,
+      preemptModalEscape: false,
+      onEscapeCancel: dragCancelled,
+      onBlurCancel: dragCancelled,
+    });
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    win.dispatch("keydown", { key: "Escape", isComposing: false, keyCode: 27 });
+    expect(dragCancelled).toHaveBeenCalledTimes(1);
+    cleanupEyedropper();
+  });
+
+  it("レンジスライダードラフト制御器と背景閉じガードが全エッジケースを正しく処理する", () => {
+    const win = makeFakeWindowTarget();
+    const committed: number[] = [];
+    const slider = createRangeSliderDraftController({
+      windowTarget: win as unknown as Window,
+      registerModalEscape: registerModalEscapeHandler,
+    });
+    const commitFn = (next: number) => committed.push(next);
+
+    // Drag collects mid-drag changes (0 commits) and commits latest once on pointerup
+    slider.beginDrag({
+      key: "feather",
+      pointerId: 1,
+      button: 0,
+      originValue: 2,
+      extra: undefined,
+      onCommit: commitFn,
+    });
+    slider.change({
+      key: "feather",
+      value: 5,
+      originValue: 2,
+      extra: undefined,
+      onCommit: commitFn,
+    });
+    slider.change({
+      key: "feather",
+      value: 9,
+      originValue: 2,
+      extra: undefined,
+      onCommit: commitFn,
+    });
+    expect(committed).toEqual([]);
+    expect(slider.getDraftEntry()).toEqual({ key: "feather", value: 9 });
+    expect(slider.commitDrag(2)).toBe(false); // wrong pointerId ignored
+    expect(slider.commitDrag(1)).toBe(true);
+    expect(committed).toEqual([9]);
+
+    // Return-to-origin commits 0 times
+    slider.beginDrag({
+      key: "feather",
+      pointerId: 3,
+      button: 0,
+      originValue: 9,
+      extra: undefined,
+      onCommit: commitFn,
+    });
+    slider.change({
+      key: "feather",
+      value: 14,
+      originValue: 9,
+      extra: undefined,
+      onCommit: commitFn,
+    });
+    slider.change({
+      key: "feather",
+      value: 9,
+      originValue: 9,
+      extra: undefined,
+      onCommit: commitFn,
+    });
+    expect(slider.commitDrag(3)).toBe(false);
+    expect(committed).toEqual([9]);
+
+    // Non-drag change (keyboard / programmatic fill) commits immediately
+    slider.change({
+      key: "feather",
+      value: 12,
+      originValue: 9,
+      extra: undefined,
+      onCommit: commitFn,
+    });
+    expect(committed).toEqual([9, 12]);
+    slider.dispose();
+
+    // Backdrop close guard rejects right-click, inner-press->backdrop-up, blur, second pointer, off-backdrop release
+    const closeSpy = vi.fn();
+    const backdrop = createBackdropCloseGuardController({
+      windowTarget: win as unknown as Window,
+      onClose: closeSpy,
+    });
+
+    backdrop.pointerDown({ pointerId: 1, button: 2, isBackdropTarget: true });
+    backdrop.pointerUp({ pointerId: 1, button: 2, isBackdropTarget: true });
+    expect(closeSpy).toHaveBeenCalledTimes(0);
+
+    backdrop.pointerDown({ pointerId: 2, button: 0, isBackdropTarget: false });
+    backdrop.pointerUp({ pointerId: 2, button: 0, isBackdropTarget: true });
+    expect(closeSpy).toHaveBeenCalledTimes(0);
+
+    backdrop.pointerDown({ pointerId: 3, button: 0, isBackdropTarget: true });
+    win.dispatch("blur");
+    backdrop.pointerUp({ pointerId: 3, button: 0, isBackdropTarget: true });
+    expect(closeSpy).toHaveBeenCalledTimes(0);
+
+    // Off-backdrop window pointerup clears stale pressed state so subsequent pointer works
+    backdrop.pointerDown({ pointerId: 4, button: 0, isBackdropTarget: true });
+    win.dispatch("pointerup", { pointerId: 4 });
+    expect(backdrop.isPressed()).toBe(false);
+
+    // Second pointer cannot close while first pointer holds backdrop
+    backdrop.pointerDown({ pointerId: 5, button: 0, isBackdropTarget: true });
+    expect(backdrop.pointerUp({ pointerId: 6, button: 0, isBackdropTarget: true })).toBe(false);
+    expect(backdrop.pointerUp({ pointerId: 5, button: 0, isBackdropTarget: true })).toBe(true);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    backdrop.reset();
   });
 });
 

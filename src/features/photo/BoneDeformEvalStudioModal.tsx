@@ -616,17 +616,26 @@ export function BoneDeformEvalStudioModal({
       backdropMouseDownRef.current = false;
       backdropPointerIdRef.current = null;
       cancelSliderDrag();
+      boneDeformEvalActions.setPlayingMotionLoop(false);
       return;
     }
-    const handleBlur = () => {
+    const clearBackdrop = () => {
       backdropMouseDownRef.current = false;
       backdropPointerIdRef.current = null;
     };
-    window.addEventListener("blur", handleBlur);
+    const handleWinPointerEnd = (event: PointerEvent) => {
+      if (backdropPointerIdRef.current === event.pointerId) {
+        clearBackdrop();
+      }
+    };
+    window.addEventListener("blur", clearBackdrop);
+    window.addEventListener("pointerup", handleWinPointerEnd);
+    window.addEventListener("pointercancel", handleWinPointerEnd);
     return () => {
-      window.removeEventListener("blur", handleBlur);
-      backdropMouseDownRef.current = false;
-      backdropPointerIdRef.current = null;
+      window.removeEventListener("blur", clearBackdrop);
+      window.removeEventListener("pointerup", handleWinPointerEnd);
+      window.removeEventListener("pointercancel", handleWinPointerEnd);
+      clearBackdrop();
     };
   }, [cancelSliderDrag, open]);
 

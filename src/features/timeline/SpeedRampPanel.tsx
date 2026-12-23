@@ -237,6 +237,7 @@ export function SpeedRampPanel({
   const viewportRef = useRef<ReturnType<typeof generateSpeedRampCurveSvgPath>["viewport"] | null>(
     null,
   );
+  const lastMoveEventRef = useRef<Event | null>(null);
   const dragControllerRef = useRef<StudioDragSessionController<
     { id: string; sourceTimeMs: number; speed: number },
     { id: string; sourceTimeMs: number; speed: number }
@@ -344,6 +345,7 @@ export function SpeedRampPanel({
       hasChanged: (origin, draft) =>
         origin.sourceTimeMs !== draft.sourceTimeMs || Math.abs(origin.speed - draft.speed) > 1e-6,
       onWindowPointerMove: (event, session) => {
+        if (event === lastMoveEventRef.current) return;
         const next = clientToSpeedRamp(event.clientX, event.clientY);
         const updated = {
           id: session.origin.id,
@@ -421,6 +423,7 @@ export function SpeedRampPanel({
     const controller = dragControllerRef.current;
     const active = controller?.getActive();
     if (!controller || !active || active.pointerId !== e.pointerId || disabled) return;
+    lastMoveEventRef.current = e.nativeEvent;
     const next = clientToSpeedRamp(e.clientX, e.clientY);
     const updated = {
       id: active.origin.id,

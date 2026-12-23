@@ -334,6 +334,7 @@ export function ColorMatchWipePanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const configRef = useRef(config);
   const onChangeRef = useRef(onChange);
+  const lastMoveEventRef = useRef<Event | null>(null);
   configRef.current = config;
   onChangeRef.current = onChange;
 
@@ -418,6 +419,7 @@ export function ColorMatchWipePanel({
     }
     if (!eyedropperArmed) return;
     return attachActiveDragWindowGuards({
+      preemptModalEscape: false,
       onEscapeCancel: () => setEyedropperArmed(false),
       onBlurCancel: () => setEyedropperArmed(false),
     });
@@ -571,6 +573,7 @@ export function ColorMatchWipePanel({
     wipeDragRef.current = createStudioDragSessionController({
       hasChanged: (origin, draft) => draft.wipePositionPct !== origin.wipePositionPct,
       onWindowPointerMove: (event) => {
+        if (event === lastMoveEventRef.current) return;
         const nextPct = computeWipePctFromPointer(event.clientX, event.clientY);
         if (nextPct === null) return;
         wipeDragRef.current?.update(event.pointerId, { wipePositionPct: nextPct });
@@ -636,6 +639,7 @@ export function ColorMatchWipePanel({
     const controller = wipeDragRef.current;
     const active = controller?.getActive();
     if (!controller || !active || active.pointerId !== event.pointerId || disabled) return;
+    lastMoveEventRef.current = event.nativeEvent;
     const nextPct = computeWipePctFromPointer(event.clientX, event.clientY);
     if (nextPct === null) return;
     controller.update(event.pointerId, { wipePositionPct: nextPct });

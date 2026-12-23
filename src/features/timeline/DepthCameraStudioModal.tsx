@@ -33,7 +33,11 @@ import {
   formatDepthRoleLabel,
   projectDepthPlaneToScreen,
 } from "./depthCameraMath";
-import { depthCameraStoreActions, useDepthCameraState } from "./depthCameraStore";
+import {
+  depthCameraStoreActions,
+  getDepthCameraState,
+  useDepthCameraState,
+} from "./depthCameraStore";
 
 export interface DepthCameraStudioModalProps {
   studio: StudioStateController;
@@ -181,14 +185,22 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     const posX = sliderDrafts.getValue("cam.pos.0", cam.cameraPosition[0]);
     const posY = sliderDrafts.getValue("cam.pos.1", cam.cameraPosition[1]);
     const posZ = sliderDrafts.getValue("cam.pos.2", cam.cameraPosition[2]);
+    const posChanged =
+      posX !== cam.cameraPosition[0] ||
+      posY !== cam.cameraPosition[1] ||
+      posZ !== cam.cameraPosition[2];
     const targetX = posX !== cam.cameraPosition[0] ? posX : cam.cameraTarget[0];
     const targetY = posY !== cam.cameraPosition[1] ? posY : cam.cameraTarget[1];
+    const focusDist = sliderDrafts.getValue("dof.distance", cam.dofFocusDistance);
+    const focusDistChanged = focusDist !== cam.dofFocusDistance;
     return {
       ...cam,
+      enabled: posChanged ? true : cam.enabled,
       cameraPosition: [posX, posY, posZ] as [number, number, number],
       cameraTarget: [targetX, targetY, cam.cameraTarget[2]] as [number, number, number],
       cameraFovYDeg: sliderDrafts.getValue("cam.fov", cam.cameraFovYDeg),
-      dofFocusDistance: sliderDrafts.getValue("dof.distance", cam.dofFocusDistance),
+      dofFocusMode: focusDistChanged ? ("manual" as const) : cam.dofFocusMode,
+      dofFocusDistance: focusDist,
       dofFocusRange: sliderDrafts.getValue("dof.range", cam.dofFocusRange),
       dofBlurRadius: sliderDrafts.getValue("dof.blur", cam.dofBlurRadius),
     };
@@ -312,7 +324,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
 
     const projected = renderList
       .map((item) => {
-        if (!depthState.camera.enabled || !item.plane?.enabled) {
+        if (!draftCamera.enabled || !item.plane?.enabled) {
           return {
             item,
             rect: {
@@ -344,7 +356,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
 
     // 奥→手前へソート（カメラ有効時は線形奥行き降順、無効時はトラック順）
     projected.sort((a, b) => {
-      if (!depthState.camera.enabled) {
+      if (!draftCamera.enabled) {
         return a.item.trackOrder - b.item.trackOrder;
       }
       if (Math.abs(b.rect.linearDepth - a.rect.linearDepth) > 1e-4) {
@@ -372,7 +384,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
   }, [
     demoFallbackLayers,
-    depthState.camera.enabled,
+    draftCamera.enabled,
     effectiveClipPlanes,
     evaluatedCamera,
     open,
@@ -418,11 +430,11 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
   const diagramPlanes = (
     videoEntries.length > 0
       ? videoEntries
-          .filter((e) => depthState.clipPlanes[e.clip.id]?.enabled)
+          .filter((e) => effectiveClipPlanes[e.clip.id]?.enabled)
           .map((e) => ({
             key: e.clip.id,
             label: e.displayName,
-            depthZ: depthState.clipPlanes[e.clip.id].depthZ,
+            depthZ: effectiveClipPlanes[e.clip.id].depthZ,
           }))
       : (demoFallbackLayers ?? []).map((d) => ({
           key: d.id,
@@ -795,7 +807,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                   ) : (
                     <div className="space-y-1.5">
                       {videoEntries.map((entry) => {
-                        const plane = depthState.clipPlanes[entry.clip.id] ?? null;
+                        const plane = effectiveClipPlanes[entry.clip.id] ?? null;
                         const isSelected = selectedEntry?.clip.id === entry.clip.id;
                         const depthVal = plane?.enabled ? plane.depthZ : null;
                         return (
@@ -1031,11 +1043,12 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                               committedVal,
                               undefined,
                               (val) => {
+                                const latestCam = getDepthCameraState().camera;
                                 const nextPos: [number, number, number] = [
-                                  ...depthState.camera.cameraPosition,
+                                  ...latestCam.cameraPosition,
                                 ];
                                 const nextTarget: [number, number, number] = [
-                                  ...depthState.camera.cameraTarget,
+                                  ...latestCam.cameraTarget,
                                 ];
                                 nextPos[axis] = val;
                                 if (axis === 0 || axis === 1) {

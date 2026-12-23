@@ -200,6 +200,7 @@ export function CutReviewComparePanel({
   const { cancelActive: cancelSplitSliderDrag } = splitSliderDrafts;
   const displaySplitPercent = splitSliderDrafts.getValue("cut.splitPercent", splitPercent);
   const activeStageElementRef = useRef<HTMLElement | null>(null);
+  const lastMoveEventRef = useRef<Event | null>(null);
   const draftMarkupKindRef = useRef(draftMarkupKind);
   draftMarkupKindRef.current = draftMarkupKind;
   const stageDragRef = useRef<StudioDragSessionController<
@@ -338,12 +339,14 @@ export function CutReviewComparePanel({
   );
 
   // カット切替・比較モード・比較版変更時は進行中ドラッグを安全に復元・破棄する
+  const versionIdsKey = versions.map((v) => v.versionId).join(",");
   const prevDragScopeRef = useRef({
     cutId: selectedCut?.cutId ?? null,
     compareMode,
     leftVersionId,
     rightVersionId,
-    versionsLength: versions.length,
+    flipShowingSide,
+    versionIdsKey,
   });
   useEffect(() => {
     const prev = prevDragScopeRef.current;
@@ -353,14 +356,16 @@ export function CutReviewComparePanel({
       prev.compareMode !== compareMode ||
       prev.leftVersionId !== leftVersionId ||
       prev.rightVersionId !== rightVersionId ||
-      prev.versionsLength !== versions.length
+      prev.flipShowingSide !== flipShowingSide ||
+      prev.versionIdsKey !== versionIdsKey
     ) {
       prevDragScopeRef.current = {
         cutId: nextCutId,
         compareMode,
         leftVersionId,
         rightVersionId,
-        versionsLength: versions.length,
+        flipShowingSide,
+        versionIdsKey,
       };
       stageDragRef.current?.cancel();
       cancelSplitSliderDrag();
@@ -368,10 +373,11 @@ export function CutReviewComparePanel({
   }, [
     cancelSplitSliderDrag,
     compareMode,
+    flipShowingSide,
     leftVersionId,
     rightVersionId,
     selectedCut?.cutId,
-    versions.length,
+    versionIdsKey,
   ]);
 
   useEffect(() => {
@@ -443,6 +449,7 @@ export function CutReviewComparePanel({
     stageDragRef.current = createStudioDragSessionController({
       hasChanged: () => true,
       onWindowPointerMove: (event, session) => {
+        if (event === lastMoveEventRef.current) return;
         const pos = readNormalizedFromRect(
           event.clientX,
           event.clientY,
@@ -548,6 +555,7 @@ export function CutReviewComparePanel({
     }
     const pos = readNormalizedFromRect(event.clientX, event.clientY, event.currentTarget);
     if (!pos) return;
+    lastMoveEventRef.current = event.nativeEvent;
     applyDragGeometry(
       event.pointerId,
       pos,

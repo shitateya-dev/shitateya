@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { registerModalEscapeHandler } from "./useStudioShortcuts";
 
 export interface ImeKeyEventLike {
   readonly key?: string;
@@ -75,6 +76,12 @@ export function tryReleasePointerCaptureSafe(
 
 export interface ActiveDragWindowGuardOptions {
   readonly windowTarget?: ActiveDragWindowTargetLike | null;
+  /**
+   * ドラッグ中にモーダルの Escape スタックより先に Esc を受け取るか（既定: true）。
+   * 長時間待機するスポイトモード等では false にして isStudioBlockingModalOpen の誤点灯を避ける。
+   */
+  readonly preemptModalEscape?: boolean;
+  readonly registerModalEscape?: (onEscape: () => void) => () => void;
   readonly onEscapeCancel: () => void;
   readonly onBlurCancel: () => void;
   readonly onPointerMove?: (event: PointerEvent) => void;
@@ -91,14 +98,33 @@ function resolveWindowTarget(
 }
 
 /**
- * ドラッグ中のみ window へ補助ガード（capture 段階 Escape、blur、pointer フォールバック）を登録する。
+ * ドラッグ中のみ window へ補助ガード（LIFO モーダル Escape 先取り、capture 段階 Escape、blur、pointer フォールバック）を登録する。
  * 返された cleanup 関数は冪等であり、複数回呼んでも安全。
  */
 export function attachActiveDragWindowGuards(options: ActiveDragWindowGuardOptions): () => void {
   const win = resolveWindowTarget(options.windowTarget);
-  if (!win) return () => {};
+  const shouldPreemptModal = options.preemptModalEscape !== false;
+  const registerEscape =
+    options.registerModalEscape ??
+    (shouldPreemptModal && options.windowTarget === undefined ? registerModalEscapeHandler : null);
 
   let disposed = false;
+
+  const unregisterModalEscape =
+    shouldPreemptModal && registerEscape
+      ? registerEscape(() => {
+          if (disposed) return;
+          options.onEscapeCancel();
+        })
+      : null;
+
+  if (!win) {
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      unregisterModalEscape?.();
+    };
+  }
 
   const handleKeyDown: EventListener = (rawEvent) => {
     const event = rawEvent as KeyboardEvent;
@@ -135,6 +161,7 @@ export function attachActiveDragWindowGuards(options: ActiveDragWindowGuardOptio
   return () => {
     if (disposed) return;
     disposed = true;
+    unregisterModalEscape?.();
     win.removeEventListener("keydown", handleKeyDown, true);
     win.removeEventListener("blur", handleBlur);
     if (options.onPointerMove) win.removeEventListener("pointermove", handleMove);
@@ -152,6 +179,8 @@ export interface StudioDragSession<TSnapshot, TDraft> {
 
 export interface StudioDragSessionControllerOptions<TSnapshot, TDraft> {
   readonly windowTarget?: ActiveDragWindowTargetLike | null;
+  readonly preemptModalEscape?: boolean;
+  readonly registerModalEscape?: (onEscape: () => void) => () => void;
   readonly hasChanged: (origin: TSnapshot, draft: TDraft) => boolean;
   readonly onCommit: (draft: TDraft, origin: TSnapshot) => void;
   readonly onCancel?: (origin: TSnapshot) => void;
@@ -218,6 +247,8 @@ export function createStudioDragSessionController<TSnapshot, TDraft>(
       active = session;
       cleanupGuards = attachActiveDragWindowGuards({
         windowTarget: options.windowTarget,
+        preemptModalEscape: options.preemptModalEscape,
+        registerModalEscape: options.registerModalEscape,
         onEscapeCancel: () => {
           controller.cancel();
         },
@@ -300,6 +331,11 @@ export function createStudioDragSessionController<TSnapshot, TDraft>(
   return controller;
 }
 
+export interface RangeSliderDraftEntry {
+  readonly key: string;
+  readonly value: number;
+}
+
 interface ActiveRangeDragRecord<TExtra> {
   readonly key: string;
   readonly pointerId: number;
@@ -308,6 +344,208 @@ interface ActiveRangeDragRecord<TExtra> {
   readonly target: PointerCaptureTargetLike | null;
   readonly extra: TExtra;
   readonly onCommit: (nextValue: number, originValue: number, extra: TExtra) => void;
+}
+
+export interface RangeSliderDraftControllerOptions {
+  readonly windowTarget?: ActiveDragWindowTargetLike | null;
+  readonly registerModalEscape?: (onEscape: () => void) => () => void;
+  readonly onDraftChange?: (entry: RangeSliderDraftEntry | null) => void;
+}
+
+export interface RangeSliderDraftController<TExtra> {
+  beginDrag: (params: {
+    readonly key: string;
+    readonly pointerId: number;
+    readonly button?: number;
+    readonly originValue: number;
+    readonly extra: TExtra;
+    readonly target?: PointerCaptureTargetLike | null;
+    readonly onCommit: (nextValue: number, originValue: number, extra: TExtra) => void;
+  }) => boolean;
+  change: (params: {
+    readonly key: string;
+    readonly value: number;
+    readonly originValue: number;
+    readonly extra: TExtra;
+    readonly onCommit: (nextValue: number, originValue: number, extra: TExtra) => void;
+  }) => boolean;
+  commitDrag: (expectedPointerId: number) => boolean;
+  cancelDrag: (expectedPointerId?: number, suppressTrailingChanges?: boolean) => boolean;
+  handleKeyDown: (key: string, event: ImeKeyEventLike) => void;
+  isKeyDragging: (key: string) => boolean;
+  isAnyDragging: () => boolean;
+  isKeySuppressed: (key: string) => boolean;
+  getDraftEntry: () => RangeSliderDraftEntry | null;
+  dispose: () => void;
+}
+
+/**
+ * `<input type="range">` 用の同期ドラフト集約・中断復元ステートマシン（React 非依存）。
+ */
+export function createRangeSliderDraftController<TExtra = undefined>(
+  options: RangeSliderDraftControllerOptions = {},
+): RangeSliderDraftController<TExtra> {
+  let active: ActiveRangeDragRecord<TExtra> | null = null;
+  let cleanupGuards: (() => void) | null = null;
+  let suppressedKey: string | null = null;
+  let cleanupSuppress: (() => void) | null = null;
+  let draftEntry: RangeSliderDraftEntry | null = null;
+
+  const setDraft = (next: RangeSliderDraftEntry | null) => {
+    draftEntry = next;
+    options.onDraftChange?.(next);
+  };
+
+  const clearSuppressed = () => {
+    suppressedKey = null;
+    const prev = cleanupSuppress;
+    cleanupSuppress = null;
+    prev?.();
+  };
+
+  const detachActive = (): ActiveRangeDragRecord<TExtra> | null => {
+    const prev = active;
+    const prevCleanup = cleanupGuards;
+    active = null;
+    cleanupGuards = null;
+    prevCleanup?.();
+    return prev;
+  };
+
+  const cancelDrag = (expectedPointerId?: number, suppressTrailingChanges = false): boolean => {
+    if (!active) return false;
+    if (expectedPointerId !== undefined && active.pointerId !== expectedPointerId) {
+      return false;
+    }
+    const prev = detachActive();
+    if (!prev) return false;
+    setDraft(null);
+    if (suppressTrailingChanges) {
+      clearSuppressed();
+      suppressedKey = prev.key;
+      const win = resolveWindowTarget(options.windowTarget);
+      if (win) {
+        const releaseSuppress: EventListener = () => {
+          clearSuppressed();
+        };
+        win.addEventListener("pointerup", releaseSuppress);
+        win.addEventListener("pointercancel", releaseSuppress);
+        win.addEventListener("blur", releaseSuppress);
+        win.addEventListener("pointerdown", releaseSuppress, true);
+        cleanupSuppress = () => {
+          win.removeEventListener("pointerup", releaseSuppress);
+          win.removeEventListener("pointercancel", releaseSuppress);
+          win.removeEventListener("blur", releaseSuppress);
+          win.removeEventListener("pointerdown", releaseSuppress, true);
+        };
+      }
+    }
+    tryReleasePointerCaptureSafe(prev.target, prev.pointerId);
+    return true;
+  };
+
+  const commitDrag = (expectedPointerId: number): boolean => {
+    if (!active || active.pointerId !== expectedPointerId) return false;
+    const prev = detachActive();
+    if (!prev) return false;
+    setDraft(null);
+    tryReleasePointerCaptureSafe(prev.target, prev.pointerId);
+    if (Math.abs(prev.draftValue - prev.originValue) > 1e-9) {
+      prev.onCommit(prev.draftValue, prev.originValue, prev.extra);
+      return true;
+    }
+    return false;
+  };
+
+  return {
+    beginDrag({ key, pointerId, button, originValue, extra, target = null, onCommit }) {
+      if (!isPrimaryPointerEvent({ button })) return false;
+      if (suppressedKey === key) clearSuppressed();
+      if (active !== null) return false;
+      active = {
+        key,
+        pointerId,
+        originValue,
+        draftValue: originValue,
+        target,
+        extra,
+        onCommit,
+      };
+      setDraft({ key, value: originValue });
+      cleanupGuards = attachActiveDragWindowGuards({
+        windowTarget: options.windowTarget,
+        registerModalEscape: options.registerModalEscape,
+        onEscapeCancel: () => {
+          cancelDrag(undefined, true);
+        },
+        onBlurCancel: () => {
+          cancelDrag(undefined, false);
+        },
+        onPointerUp: (winEvent) => {
+          if (active?.pointerId === winEvent.pointerId) {
+            commitDrag(winEvent.pointerId);
+          }
+        },
+        onPointerCancel: (winEvent) => {
+          if (active?.pointerId === winEvent.pointerId) {
+            cancelDrag(winEvent.pointerId, false);
+          }
+        },
+      });
+      trySetPointerCaptureSafe(target, pointerId);
+      return true;
+    },
+
+    change({ key, value, originValue, extra, onCommit }) {
+      if (suppressedKey === key) return false;
+      if (!Number.isFinite(value)) return false;
+      if (active && active.key === key) {
+        active.draftValue = value;
+        setDraft({ key, value });
+        return false;
+      }
+      if (Math.abs(value - originValue) > 1e-9) {
+        onCommit(value, originValue, extra);
+        return true;
+      }
+      return false;
+    },
+
+    commitDrag,
+    cancelDrag,
+
+    handleKeyDown(key, event) {
+      if (isImeComposingStudioKey(event)) return;
+      if (suppressedKey === key) {
+        clearSuppressed();
+      }
+    },
+
+    isKeyDragging(key) {
+      return active?.key === key;
+    },
+
+    isAnyDragging() {
+      return active !== null;
+    },
+
+    isKeySuppressed(key) {
+      return suppressedKey === key;
+    },
+
+    getDraftEntry() {
+      return draftEntry;
+    },
+
+    dispose() {
+      const prev = detachActive();
+      clearSuppressed();
+      setDraft(null);
+      if (prev) {
+        tryReleasePointerCaptureSafe(prev.target, prev.pointerId);
+      }
+    },
+  };
 }
 
 export interface StudioRangeSliderBinding {
@@ -321,95 +559,22 @@ export interface StudioRangeSliderBinding {
 
 /**
  * `<input type="range">` 用の同期ドラフト集約・中断復元フック。
- * - 左クリックドラッグ中: ローカル仮表示だけ更新し、ストア/IPC/親への確定は 0 回。
- * - `pointerup`: 開始値から変化していれば 1 回だけ確定（元位置戻し・無変更は 0 回）。
- * - `Escape`（非変換中）/ `pointercancel` / `lostpointercapture` / `window blur` / 破棄 / cancelAll:
- *   モーダルを閉じずにドラッグだけ取り消し、開始値へ復元（0 回確定）。
- * - ドラッグを伴わない `onChange`（キーボード操作や自動テスト入力）: 即座に確定。
  */
 export function useStudioRangeSliderDrafts<TExtra = undefined>() {
-  const [draftEntry, setDraftEntry] = useState<{ key: string; value: number } | null>(null);
-  const activeRef = useRef<ActiveRangeDragRecord<TExtra> | null>(null);
-  const cleanupRef = useRef<(() => void) | null>(null);
-  const suppressedKeyRef = useRef<string | null>(null);
-  const cleanupSuppressRef = useRef<(() => void) | null>(null);
+  const [draftEntry, setDraftEntry] = useState<RangeSliderDraftEntry | null>(null);
+  const controllerRef = useRef<RangeSliderDraftController<TExtra> | null>(null);
 
-  const clearSuppressed = useCallback(() => {
-    suppressedKeyRef.current = null;
-    const prev = cleanupSuppressRef.current;
-    cleanupSuppressRef.current = null;
-    prev?.();
-  }, []);
-
-  const detachActive = useCallback((): ActiveRangeDragRecord<TExtra> | null => {
-    const prev = activeRef.current;
-    const prevCleanup = cleanupRef.current;
-    activeRef.current = null;
-    cleanupRef.current = null;
-    prevCleanup?.();
-    return prev;
-  }, []);
-
-  const cancelActive = useCallback(
-    (expectedPointerId?: number, suppressTrailingChanges = false) => {
-      const current = activeRef.current;
-      if (!current) return false;
-      if (expectedPointerId !== undefined && current.pointerId !== expectedPointerId) {
-        return false;
-      }
-      const prev = detachActive();
-      if (!prev) return false;
-      setDraftEntry(null);
-      if (suppressTrailingChanges) {
-        clearSuppressed();
-        suppressedKeyRef.current = prev.key;
-        const win = resolveWindowTarget();
-        if (win) {
-          const releaseSuppress: EventListener = () => {
-            clearSuppressed();
-          };
-          win.addEventListener("pointerup", releaseSuppress);
-          win.addEventListener("pointercancel", releaseSuppress);
-          win.addEventListener("blur", releaseSuppress);
-          cleanupSuppressRef.current = () => {
-            win.removeEventListener("pointerup", releaseSuppress);
-            win.removeEventListener("pointercancel", releaseSuppress);
-            win.removeEventListener("blur", releaseSuppress);
-          };
-        }
-      }
-      tryReleasePointerCaptureSafe(prev.target, prev.pointerId);
-      return true;
-    },
-    [clearSuppressed, detachActive],
-  );
-
-  const commitActive = useCallback(
-    (expectedPointerId: number) => {
-      const current = activeRef.current;
-      if (!current || current.pointerId !== expectedPointerId) return false;
-      const prev = detachActive();
-      if (!prev) return false;
-      setDraftEntry(null);
-      tryReleasePointerCaptureSafe(prev.target, prev.pointerId);
-      if (Math.abs(prev.draftValue - prev.originValue) > 1e-9) {
-        prev.onCommit(prev.draftValue, prev.originValue, prev.extra);
-        return true;
-      }
-      return false;
-    },
-    [detachActive],
-  );
+  if (!controllerRef.current) {
+    controllerRef.current = createRangeSliderDraftController<TExtra>({
+      onDraftChange: (entry) => setDraftEntry(entry),
+    });
+  }
 
   useEffect(() => {
     return () => {
-      const prev = detachActive();
-      clearSuppressed();
-      if (prev) {
-        tryReleasePointerCaptureSafe(prev.target, prev.pointerId);
-      }
+      controllerRef.current?.dispose();
     };
-  }, [clearSuppressed, detachActive]);
+  }, []);
 
   const getValue = useCallback(
     (key: string, committedValue: number): number => {
@@ -419,9 +584,21 @@ export function useStudioRangeSliderDrafts<TExtra = undefined>() {
     [draftEntry],
   );
 
-  const isKeyDragging = useCallback((key: string): boolean => activeRef.current?.key === key, []);
+  const isKeyDragging = useCallback(
+    (key: string): boolean => controllerRef.current?.isKeyDragging(key) ?? false,
+    [],
+  );
 
-  const isAnyDragging = useCallback((): boolean => activeRef.current !== null, []);
+  const isAnyDragging = useCallback(
+    (): boolean => controllerRef.current?.isAnyDragging() ?? false,
+    [],
+  );
+
+  const cancelActive = useCallback(
+    (expectedPointerId?: number, suppressTrailingChanges = false): boolean =>
+      controllerRef.current?.cancelDrag(expectedPointerId, suppressTrailingChanges) ?? false,
+    [],
+  );
 
   const bindRange = useCallback(
     (
@@ -431,80 +608,144 @@ export function useStudioRangeSliderDrafts<TExtra = undefined>() {
       onCommit: (nextValue: number, originValue: number, extra: TExtra) => void,
     ): StudioRangeSliderBinding => ({
       onPointerDown: (event) => {
-        if (!isPrimaryPointerEvent(event)) return;
-        if (suppressedKeyRef.current === key) clearSuppressed();
-        if (activeRef.current !== null) return;
-        const target = event.currentTarget;
-        const record: ActiveRangeDragRecord<TExtra> = {
+        controllerRef.current?.beginDrag({
           key,
           pointerId: event.pointerId,
+          button: event.button,
           originValue,
-          draftValue: originValue,
-          target,
           extra,
+          target: event.currentTarget,
           onCommit,
-        };
-        activeRef.current = record;
-        setDraftEntry({ key, value: originValue });
-        cleanupRef.current = attachActiveDragWindowGuards({
-          onEscapeCancel: () => {
-            cancelActive(undefined, true);
-          },
-          onBlurCancel: () => {
-            cancelActive(undefined, false);
-          },
-          onPointerUp: (winEvent) => {
-            if (activeRef.current?.pointerId === winEvent.pointerId) {
-              commitActive(winEvent.pointerId);
-            }
-          },
-          onPointerCancel: (winEvent) => {
-            if (activeRef.current?.pointerId === winEvent.pointerId) {
-              cancelActive(winEvent.pointerId, false);
-            }
-          },
         });
-        trySetPointerCaptureSafe(target, event.pointerId);
       },
       onChange: (event) => {
-        if (suppressedKeyRef.current === key) return;
-        const nextVal = Number(event.target.value);
-        if (!Number.isFinite(nextVal)) return;
-        const current = activeRef.current;
-        if (current && current.key === key) {
-          current.draftValue = nextVal;
-          setDraftEntry({ key, value: nextVal });
-          return;
-        }
-        if (Math.abs(nextVal - originValue) > 1e-9) {
-          onCommit(nextVal, originValue, extra);
-        }
+        controllerRef.current?.change({
+          key,
+          value: Number(event.target.value),
+          originValue,
+          extra,
+          onCommit,
+        });
       },
       onPointerUp: (event) => {
-        commitActive(event.pointerId);
+        controllerRef.current?.commitDrag(event.pointerId);
       },
       onPointerCancel: (event) => {
-        cancelActive(event.pointerId, false);
+        controllerRef.current?.cancelDrag(event.pointerId, false);
       },
       onLostPointerCapture: (event) => {
-        cancelActive(event.pointerId, false);
+        controllerRef.current?.cancelDrag(event.pointerId, false);
       },
       onKeyDown: (event) => {
-        if (isImeComposingStudioKey(event)) return;
-        if (suppressedKeyRef.current === key) {
-          clearSuppressed();
-        }
+        controllerRef.current?.handleKeyDown(key, event);
       },
     }),
-    [cancelActive, clearSuppressed, commitActive],
+    [],
   );
 
+  return useMemo(
+    () => ({
+      getValue,
+      isKeyDragging,
+      isAnyDragging,
+      cancelActive,
+      bindRange,
+    }),
+    [bindRange, cancelActive, getValue, isAnyDragging, isKeyDragging],
+  );
+}
+
+export interface BackdropCloseGuardController {
+  pointerDown: (params: {
+    readonly pointerId: number;
+    readonly button?: number;
+    readonly isBackdropTarget: boolean;
+  }) => void;
+  pointerUp: (params: {
+    readonly pointerId: number;
+    readonly button?: number;
+    readonly isBackdropTarget: boolean;
+  }) => boolean;
+  pointerCancel: (pointerId: number) => void;
+  mouseDown: (params: { readonly button?: number; readonly isBackdropTarget: boolean }) => void;
+  reset: () => void;
+  isPressed: () => boolean;
+}
+
+/**
+ * モーダル背景の誤閉じ防止ステートマシン（React 非依存）。
+ * 押下中は window の blur / pointerup / pointercancel も監視し、背景外解放時の残留を防ぐ。
+ */
+export function createBackdropCloseGuardController(options: {
+  readonly windowTarget?: ActiveDragWindowTargetLike | null;
+  readonly onClose: () => void;
+}): BackdropCloseGuardController {
+  let pressedPointerId: number | null = null;
+  let cleanupWindow: (() => void) | null = null;
+
+  const reset = () => {
+    pressedPointerId = null;
+    const prev = cleanupWindow;
+    cleanupWindow = null;
+    prev?.();
+  };
+
   return {
-    getValue,
-    isKeyDragging,
-    isAnyDragging,
-    cancelActive,
-    bindRange,
+    pointerDown({ pointerId, button, isBackdropTarget }) {
+      if (!isPrimaryPointerEvent({ button }) || !isBackdropTarget) {
+        reset();
+        return;
+      }
+      if (pressedPointerId !== null) return;
+      pressedPointerId = pointerId;
+      const win = resolveWindowTarget(options.windowTarget);
+      if (win) {
+        const handleBlur: EventListener = () => reset();
+        const handleWinUpOrCancel: EventListener = (rawEvent) => {
+          const evt = rawEvent as PointerEvent;
+          if (pressedPointerId === evt.pointerId) {
+            reset();
+          }
+        };
+        win.addEventListener("blur", handleBlur);
+        win.addEventListener("pointerup", handleWinUpOrCancel);
+        win.addEventListener("pointercancel", handleWinUpOrCancel);
+        cleanupWindow = () => {
+          win.removeEventListener("blur", handleBlur);
+          win.removeEventListener("pointerup", handleWinUpOrCancel);
+          win.removeEventListener("pointercancel", handleWinUpOrCancel);
+        };
+      }
+    },
+
+    pointerUp({ pointerId, button, isBackdropTarget }) {
+      if (pressedPointerId === null || pressedPointerId !== pointerId) return false;
+      const shouldClose = isPrimaryPointerEvent({ button }) && isBackdropTarget;
+      reset();
+      if (shouldClose) {
+        options.onClose();
+        return true;
+      }
+      return false;
+    },
+
+    pointerCancel(pointerId) {
+      if (pressedPointerId === pointerId) {
+        reset();
+      }
+    },
+
+    mouseDown({ button, isBackdropTarget }) {
+      if (isBackdropTarget && !isPrimaryPointerEvent({ button })) {
+        reset();
+      }
+    },
+
+    reset,
+
+    isPressed() {
+      return pressedPointerId !== null;
+    },
   };
 }
 
@@ -518,20 +759,20 @@ export interface StudioBackdropCloseGuard {
 
 /**
  * モーダル背景の誤閉じ防止フック（左主ボタン押下と同一 pointerId の背景解放のみ閉じる）。
- * 既存契約（onMouseDown / e.target === e.currentTarget）との互換性を維持するため onMouseDown も提供する。
  */
 export function useStudioBackdropCloseGuard(
   open: boolean,
   onCloseRef: React.MutableRefObject<() => void>,
 ): StudioBackdropCloseGuard {
-  const pressedPointerIdRef = useRef<number | null>(null);
-  const cleanupRef = useRef<(() => void) | null>(null);
+  const controllerRef = useRef<BackdropCloseGuardController | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createBackdropCloseGuardController({
+      onClose: () => onCloseRef.current(),
+    });
+  }
 
   const reset = useCallback(() => {
-    pressedPointerIdRef.current = null;
-    const prev = cleanupRef.current;
-    cleanupRef.current = null;
-    prev?.();
+    controllerRef.current?.reset();
   }, []);
 
   useEffect(() => {
@@ -539,62 +780,41 @@ export function useStudioBackdropCloseGuard(
     return reset;
   }, [open, reset]);
 
-  const onPointerDown = useCallback(
-    (event: React.PointerEvent<HTMLElement>) => {
-      if (!isPrimaryPointerEvent(event) || event.target !== event.currentTarget) {
-        reset();
-        return;
-      }
-      if (pressedPointerIdRef.current !== null) return;
-      pressedPointerIdRef.current = event.pointerId;
-      const win = resolveWindowTarget();
-      if (win) {
-        const handleClear: EventListener = () => reset();
-        win.addEventListener("blur", handleClear);
-        cleanupRef.current = () => {
-          win.removeEventListener("blur", handleClear);
-        };
-      }
-    },
-    [reset],
-  );
+  const onPointerDown = useCallback((event: React.PointerEvent<HTMLElement>) => {
+    controllerRef.current?.pointerDown({
+      pointerId: event.pointerId,
+      button: event.button,
+      isBackdropTarget: event.target === event.currentTarget,
+    });
+  }, []);
 
-  const onPointerUp = useCallback(
-    (event: React.PointerEvent<HTMLElement>) => {
-      const tracked = pressedPointerIdRef.current;
-      if (tracked === null || tracked !== event.pointerId) return;
-      const shouldClose = isPrimaryPointerEvent(event) && event.target === event.currentTarget;
-      reset();
-      if (shouldClose) {
-        onCloseRef.current();
-      }
-    },
-    [onCloseRef, reset],
-  );
+  const onPointerUp = useCallback((event: React.PointerEvent<HTMLElement>) => {
+    controllerRef.current?.pointerUp({
+      pointerId: event.pointerId,
+      button: event.button,
+      isBackdropTarget: event.target === event.currentTarget,
+    });
+  }, []);
 
-  const onPointerCancel = useCallback(
-    (event: React.PointerEvent<HTMLElement>) => {
-      if (pressedPointerIdRef.current === event.pointerId) {
-        reset();
-      }
-    },
-    [reset],
-  );
+  const onPointerCancel = useCallback((event: React.PointerEvent<HTMLElement>) => {
+    controllerRef.current?.pointerCancel(event.pointerId);
+  }, []);
 
-  const onMouseDown = useCallback(
-    (e: React.MouseEvent<HTMLElement>) => {
-      if (e.target === e.currentTarget && e.button !== 0) {
-        reset();
-      }
-    },
-    [reset],
-  );
+  const onMouseDown = useCallback((e: React.MouseEvent<HTMLElement>) => {
+    controllerRef.current?.mouseDown({
+      button: e.button,
+      isBackdropTarget: e.target === e.currentTarget,
+    });
+  }, []);
 
-  return {
-    onPointerDown,
-    onPointerUp,
-    onPointerCancel,
-    onMouseDown,
-    reset,
-  };
+  return useMemo(
+    () => ({
+      onPointerDown,
+      onPointerUp,
+      onPointerCancel,
+      onMouseDown,
+      reset,
+    }),
+    [onMouseDown, onPointerCancel, onPointerDown, onPointerUp, reset],
+  );
 }
