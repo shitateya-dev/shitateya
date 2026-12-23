@@ -70,9 +70,17 @@ fn s1_1_buffer_allocation_overflow_and_composite_length_guards() {
     let res = catch_unwind(|| {
         RgbaImageBuffer::new_transparent(0x8000_0000, 0x8000_0000, AlphaMode::Premultiplied)
     });
+    let err = res.expect_err(
+        "new_transparent must panic explicitly on overflow instead of wrapping to 0 bytes",
+    );
+    let msg = err
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
     assert!(
-        res.is_err(),
-        "new_transparent must panic explicitly on overflow instead of wrapping to 0 bytes"
+        msg.contains("RGBA buffer size"),
+        "expected explicit checked_mul panic message, got: {msg:?}"
     );
 
     let valid_bg = RgbaImageBuffer {
@@ -216,7 +224,12 @@ fn s1_2_huge_opposite_signed_clip_and_invalid_mesh_material_isolation() {
     };
     let bad_alpha_mat = MeshMaterial3D {
         base_color: ColorRgba::new(1.0, 0.0, 0.0, f32::NAN),
-        alpha_mode: AlphaMode3D::Blend,
+        alpha_mode: AlphaMode3D::Mask(0.5),
+        ..valid_mat
+    };
+    let bad_mask_cutoff_mat = MeshMaterial3D {
+        base_color: ColorRgba::new(1.0, 0.0, 0.0, 0.0),
+        alpha_mode: AlphaMode3D::Mask(f32::NAN),
         ..valid_mat
     };
     let bad_emissive_mat = MeshMaterial3D {
@@ -224,10 +237,23 @@ fn s1_2_huge_opposite_signed_clip_and_invalid_mesh_material_isolation() {
         ..valid_mat
     };
 
-    // Baseline render with only the valid left quad.
+    // Baseline render with valid left quad AND valid non-emissive right quad.
     let mut base_mesh = make_front_quad(-2.5, -0.5, -1.2, 1.2, 0.0);
     base_mesh.materials = vec![valid_mat];
     base_mesh.triangle_materials = vec![Some(0), Some(0)];
+    let rv = base_mesh.vertices.len() as u32;
+    base_mesh.vertices.extend_from_slice(&[
+        Vertex3D::new(Vec3::new(0.5, -1.2, 0.2), Vec3::UNIT_Z, Vec2::ZERO),
+        Vertex3D::new(Vec3::new(2.5, -1.2, 0.2), Vec3::UNIT_Z, Vec2::UNIT_X_2D()),
+        Vertex3D::new(Vec3::new(2.5, 1.2, 0.2), Vec3::UNIT_Z, Vec2::new(1.0, 1.0)),
+        Vertex3D::new(Vec3::new(0.5, 1.2, 0.2), Vec3::UNIT_Z, Vec2::new(0.0, 1.0)),
+    ]);
+    base_mesh
+        .indices
+        .extend_from_slice(&[rv, rv + 1, rv + 2, rv, rv + 2, rv + 3]);
+    base_mesh
+        .triangle_materials
+        .extend_from_slice(&[Some(0), Some(0)]);
     let mut base_out = vec![0_u8; 64 * 64 * 4];
     let mut scratch = RasterScratch::default();
     render_single_mesh_into(
@@ -248,20 +274,25 @@ fn s1_2_huge_opposite_signed_clip_and_invalid_mesh_material_isolation() {
     )
     .expect("baseline valid mesh render");
 
-    // Combined mesh: valid left quad + invalid right/overlapping quads + NaN vertex quad.
+    // Combined mesh: valid left quad + invalid overlapping quads + sanitized emissive right quad + NaN vertex tri.
     let mut combo = base_mesh.clone();
+    combo.vertices.truncate(4);
+    combo.indices.truncate(6);
+    combo.triangle_materials.truncate(2);
     combo.materials = vec![
         valid_mat,
         bad_metallic_mat,
         bad_roughness_mat,
         bad_alpha_mat,
         bad_emissive_mat,
+        bad_mask_cutoff_mat,
     ];
-    let bad_quads: [(f32, f32, u32); 4] = [
+    let bad_quads: [(f32, f32, u32); 5] = [
         (0.5, 2.5, 1),
         (0.5, 2.5, 2),
-        (-2.5, -0.5, 3), // overlaps valid left quad with NaN Blend alpha
-        (0.5, 2.5, 4),
+        (-2.5, -0.5, 3), // overlaps valid left quad with NaN Mask alpha
+        (0.5, 2.5, 4), // sanitized emissive_factor must match clean non-emissive baseline right quad
+        (-2.5, -0.5, 5), // overlaps valid left quad with NaN Mask cutoff
     ];
     for (x0, x1, mat_idx) in bad_quads {
         let base_v = combo.vertices.len() as u32;
@@ -337,11 +368,13 @@ fn s1_2_huge_opposite_signed_clip_and_invalid_mesh_material_isolation() {
         "expected substantial valid left quad pixels, got {left_matched}"
     );
 
-    // Bad metallic/roughness quads on the right must be rejected (transparent), not painted black.
+    // Bad emissive_factor [NaN, Inf, -1.0] must be sanitized to [0, 0, 0] and match the
+    // clean non-emissive baseline right quad exactly (no green Inf saturation at channel [1]).
     let bad_em_px = combo_img.pixel(48, 32);
-    assert!(
-        bad_em_px[3] == 255 && bad_em_px[2] > 100,
-        "sanitized emissive_factor quad should still render cleanly without black-out, got {bad_em_px:?}"
+    let base_em_px = base_img.pixel(48, 32);
+    assert_eq!(
+        bad_em_px, base_em_px,
+        "sanitized emissive_factor quad must match clean baseline RGBA exactly: got {bad_em_px:?}, expected {base_em_px:?}"
     );
 }
 
@@ -691,6 +724,24 @@ fn s1_5_background_alpha_mask_and_blend_regression_matrix() {
                     );
                     let mask_px = img.pixel(24, 24);
                     assert_eq!(mask_px[3], 255, "mask tri above cutoff must be opaque");
+                } else if matches!(bg, BackgroundMode::Solid { .. })
+                    && alpha_mode == AlphaMode::Straight
+                {
+                    let corner = img.pixel(0, 0);
+                    assert_eq!(corner[3], 255);
+                    assert!(
+                        corner[2] > corner[0] && corner[0] > 10,
+                        "solid bg corner mismatch: {corner:?}"
+                    );
+                } else if matches!(bg, BackgroundMode::VerticalGradient { .. })
+                    && alpha_mode == AlphaMode::Straight
+                {
+                    let top = img.pixel(0, 0);
+                    let bot = img.pixel(0, 63);
+                    assert!(
+                        top[2] > bot[2] + 30,
+                        "vertical gradient top ({top:?}) must be brighter than bottom ({bot:?})"
+                    );
                 }
                 if alpha_mode == AlphaMode::Premultiplied {
                     for px in img.pixels.as_chunks::<4>().0 {
@@ -703,6 +754,38 @@ fn s1_5_background_alpha_mask_and_blend_regression_matrix() {
             }
         }
     }
+
+    // Also confirm Mask below cutoff is cleanly discarded (alpha == 0).
+    let mut below_cutoff_scene = Scene3D {
+        camera: default_front_camera(),
+        lighting: default_front_lighting(),
+        ..Scene3D::default()
+    };
+    let mut cut_mesh = make_front_quad(-1.0, 1.0, -1.0, 1.0, 0.0);
+    cut_mesh.materials = vec![MeshMaterial3D {
+        base_color: ColorRgba::new(0.2, 0.9, 0.2, 0.3),
+        alpha_mode: AlphaMode3D::Mask(0.5),
+        ..MeshMaterial3D::default()
+    }];
+    cut_mesh.triangle_materials = vec![Some(0), Some(0)];
+    below_cutoff_scene.add_object(SceneObject3D::new("cut", "Cut", cut_mesh));
+    let cut_img = render_scene_frame(
+        &below_cutoff_scene,
+        0.0,
+        &RenderSettings {
+            width: 32,
+            height: 32,
+            background: BackgroundMode::Transparent,
+            alpha_mode: AlphaMode::Straight,
+            supersample: 1,
+        },
+    )
+    .expect("mask below cutoff render");
+    assert_eq!(
+        cut_img.opaque_pixel_count(0),
+        0,
+        "mask below cutoff must discard all pixels"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -724,8 +807,8 @@ fn s2_1_ground_shadow_screen_bounds_do_not_overflow_i32_max() {
     };
     let vp_x = cam_x.projection_matrix(1.0).mul_mat4(cam_x.view_matrix());
 
-    // Choose footprint in front of camera (z = 0..2), spanning huge +X so right corners have sx >> i32::MAX
-    // while keeping all 8 corners with clip.w > 0.1.
+    // Choose footprint in front of camera (z = -1..1), spanning huge +X so right corners have sx >> i32::MAX
+    // while keeping all 8 corners with clip.w > 0.1 (behind_near == false).
     let fp_huge_x = [ObjectShadowFootprint {
         min: Vec3::new(-1.0, 0.0, -1.0),
         max: Vec3::new(1.0e10, 1.0, 1.0),
@@ -742,18 +825,30 @@ fn s2_1_ground_shadow_screen_bounds_do_not_overflow_i32_max() {
     )
     .expect("X overflow footprint must still build valid ground shadow");
     assert!(
-        sh_x.screen_min_x < sh_x.screen_max_x && sh_x.screen_min_y < sh_x.screen_max_y,
-        "X case bounds must not wrap to empty: x={}..{}, y={}..{}",
+        sh_x.screen_min_x < sh_x.screen_max_x
+            && sh_x.screen_min_y < sh_x.screen_max_y
+            && sh_x.screen_min_y > 0
+            && sh_x.screen_max_y < 128,
+        "X case bounds must be tight (not behind_near fallback) and non-empty: x={}..{}, y={}..{}",
         sh_x.screen_min_x,
         sh_x.screen_max_x,
         sh_x.screen_min_y,
         sh_x.screen_max_y
     );
+    let sx_alpha = sh_x.sample_shadow_alpha(
+        (sh_x.screen_min_x + sh_x.screen_max_x) as f32 * 0.5,
+        (sh_x.screen_min_y + sh_x.screen_max_y) as f32 * 0.5,
+    );
+    assert!(
+        sx_alpha > 0.01 && sx_alpha <= 0.92,
+        "X overflow shadow must have visible alpha inside bounds, got {sx_alpha}"
+    );
 
-    // Verify Y-axis case: huge negative z extent stays behind? Use camera near top looking down steeply
-    // so -Z stays in front while sy overflows +i32::MAX.
+    // Y-axis case: camera straight above (0, 20, 0) with up = (0, 0, -1) makes forward = (0, -1, 0)
+    // exact-orthogonal to Z, so clip.w = 20.002 > 0.1 for ALL 8 sample points (behind_near == false)
+    // while projecting huge +Z to sy >> i32::MAX (or negative -i32::MAX).
     let cam_y = Camera3D {
-        position: Vec3::new(0.0, 20.0, 0.01),
+        position: Vec3::new(0.0, 20.0, 0.0),
         target: Vec3::new(0.0, 0.0, 0.0),
         up: Vec3::new(0.0, 0.0, -1.0),
         fov_y_deg: 60.0,
@@ -778,12 +873,23 @@ fn s2_1_ground_shadow_screen_bounds_do_not_overflow_i32_max() {
     )
     .expect("Y overflow footprint must still build valid ground shadow");
     assert!(
-        sh_y.screen_min_x < sh_y.screen_max_x && sh_y.screen_min_y < sh_y.screen_max_y,
-        "Y case bounds must not wrap to empty: x={}..{}, y={}..{}",
+        sh_y.screen_min_x < sh_y.screen_max_x
+            && sh_y.screen_min_y < sh_y.screen_max_y
+            && sh_y.screen_min_x > 0
+            && sh_y.screen_max_x < 128,
+        "Y case bounds must be tight (not behind_near fallback) and non-empty: x={}..{}, y={}..{}",
         sh_y.screen_min_x,
         sh_y.screen_max_x,
         sh_y.screen_min_y,
         sh_y.screen_max_y
+    );
+    let sy_alpha = sh_y.sample_shadow_alpha(
+        (sh_y.screen_min_x + sh_y.screen_max_x) as f32 * 0.5,
+        (sh_y.screen_min_y + sh_y.screen_max_y) as f32 * 0.5,
+    );
+    assert!(
+        sy_alpha > 0.01 && sy_alpha <= 0.92,
+        "Y overflow shadow must have visible alpha inside bounds, got {sy_alpha}"
     );
 
     // Confirm real non-zero shadow alpha is produced with normal footprint on same camera.
@@ -893,6 +999,62 @@ fn s2_2_extreme_footprints_and_invalid_camera_or_view_proj_are_safe() {
         min: Vec3::new(-1.0, 0.0, -1.0),
         max: Vec3::new(1.0, 1.0, 1.0),
     }];
+    // Inverted footprint with camera.position.y between normalized min.y (0.0) and max.y (1.0):
+    // ground_y must be placed at normalized min.y = 0.0 (not unnormalized fp.min.y = 1.0).
+    let cam_mid_y = Camera3D {
+        position: Vec3::new(0.0, 0.8, 4.0),
+        target: Vec3::new(0.0, 0.0, 0.0),
+        ..cam
+    };
+    let vp_mid_y = cam_mid_y
+        .projection_matrix(1.0)
+        .mul_mat4(cam_mid_y.view_matrix());
+    let fp_inv_y = [ObjectShadowFootprint {
+        min: Vec3::new(-1.0, 1.0, -1.0),
+        max: Vec3::new(1.0, 0.0, 1.0),
+    }];
+    let sh_norm_y = PreparedGroundShadow::build(
+        &fp_ok,
+        Vec3::new(0.0, -1.0, -0.3),
+        0.7,
+        0.4,
+        &cam_mid_y,
+        vp_mid_y,
+        64,
+        64,
+    )
+    .expect("normalized footprint shadow must build");
+    let sh_inv_y = PreparedGroundShadow::build(
+        &fp_inv_y,
+        Vec3::new(0.0, -1.0, -0.3),
+        0.7,
+        0.4,
+        &cam_mid_y,
+        vp_mid_y,
+        64,
+        64,
+    )
+    .expect("inverted footprint must normalize ground_y to min(min.y, max.y) = 0.0");
+    assert_eq!(
+        (
+            sh_inv_y.screen_min_x,
+            sh_inv_y.screen_max_x,
+            sh_inv_y.screen_min_y,
+            sh_inv_y.screen_max_y
+        ),
+        (
+            sh_norm_y.screen_min_x,
+            sh_norm_y.screen_max_x,
+            sh_norm_y.screen_min_y,
+            sh_norm_y.screen_max_y
+        ),
+        "inverted footprint screen bounds must match normalized twin"
+    );
+    assert!(
+        (sh_inv_y.sample_shadow_alpha(32.0, 32.0) - sh_norm_y.sample_shadow_alpha(32.0, 32.0))
+            .abs()
+            < 1e-6
+    );
     let bad_vp = Mat4::from_cols([
         [f32::NAN, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],

@@ -383,7 +383,7 @@ impl PreparedGroundShadow {
         let mut ground_y = f32::INFINITY;
         for fp in footprints {
             if fp.min.is_finite() && fp.max.is_finite() {
-                ground_y = ground_y.min(fp.min.y);
+                ground_y = ground_y.min(fp.min.y.min(fp.max.y));
             }
         }
         if !ground_y.is_finite() {

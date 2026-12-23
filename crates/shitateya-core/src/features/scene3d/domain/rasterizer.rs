@@ -2250,6 +2250,7 @@ fn prepare_triangle<'a>(
     if !resolved.material.base_color.a.is_finite()
         || !resolved.material.metallic.is_finite()
         || !resolved.material.roughness.is_finite()
+        || matches!(resolved.alpha_mode, AlphaMode3D::Mask(c) if !c.is_finite())
     {
         return None;
     }

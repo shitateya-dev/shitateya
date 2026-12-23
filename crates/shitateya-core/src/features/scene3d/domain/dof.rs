@@ -395,7 +395,7 @@ pub fn apply_depth_of_field_rgba(
     // 2. Dilate tile-max CoC by ceil(blur_radius / TILE_SIZE) so tiles adjacent to blurred
     //    foreground silhouettes gather the bleeding foreground bokeh halo cleanly.
     let tile_dilate = (blur_radius.ceil() as usize).div_ceil(TILE_SIZE);
-    let mut dilated_tile_coc = vec![0.0_f32; tiles_x * tiles_y];
+    let mut dilated_tile_coc = vec![0.0_f32; tile_count];
     for ty in 0..tiles_y {
         let ty0 = ty.saturating_sub(tile_dilate);
         let ty1 = (ty + tile_dilate).min(tiles_y - 1);
