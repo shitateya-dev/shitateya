@@ -32,6 +32,7 @@ import {
   useStudioRangeSliderDrafts,
 } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import { CieFalseColorScopePanel } from "./CieFalseColorScopePanel";
 import {
   analyzeVideoScopes,
   buildHistogramSvgPath,
@@ -110,6 +111,10 @@ export interface VideoScopesPanelProps {
   initialShowSafeGuides?: boolean;
   /** コンパクト表示モード */
   compact?: boolean;
+  /** 作品別の永続化名前空間 ID（未指定時は "default"） */
+  projectId?: string;
+  /** CIE・露出検品スタジオの初期展開状態（既定 false） */
+  defaultCieScopeOpen?: boolean;
 }
 
 export const VIDEO_SCOPE_MODE_OPTIONS: readonly {
@@ -1164,8 +1169,11 @@ export function VideoScopesPanel({
   initialShowSkinToneLine = true,
   initialShowSafeGuides = true,
   compact = false,
+  projectId = "default",
+  defaultCieScopeOpen = false,
 }: VideoScopesPanelProps) {
   const [internalMode, setInternalMode] = useState<VideoScopeMode>(initialMode);
+  const [isCieStudioOpen, setIsCieStudioOpen] = useState<boolean>(defaultCieScopeOpen);
   const [gain, setGain] = useState<number>(() => clampNumber(initialGain, 0.5, 3.0));
   const [showSkinToneLine, setShowSkinToneLine] = useState<boolean>(initialShowSkinToneLine);
   const [showSafeGuides, setShowSafeGuides] = useState<boolean>(initialShowSafeGuides);
@@ -1185,6 +1193,7 @@ export function VideoScopesPanel({
   const presetsDrawerId = `${idBase}-presets-drawer`;
   const shareDrawerId = `${idBase}-share-drawer`;
   const compareDrawerId = `${idBase}-compare-drawer`;
+  const cieStudioDrawerId = `${idBase}-cie-studio-drawer`;
 
   const mountedRef = useRef(true);
   const activeObjectUrlsRef = useRef<Set<string>>(new Set());
@@ -2201,6 +2210,18 @@ export function VideoScopesPanel({
             <Share2 className="h-2.5 w-2.5 shrink-0" />
             <span>共有</span>
           </button>
+          <button
+            type="button"
+            data-testid="scopes-cie-studio-toggle"
+            aria-expanded={isCieStudioOpen}
+            aria-controls={cieStudioDrawerId}
+            onClick={() => setIsCieStudioOpen((v) => !v)}
+            onKeyDown={guardButtonKeyRepeat}
+            className={isCieStudioOpen ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
+          >
+            <Compass className="h-2.5 w-2.5 shrink-0" />
+            <span>CIE検品</span>
+          </button>
         </div>
       </div>
 
@@ -2603,6 +2624,19 @@ export function VideoScopesPanel({
           showSkinToneLine={showSkinToneLine}
           expanded={true}
         />
+      )}
+
+      {isCieStudioOpen && (
+        <div id={cieStudioDrawerId} className="min-w-0 max-w-full">
+          <CieFalseColorScopePanel
+            frame={frame}
+            colorGrade={colorGrade}
+            targetLabel={targetLabel}
+            projectId={projectId}
+            compact={compact}
+            onClose={() => setIsCieStudioOpen(false)}
+          />
+        </div>
       )}
 
       {/* 数値テレメトリバー（Avg IRE / Peak / Shadow / Clipping 警告 / Skin-Tone Alignment） */}
