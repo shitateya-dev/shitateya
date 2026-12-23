@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use serde::de::IgnoredAny;
@@ -24,10 +24,62 @@ use super::format_unix_secs_iso8601;
 pub const ENV_PROJECT_HUB_PATH: &str = "SHITATEYA_PROJECT_HUB_PATH";
 pub const ENV_PROJECTS_DIR: &str = "SHITATEYA_PROJECTS_DIR";
 
+static GLOBAL_HUB_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_HUB_TMP_ATTEMPTS: usize = 32;
+
+struct HubTempFileGuard {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for HubTempFileGuard {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_unique_hub_temp(target: &Path) -> Result<(fs::File, HubTempFileGuard), ProjectError> {
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project_hub.json");
+    let pid = std::process::id();
+    for _ in 0..MAX_HUB_TMP_ATTEMPTS {
+        let seq = GLOBAL_HUB_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = target.with_file_name(format!(".{file_name}.shitateya-tmp-{pid}-{seq}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                return Ok((
+                    file,
+                    HubTempFileGuard {
+                        path: tmp_path,
+                        published: false,
+                    },
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(ProjectError::Storage(format!(
+                    "Failed to create temp project hub config '{}': {err}",
+                    tmp_path.display()
+                )));
+            }
+        }
+    }
+    Err(ProjectError::Storage(
+        "Failed to allocate a unique temporary project hub config path".to_string(),
+    ))
+}
+
 pub struct FsProjectHubStore {
     config_path_override: Option<PathBuf>,
     default_dir_override: Option<PathBuf>,
-    write_seq: AtomicU32,
 }
 
 impl Default for FsProjectHubStore {
@@ -41,7 +93,6 @@ impl FsProjectHubStore {
         Self {
             config_path_override: None,
             default_dir_override: None,
-            write_seq: AtomicU32::new(1),
         }
     }
 
@@ -52,7 +103,6 @@ impl FsProjectHubStore {
         Self {
             config_path_override: config_path,
             default_dir_override: default_projects_dir,
-            write_seq: AtomicU32::new(1),
         }
     }
 
@@ -393,30 +443,27 @@ impl ProjectHubStorePort for FsProjectHubStore {
             ProjectError::Storage(format!("Failed to serialize project hub config: {err}"))
         })?;
 
-        let seq = self.write_seq.fetch_add(1, Ordering::Relaxed);
-        let file_name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("project_hub.json");
-        let tmp_path = target.with_file_name(format!(
-            ".{file_name}.shitateya-tmp-{}-{seq}",
-            std::process::id()
-        ));
-
-        if let Err(err) = fs::write(&tmp_path, json) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(ProjectError::Storage(format!(
+        let (mut file, mut guard) = create_unique_hub_temp(&target)?;
+        file.write_all(json.as_bytes()).map_err(|err| {
+            ProjectError::Storage(format!(
                 "Failed to write temp project hub config '{}': {err}",
-                tmp_path.display()
-            )));
-        }
-        if let Err(err) = fs::rename(&tmp_path, &target) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(ProjectError::Storage(format!(
+                guard.path.display()
+            ))
+        })?;
+        file.flush().map_err(|err| {
+            ProjectError::Storage(format!(
+                "Failed to flush temp project hub config '{}': {err}",
+                guard.path.display()
+            ))
+        })?;
+        drop(file);
+        fs::rename(&guard.path, &target).map_err(|err| {
+            ProjectError::Storage(format!(
                 "Failed to atomically replace project hub config '{}': {err}",
                 target.display()
-            )));
-        }
+            ))
+        })?;
+        guard.published = true;
         Ok(())
     }
 
