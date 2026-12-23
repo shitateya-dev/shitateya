@@ -171,6 +171,24 @@ export interface FairlightShortcutKeyboardEventLike {
   stopPropagation?(): void;
 }
 
+export function haveEqBandsChanged(a: FairlightAudioChain, b: FairlightAudioChain): boolean {
+  if (a.eq.enabled !== b.eq.enabled) return true;
+  for (let i = 0; i < a.eq.bands.length; i += 1) {
+    const ba = a.eq.bands[i];
+    const bb = b.eq.bands[i];
+    if (!ba || !bb) return true;
+    if (
+      ba.enabled !== bb.enabled ||
+      Math.abs(ba.frequencyHz - bb.frequencyHz) > 1e-3 ||
+      Math.abs(ba.gainDb - bb.gainDb) > 1e-3 ||
+      Math.abs(ba.q - bb.q) > 1e-3
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isEditableAudioShortcutTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -1384,23 +1402,7 @@ export function FairlightRackPanel({
 
   useEffect(() => () => cancelEqBandDragRef.current(), []);
 
-  const hasEqBandChanged = (a: FairlightAudioChain, b: FairlightAudioChain): boolean => {
-    if (a.eq.enabled !== b.eq.enabled) return true;
-    for (let i = 0; i < a.eq.bands.length; i += 1) {
-      const ba = a.eq.bands[i];
-      const bb = b.eq.bands[i];
-      if (!ba || !bb) return true;
-      if (
-        ba.enabled !== bb.enabled ||
-        Math.abs(ba.frequencyHz - bb.frequencyHz) > 1e-3 ||
-        Math.abs(ba.gainDb - bb.gainDb) > 1e-3 ||
-        Math.abs(ba.q - bb.q) > 1e-3
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
+  const hasEqBandChanged = haveEqBandsChanged;
 
   const handleBandPointerDown = (e: ReactPointerEvent<SVGGElement>, bandIndex: number) => {
     if (e.button !== 0 || chainBypassed || draggingBandRef.current) return;
@@ -2595,17 +2597,19 @@ export function FairlightRackPanel({
                     </g>
 
                     {/* Selected Band Individual Translucent Fill */}
-                    {selectedBand.enabled && chain.eq.enabled && chain.enabled && (
-                      <path
-                        data-testid="fairlight-eq-selected-band-curve"
-                        d={selectedBandPaths.fillPath}
-                        fill={selectedBand.colorHex}
-                        fillOpacity="0.16"
-                        stroke={selectedBand.colorHex}
-                        strokeOpacity="0.48"
-                        strokeWidth="1"
-                      />
-                    )}
+                    {selectedBand.enabled &&
+                      effectiveEqChain.eq.enabled &&
+                      effectiveEqChain.enabled && (
+                        <path
+                          data-testid="fairlight-eq-selected-band-curve"
+                          d={selectedBandPaths.fillPath}
+                          fill={selectedBand.colorHex}
+                          fillOpacity="0.16"
+                          stroke={selectedBand.colorHex}
+                          strokeOpacity="0.48"
+                          strokeWidth="1"
+                        />
+                      )}
 
                     {/* Combined Frequency Response Area & Curve */}
                     {!eqBypassed && (
@@ -2642,7 +2646,8 @@ export function FairlightRackPanel({
                         EQ_PAD_BOTTOM,
                       );
                       const isSelected = band.index === selectedBandIndex;
-                      const active = band.enabled && chain.eq.enabled && chain.enabled;
+                      const active =
+                        band.enabled && effectiveEqChain.eq.enabled && effectiveEqChain.enabled;
                       return (
                         <g
                           key={band.id}
@@ -2730,7 +2735,7 @@ export function FairlightRackPanel({
 
                 {/* 6-Band Quick Selector & Individual Bypass Strip */}
                 <div className="grid grid-cols-3 gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 sm:grid-cols-6">
-                  {chain.eq.bands.map((band) => {
+                  {effectiveEqChain.eq.bands.map((band) => {
                     const isSelected = band.index === selectedBandIndex;
                     const bandEffectivelyActive = band.enabled && !eqBypassed;
                     return (

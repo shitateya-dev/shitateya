@@ -152,10 +152,8 @@ function haveCurvePointsChanged(
   return false;
 }
 
-function haveColorCurvesChanged(a: ColorCurvesSpec, b: ColorCurvesSpec): boolean {
+export function haveColorCurvesChanged(a: ColorCurvesSpec, b: ColorCurvesSpec): boolean {
   return (
-    a.enabled !== b.enabled ||
-    a.presetId !== b.presetId ||
     haveCurvePointsChanged(a.hue_vs_hue, b.hue_vs_hue) ||
     haveCurvePointsChanged(a.hue_vs_sat, b.hue_vs_sat) ||
     haveCurvePointsChanged(a.hue_vs_lum, b.hue_vs_lum) ||
@@ -435,13 +433,13 @@ export function ColorCurvesPanel({
           <input
             type="checkbox"
             data-testid="color-curves-enabled-toggle"
-            checked={spec.enabled}
+            checked={effectiveSpec.enabled}
             disabled={disabled}
             onChange={(e) => handleToggleEnabled(e.target.checked)}
             className="h-3.5 w-3.5 rounded-[2px] accent-[var(--accent-focus)]"
           />
           <span className="whitespace-nowrap text-[10px] font-medium text-[var(--text-primary)]">
-            {spec.enabled ? "有効" : "無効"}
+            {effectiveSpec.enabled ? "有効" : "無効"}
           </span>
         </label>
 
@@ -496,7 +494,7 @@ export function ColorCurvesPanel({
         </div>
       </div>
 
-      {nodeBypassed && spec.enabled && (
+      {nodeBypassed && effectiveSpec.enabled && (
         <div
           data-testid="color-curves-node-bypass-notice"
           className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
@@ -514,7 +512,7 @@ export function ColorCurvesPanel({
       >
         {COLOR_CURVE_CHANNELS.map((channel) => {
           const isSelected = activeKind === channel.kind;
-          const isModified = !isCurveFlat(spec[channel.kind]);
+          const isModified = !isCurveFlat(effectiveSpec[channel.kind]);
           return (
             <button
               key={channel.kind}
@@ -762,7 +760,7 @@ export function ColorCurvesPanel({
         </div>
         <div data-testid="color-curves-presets" className="grid grid-cols-2 gap-1">
           {COLOR_CURVES_PRESETS.map((preset, idx) => {
-            const active = spec.enabled && spec.presetId === preset.id;
+            const active = effectiveSpec.enabled && effectiveSpec.presetId === preset.id;
             const spanFull =
               idx === COLOR_CURVES_PRESETS.length - 1 && COLOR_CURVES_PRESETS.length % 2 === 1;
             return (

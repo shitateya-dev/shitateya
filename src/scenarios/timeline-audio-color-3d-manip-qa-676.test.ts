@@ -9,7 +9,10 @@ import {
   trySetPointerCapture,
 } from "../app/pointerImeGuards";
 import { createDefaultFairlightChain } from "../features/audio/audioDspTypes";
-import { handleFairlightStudioKeyDown } from "../features/audio/FairlightRackPanel";
+import {
+  handleFairlightStudioKeyDown,
+  haveEqBandsChanged,
+} from "../features/audio/FairlightRackPanel";
 import { fairlightStudioActions } from "../features/audio/fairlightStudioStore";
 import { handleScene3DStudioKeyDown } from "../features/scene3d/Scene3DStudioPanel";
 import {
@@ -17,6 +20,7 @@ import {
   getScene3DState,
   scene3dActions,
 } from "../features/scene3d/scene3dStore";
+import { haveColorCurvesChanged } from "../features/timeline/ColorCurvesPanel";
 import { handleColorWheelsKeyDown } from "../features/timeline/ColorWheelsPanel";
 import { buildColorCurvesPresetSpec } from "../features/timeline/colorCurvesEngine";
 import {
@@ -142,10 +146,78 @@ describe("Issue #676: タイムライン・音声・色調整・立体編集の�
     }
 
     expect(curvesSrc).toContain("attachActiveDragAbortListeners");
+    expect(curvesSrc).toContain("onLostPointerCapture");
     expect(curvesSrc).toContain("draftSpec");
     expect(fairlightRackSrc).toContain("draftEqChain");
-    expect(timelineSrc).toContain("clearClipAudioFadeOverride");
     expect(fairlightMixerSrc).not.toContain("onPointerCancel={handlePointerUp}");
+
+    // B1: clip body & subtitle body pointerdown guard left button and double-drag
+    expect(timelineSrc).toMatch(
+      /const handleClipBodyPointerDown = [\s\S]{0,220}if \(e\.button !== 0 \|\| dragStateRef\.current\) return;/,
+    );
+    expect(timelineSrc).toMatch(
+      /const handleSubtitleBodyPointerDown = [\s\S]{0,220}if \(e\.button !== 0 \|\| dragStateRef\.current\) return;/,
+    );
+    // B2: fade drag never mutates global clipFades during pointermove & writes both ends on commit
+    expect(timelineSrc).toContain(
+      "fadeInMs: active.currentFadeInMs, fadeOutMs: active.oppositeFadeOutMs",
+    );
+    expect(timelineSrc).toContain(
+      "fadeInMs: active.oppositeFadeInMs, fadeOutMs: active.currentFadeOutMs",
+    );
+    expect(timelineSrc).not.toMatch(
+      /if \(activeDrag\.kind === "fade-in"\) \{[\s\S]{0,400}setClipAudioFade\(/,
+    );
+    // B3: synchronous dragStateRef update helper (no raw setDragState left)
+    expect(timelineSrc).not.toContain("setDragState({");
+    expect(timelineSrc).toContain("const activeDrag = dragStateRef.current;");
+    // N1: ruler scrub window fallback & guard against concurrent clip drag
+    expect(timelineSrc).toContain(
+      "if (e.button !== 0 || scrubbingRef.current || dragStateRef.current) return;",
+    );
+    expect(timelineSrc).toContain("if (!isRulerScrubbing || rulerCapturedRef.current) return;");
+  });
+
+  it("シナリオ 4 & 5（振る舞い検証）: プリセット付き元位置戻しカーブ 0 コミット & EQ 無変更/変更判定", () => {
+    const presetSpec = buildColorCurvesPresetSpec("teal_orange_cinema");
+    // Simulate drag moving and returning a point back to exact original coordinates while clearing presetId/enabling
+    const returnedPresetSpec = {
+      ...presetSpec,
+      enabled: true,
+      presetId: null,
+      hue_vs_hue: presetSpec.hue_vs_hue.map((pt) => ({ ...pt })),
+      hue_vs_sat: presetSpec.hue_vs_sat.map((pt) => ({ ...pt })),
+      hue_vs_lum: presetSpec.hue_vs_lum.map((pt) => ({ ...pt })),
+      lum_vs_sat: presetSpec.lum_vs_sat.map((pt) => ({ ...pt })),
+    };
+    expect(haveColorCurvesChanged(presetSpec, returnedPresetSpec)).toBe(false);
+    // Same check from disabled preset
+    expect(haveColorCurvesChanged({ ...presetSpec, enabled: false }, returnedPresetSpec)).toBe(
+      false,
+    );
+    // Actual point shift is detected
+    const modifiedSpec = {
+      ...returnedPresetSpec,
+      hue_vs_hue: [{ x: 0.35, y: 0.25 }],
+    };
+    expect(haveColorCurvesChanged(presetSpec, modifiedSpec)).toBe(true);
+
+    // EQ band change detection: unchanged / tiny epsilon vs real move
+    const baseChain = createDefaultFairlightChain();
+    expect(haveEqBandsChanged(baseChain, { ...baseChain, eq: { ...baseChain.eq } })).toBe(false);
+    const movedChain = {
+      ...baseChain,
+      eq: {
+        ...baseChain.eq,
+        bands: baseChain.eq.bands.map((b, i) =>
+          i === 3 ? { ...b, frequencyHz: 1120, gainDb: 12.5 } : b,
+        ) as typeof baseChain.eq.bands,
+      },
+    };
+    expect(haveEqBandsChanged(baseChain, movedChain)).toBe(true);
+    expect(
+      haveEqBandsChanged(baseChain, { ...baseChain, eq: { ...baseChain.eq, enabled: false } }),
+    ).toBe(true);
   });
 
   it("シナリオ 4: Fairlight ショートカットが IME 変換中に誤作動せず preventDefault も呼ばない", () => {

@@ -103,7 +103,6 @@ import {
 } from "./keyframeCurveMath";
 import { MarkersBeatPanel } from "./MarkersBeatPanel";
 import {
-  clearClipAudioFadeOverride,
   getAudioMixerState,
   notifyShuttleStop,
   resolveClipAudioFade,
@@ -881,6 +880,8 @@ export function MultiTrackTimeline({
   const activePointerTargetRef = useRef<HTMLElement | null>(null);
   const dragAbortCleanupRef = useRef<(() => void) | null>(null);
   const scrubbingRef = useRef(false);
+  const rulerCapturedRef = useRef(false);
+  const [isRulerScrubbing, setIsRulerScrubbing] = useState(false);
   const scrubPointerIdRef = useRef<number | null>(null);
   const scrubTargetRef = useRef<HTMLDivElement | null>(null);
   const scrubStartPlayheadMsRef = useRef<number>(0);
@@ -889,7 +890,10 @@ export function MultiTrackTimeline({
   const cancelRulerScrubRef = useRef<() => void>(() => {});
   const [dragState, setDragState] = useState<ClipDragInteraction | null>(null);
   const dragStateRef = useRef<ClipDragInteraction | null>(null);
-  dragStateRef.current = dragState;
+  const updateDragState = (next: ClipDragInteraction | null) => {
+    dragStateRef.current = next;
+    setDragState(next);
+  };
 
   useEffect(
     () => () => {
@@ -2046,6 +2050,40 @@ export function MultiTrackTimeline({
     };
   }, [dragState]);
 
+  const windowScrubHandlersRef = useRef<{
+    onMove: (clientX: number) => void;
+    onUp: () => void;
+    onCancel: () => void;
+  }>({
+    onMove: () => {},
+    onUp: () => {},
+    onCancel: () => {},
+  });
+
+  useEffect(() => {
+    if (!isRulerScrubbing || rulerCapturedRef.current) return;
+    const onPointerMove = (event: globalThis.PointerEvent) => {
+      if (!matchesActivePointerId(scrubPointerIdRef.current, event.pointerId)) return;
+      windowScrubHandlersRef.current.onMove(event.clientX);
+    };
+    const onPointerUp = (event: globalThis.PointerEvent) => {
+      if (!matchesActivePointerId(scrubPointerIdRef.current, event.pointerId)) return;
+      windowScrubHandlersRef.current.onUp();
+    };
+    const onPointerCancel = (event: globalThis.PointerEvent) => {
+      if (!matchesActivePointerId(scrubPointerIdRef.current, event.pointerId)) return;
+      windowScrubHandlersRef.current.onCancel();
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+    };
+  }, [isRulerScrubbing]);
+
   // Bind M (color marker at playhead), I (In point), O (Out point), Alt+X (clear I/O),
   // Shift+Delete (ripple delete), and R/Y/U/T/V (DaVinci Pro Trim Edit Modes)
   useEffect(() => {
@@ -2213,22 +2251,15 @@ export function MultiTrackTimeline({
     activePointerIdRef.current = null;
     activePointerTargetRef.current = null;
     clearDragAbortListeners();
-    setDragState(null);
+    updateDragState(null);
     releasePointerCaptureSafely(target, pointerId);
   };
 
   const cancelActiveClipDrag = () => {
     const active = dragStateRef.current;
     if (!active) return;
-    dragStateRef.current = null;
     releaseActiveClipDragState();
-    if (active.kind === "fade-in" || active.kind === "fade-out") {
-      if (!active.hadFadeOverride) {
-        clearClipAudioFadeOverride(active.clipId);
-      } else if (active.origFadeOverride) {
-        setClipAudioFade(active.clipId, active.origFadeOverride, active.clipDurationMs);
-      }
-    }
+    // fade-in/fade-out もドラッグ中はローカル下書きのみなのでグローバル復元・クリア不要
   };
   cancelActiveClipDragRef.current = cancelActiveClipDrag;
 
@@ -2248,6 +2279,8 @@ export function MultiTrackTimeline({
     const target = scrubTargetRef.current;
     const startPlayheadMs = scrubStartPlayheadMsRef.current;
     scrubbingRef.current = false;
+    rulerCapturedRef.current = false;
+    setIsRulerScrubbing(false);
     scrubPointerIdRef.current = null;
     scrubTargetRef.current = null;
     clearScrubAbortListeners();
@@ -2267,7 +2300,7 @@ export function MultiTrackTimeline({
     e.stopPropagation();
     proEditsStoreActions.selectAdjustmentClip(adj.id);
     beginTimelineDragCapture(e.currentTarget, e.pointerId);
-    setDragState({
+    updateDragState({
       kind: "adj-move",
       adjId: adj.id,
       origStartMs: adj.startMs,
@@ -2280,12 +2313,13 @@ export function MultiTrackTimeline({
   };
 
   const onRulerPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || scrubbingRef.current) return;
+    if (e.button !== 0 || scrubbingRef.current || dragStateRef.current) return;
     scrubbingRef.current = true;
     scrubPointerIdRef.current = e.pointerId;
     scrubTargetRef.current = e.currentTarget;
     scrubStartPlayheadMsRef.current = studio.playheadMs;
-    trySetPointerCapture(e.currentTarget, e.pointerId);
+    rulerCapturedRef.current = trySetPointerCapture(e.currentTarget, e.pointerId);
+    setIsRulerScrubbing(true);
     scrubAbortCleanupRef.current = attachActiveDragAbortListeners({
       onCancel: () => cancelRulerScrubRef.current(),
     });
@@ -2846,6 +2880,7 @@ export function MultiTrackTimeline({
     track: TimelineTrackDto_Serialize,
     clip: TimelineClipDto_Serialize,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     if (isTrackProtected(track.id)) {
       return;
@@ -2914,7 +2949,7 @@ export function MultiTrackTimeline({
             rightClipId: pair.rightClipId,
           });
           beginTimelineDragCapture(e.currentTarget, e.pointerId);
-          setDragState({
+          updateDragState({
             kind: "pro-trim",
             mode: "roll",
             trackId: track.id,
@@ -2932,7 +2967,7 @@ export function MultiTrackTimeline({
       } else if (trimMode === "slip" || trimMode === "slide") {
         const initialPlan = computePlanForProTrimMode(trimMode, track, clip, 0);
         beginTimelineDragCapture(e.currentTarget, e.pointerId);
-        setDragState({
+        updateDragState({
           kind: "pro-trim",
           mode: trimMode,
           trackId: track.id,
@@ -2948,7 +2983,7 @@ export function MultiTrackTimeline({
         const edge: "start" | "end" = relX < 0.35 ? "start" : "end";
         const initialPlan = computePlanForProTrimMode("ripple", track, clip, 0, { edge });
         beginTimelineDragCapture(e.currentTarget, e.pointerId);
-        setDragState({
+        updateDragState({
           kind: "pro-trim",
           mode: "ripple",
           trackId: track.id,
@@ -2971,7 +3006,7 @@ export function MultiTrackTimeline({
     if (alreadyInMultiSelection) {
       studio.selectClip(track.id, clip.id);
       beginTimelineDragCapture(e.currentTarget, e.pointerId);
-      setDragState({
+      updateDragState({
         kind: "batch-move",
         anchorTrackId: track.id,
         anchorClipId: clip.id,
@@ -2989,7 +3024,7 @@ export function MultiTrackTimeline({
     timelineEditingStoreActions.setSelectedClips([clickedRef]);
     studio.selectClip(track.id, clip.id);
     beginTimelineDragCapture(e.currentTarget, e.pointerId);
-    setDragState({
+    updateDragState({
       kind: "move",
       fromTrackId: track.id,
       toTrackId: track.id,
@@ -3020,7 +3055,7 @@ export function MultiTrackTimeline({
     const existingOverride = getAudioMixerState().clipFades[clip.id] ?? null;
     studio.selectClip(track.id, clip.id);
     beginTimelineDragCapture(e.currentTarget, e.pointerId);
-    setDragState({
+    updateDragState({
       kind: "fade-in",
       trackId: track.id,
       clipId: clip.id,
@@ -3048,7 +3083,7 @@ export function MultiTrackTimeline({
     const existingOverride = getAudioMixerState().clipFades[clip.id] ?? null;
     studio.selectClip(track.id, clip.id);
     beginTimelineDragCapture(e.currentTarget, e.pointerId);
-    setDragState({
+    updateDragState({
       kind: "fade-out",
       trackId: track.id,
       clipId: clip.id,
@@ -3081,7 +3116,7 @@ export function MultiTrackTimeline({
           leftClipId: pair.leftClipId,
           rightClipId: pair.rightClipId,
         });
-        setDragState({
+        updateDragState({
           kind: "pro-trim",
           mode: "roll",
           trackId: track.id,
@@ -3098,7 +3133,7 @@ export function MultiTrackTimeline({
       }
     } else if (trimMode === "ripple") {
       const initialPlan = computePlanForProTrimMode("ripple", track, clip, 0, { edge: "start" });
-      setDragState({
+      updateDragState({
         kind: "pro-trim",
         mode: "ripple",
         trackId: track.id,
@@ -3113,7 +3148,7 @@ export function MultiTrackTimeline({
       return;
     } else if (trimMode === "slip" || trimMode === "slide") {
       const initialPlan = computePlanForProTrimMode(trimMode, track, clip, 0);
-      setDragState({
+      updateDragState({
         kind: "pro-trim",
         mode: trimMode,
         trackId: track.id,
@@ -3127,7 +3162,7 @@ export function MultiTrackTimeline({
       return;
     }
 
-    setDragState({
+    updateDragState({
       kind: "trim-left",
       trackId: track.id,
       clipId: clip.id,
@@ -3159,7 +3194,7 @@ export function MultiTrackTimeline({
           leftClipId: pair.leftClipId,
           rightClipId: pair.rightClipId,
         });
-        setDragState({
+        updateDragState({
           kind: "pro-trim",
           mode: "roll",
           trackId: track.id,
@@ -3176,7 +3211,7 @@ export function MultiTrackTimeline({
       }
     } else if (trimMode === "ripple") {
       const initialPlan = computePlanForProTrimMode("ripple", track, clip, 0, { edge: "end" });
-      setDragState({
+      updateDragState({
         kind: "pro-trim",
         mode: "ripple",
         trackId: track.id,
@@ -3191,7 +3226,7 @@ export function MultiTrackTimeline({
       return;
     } else if (trimMode === "slip" || trimMode === "slide") {
       const initialPlan = computePlanForProTrimMode(trimMode, track, clip, 0);
-      setDragState({
+      updateDragState({
         kind: "pro-trim",
         mode: trimMode,
         trackId: track.id,
@@ -3205,7 +3240,7 @@ export function MultiTrackTimeline({
       return;
     }
 
-    setDragState({
+    updateDragState({
       kind: "trim-right",
       trackId: track.id,
       clipId: clip.id,
@@ -3242,6 +3277,7 @@ export function MultiTrackTimeline({
     track: TimelineTrackDto_Serialize,
     cue: SubtitleCueDto,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     if (isTrackProtected(track.id)) return;
 
@@ -3259,7 +3295,7 @@ export function MultiTrackTimeline({
 
     studio.setSelectedSubtitleCueId(cue.id);
     beginTimelineDragCapture(e.currentTarget, e.pointerId);
-    setDragState({
+    updateDragState({
       kind: "subtitle-move",
       trackId: track.id,
       cue,
@@ -3283,7 +3319,7 @@ export function MultiTrackTimeline({
     if (isTrackProtected(track.id)) return;
     studio.setSelectedSubtitleCueId(cue.id);
     beginTimelineDragCapture(e.currentTarget, e.pointerId);
-    setDragState({
+    updateDragState({
       kind: "subtitle-trim-left",
       trackId: track.id,
       cue,
@@ -3306,7 +3342,7 @@ export function MultiTrackTimeline({
     if (isTrackProtected(track.id)) return;
     studio.setSelectedSubtitleCueId(cue.id);
     beginTimelineDragCapture(e.currentTarget, e.pointerId);
-    setDragState({
+    updateDragState({
       kind: "subtitle-trim-right",
       trackId: track.id,
       cue,
@@ -3320,21 +3356,22 @@ export function MultiTrackTimeline({
   };
 
   const handleClipPointerMoveCoords = (clientX: number, clientY: number) => {
-    if (!dragState) return;
-    const dx = clientX - dragState.startClientX;
+    const activeDrag = dragStateRef.current;
+    if (!activeDrag) return;
+    const dx = clientX - activeDrag.startClientX;
     const deltaMs = pxToMs(dx);
 
-    if (dragState.kind === "keyframe-move") {
-      const moved = dragState.moved || Math.abs(dx) > 2;
+    if (activeDrag.kind === "keyframe-move") {
+      const moved = activeDrag.moved || Math.abs(dx) > 2;
       const rawLocalMs = clampKeyframeTimeMs(
-        dragState.origTimeMs + deltaMs,
-        dragState.clipDurationMs,
+        activeDrag.origTimeMs + deltaMs,
+        activeDrag.clipDurationMs,
       );
       let nextLocalMs = rawLocalMs;
       let snapGuideMs: number | null = null;
       if (studio.snapEnabled) {
         const thresholdMs = Math.max(80, pxToMs(8));
-        const absRaw = dragState.clipStartMs + rawLocalMs;
+        const absRaw = activeDrag.clipStartMs + rawLocalMs;
         const snapTargets = [studio.playheadMs, ...activeMarkers.map((m) => m.timeMs)];
         let bestDist = thresholdMs + 1;
         let bestAbs: number | null = null;
@@ -3347,14 +3384,14 @@ export function MultiTrackTimeline({
         }
         if (bestAbs !== null) {
           nextLocalMs = clampKeyframeTimeMs(
-            bestAbs - dragState.clipStartMs,
-            dragState.clipDurationMs,
+            bestAbs - activeDrag.clipStartMs,
+            activeDrag.clipDurationMs,
           );
-          snapGuideMs = dragState.clipStartMs + nextLocalMs;
+          snapGuideMs = activeDrag.clipStartMs + nextLocalMs;
         }
       }
-      setDragState({
-        ...dragState,
+      updateDragState({
+        ...activeDrag,
         currentTimeMs: nextLocalMs,
         snapGuideMs,
         moved,
@@ -3362,43 +3399,49 @@ export function MultiTrackTimeline({
       return;
     }
 
-    if (dragState.kind === "pro-trim") {
-      const targetTrack = timeline.tracks.find((item) => item.id === dragState.trackId);
-      const targetClip = targetTrack?.clips.find((item) => item.id === dragState.clipId);
+    if (activeDrag.kind === "pro-trim") {
+      const targetTrack = timeline.tracks.find((item) => item.id === activeDrag.trackId);
+      const targetClip = targetTrack?.clips.find((item) => item.id === activeDrag.clipId);
       if (!targetTrack || !targetClip) return;
-      const nextPlan = computePlanForProTrimMode(dragState.mode, targetTrack, targetClip, deltaMs, {
-        edge: dragState.edge,
-        leftClipId: dragState.leftClipId,
-        rightClipId: dragState.rightClipId,
-      });
-      setDragState({
-        ...dragState,
+      const nextPlan = computePlanForProTrimMode(
+        activeDrag.mode,
+        targetTrack,
+        targetClip,
+        deltaMs,
+        {
+          edge: activeDrag.edge,
+          leftClipId: activeDrag.leftClipId,
+          rightClipId: activeDrag.rightClipId,
+        },
+      );
+      updateDragState({
+        ...activeDrag,
         deltaMs,
         plan: nextPlan,
-        moved: dragState.moved || Math.abs(dx) > 2,
+        moved: activeDrag.moved || Math.abs(dx) > 2,
       });
       return;
     }
 
-    if (dragState.kind === "move") {
-      const dy = clientY - dragState.startClientY;
+    if (activeDrag.kind === "move") {
+      const dy = clientY - activeDrag.startClientY;
       const moved =
-        dragState.moved || Math.abs(dx) > 3 || Math.abs(dy) >= VERTICAL_TRACK_DRAG_THRESHOLD_PX;
-      const rawStart = Math.max(0, dragState.origStartMs + deltaMs);
+        activeDrag.moved || Math.abs(dx) > 3 || Math.abs(dy) >= VERTICAL_TRACK_DRAG_THRESHOLD_PX;
+      const rawStart = Math.max(0, activeDrag.origStartMs + deltaMs);
       const { snappedMs, guideMs } = applyMagneticSnap(
         rawStart,
-        dragState.origDurationMs,
-        dragState.clipId,
+        activeDrag.origDurationMs,
+        activeDrag.clipId,
       );
       const verticalResolution = resolveVerticalTrackMove(
-        dragState.fromTrackId,
+        activeDrag.fromTrackId,
         clientY,
-        dragState.startClientY,
+        activeDrag.startClientY,
       );
-      setDragState({
-        ...dragState,
-        toTrackId: verticalResolution.targetTrackId ?? dragState.fromTrackId,
-        hoveredTrackId: verticalResolution.hoveredTrackId ?? dragState.fromTrackId,
+      updateDragState({
+        ...activeDrag,
+        toTrackId: verticalResolution.targetTrackId ?? activeDrag.fromTrackId,
+        hoveredTrackId: verticalResolution.hoveredTrackId ?? activeDrag.fromTrackId,
         isTargetCompatible: verticalResolution.compatible,
         currentStartMs: snappedMs,
         snapGuideMs: guideMs,
@@ -3407,15 +3450,15 @@ export function MultiTrackTimeline({
       return;
     }
 
-    if (dragState.kind === "trim-left") {
+    if (activeDrag.kind === "trim-left") {
       const minDur = 200;
-      const maxDelta = dragState.origDurationMs - minDur;
-      const clampedDelta = Math.max(-dragState.origStartMs, Math.min(maxDelta, deltaMs));
-      const nextStart = dragState.origStartMs + clampedDelta;
-      const nextDur = dragState.origDurationMs - clampedDelta;
-      const nextSourceIn = Math.max(0, dragState.origSourceInMs + clampedDelta);
-      setDragState({
-        ...dragState,
+      const maxDelta = activeDrag.origDurationMs - minDur;
+      const clampedDelta = Math.max(-activeDrag.origStartMs, Math.min(maxDelta, deltaMs));
+      const nextStart = activeDrag.origStartMs + clampedDelta;
+      const nextDur = activeDrag.origDurationMs - clampedDelta;
+      const nextSourceIn = Math.max(0, activeDrag.origSourceInMs + clampedDelta);
+      updateDragState({
+        ...activeDrag,
         currentStartMs: nextStart,
         currentDurationMs: nextDur,
         currentSourceInMs: nextSourceIn,
@@ -3423,27 +3466,27 @@ export function MultiTrackTimeline({
       return;
     }
 
-    if (dragState.kind === "trim-right") {
-      const nextDur = Math.max(200, dragState.origDurationMs + deltaMs);
-      setDragState({
-        ...dragState,
+    if (activeDrag.kind === "trim-right") {
+      const nextDur = Math.max(200, activeDrag.origDurationMs + deltaMs);
+      updateDragState({
+        ...activeDrag,
         currentDurationMs: nextDur,
       });
       return;
     }
 
-    if (dragState.kind === "batch-move") {
-      const moved = dragState.moved || Math.abs(dx) > 3;
-      const rawAnchorStart = Math.max(0, dragState.anchorOrigStartMs + deltaMs);
+    if (activeDrag.kind === "batch-move") {
+      const moved = activeDrag.moved || Math.abs(dx) > 3;
+      const rawAnchorStart = Math.max(0, activeDrag.anchorOrigStartMs + deltaMs);
       const { snappedMs, guideMs } = applyMagneticSnap(
         rawAnchorStart,
-        dragState.anchorDurationMs,
-        dragState.anchorClipId,
+        activeDrag.anchorDurationMs,
+        activeDrag.anchorClipId,
       );
-      const proposedDelta = snappedMs - dragState.anchorOrigStartMs;
-      const previewPlan = computeBatchMovePlan(timeline, dragState.selectedClips, proposedDelta);
-      setDragState({
-        ...dragState,
+      const proposedDelta = snappedMs - activeDrag.anchorOrigStartMs;
+      const previewPlan = computeBatchMovePlan(timeline, activeDrag.selectedClips, proposedDelta);
+      updateDragState({
+        ...activeDrag,
         deltaMs: previewPlan.clampedDeltaMs,
         snapGuideMs: guideMs,
         moved,
@@ -3451,50 +3494,50 @@ export function MultiTrackTimeline({
       return;
     }
 
-    if (dragState.kind === "fade-in") {
+    if (activeDrag.kind === "fade-in") {
       const nextFadeInMs = computeFadeHandleDragMs({
         edge: "in",
-        origFadeMs: dragState.origFadeInMs,
+        origFadeMs: activeDrag.origFadeInMs,
         deltaPx: dx,
         pxPerSecond,
-        clipDurationMs: dragState.clipDurationMs,
-        oppositeFadeMs: dragState.oppositeFadeOutMs,
+        clipDurationMs: activeDrag.clipDurationMs,
+        oppositeFadeMs: activeDrag.oppositeFadeOutMs,
       });
-      setClipAudioFade(dragState.clipId, { fadeInMs: nextFadeInMs }, dragState.clipDurationMs);
-      setDragState({
-        ...dragState,
+      // ドラッグ中はローカル下書きのみ更新（確定までグローバル clipFades を汚染しない）
+      updateDragState({
+        ...activeDrag,
         currentFadeInMs: nextFadeInMs,
       });
       return;
     }
 
-    if (dragState.kind === "fade-out") {
+    if (activeDrag.kind === "fade-out") {
       const nextFadeOutMs = computeFadeHandleDragMs({
         edge: "out",
-        origFadeMs: dragState.origFadeOutMs,
+        origFadeMs: activeDrag.origFadeOutMs,
         deltaPx: dx,
         pxPerSecond,
-        clipDurationMs: dragState.clipDurationMs,
-        oppositeFadeMs: dragState.oppositeFadeInMs,
+        clipDurationMs: activeDrag.clipDurationMs,
+        oppositeFadeMs: activeDrag.oppositeFadeInMs,
       });
-      setClipAudioFade(dragState.clipId, { fadeOutMs: nextFadeOutMs }, dragState.clipDurationMs);
-      setDragState({
-        ...dragState,
+      // ドラッグ中はローカル下書きのみ更新（確定までグローバル clipFades を汚染しない）
+      updateDragState({
+        ...activeDrag,
         currentFadeOutMs: nextFadeOutMs,
       });
       return;
     }
 
-    if (dragState.kind === "adj-move") {
-      const moved = dragState.moved || Math.abs(dx) > 3;
-      const rawStart = Math.max(0, dragState.origStartMs + deltaMs);
+    if (activeDrag.kind === "adj-move") {
+      const moved = activeDrag.moved || Math.abs(dx) > 3;
+      const rawStart = Math.max(0, activeDrag.origStartMs + deltaMs);
       const { snappedMs, guideMs } = applyMagneticSnap(
         rawStart,
-        dragState.origDurationMs,
-        dragState.adjId,
+        activeDrag.origDurationMs,
+        activeDrag.adjId,
       );
-      setDragState({
-        ...dragState,
+      updateDragState({
+        ...activeDrag,
         currentStartMs: snappedMs,
         snapGuideMs: guideMs,
         moved,
@@ -3502,18 +3545,18 @@ export function MultiTrackTimeline({
       return;
     }
 
-    if (dragState.kind === "subtitle-move") {
-      const moved = dragState.moved || Math.abs(dx) > 3;
+    if (activeDrag.kind === "subtitle-move") {
+      const moved = activeDrag.moved || Math.abs(dx) > 3;
       const next = computeSubtitleCueMove({
-        origStartMs: dragState.origStartMs,
-        origEndMs: dragState.origEndMs,
+        origStartMs: activeDrag.origStartMs,
+        origEndMs: activeDrag.origEndMs,
         deltaMs,
-        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapPointsMs: subtitleSnapPointsMs(activeDrag.cue.id),
         snapEnabled: studio.snapEnabled,
         snapThresholdMs: Math.max(120, pxToMs(10)),
       });
-      setDragState({
-        ...dragState,
+      updateDragState({
+        ...activeDrag,
         currentStartMs: next.startMs,
         currentEndMs: next.endMs,
         snapGuideMs: next.snapGuideMs,
@@ -3522,18 +3565,18 @@ export function MultiTrackTimeline({
       return;
     }
 
-    if (dragState.kind === "subtitle-trim-left") {
+    if (activeDrag.kind === "subtitle-trim-left") {
       const next = computeSubtitleCueTrimLeft({
-        origStartMs: dragState.origStartMs,
-        origEndMs: dragState.origEndMs,
+        origStartMs: activeDrag.origStartMs,
+        origEndMs: activeDrag.origEndMs,
         deltaMs,
         minDurationMs: MIN_SUBTITLE_CUE_DURATION_MS,
-        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapPointsMs: subtitleSnapPointsMs(activeDrag.cue.id),
         snapEnabled: studio.snapEnabled,
         snapThresholdMs: Math.max(120, pxToMs(10)),
       });
-      setDragState({
-        ...dragState,
+      updateDragState({
+        ...activeDrag,
         currentStartMs: next.startMs,
         currentEndMs: next.endMs,
         snapGuideMs: next.snapGuideMs,
@@ -3541,18 +3584,18 @@ export function MultiTrackTimeline({
       return;
     }
 
-    if (dragState.kind === "subtitle-trim-right") {
+    if (activeDrag.kind === "subtitle-trim-right") {
       const next = computeSubtitleCueTrimRight({
-        origStartMs: dragState.origStartMs,
-        origEndMs: dragState.origEndMs,
+        origStartMs: activeDrag.origStartMs,
+        origEndMs: activeDrag.origEndMs,
         deltaMs,
         minDurationMs: MIN_SUBTITLE_CUE_DURATION_MS,
-        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapPointsMs: subtitleSnapPointsMs(activeDrag.cue.id),
         snapEnabled: studio.snapEnabled,
         snapThresholdMs: Math.max(120, pxToMs(10)),
       });
-      setDragState({
-        ...dragState,
+      updateDragState({
+        ...activeDrag,
         currentStartMs: next.startMs,
         currentEndMs: next.endMs,
         snapGuideMs: next.snapGuideMs,
@@ -3620,7 +3663,7 @@ export function MultiTrackTimeline({
       if (active.currentFadeInMs !== active.origFadeInMs) {
         setClipAudioFade(
           active.clipId,
-          { fadeInMs: active.currentFadeInMs },
+          { fadeInMs: active.currentFadeInMs, fadeOutMs: active.oppositeFadeOutMs },
           active.clipDurationMs,
         );
         void persistClipAudioMix(
@@ -3638,7 +3681,7 @@ export function MultiTrackTimeline({
       if (active.currentFadeOutMs !== active.origFadeOutMs) {
         setClipAudioFade(
           active.clipId,
-          { fadeOutMs: active.currentFadeOutMs },
+          { fadeInMs: active.oppositeFadeInMs, fadeOutMs: active.currentFadeOutMs },
           active.clipDurationMs,
         );
         void persistClipAudioMix(
@@ -3751,6 +3794,11 @@ export function MultiTrackTimeline({
     onMove: handleClipPointerMoveCoords,
     onUp: commitActiveClipPointerUp,
     onCancel: cancelActiveClipDrag,
+  };
+  windowScrubHandlersRef.current = {
+    onMove: updatePlayheadFromClientX,
+    onUp: () => finishRulerScrub(false),
+    onCancel: () => finishRulerScrub(true),
   };
 
   const rulerStepSec = studio.timelineZoom >= 2 ? 1 : studio.timelineZoom >= 1 ? 2 : 5;
@@ -5877,7 +5925,7 @@ export function MultiTrackTimeline({
                                         e.stopPropagation();
                                         beginTimelineDragCapture(e.currentTarget, e.pointerId);
                                         studio.selectClip(track.id, clip.id);
-                                        setDragState({
+                                        updateDragState({
                                           kind: "keyframe-move",
                                           trackId: track.id,
                                           clipId: clip.id,
