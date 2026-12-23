@@ -1,4 +1,4 @@
-import { act, createElement } from "react";
+import { act, createElement, Fragment, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -169,6 +169,21 @@ class TestElement extends TestNode {
   checked = false;
   disabled = false;
   open = false;
+  private _selected = false;
+
+  get selected(): boolean {
+    return this._selected;
+  }
+  set selected(v: boolean) {
+    this._selected = Boolean(v);
+    if (this._selected && this.tagName === "OPTION" && this.parentNode) {
+      for (const sibling of this.parentNode.childNodes) {
+        if (sibling !== this && sibling instanceof TestElement && sibling.tagName === "OPTION") {
+          sibling._selected = false;
+        }
+      }
+    }
+  }
 
   constructor(tag: string, doc: TestDocument | null, ns = "http://www.w3.org/1999/xhtml") {
     super(1, tag.toUpperCase(), doc);
@@ -558,6 +573,13 @@ function createHarness() {
   };
 }
 
+function LayoutEffectProbe({ trigger, onCommit }: { trigger: boolean; onCommit: () => void }) {
+  useLayoutEffect(() => {
+    if (trigger) onCommit();
+  }, [trigger, onCommit]);
+  return null;
+}
+
 describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ画面の状態分離シナリオ", () => {
   let harness: ReturnType<typeof createHarness>;
 
@@ -611,19 +633,32 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
       }),
     );
 
-    // クリップAでプリセット適用 → 案A保存 → 全体リセットでデフォルトへ戻す（クリップBと同じデフォルト仕様にする）
+    // クリップAでプリセット適用 → 案A保存 → 別 act() で全体リセット（disabled 解除後に押下してクリップBと同じデフォルト仕様へ戻す）
     await act(async () => {
       clickEl(
         harness.container.findByTestId("color-curves-preset-teal_orange_cinema") as TestElement,
       );
+    });
+    expect(harness.container.findByTestId("color-curves-reset-all-btn")?.disabled).toBe(false);
+    await act(async () => {
       clickEl(harness.container.findByTestId("color-curves-save-a-btn") as TestElement);
       clickEl(harness.container.findByTestId("color-curves-reset-all-btn") as TestElement);
     });
+    expect(harness.container.findByTestId("color-curves-reset-all-btn")?.disabled).toBe(true);
+    expect(
+      resolveClipColorCurves(getColorCurvesStoreSnapshot(), "proj_1", "clip_a").presetId,
+    ).toBeNull();
+    expect(resolveClipColorCurves(getColorCurvesStoreSnapshot(), "proj_1", "clip_a").enabled).toBe(
+      false,
+    );
     expect(harness.container.findByTestId("color-curves-ab-toggle")?.disabled).toBe(false);
     expect(
       harness.container.findByTestId("color-curves-save-a-btn")?.getAttribute("aria-pressed"),
     ).toBe("true");
-    expect(harness.container.findByTestId("color-curves-ab-diff-badge")).not.toBeNull();
+    expect(harness.container.findByTestId("color-curves-save-a-btn")?.textContent).toContain("済");
+    const abDiffBadgeA = harness.container.findByTestId("color-curves-ab-diff-badge");
+    expect(abDiffBadgeA).not.toBeNull();
+    expect(abDiffBadgeA?.textContent).toContain("差分");
 
     // 自作ルックを 1 件保存して書き出し可能にしてから、下書き・favDraft・検索・お気に入り絞り込み・共有ドロワー・JSON 下書き・重複ポリシーを設定
     await act(async () => {
@@ -673,6 +708,13 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
       clickEl(harness.container.findByTestId("color-curves-copy-json-btn") as TestElement);
     });
     expect(writeText).toHaveBeenCalledTimes(1);
+    const policyBeforeSwitch = harness.container.findByTestId(
+      "color-curves-import-policy-select",
+    ) as TestElement;
+    const selectedBefore = policyBeforeSwitch.options.find(
+      (opt) => (opt as unknown as { selected?: boolean }).selected,
+    );
+    expect(selectedBefore?.getAttribute("value")).toBe("overwrite");
 
     // 同一スペック（デフォルト）のクリップBへ切替
     await harness.render(
@@ -691,9 +733,15 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
     expect(
       harness.container.findByTestId("color-curves-save-a-btn")?.getAttribute("aria-pressed"),
     ).toBe("false");
+    expect(harness.container.findByTestId("color-curves-save-a-btn")?.textContent).not.toContain(
+      "済",
+    );
     expect(
       harness.container.findByTestId("color-curves-save-b-btn")?.getAttribute("aria-pressed"),
     ).toBe("false");
+    expect(harness.container.findByTestId("color-curves-save-b-btn")?.textContent).not.toContain(
+      "済",
+    );
     expect(harness.container.findByTestId("color-curves-preset-feedback")).toBeNull();
 
     // 全下書き・favDraft・検索・お気に入り絞り込み・共有ドロワー・Escape 登録が初期化されていること
@@ -736,10 +784,57 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
     const policySelect = harness.container.findByTestId(
       "color-curves-import-policy-select",
     ) as TestElement;
-    const selectedPolicy =
-      policySelect.options.find((opt) => (opt as unknown as { selected?: boolean }).selected) ??
-      policySelect.options[0];
+    const selectedPolicy = policySelect.options.find(
+      (opt) => (opt as unknown as { selected?: boolean }).selected,
+    );
     expect(selectedPolicy?.getAttribute("value")).toBe("skip");
+
+    // A→B→A 復帰時の保留中 clipboard.writeText reject も scopeEpochRef により漏れないこと
+    let rejectCopyA!: (err: Error) => void;
+    writeText.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectCopyA = reject;
+        }),
+    );
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: studioA,
+        selectedClip: clipA,
+        initialColorCurvesOpen: true,
+      }),
+    );
+    await act(async () => {
+      clickEl(harness.container.findByTestId("color-curves-exchange-toggle") as TestElement);
+    });
+    await act(async () => {
+      clickEl(harness.container.findByTestId("color-curves-export-json-btn") as TestElement);
+    });
+    await act(async () => {
+      clickEl(harness.container.findByTestId("color-curves-copy-json-btn") as TestElement);
+    });
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: studioB,
+        selectedClip: clipB,
+        initialColorCurvesOpen: true,
+      }),
+    );
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: studioA,
+        selectedClip: clipA,
+        initialColorCurvesOpen: true,
+      }),
+    );
+    await act(async () => {
+      rejectCopyA(new Error("clipboard denied"));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      clickEl(harness.container.findByTestId("color-curves-exchange-toggle") as TestElement);
+    });
+    expect(harness.container.findByTestId("color-curves-exchange-feedback")).toBeNull();
   });
 
   it("シナリオ 2 (blur 非誤コミット): クリップAで有効な精密数値下書きをフォーカス中にBへ切り替えて blur しても B の spec へ誤コミットされない", async () => {
@@ -768,12 +863,26 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
     colorCurvesActions.setClipColorCurves("proj_blur", "clip_a", seedSpec);
     colorCurvesActions.setClipColorCurves("proj_blur", "clip_b", seedSpec);
 
+    let blurFiredInLayout = false;
+    let ptXInputRef: TestElement | null = null;
+    const fireBlurInLayout = () => {
+      if (!blurFiredInLayout && ptXInputRef) {
+        blurFiredInLayout = true;
+        ptXInputRef.blur();
+      }
+    };
+
     await harness.render(
-      createElement(ColorWheelsPanel, {
-        studio: studioA,
-        selectedClip: clipA,
-        initialColorCurvesOpen: true,
-      }),
+      createElement(
+        Fragment,
+        null,
+        createElement(ColorWheelsPanel, {
+          studio: studioA,
+          selectedClip: clipA,
+          initialColorCurvesOpen: true,
+        }),
+        createElement(LayoutEffectProbe, { trigger: false, onCommit: fireBlurInLayout }),
+      ),
     );
 
     const pt0 = harness.container.findByTestId("color-curve-point-0") as TestElement;
@@ -790,22 +899,26 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
     });
 
     const ptXInput = harness.container.findByTestId("color-curves-point-x-input") as TestElement;
+    ptXInputRef = ptXInput;
     await act(async () => {
       ptXInput.focus();
       setInputValue(ptXInput, "240");
     });
 
-    // クリップBへ切替後、古い入力要素の blur が遅れて発火するケースを再現
+    // クリップBへ切替えた直後・useEffect 実行前のレース窓（useLayoutEffect）で古い入力要素の blur が走るケースを検証
     await harness.render(
-      createElement(ColorWheelsPanel, {
-        studio: studioB,
-        selectedClip: clipB,
-        initialColorCurvesOpen: true,
-      }),
+      createElement(
+        Fragment,
+        null,
+        createElement(ColorWheelsPanel, {
+          studio: studioB,
+          selectedClip: clipB,
+          initialColorCurvesOpen: true,
+        }),
+        createElement(LayoutEffectProbe, { trigger: true, onCommit: fireBlurInLayout }),
+      ),
     );
-    await act(async () => {
-      ptXInput.blur();
-    });
+    expect(blurFiredInLayout).toBe(true);
 
     const bAfter = resolveClipColorCurves(getColorCurvesStoreSnapshot(), "proj_blur", "clip_b");
     expect(bAfter.hue_vs_hue[0].x).toBeCloseTo(0.25, 3);
@@ -859,11 +972,21 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
       (harness.container.findByTestId("color-curves-preset-name-input") as TestElement).value,
     ).toBe("");
 
-    // クリップBを編集・Undo してもクリップAに影響しない
+    // クリップBを編集 → 別 act() で Undo 有効化を確認してから Undo してもクリップAに影響しない
     await act(async () => {
       clickEl(harness.container.findByTestId("color-curves-preset-deep_sky_blue") as TestElement);
+    });
+    expect(harness.container.findByTestId("color-curves-undo-btn")?.disabled).toBe(false);
+    expect(
+      resolveClipColorCurves(getColorCurvesStoreSnapshot(), "proj_hist", "clip_b").presetId,
+    ).toBe("deep_sky_blue");
+    await act(async () => {
       clickEl(harness.container.findByTestId("color-curves-undo-btn") as TestElement);
     });
+    expect(
+      resolveClipColorCurves(getColorCurvesStoreSnapshot(), "proj_hist", "clip_b").presetId,
+    ).toBeNull();
+    expect(harness.container.findByTestId("color-curves-redo-btn")?.disabled).toBe(false);
     expect(
       getClipColorCurvesHistoryCounts(getColorCurvesStoreSnapshot(), "proj_hist", "clip_a")
         .undoCount,
@@ -953,12 +1076,14 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
       }),
     );
     await act(async () => {
+      clickEl(harness.container.findByTestId("color-grade-copy-btn") as TestElement);
       clickEl(harness.container.findByTestId("color-curves-save-a-btn") as TestElement);
       setInputValue(
         harness.container.findByTestId("color-curves-preset-name-input") as TestElement,
         "衝突A",
       );
     });
+    expect(harness.container.findByTestId("color-wheels-status")).not.toBeNull();
     expect(harness.container.findByTestId("color-curves-ab-toggle")?.disabled).toBe(false);
 
     await harness.render(
@@ -968,6 +1093,7 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
         initialColorCurvesOpen: true,
       }),
     );
+    expect(harness.container.findByTestId("color-wheels-status")).toBeNull();
     expect(harness.container.findByTestId("color-curves-ab-toggle")?.disabled).toBe(true);
     expect(
       (harness.container.findByTestId("color-curves-preset-name-input") as TestElement).value,
@@ -1002,14 +1128,25 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
       "ティール＆オレンジ",
     );
 
-    // 3. 同一 clip.id が別トラック v1 -> v2 へ移動すると UI 一時状態は初期化されつつストア値は維持
+    // 3. 同一 projectId ("proj_mv") のまま同一 clip.id が別トラック v1 -> v2 へ移動すると UI 一時状態のみ初期化されストア確定値・バッジは維持
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: makeStudio("proj_mv", [{ id: "v1", name: "V1", clips: [clipC] }], "c"),
+        selectedClip: clipC,
+        initialColorCurvesOpen: true,
+      }),
+    );
     await act(async () => {
+      clickEl(
+        harness.container.findByTestId("color-curves-preset-teal_orange_cinema") as TestElement,
+      );
       clickEl(harness.container.findByTestId("color-curves-save-a-btn") as TestElement);
       setInputValue(
         harness.container.findByTestId("color-curves-preset-name-input") as TestElement,
         "トラックV1下書き",
       );
     });
+    expect(harness.container.findByTestId("color-curves-ab-toggle")?.disabled).toBe(false);
     await harness.render(
       createElement(ColorWheelsPanel, {
         studio: makeStudio("proj_mv", [{ id: "v2", name: "V2", clips: [clipC] }], "c"),
@@ -1021,6 +1158,12 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
     expect(
       (harness.container.findByTestId("color-curves-preset-name-input") as TestElement).value,
     ).toBe("");
+    expect(resolveClipColorCurves(getColorCurvesStoreSnapshot(), "proj_mv", "c").presetId).toBe(
+      "teal_orange_cinema",
+    );
+    expect(harness.container.findByTestId("timeline-color-curves-badge")?.textContent).toContain(
+      "ティール＆オレンジ",
+    );
 
     // 4. クリップA → 未選択 → クリップA でも UI 一時状態が初期化されること
     await act(async () => {
@@ -1051,13 +1194,32 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
     };
     const onChangeB = vi.fn();
 
+    let dragEventsFiredInLayout = false;
+    const fireDragInLayout = () => {
+      if (!dragEventsFiredInLayout) {
+        dragEventsFiredInLayout = true;
+        harness.win.dispatchEvent({
+          type: "pointermove",
+          pointerId: 42,
+          clientX: 180,
+          clientY: 20,
+        });
+        harness.win.dispatchEvent({ type: "pointerup", pointerId: 42 });
+      }
+    };
+
     await harness.render(
-      createElement(ColorCurvesPanel, {
-        spec: startSpec,
-        clipScopeKey: "drag-a",
-        onChange: () => {},
-        onResetAll: () => {},
-      }),
+      createElement(
+        Fragment,
+        null,
+        createElement(ColorCurvesPanel, {
+          spec: startSpec,
+          clipScopeKey: "drag-a",
+          onChange: () => {},
+          onResetAll: () => {},
+        }),
+        createElement(LayoutEffectProbe, { trigger: false, onCommit: fireDragInLayout }),
+      ),
     );
 
     const pt0 = harness.container.findByTestId("color-curve-point-0") as TestElement;
@@ -1072,20 +1234,21 @@ describe("Issue #1221: クリップ切替時の色相・彩度・輝度カーブ
       });
     });
 
-    // クリップBへ切り替えた直後に pointermove & pointerup を送出
+    // クリップBへ切り替えた直後・useEffect 実行前のレース窓（useLayoutEffect）で pointermove / pointerup を送出
     await harness.render(
-      createElement(ColorCurvesPanel, {
-        spec: createDefaultColorCurvesSpec(),
-        clipScopeKey: "drag-b",
-        onChange: onChangeB,
-        onResetAll: () => {},
-      }),
+      createElement(
+        Fragment,
+        null,
+        createElement(ColorCurvesPanel, {
+          spec: createDefaultColorCurvesSpec(),
+          clipScopeKey: "drag-b",
+          onChange: onChangeB,
+          onResetAll: () => {},
+        }),
+        createElement(LayoutEffectProbe, { trigger: true, onCommit: fireDragInLayout }),
+      ),
     );
-    await act(async () => {
-      harness.win.dispatchEvent({ type: "pointermove", pointerId: 42, clientX: 180, clientY: 20 });
-      harness.win.dispatchEvent({ type: "pointerup", pointerId: 42 });
-    });
-
+    expect(dragEventsFiredInLayout).toBe(true);
     expect(onChangeB).not.toHaveBeenCalled();
     expect(harness.container.findByTestId("color-curves-point-x-input")).toBeNull();
   });
