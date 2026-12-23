@@ -126,19 +126,30 @@ impl TransactionRollbackSnapshot {
 
             match orig_clip_entry {
                 Some((orig_track_id, orig_clip)) => {
-                    let mut restored = false;
-                    for track in &mut seq.tracks {
-                        if let Some(live_clip) = track.clips.iter_mut().find(|c| c.id == *tid) {
-                            *live_clip = orig_clip.clone();
-                            restored = true;
-                            break;
+                    let orig_track_idx = seq.tracks.iter().position(|t| t.id == orig_track_id);
+                    if let Some(target_idx) = orig_track_idx {
+                        let mut replaced_on_orig = false;
+                        for (ti, track) in seq.tracks.iter_mut().enumerate() {
+                            if ti == target_idx {
+                                if let Some(live_clip) =
+                                    track.clips.iter_mut().find(|c| c.id == *tid)
+                                {
+                                    *live_clip = orig_clip.clone();
+                                    replaced_on_orig = true;
+                                }
+                            } else {
+                                track.clips.retain(|c| c.id != *tid);
+                            }
                         }
-                    }
-                    if !restored {
-                        if let Some(orig_track) =
-                            seq.tracks.iter_mut().find(|t| t.id == orig_track_id)
-                        {
-                            orig_track.clips.push(orig_clip.clone());
+                        if !replaced_on_orig {
+                            seq.tracks[target_idx].clips.push(orig_clip.clone());
+                        }
+                    } else {
+                        for track in &mut seq.tracks {
+                            if let Some(live_clip) = track.clips.iter_mut().find(|c| c.id == *tid) {
+                                *live_clip = orig_clip.clone();
+                                break;
+                            }
                         }
                     }
                 }
@@ -325,6 +336,11 @@ pub fn compute_clip_state_hash(seq: &TimelineSequence, clip_id: &str) -> Option<
             .map(|v| serde_json::to_string(v).unwrap_or_default()),
     );
     push_json(
+        "audio_split_edit",
+        seq.audio_split_edit_for_clip(clip_id)
+            .map(|v| serde_json::to_string(v).unwrap_or_default()),
+    );
+    push_json(
         "speed_ramp",
         seq.speed_ramp_for_clip(clip_id)
             .map(|v| serde_json::to_string(v).unwrap_or_default()),
@@ -359,7 +375,11 @@ pub fn compute_compound_state_hash(seq: &TimelineSequence, compound_id: &str) ->
 
 fn compute_request_digest(req: &ExecuteIdempotentTransactionRequest) -> String {
     let steps_json = serde_json::to_string(&req.steps).unwrap_or_default();
-    let exp_proj = req.expected_project_id.as_deref().unwrap_or("");
+    let exp_proj = req
+        .expected_project_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
     fnv1a_hex(&[exp_proj, req.label.trim(), &steps_json])
 }
 
@@ -640,22 +660,23 @@ pub fn execute_idempotent_transaction(
                 compound_id,
                 new_name,
             } => {
+                let cid = compound_id.trim();
+                if cid.is_empty() {
+                    return Err(TimelineError::InvalidSpec(
+                        "複合クリップ識別子を空にはできません".to_string(),
+                    ));
+                }
                 let trimmed = new_name.trim();
                 if trimmed.is_empty() {
                     return Err(TimelineError::InvalidSpec(
                         "変更後の複合クリップ名を空にはできません".to_string(),
                     ));
                 }
-                let def = working
-                    .compound_definitions
-                    .get_mut(compound_id)
-                    .ok_or_else(|| {
-                        TimelineError::InvalidSpec(format!(
-                            "複合クリップが見つかりません: {compound_id}"
-                        ))
-                    })?;
+                let def = working.compound_definitions.get_mut(cid).ok_or_else(|| {
+                    TimelineError::InvalidSpec(format!("複合クリップが見つかりません: {cid}"))
+                })?;
                 def.name = trimmed.to_string();
-                let key = format!("compound:{compound_id}");
+                let key = format!("compound:{cid}");
                 if !target_ids.contains(&key) {
                     target_ids.push(key);
                     target_labels.push(trimmed.to_string());

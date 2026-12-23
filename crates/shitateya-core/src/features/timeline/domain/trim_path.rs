@@ -16,6 +16,8 @@ pub const MIN_TRIM_PATH_STROKE_WIDTH_PX: f64 = 1.0;
 pub const MAX_TRIM_PATH_STROKE_WIDTH_PX: f64 = 200.0;
 pub const MIN_TRIM_PATH_MARKER_SIZE_PX: f64 = 4.0;
 pub const MAX_TRIM_PATH_MARKER_SIZE_PX: f64 = 512.0;
+pub const MIN_TRIM_PATH_DASH_PX: f64 = 0.5;
+pub const MAX_TRIM_PATH_DASH_PX: f64 = 10_000.0;
 
 fn default_true() -> bool {
     true
@@ -427,13 +429,12 @@ impl TrimPathOverlay {
         if self.dashed
             && (!self.dash_length_px.is_finite()
                 || !self.dash_gap_px.is_finite()
-                || self.dash_length_px <= 0.0
-                || self.dash_gap_px <= 0.0)
+                || !(MIN_TRIM_PATH_DASH_PX..=MAX_TRIM_PATH_DASH_PX).contains(&self.dash_length_px)
+                || !(MIN_TRIM_PATH_DASH_PX..=MAX_TRIM_PATH_DASH_PX).contains(&self.dash_gap_px))
         {
-            return Err(TimelineError::InvalidSpec(
-                "Trim path dash_length_px and dash_gap_px must be positive when dashed is true"
-                    .to_string(),
-            ));
+            return Err(TimelineError::InvalidSpec(format!(
+                "Trim path dash_length_px and dash_gap_px must be finite and within [{MIN_TRIM_PATH_DASH_PX}, {MAX_TRIM_PATH_DASH_PX}] when dashed is true"
+            )));
         }
         self.marker.validate()?;
         Ok(())
@@ -489,6 +490,9 @@ pub struct EvaluatedTrimPath {
 /// `#RRGGBB` または `#RRGGBBAA` を RGBA バイト配列へ変換する。
 pub fn parse_trim_path_hex_rgba(hex: &str) -> Option<[u8; 4]> {
     let trimmed = hex.trim().strip_prefix('#')?;
+    if !trimmed.is_ascii() {
+        return None;
+    }
     match trimmed.len() {
         6 => {
             let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
@@ -574,6 +578,17 @@ pub fn evaluate_trim_path_at_frame_rational(
         return None;
     }
 
+    if !overlay.anchors.iter().all(|a| {
+        a.x.is_finite()
+            && a.y.is_finite()
+            && a.handle_in_x.is_none_or(f64::is_finite)
+            && a.handle_in_y.is_none_or(f64::is_finite)
+            && a.handle_out_x.is_none_or(f64::is_finite)
+            && a.handle_out_y.is_none_or(f64::is_finite)
+    }) {
+        return None;
+    }
+
     let completion_frame = overlay.completion_frame_index_rational(rate);
     let raw_progress = if completion_frame <= start_frame || frame_index >= completion_frame {
         1.0
@@ -581,9 +596,23 @@ pub fn evaluate_trim_path_at_frame_rational(
         ((frame_index - start_frame) as f64 / (completion_frame - start_frame) as f64)
             .clamp(0.0, 1.0)
     };
-    let eased_progress = overlay.easing.apply(raw_progress).clamp(0.0, 1.0);
-    let trim_start_frac = overlay.trim_start_pct.clamp(0.0, 1.0);
-    let target_end_frac = overlay.trim_end_pct.clamp(trim_start_frac, 1.0);
+    let raw_eased = overlay.easing.apply(raw_progress);
+    let eased_progress = if raw_eased.is_finite() {
+        raw_eased.clamp(0.0, 1.0)
+    } else {
+        raw_progress
+    };
+    let trim_start_frac = if overlay.trim_start_pct.is_finite() {
+        overlay.trim_start_pct.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let raw_target_end = if overlay.trim_end_pct.is_finite() {
+        overlay.trim_end_pct
+    } else {
+        1.0
+    };
+    let target_end_frac = raw_target_end.clamp(trim_start_frac, 1.0);
     let trim_end_frac = trim_start_frac + (target_end_frac - trim_start_frac) * eased_progress;
 
     let samples = build_arc_length_samples(
@@ -592,22 +621,40 @@ pub fn evaluate_trim_path_at_frame_rational(
         f64::from(canvas_width),
         f64::from(canvas_height),
     );
+    if samples.is_empty()
+        || !samples
+            .iter()
+            .all(|s| s.x.is_finite() && s.y.is_finite() && s.distance.is_finite())
+    {
+        return None;
+    }
     let total_arc_length_px = samples.last().map_or(0.0, |s| s.distance);
+    if !total_arc_length_px.is_finite() {
+        return None;
+    }
     let start_dist = trim_start_frac * total_arc_length_px;
     let end_dist = trim_end_frac * total_arc_length_px;
     let drawn_arc_length_px = (end_dist - start_dist).max(0.0);
 
     let (tip, tip_angle_rad) = sample_point_and_angle_at_distance(&samples, end_dist);
+    if !tip.x.is_finite() || !tip.y.is_finite() || !tip_angle_rad.is_finite() {
+        return None;
+    }
     let polyline = if drawn_arc_length_px > 1e-4 {
         extract_trimmed_polyline(&samples, start_dist, end_dist)
     } else {
         Vec::new()
     };
 
-    let marker_angle_rad = if overlay.marker.orient_to_path {
-        tip_angle_rad + overlay.marker.rotation_offset_deg.to_radians()
-    } else {
+    let rotation_offset_rad = if overlay.marker.rotation_offset_deg.is_finite() {
         overlay.marker.rotation_offset_deg.to_radians()
+    } else {
+        0.0
+    };
+    let marker_angle_rad = if overlay.marker.orient_to_path {
+        tip_angle_rad + rotation_offset_rad
+    } else {
+        rotation_offset_rad
     };
 
     let show_marker = overlay.marker.kind != TrimPathMarkerKind::None
@@ -760,7 +807,7 @@ fn find_forward_tangent(samples: &[ArcLengthSample], start_idx: usize) -> Option
         let dx = next.x - origin.x;
         let dy = next.y - origin.y;
         let mag = dx.hypot(dy);
-        if mag > 1e-6 {
+        if mag.is_finite() && mag > 1e-6 {
             return Some((dx / mag, dy / mag));
         }
     }
@@ -773,7 +820,7 @@ fn find_backward_tangent(samples: &[ArcLengthSample], start_idx: usize) -> Optio
         let dx = origin.x - prev.x;
         let dy = origin.y - prev.y;
         let mag = dx.hypot(dy);
-        if mag > 1e-6 {
+        if mag.is_finite() && mag > 1e-6 {
             return Some((dx / mag, dy / mag));
         }
     }
@@ -796,7 +843,7 @@ fn sample_point_and_angle_at_distance(
             first.tangent_y.atan2(first.tangent_x),
         );
     };
-    if target_dist <= 0.0 || last.distance <= 1e-9 {
+    if !target_dist.is_finite() || target_dist <= 0.0 || last.distance <= 1e-9 {
         return (
             TrimPathPoint {
                 x: first.x,
@@ -841,7 +888,11 @@ fn extract_trimmed_polyline(
     start_dist: f64,
     end_dist: f64,
 ) -> Vec<TrimPathPoint> {
-    if samples.len() < 2 || end_dist <= start_dist + 1e-6 {
+    if !start_dist.is_finite()
+        || !end_dist.is_finite()
+        || samples.len() < 2
+        || end_dist <= start_dist + 1e-6
+    {
         return Vec::new();
     }
     let (start_pt, _) = sample_point_and_angle_at_distance(samples, start_dist);

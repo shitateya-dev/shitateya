@@ -12,6 +12,14 @@ fn default_one() -> f64 {
     1.0
 }
 
+fn sanitize_speed_multiplier(raw: f64) -> f64 {
+    if raw.is_finite() {
+        raw.clamp(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER)
+    } else {
+        1.0
+    }
+}
+
 pub const MIN_SPEED_MULTIPLIER: f64 = 0.1;
 pub const MAX_SPEED_MULTIPLIER: f64 = 8.0;
 pub const MIN_ADJUSTMENT_ZOOM: f64 = 0.5;
@@ -157,6 +165,9 @@ pub enum AdjustmentPlacement {
 /// call this single source of truth so weak (`0.22`), medium (`0.50`), and strong (`0.85`)
 /// vignette levels match within `<= 2 / 255` across center, midpoint, and corners.
 pub fn vignette_angle_for_intensity(intensity: f64) -> f64 {
+    if !intensity.is_finite() {
+        return 0.0;
+    }
     let clamped = intensity.clamp(0.0, 1.0);
     let corner_factor = (1.0 - 0.85 * clamped).clamp(0.05, 1.0);
     corner_factor.powf(0.25).acos().clamp(0.0, 1.5)
@@ -269,7 +280,10 @@ impl AdjustmentClip {
                 continue;
             }
             if !self.target_track_ids.is_empty()
-                && !self.target_track_ids.iter().any(|t| t == track_id)
+                && !self
+                    .target_track_ids
+                    .iter()
+                    .any(|t| t.trim() == track_id.as_str())
             {
                 continue;
             }
@@ -482,7 +496,7 @@ impl AudioSplitEdit {
     /// detached audio edit relative to its linked video clip.
     pub fn resolve_audio_window(&self, clip: &TimelineClip) -> ResolvedAudioWindow {
         let actual_lead_in = self.audio_lead_in_ms.min(clip.start_ms);
-        let speed = clip.effective_speed();
+        let speed = sanitize_speed_multiplier(clip.effective_speed());
         let lead_in_source = (f64::from(actual_lead_in) * speed).round() as u32;
         let source_in_ms = clip.source_in_ms.saturating_sub(lead_in_source);
 
@@ -536,7 +550,7 @@ impl SpeedRampSegment {
 
     pub fn source_duration_ms(&self) -> u32 {
         let out_ms = f64::from(self.output_duration_ms());
-        let speed = self.speed.clamp(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER);
+        let speed = sanitize_speed_multiplier(self.speed);
         ((out_ms * speed).round().max(1.0)) as u32
     }
 
@@ -627,6 +641,16 @@ impl SpeedRampSpec {
                 "SpeedRampSpec::from_keyframes requires at least 2 keyframes".to_string(),
             ));
         }
+        for kf in keyframes {
+            if !kf.speed.is_finite()
+                || !(MIN_SPEED_MULTIPLIER..=MAX_SPEED_MULTIPLIER).contains(&kf.speed)
+            {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Speed keyframe speed ({}) must be finite and within [{MIN_SPEED_MULTIPLIER}, {MAX_SPEED_MULTIPLIER}]",
+                    kf.speed
+                )));
+            }
+        }
         let mut sorted = keyframes.to_vec();
         sorted.sort_by_key(|kf| kf.time_ms);
 
@@ -695,11 +719,19 @@ impl SpeedRampSpec {
         let mut out = Vec::with_capacity(sorted.len());
         let mut cursor = 0u32;
         for seg in sorted {
-            if seg.start_ms > cursor {
-                out.push(SpeedRampSegment::new(cursor, seg.start_ms, 1.0));
+            let clamped_start = seg.start_ms.max(cursor);
+            if seg.end_ms <= clamped_start {
+                continue;
+            }
+            if clamped_start > cursor {
+                out.push(SpeedRampSegment::new(cursor, clamped_start, 1.0));
             }
             cursor = seg.end_ms;
-            out.push(seg);
+            out.push(SpeedRampSegment::new(
+                clamped_start,
+                seg.end_ms,
+                sanitize_speed_multiplier(seg.speed),
+            ));
         }
         out
     }
@@ -725,7 +757,7 @@ impl SpeedRampSpec {
             if end_ms <= start_ms {
                 return;
             }
-            let speed = raw_speed.clamp(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER);
+            let speed = sanitize_speed_multiplier(raw_speed);
             let out_dur_sec = f64::from(end_ms - start_ms) / 1_000.0;
             let src_start_sec = src_cursor_sec;
             let src_end_sec = src_cursor_sec + out_dur_sec * speed;
@@ -824,7 +856,7 @@ pub fn speed_ramp_segments_for_output(
     if let Some(ramp) = speed_ramp {
         return ramp.resolved_segments_for_output(clip_duration_ms);
     }
-    let speed = constant_speed.clamp(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER);
+    let speed = sanitize_speed_multiplier(constant_speed);
     let src_end_sec = (f64::from(clip_duration_ms) / 1_000.0) * speed;
     vec![ResolvedSpeedRampSegment {
         out_start_ms: 0,
@@ -870,7 +902,7 @@ pub fn map_clip_output_to_source_sec(
     local_output_sec: f64,
 ) -> f64 {
     let clamped_local_sec = if local_output_sec.is_finite() {
-        local_output_sec.max(0.0)
+        local_output_sec.clamp(0.0, f64::from(u32::MAX) / 1_000.0)
     } else {
         0.0
     };
