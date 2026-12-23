@@ -23,6 +23,7 @@ import {
   createTimelineWebAudioEngine,
   INITIAL_AUDIO_MIXER_STATE,
 } from "../features/timeline/playbackEngine";
+import { previewCacheStoreActions } from "../features/timeline/previewCacheStore";
 import type { TimelineSnapshotDto_Serialize } from "../generated/bindings";
 
 describe("Issue #988: Ubuntu / macOS 実音試聴・HTTP 配信・滑らか再生シナリオ", () => {
@@ -68,6 +69,32 @@ describe("Issue #988: Ubuntu / macOS 実音試聴・HTTP 配信・滑らか再�
         frames: 2048,
       }),
     ).toBe(`${base}/timeline-audio/proj_1?startFrame=0&frames=2048&rev=3`);
+
+    // Tauri 返却の preview-cache セグメント URL も setPlan で HTTP URL へ正規化される
+    previewCacheStoreActions.setPlan({
+      projectId: "proj_http_upgrade",
+      width: 640,
+      height: 360,
+      fps: 30,
+      segmentDurationMs: 2_000,
+      totalDurationMs: 2_000,
+      readyCount: 1,
+      totalCount: 1,
+      segments: [
+        {
+          index: 0,
+          startMs: 0,
+          endMs: 2_000,
+          hash: "seg_abc",
+          state: "ready",
+          mediaUrl: "shitateya-media://localhost/preview-cache/proj_http_upgrade/seg_abc.mp4",
+        },
+      ],
+    });
+    expect(previewCacheStoreActions.getPlan("proj_http_upgrade")?.segments[0]?.mediaUrl).toBe(
+      `${base}/preview-cache/proj_http_upgrade/seg_abc.mp4`,
+    );
+    previewCacheStoreActions.clearProject("proj_http_upgrade");
   });
 
   it("シナリオ 1: 共有ライブラリー音声試聴は 6 秒フェイク和音へ逃げず、実尺・シーク・role=alert を誠実に表示する", () => {

@@ -258,7 +258,7 @@ export function AudioAssetPreviewBar({
       try {
         const status = await adapter.start(entry.id, Math.max(0, Math.round(startSec * 1000)));
         if (requestGenRef.current !== gen) {
-          void adapter.stop().catch(() => undefined);
+          // Ignore stale decode completion without stopping the newer asset's playback.
           return;
         }
         if (status.durationMs > 0) {

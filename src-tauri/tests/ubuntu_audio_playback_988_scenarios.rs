@@ -217,6 +217,32 @@ fn loopback_http_server_enforces_security_range_cors_and_serves_library_and_jpeg
     assert_eq!(body.len(), 20);
     assert_eq!(&body[4..8], b"ftyp");
 
+    // 4. HEAD returns empty body with headers; oversized header returns 400
+    let (head_only, head_body) = raw_http_request(
+        port,
+        &format!(
+            "HEAD {base_prefix}/preview-cache/{}/abcd1234.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
+            project.document.id
+        ),
+    );
+    assert!(head_only.starts_with("HTTP/1.1 200 OK"), "{head_only}");
+    assert!(head_only.contains("Content-Length: 64"), "{head_only}");
+    assert!(head_only.contains("Vary: Origin"), "{head_only}");
+    assert!(head_body.is_empty());
+
+    let huge_hdr = "X-Pad: ".to_string() + &"a".repeat(20_000);
+    let (bad_head, _) = raw_http_request(
+        port,
+        &format!(
+            "GET {base_prefix}/preview-cache/{}/abcd1234.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{huge_hdr}\r\n\r\n",
+            project.document.id
+        ),
+    );
+    assert!(
+        bad_head.starts_with("HTTP/1.1 400 Bad Request"),
+        "{bad_head}"
+    );
+
     // 5. Invalid / multi / reversed Range -> 416
     for bad_range in [
         "bytes=999999999-",
@@ -407,6 +433,12 @@ fn native_audio_ring_buffer_metering_and_headless_mode_are_safe_and_honest() {
     assert!(!started.device_available);
     assert!(started.error.is_some());
     assert!(!started.meter.active);
+
+    // Revision change must bump generation so stale clocks are discarded; muted stays inactive.
+    let updated = engine.update_timeline_params(2, None, 1.0, 0.5, true, false);
+    assert!(updated.generation > started.generation);
+    assert!(updated.muted);
+    assert!(!updated.meter.active);
 
     let lib_started = engine.start_library_preview("missing_id".to_string(), 0);
     assert!(!lib_started.is_playing);

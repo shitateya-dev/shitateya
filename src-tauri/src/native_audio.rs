@@ -315,7 +315,10 @@ fn write_output_callback<T>(
         guard.volume.clamp(0.0, 2.0)
     };
 
-    let mut meter_buf = Vec::with_capacity(frame_count * 2);
+    let mut sum_sq_l = 0.0f64;
+    let mut sum_sq_r = 0.0f64;
+    let mut peak_l = 0.0f32;
+    let mut peak_r = 0.0f32;
     let mut had_underrun = false;
     let mut produced_source_frames = 0.0f64;
 
@@ -343,15 +346,19 @@ fn write_output_callback<T>(
         let out_r = (guard.last_r + (guard.cur_r - guard.last_r) * frac) * gain;
         guard.resample_phase += step;
 
-        meter_buf.push(out_l);
-        meter_buf.push(out_r);
+        let safe_l = if out_l.is_finite() { out_l } else { 0.0 };
+        let safe_r = if out_r.is_finite() { out_r } else { 0.0 };
+        sum_sq_l += f64::from(safe_l) * f64::from(safe_l);
+        sum_sq_r += f64::from(safe_r) * f64::from(safe_r);
+        peak_l = peak_l.max(safe_l.abs());
+        peak_r = peak_r.max(safe_r.abs());
 
         let base = frame_idx * channels;
         if channels == 1 {
-            output[base] = T::from_sample((out_l + out_r) * 0.5);
+            output[base] = T::from_sample((safe_l + safe_r) * 0.5);
         } else {
-            output[base] = T::from_sample(out_l);
-            output[base + 1] = T::from_sample(out_r);
+            output[base] = T::from_sample(safe_l);
+            output[base + 1] = T::from_sample(safe_r);
             for ch in 2..channels {
                 output[base + ch] = T::from_sample(0.0);
             }
@@ -378,10 +385,26 @@ fn write_output_callback<T>(
         }
     }
 
-    if had_underrun && produced_source_frames == 0.0 || guard.muted {
+    if (had_underrun && produced_source_frames == 0.0)
+        || guard.muted
+        || (peak_l <= 1e-5 && peak_r <= 1e-5)
+    {
         guard.meter = PcmMeterSnapshot::inactive();
     } else {
-        guard.meter = compute_pcm_meter(&meter_buf);
+        let rms_l = (sum_sq_l / frame_count as f64).sqrt() as f32;
+        let rms_r = (sum_sq_r / frame_count as f64).sqrt() as f32;
+        guard.meter = PcmMeterSnapshot {
+            rms_left: rms_l,
+            rms_right: rms_r,
+            peak_left: peak_l,
+            peak_right: peak_r,
+            rms_db_left: linear_to_db(rms_l),
+            rms_db_right: linear_to_db(rms_r),
+            peak_db_left: linear_to_db(peak_l),
+            peak_db_right: linear_to_db(peak_r),
+            clipping: peak_l > 1.0 || peak_r > 1.0,
+            active: true,
+        };
     }
 }
 
@@ -429,6 +452,17 @@ fn try_open_output_stream(
             device.build_output_stream(
                 &config,
                 move |data: &mut [i16], _| {
+                    write_output_callback(data, channels, sample_rate, &cb_state);
+                },
+                err_fn,
+                None,
+            )
+        }
+        SampleFormat::I32 => {
+            let cb_state = Arc::clone(&state);
+            device.build_output_stream(
+                &config,
+                move |data: &mut [i32], _| {
                     write_output_callback(data, channels, sample_rate, &cb_state);
                 },
                 err_fn,

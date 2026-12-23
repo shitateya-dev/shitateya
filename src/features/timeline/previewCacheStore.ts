@@ -845,11 +845,18 @@ export function usePreviewCacheDiagnostics(
 
 export const previewCacheStoreActions = {
   setPlan(plan: PreviewCachePlan): void {
+    const normalizedPlan: PreviewCachePlan = {
+      ...plan,
+      segments: plan.segments.map((seg) => ({
+        ...seg,
+        mediaUrl: seg.mediaUrl ? resolveMediaUrl(seg.mediaUrl) : seg.mediaUrl,
+      })),
+    };
     storeState = {
       ...storeState,
       plansByProject: {
         ...storeState.plansByProject,
-        [plan.projectId]: plan,
+        [normalizedPlan.projectId]: normalizedPlan,
       },
     };
     emitChange();

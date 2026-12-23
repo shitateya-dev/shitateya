@@ -296,8 +296,9 @@ fn cors_headers(allowed_origin: Option<&str>) -> String {
     if let Some(origin) = allowed_origin {
         h.push_str("Access-Control-Allow-Origin: ");
         h.push_str(origin);
-        h.push_str("\r\nVary: Origin\r\n");
+        h.push_str("\r\n");
     }
+    h.push_str("Vary: Origin\r\n");
     h.push_str("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n");
     h.push_str("Access-Control-Allow-Headers: Range\r\n");
     h.push_str("Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\n");

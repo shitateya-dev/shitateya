@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyColorGradeToImageData, renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
+import { resolveMediaUrl } from "../../app/mediaUrl";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatTimecode, frameIndexForTimeMs } from "../../app/timecode";
 import { isImeComposingKeyEvent, isStudioBlockingModalOpen } from "../../app/useStudioShortcuts";
@@ -833,6 +834,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const nativeAudioWasPlayingRef = useRef<boolean>(false);
   const nativeAudioClockMsRef = useRef<number | null>(null);
   const nativeAudioProjectKeyRef = useRef<string | null>(null);
+  const nativeAudioLastParamsKeyRef = useRef<string | null>(null);
 
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 569,
@@ -1580,7 +1582,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     const slotB = videoSlotBRef.current;
     if (!slotA || !slotB) return;
 
-    const activeMediaUrl = activeSeg?.mediaUrl ?? null;
+    const activeMediaUrl = activeSeg?.mediaUrl
+      ? resolveMediaUrl(activeSeg.mediaUrl, studio.appInfo.mediaBaseUrl)
+      : null;
     if (!useVideo || !activeSeg || !activeMediaUrl) {
       if (!slotA.paused) slotA.pause();
       if (!slotB.paused) slotB.pause();
@@ -1609,8 +1613,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       studio.playheadMs;
     const targetLocalSec = Math.max(0, (masterPlayheadMs - activeSeg.startMs) / 1_000);
     const isNewHash = videoSlotHashesRef.current[activeSlot] !== activeSeg.hash;
+    const needsHttpUpgrade =
+      activeMediaUrl.startsWith("http://127.0.0.1:") && activeEl.src.startsWith("shitateya-media:");
 
-    if (isNewHash) {
+    if (isNewHash || needsHttpUpgrade) {
       videoSlotHashesRef.current[activeSlot] = activeSeg.hash;
       videoSlotLastSeekMsRef.current[activeSlot] = 0;
       videoSlotPendingSeekSecRef.current[activeSlot] =
@@ -1662,11 +1668,18 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       if (videoSlotHashesRef.current[preloadSlot] !== nextSeg.hash) {
         videoSlotHashesRef.current[preloadSlot] = nextSeg.hash;
         videoSlotPendingSeekSecRef.current[preloadSlot] = 0;
-        preloadEl.src = nextSeg.mediaUrl;
+        preloadEl.src = resolveMediaUrl(nextSeg.mediaUrl, studio.appInfo.mediaBaseUrl);
         preloadEl.load();
       }
     }
-  }, [dualBufferPlan, effectiveRate, failedSegmentHashes, studio.clientMode, studio.playheadMs]);
+  }, [
+    dualBufferPlan,
+    effectiveRate,
+    failedSegmentHashes,
+    studio.appInfo.mediaBaseUrl,
+    studio.clientMode,
+    studio.playheadMs,
+  ]);
 
   const handleVideoSlotMetadataReady = useCallback((slot: DualBufferSlot, el: HTMLVideoElement) => {
     const pending = videoSlotPendingSeekSecRef.current[slot];
@@ -1989,6 +2002,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           nativeAudioWasPlayingRef.current = false;
           nativeAudioGenRef.current = null;
           nativeAudioClockMsRef.current = null;
+          nativeAudioLastParamsKeyRef.current = null;
           void tauriCommands
             .nativeAudioPause()
             .then(() => {
@@ -2009,6 +2023,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         nativeAudioWasPlayingRef.current = true;
         nativeAudioLastPlayheadRef.current = studio.playheadMs;
         nativeAudioSeekGuardUntilRef.current = nowMs + 180;
+        const volume = mixerState.masterMuted ? 0 : audioMixEvaluation.masterLinearGain;
+        nativeAudioLastParamsKeyRef.current = `${timeline.revision}|${timeline.activeMixPreset}|${effectiveRate}|${volume.toFixed(4)}|${mixerState.masterMuted}|${studio.loopPlayback}`;
         void tauriCommands
           .nativeAudioStartTimeline({
             projectId: project.id,
@@ -2017,7 +2033,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             startMs: Math.max(0, Math.round(studio.playheadMs)),
             durationMs: Math.max(1, Math.round(timeline.totalDurationMs)),
             rate: effectiveRate,
-            volume: mixerState.masterMuted ? 0 : audioMixEvaluation.masterLinearGain,
+            volume,
             muted: mixerState.masterMuted,
             loopPlayback: studio.loopPlayback,
           })
@@ -2068,16 +2084,24 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       }
       nativeAudioLastPlayheadRef.current = studio.playheadMs;
 
-      void tauriCommands
-        .nativeAudioUpdateParams({
-          revision: timeline.revision,
-          mixPreset: timeline.activeMixPreset,
-          rate: effectiveRate,
-          volume: mixerState.masterMuted ? 0 : audioMixEvaluation.masterLinearGain,
-          muted: mixerState.masterMuted,
-          loopPlayback: studio.loopPlayback,
-        })
-        .catch(() => undefined);
+      const volume = mixerState.masterMuted ? 0 : audioMixEvaluation.masterLinearGain;
+      const paramsKey = `${timeline.revision}|${timeline.activeMixPreset}|${effectiveRate}|${volume.toFixed(4)}|${mixerState.masterMuted}|${studio.loopPlayback}`;
+      if (nativeAudioLastParamsKeyRef.current !== paramsKey) {
+        nativeAudioLastParamsKeyRef.current = paramsKey;
+        void tauriCommands
+          .nativeAudioUpdateParams({
+            revision: timeline.revision,
+            mixPreset: timeline.activeMixPreset,
+            rate: effectiveRate,
+            volume,
+            muted: mixerState.masterMuted,
+            loopPlayback: studio.loopPlayback,
+          })
+          .then((status) => {
+            nativeAudioGenRef.current = status.generation;
+          })
+          .catch(() => undefined);
+      }
       return;
     }
 
@@ -2423,7 +2447,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     setFrameRetryNonce((prev) => prev + 1);
   }, [currentFrameKey]);
 
-  const visibleFrameUri = displayedFrameUri ?? tauriFrameUri;
+  // Never fall back to live `tauriFrameUri` inside JSX while cached `<video>` playback suppresses live frame fetching.
+  const visibleFrameUri = suppressLiveFrameFetch
+    ? displayedFrameUri
+    : (displayedFrameUri ?? tauriFrameUri);
   const useTauriFrameImage = Boolean(tauriFrameUri && visibleFrameUri) && !frameImgError;
 
   const effectiveAdjustmentClips = useMemo(
