@@ -253,6 +253,7 @@ function DraftNumericInput({
   id,
   testId,
   ariaLabel,
+  resetKey,
   value,
   min,
   max,
@@ -265,6 +266,7 @@ function DraftNumericInput({
   readonly id?: string;
   readonly testId?: string;
   readonly ariaLabel?: string;
+  readonly resetKey?: string;
   readonly value: number;
   readonly min: number;
   readonly max: number;
@@ -278,6 +280,7 @@ function DraftNumericInput({
   const draftRef = useRef<string | null>(null);
   const cancelRef = useRef(false);
   const settledRef = useRef(false);
+  const prevResetKeyRef = useRef(resetKey);
 
   const updateDraft = (next: string | null) => {
     draftRef.current = next;
@@ -285,13 +288,15 @@ function DraftNumericInput({
   };
 
   useEffect(() => {
-    if (disabled) {
+    const keyChanged = prevResetKeyRef.current !== resetKey;
+    prevResetKeyRef.current = resetKey;
+    if (disabled || keyChanged) {
       draftRef.current = null;
       setDraft(null);
       cancelRef.current = false;
       settledRef.current = false;
     }
-  }, [disabled]);
+  }, [disabled, resetKey]);
 
   const commitDraft = (raw: string) => {
     if (settledRef.current || draftRef.current === null) return;
@@ -1099,6 +1104,7 @@ export function SpeedRampPanel({
         <DraftNumericInput
           id={`freeze-hold-input-${clipId}`}
           testId="speed-ramp-freeze-hold-input"
+          resetKey={clipId}
           min={MIN_FREEZE_HOLD_MS}
           max={MAX_FREEZE_HOLD_MS}
           step={50}
@@ -1204,6 +1210,7 @@ export function SpeedRampPanel({
                   </button>
                   <DraftNumericInput
                     ariaLabel={`${formatDurationSeconds(pt.sourceTimeMs)} の速度倍率`}
+                    resetKey={clipId}
                     min={MIN_SPEED_MULTIPLIER}
                     max={MAX_SPEED_MULTIPLIER}
                     step={0.05}
@@ -1275,6 +1282,7 @@ export function SpeedRampPanel({
               </span>
               <DraftNumericInput
                 ariaLabel={`${formatDurationSeconds(fz.sourceTimeMs)} のフリーズ静止時間`}
+                resetKey={clipId}
                 min={MIN_FREEZE_HOLD_MS}
                 max={MAX_FREEZE_HOLD_MS}
                 step={50}

@@ -575,7 +575,11 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
               type="button"
               data-testid="depth-modal-close-btn"
               aria-label="多層カメラスタジオを閉じる"
-              onClick={onClose}
+              onClick={() => {
+                if (isClosingRef.current) return;
+                isClosingRef.current = true;
+                onCloseRef.current();
+              }}
               className="flex h-7 w-7 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />

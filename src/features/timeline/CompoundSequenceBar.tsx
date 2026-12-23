@@ -112,6 +112,7 @@ export function CompoundSequenceBar({
   const isInsideCompound = context.depth > 0;
 
   const [presetMenuOpen, setPresetMenuOpen] = useState(initialPresetMenuOpen);
+  const [presetMenuOffsetLeft, setPresetMenuOffsetLeft] = useState<number>(0);
   const [renamingSequenceId, setRenamingSequenceId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const renameCancelRef = useRef(false);
@@ -138,9 +139,22 @@ export function CompoundSequenceBar({
     }
   }, [activeSequence.id]);
 
-  // プリセットメニュー展開中は Esc（LIFO 先取り）および外側クリックでメニューのみ閉じる
+  // プリセットメニュー展開中は Esc（LIFO 先取り）・外側クリック（capture 段階）・画面幅クランプを適用する
   useEffect(() => {
     if (!presetMenuOpen) return;
+    const updateMenuOffset = () => {
+      const wrap = presetMenuWrapRef.current;
+      if (!wrap || typeof window === "undefined") return;
+      const vw = window.innerWidth || 0;
+      if (vw <= 0) return;
+      const rect = wrap.getBoundingClientRect();
+      const menuW = Math.min(290, vw - 16);
+      const minLeft = 8;
+      const maxLeft = Math.max(minLeft, vw - menuW - 8);
+      const clampedViewportLeft = Math.max(minLeft, Math.min(maxLeft, rect.left));
+      setPresetMenuOffsetLeft(Math.round(clampedViewportLeft - rect.left));
+    };
+    updateMenuOffset();
     const unregisterEscape = registerModalEscapeHandler(() => {
       setPresetMenuOpen(false);
     });
@@ -151,10 +165,12 @@ export function CompoundSequenceBar({
       }
       setPresetMenuOpen(false);
     };
-    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("resize", updateMenuOffset);
     return () => {
       unregisterEscape();
-      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("resize", updateMenuOffset);
     };
   }, [presetMenuOpen]);
 
@@ -468,13 +484,14 @@ export function CompoundSequenceBar({
               <ChevronDown className="h-2.5 w-2.5 text-[var(--text-muted)]" />
             </button>
 
-            {/* Quick Preset Dropdown Menu (anchored to trigger so wrapped rows never overlap) */}
+            {/* Quick Preset Dropdown Menu (anchored to trigger & viewport-clamped horizontally) */}
             {presetMenuOpen && (
               <div
                 role="menu"
                 data-testid="sequence-preset-dropdown"
                 aria-label="新規シーケンスプリセット"
-                className="absolute top-full left-0 z-30 mt-1 w-[min(290px,calc(100vw-1rem))] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-popover)] p-1 shadow-xl"
+                style={{ left: `${presetMenuOffsetLeft}px` }}
+                className="absolute top-full z-30 mt-1 w-[min(290px,calc(100vw-1rem))] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-popover)] p-1 shadow-xl"
               >
                 <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                   クイックシーケンスプリセット

@@ -26,7 +26,7 @@ import {
   type SpeedRampConfig,
 } from "../features/timeline/speedRampCurve";
 import { TrackMatteStudioModal } from "../features/timeline/TrackMatteStudioModal";
-import { trackMatteStoreActions } from "../features/timeline/trackMatteStore";
+import { getTrackMatteState, trackMatteStoreActions } from "../features/timeline/trackMatteStore";
 import type { TimelineSnapshotDto_Serialize } from "../generated/bindings";
 
 const ROOT = path.resolve(__dirname, "../..");
@@ -847,12 +847,14 @@ describe("AE & Premiere Studio QA (#831)", () => {
     expect(
       harness.container.querySelector('[data-testid="track-matte-studio-modal"]'),
     ).not.toBeNull();
+    expect(getTrackMatteState().clipMattes.clip_a?.featherPx).toBe(2);
 
     // Trailing change after Escape is suppressed
     await act(async () => {
       slider.value = "15";
       dispatchEvent(slider, "change", { target: slider });
     });
+    expect(getTrackMatteState().clipMattes.clip_a?.featherPx).toBe(2);
 
     // Second Escape closes modal
     await act(async () => {
@@ -1106,17 +1108,26 @@ describe("AE & Premiere Studio QA (#831)", () => {
     expect(onRenameSequence).toHaveBeenCalledTimes(1);
     expect(onRenameSequence).toHaveBeenCalledWith(activeId, "予告編A");
 
-    // Preset menu closes on Escape (LIFO) without firing outer modal escape
+    // Preset menu closes on Escape (LIFO) without firing outer modal escape, and clamps left within 390px viewport
     const addBtn = must(
       harness.container.querySelector('[data-testid="add-sequence-preset-btn"]'),
       "add-sequence-preset-btn",
     );
+    const prevInnerWidth = (harness.window as Record<string, unknown>).innerWidth;
+    (harness.window as Record<string, unknown>).innerWidth = 390;
+    const presetWrap = addBtn.parentNode as TestElement;
+    presetWrap.rect = { left: 240, top: 0, width: 115, height: 24, right: 355, bottom: 24 };
     await act(async () => {
       dispatchEvent(addBtn, "click");
     });
-    expect(
+    const dropdown = must(
       harness.container.querySelector('[data-testid="sequence-preset-dropdown"]'),
-    ).not.toBeNull();
+      "sequence-preset-dropdown",
+    );
+    const leftOffset = Number.parseFloat(dropdown.style.left ?? "0");
+    expect(presetWrap.rect.left + leftOffset).toBeGreaterThanOrEqual(8);
+    expect(presetWrap.rect.left + leftOffset + 290).toBeLessThanOrEqual(382);
+    (harness.window as Record<string, unknown>).innerWidth = prevInnerWidth;
     await act(async () => {
       invokeTopModalEscapeHandler();
     });
@@ -1171,19 +1182,31 @@ describe("AE & Premiere Studio QA (#831)", () => {
         ?.getAttribute("aria-pressed"),
     ).toBe("true");
 
-    // Start async reinspect -> double click ignored, Escape & backdrop blocked while busy
+    // Start async reinspect -> double click & same-tick profile switch ignored, Escape & backdrop blocked while busy
     const reinspectBtn = must(
       harness.container.querySelector('[data-testid="cache-diagnostics-reinspect-button"]'),
       "reinspect button",
     );
+    const shortBtn = must(
+      harness.container.querySelector('[data-testid="cache-profile-short-button"]'),
+      "shortBtn",
+    );
+    const longBtnDuringBusy = must(
+      harness.container.querySelector('[data-testid="cache-profile-long-button"]'),
+      "longBtnDuringBusy",
+    );
     await act(async () => {
       dispatchEvent(reinspectBtn, "click");
       dispatchEvent(reinspectBtn, "click");
+      dispatchEvent(longBtnDuringBusy, "click");
       invokeTopModalEscapeHandler();
       dispatchEvent(modal, "pointerdown", { pointerId: 5, button: 0 });
       dispatchEvent(modal, "pointerup", { pointerId: 5, button: 0 });
     });
     expect(onReinspectCache).toHaveBeenCalledTimes(1);
+    expect(onRunBenchmark).toHaveBeenCalledTimes(0);
+    expect(shortBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(longBtnDuringBusy.getAttribute("aria-pressed")).toBe("false");
     expect(onClose).toHaveBeenCalledTimes(0);
 
     // Resolve -> role="status" banner appears

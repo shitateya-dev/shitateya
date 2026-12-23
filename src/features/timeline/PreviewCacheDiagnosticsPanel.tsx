@@ -289,15 +289,15 @@ export function PreviewCacheDiagnosticsPanel({
     prevLifecycleRef.current = { open, timeline };
     if (changed) {
       generationRef.current += 1;
-    }
-    actionBusyRef.current = false;
-    isClosingRef.current = false;
-    setActionBusy(false);
-    setActionStatusMessage(null);
-    setActionErrorMessage(null);
-    backdropGuardRef.current?.reset();
-    if (open) {
-      setSelectedProfile(defaultProfile);
+      actionBusyRef.current = false;
+      isClosingRef.current = false;
+      setActionBusy(false);
+      setActionStatusMessage(null);
+      setActionErrorMessage(null);
+      backdropGuardRef.current?.reset();
+      if (open) {
+        setSelectedProfile(defaultProfile);
+      }
     }
     return () => {
       backdropGuardRef.current?.reset();
@@ -322,13 +322,13 @@ export function PreviewCacheDiagnosticsPanel({
     errorText: string,
   ) => {
     if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     const myGen = ++generationRef.current;
     setActionErrorMessage(null);
     setActionStatusMessage(null);
     try {
       const maybePromise = fn();
       if (maybePromise && typeof (maybePromise as Promise<void>).then === "function") {
-        actionBusyRef.current = true;
         setActionBusy(true);
         (maybePromise as Promise<void>).then(
           () => {
@@ -346,6 +346,7 @@ export function PreviewCacheDiagnosticsPanel({
           },
         );
       } else {
+        actionBusyRef.current = false;
         setActionStatusMessage(successText);
       }
     } catch (err: unknown) {
@@ -648,6 +649,7 @@ export function PreviewCacheDiagnosticsPanel({
                     aria-pressed={selectedProfile === "short_form"}
                     data-testid="cache-profile-short-button"
                     onClick={() => {
+                      if (actionBusyRef.current) return;
                       setSelectedProfile("short_form");
                       if (onRunBenchmark) {
                         runGuardedAction(
@@ -671,6 +673,7 @@ export function PreviewCacheDiagnosticsPanel({
                     aria-pressed={selectedProfile === "long_form"}
                     data-testid="cache-profile-long-button"
                     onClick={() => {
+                      if (actionBusyRef.current) return;
                       setSelectedProfile("long_form");
                       if (onRunBenchmark) {
                         runGuardedAction(
