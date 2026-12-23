@@ -197,6 +197,27 @@ fn scenario_1_asset_library_string_hygiene_multiline_compat_rating_and_geometry(
         );
     }
 
+    // Direct validate() rejects blank tags and blank language without going through normalized()
+    for blank in ["", "   ", "\u{3000}"] {
+        let r_tag = AssetCreationRecipe {
+            tags: vec![blank.to_string()],
+            ..Default::default()
+        };
+        assert!(
+            r_tag.validate().is_err(),
+            "direct validate must reject blank tag {blank:?}"
+        );
+
+        let r_lang = AssetCreationRecipe {
+            language: Some(blank.to_string()),
+            ..Default::default()
+        };
+        assert!(
+            r_lang.validate().is_err(),
+            "direct validate must reject blank language {blank:?}"
+        );
+    }
+
     // 1.3 Multiline forbidden chars not masked by normalized()
     for bad_ml in [
         "\u{2028}ok",
@@ -431,6 +452,10 @@ fn scenario_2_asset_library_path_hygiene_parsers_duplicates_and_serde() {
         "ftp://example.com/a.bin",
         "http://example.com/a.png",
         "https://example.com/a.png",
+        "./C:/Windows/win.ini",
+        "./C:foo.png",
+        "./data:image/png;base64,AA==",
+        "./file:///etc/passwd",
         "a\0b.png",
         "a\nb.png",
         "\ra.png",
@@ -477,10 +502,16 @@ fn scenario_2_asset_library_path_hygiene_parsers_duplicates_and_serde() {
         vec!["prop #2.mtl", "hero#1.mtl"]
     );
 
-    let mtl_bom = "\u{feff}map_Kd -o NaN.png\nmap_Pr -s inf.png\nmap_Ks -t 1e999 ok #1.png\nmap_Ka safe.png\u{2029}\nmap_d \x0bsafe2.png\n\u{feff}map_Ke bad2.png\nmap_Bump wood  #2.PNG # bump\n";
+    let mtl_bom = "\u{feff}map_Kd -o NaN ok.png\nmap_Pr -s inf ok2.png\nmap_Ks -t -inf ok3.png\nmap_Ka -o 1e999 ok4.png\nmap_d safe.png\u{2029}\nmap_ns \x0bsafe2.png\n\u{feff}map_Ke bad2.png\nmap_Bump wood  #2.PNG # bump\n";
     assert_eq!(
         extract_mtl_texture_refs(mtl_bom),
-        vec!["NaN.png", "inf.png", "1e999 ok #1.png", "wood  #2.PNG"]
+        vec![
+            "NaN ok.png",
+            "inf ok2.png",
+            "-inf ok3.png",
+            "1e999 ok4.png",
+            "wood  #2.PNG"
+        ]
     );
 
     let gltf_bom = r#"{
@@ -590,6 +621,12 @@ fn scenario_3_asset_links_path_hygiene_decode_bypasses_and_naming_safety() {
         "/etc/passwd",
         "C%3A/Windows/win.ini",
         "C%3Afoo.png",
+        "./C:/Windows/win.ini",
+        "./C:foo.png",
+        "./data:image/png;base64,AA==",
+        "sub/../C:/Windows/win.ini",
+        "sub/../C%3A/Windows/win.ini",
+        "sub/../data%3aimage/png;base64,AA==",
         "%20data%3aimage/png;base64,AA==",
         "%20/etc/passwd",
         "%20C%3a/a.png",
@@ -839,11 +876,17 @@ fn scenario_4_asset_links_determinism_dedup_numeric_boundaries_bom_and_serde() {
     assert_eq!(extract_obj_mtllib_uris(obj_bytes), vec!["prop #2.mtl"]);
 
     let mtl_bytes =
-        "\u{feff}map_Kd -o NaN.png\nmap_Pr -s 1 1 wood  #2.PNG\nmap_Ka \x0bbad.png\n\u{feff}map_d bad2.png\n"
+        "\u{feff}map_Kd -o NaN ok.png\nmap_Pr -s inf ok2.png\nmap_Ks -t -inf ok3.png\nmap_Ka -o 1e999 ok4.png\nmap_Bump -s 1 1 wood  #2.PNG\nmap_d \x0bbad.png\n\u{feff}map_Ke bad2.png\n"
             .as_bytes();
     assert_eq!(
         extract_mtl_texture_uris(mtl_bytes),
-        vec!["NaN.png", "wood  #2.PNG"]
+        vec![
+            "NaN ok.png",
+            "inf ok2.png",
+            "-inf ok3.png",
+            "1e999 ok4.png",
+            "wood  #2.PNG"
+        ]
     );
 
     let gltf_bytes = "\u{feff}{\"buffers\":[{\"uri\":\"背景.bin\"},{\"uri\":\"a%0a%ff.bin\"}],\"images\":[{\"uri\":\"%20data%3aimage/png;base64,AA==\"}]}"

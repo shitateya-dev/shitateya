@@ -854,7 +854,11 @@ pub fn safe_relative_companion_subpath(raw_uri: &str) -> Option<String> {
     if segments.is_empty() {
         None
     } else {
-        Some(segments.join("/"))
+        let joined = segments.join("/");
+        if has_uri_scheme_prefix(&joined) || !is_relative_reference(&joined) {
+            return None;
+        }
+        Some(joined)
     }
 }
 

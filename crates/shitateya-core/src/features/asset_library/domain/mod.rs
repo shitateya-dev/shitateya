@@ -601,7 +601,13 @@ pub fn validate_safe_rel_path(raw: &str) -> Result<String, AssetLibraryError> {
             "asset path '{raw}' has no valid file name"
         )));
     }
-    Ok(clean_segments.join("/"))
+    let joined = clean_segments.join("/");
+    if has_uri_scheme_prefix(&joined) || has_windows_drive_prefix(&joined) {
+        return Err(AssetLibraryError::InvalidSpec(format!(
+            "asset path '{raw}' must not include a URI scheme or Windows drive prefix"
+        )));
+    }
+    Ok(joined)
 }
 
 /// Extracts the base filename from a POSIX or Windows path string.
