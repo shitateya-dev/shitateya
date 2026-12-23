@@ -20,9 +20,9 @@ use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
     apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba, apply_tracked_mosaic_blur_rgba,
     evaluate_stabilization_transform, evaluate_track_pin_offset, evaluate_world_transform_at_ms,
-    resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count, ClipAdvancedColorSpec,
-    ClipTransform, CustomLutEntry, Model3dClipSpec, ResolvedSequenceFrame, SmoothZoomMapping,
-    TimelineError, TimelineRenderPlan, TimelineSequence, VideoLayerPlan,
+    resolve_smooth_zoom_transform_with_fps, ClipAdvancedColorSpec, ClipTransform, CustomLutEntry,
+    Model3dClipSpec, RationalFps, ResolvedSequenceFrame, SmoothZoomMapping, TimelineError,
+    TimelineRenderPlan, VideoLayerPlan,
 };
 
 const LANCZOS_RADIUS: f64 = 3.0;
@@ -1154,7 +1154,7 @@ pub(crate) struct SmoothZoomExportSession {
     ffmpeg_path: PathBuf,
     canvas_w: u32,
     canvas_h: u32,
-    fps: u32,
+    rate: RationalFps,
     custom_luts: Arc<BTreeMap<String, CustomLutEntry>>,
     track_matte_sources: Arc<BTreeMap<String, VideoLayerPlan>>,
     model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
@@ -1199,7 +1199,7 @@ impl SmoothZoomExportSession {
             ffmpeg_path: ffmpeg_path.to_path_buf(),
             canvas_w: plan.width,
             canvas_h: plan.height,
-            fps: plan.fps,
+            rate: plan.rational_fps(),
             custom_luts: Arc::new(plan.custom_luts.clone()),
             track_matte_sources: Arc::new(plan.track_matte_source_layers.clone()),
             model3d_renderer,
@@ -1223,7 +1223,7 @@ impl SmoothZoomExportSession {
             let ffmpeg_path = self.ffmpeg_path.clone();
             let canvas_w = self.canvas_w;
             let canvas_h = self.canvas_h;
-            let fps = self.fps;
+            let rate = self.rate;
             let custom_luts = Arc::clone(&self.custom_luts);
             let track_matte_sources = Arc::clone(&self.track_matte_sources);
             let model3d_renderer = self.model3d_renderer.clone();
@@ -1236,7 +1236,7 @@ impl SmoothZoomExportSession {
                     &layer,
                     canvas_w,
                     canvas_h,
-                    fps,
+                    rate,
                     &custom_luts,
                     &track_matte_sources,
                     model3d_renderer.as_deref(),
@@ -1384,16 +1384,21 @@ fn feed_layer_to_fifo(
     layer: &VideoLayerPlan,
     canvas_w: u32,
     canvas_h: u32,
-    fps: u32,
+    rate: RationalFps,
     custom_luts: &BTreeMap<String, CustomLutEntry>,
     track_matte_sources: &BTreeMap<String, VideoLayerPlan>,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    let fps = rate.nominal_int_fps().max(1);
+    let fps_f = rate.as_f64();
     let frame_count = layer
         .duration_frames
         .map(|df| df.clamp(1, u64::from(u32::MAX)) as u32)
-        .unwrap_or_else(|| smooth_zoom_frame_count(layer.duration_ms, fps));
+        .unwrap_or_else(|| {
+            rate.duration_ms_to_frame_count(layer.duration_ms)
+                .clamp(1, u64::from(u32::MAX)) as u32
+        });
     let out_frame_bytes = (canvas_w as usize) * (canvas_h as usize) * 4;
     let mut out_buf = vec![0u8; out_frame_bytes];
     let mut scratch = SmoothZoomScratch::default();
@@ -1424,7 +1429,7 @@ fn feed_layer_to_fifo(
                 matte_layer,
                 canvas_w,
                 canvas_h,
-                fps,
+                rate,
             )?)
         } else {
             None
@@ -1434,15 +1439,8 @@ fn feed_layer_to_fifo(
     };
     let layer_start_frame = layer
         .start_frame
-        .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(layer.start_ms, fps));
-    let start_frame_seed = layer
-        .start_frame
-        .map(|sf| sf.min(i32::MAX as u64) as i32)
-        .unwrap_or_else(|| {
-            ((f64::from(layer.start_ms) * f64::from(fps.max(1))) / 1_000.0 - 1e-4)
-                .ceil()
-                .max(0.0) as i32
-        });
+        .unwrap_or_else(|| rate.time_ms_to_frame(layer.start_ms));
+    let start_frame_seed = layer_start_frame.min(i32::MAX as u64) as i32;
 
     let is_model3d = layer.is_model3d();
     let is_image_sequence = layer.is_image_sequence();
@@ -1472,7 +1470,7 @@ fn feed_layer_to_fifo(
     } else {
         let (src_w, src_h) =
             probe_decoded_video_dimensions(ffmpeg_path, &layer.source_path, layer.source_in_ms)?;
-        let child = spawn_video_frame_decoder(ffmpeg_path, layer, fps, frame_count)?;
+        let child = spawn_video_frame_decoder(ffmpeg_path, layer, rate, frame_count)?;
         let raw_buf = vec![0u8; (src_w as usize) * (src_h as usize) * 4];
         video_decoder = Some((child, src_w, src_h, raw_buf));
     }
@@ -1503,7 +1501,7 @@ fn feed_layer_to_fifo(
                 frame_count,
                 canvas_w,
                 canvas_h,
-                fps,
+                rate,
                 out_frame_bytes,
                 custom_luts,
                 start_frame_seed,
@@ -1521,7 +1519,7 @@ fn feed_layer_to_fifo(
                 return Ok(());
             }
 
-            let local_ms = f64::from(frame_idx) * 1_000.0 / f64::from(fps.max(1));
+            let local_ms = f64::from(frame_idx) * 1_000.0 / fps_f;
             let tr = resolve_layer_transform_with_motion(layer, local_ms, canvas_w, canvas_h, fps);
             let frame_seed = start_frame_seed.saturating_add(frame_idx as i32);
 
@@ -1867,7 +1865,7 @@ fn feed_layer_to_fifo(
                     timeline_ms,
                     canvas_w,
                     canvas_h,
-                    fps,
+                    rate,
                     custom_luts,
                     model3d_renderer,
                 )?;
@@ -1985,7 +1983,7 @@ fn stream_model3d_frames_to_writer(
     frame_count: u32,
     canvas_w: u32,
     canvas_h: u32,
-    fps: u32,
+    rate: RationalFps,
     out_frame_bytes: usize,
     custom_luts: &BTreeMap<String, CustomLutEntry>,
     start_frame_seed: i32,
@@ -2001,7 +1999,8 @@ fn stream_model3d_frames_to_writer(
         return Ok(());
     }
 
-    let fps_f = f64::from(fps.max(1));
+    let fps = rate.nominal_int_fps().max(1);
+    let fps_f = rate.as_f64();
     let mut frame_idx: u32;
     let mut written_frames = 0_u32;
 
@@ -2376,10 +2375,10 @@ pub(crate) fn probe_video_dimensions_for_matte(
 pub(crate) fn spawn_video_decoder_for_matte(
     ffmpeg_path: &Path,
     layer: &VideoLayerPlan,
-    fps: u32,
+    rate: RationalFps,
     frame_count: u32,
 ) -> Result<Child, String> {
-    spawn_video_frame_decoder(ffmpeg_path, layer, fps, frame_count)
+    spawn_video_frame_decoder(ffmpeg_path, layer, rate, frame_count)
 }
 
 #[cfg(unix)]
@@ -2443,32 +2442,41 @@ fn probe_decoded_video_dimensions(
         .ok_or_else(|| format!("動画素材 '{source_path}' の解像度を取得できませんでした"))
 }
 
-#[cfg(unix)]
-fn spawn_video_frame_decoder(
-    ffmpeg_path: &Path,
+/// 動画デコーダ（スムーズズーム／トラックマット源）が使う CFR リタイムフィルタ文字列を組み立てる。
+pub fn build_video_decoder_retime_filter(
     layer: &VideoLayerPlan,
-    fps: u32,
+    rate: RationalFps,
     frame_count: u32,
-) -> Result<Child, String> {
-    let dur_sec = if layer.duration_frames.is_some() {
-        (f64::from(frame_count) / f64::from(fps.max(1))) + 0.05
-    } else {
-        f64::from(layer.duration_ms) / 1_000.0
-    };
-    let source_dur_sec = (dur_sec * layer.speed).max(0.1) + 0.5;
-    let vf = if layer.duration_frames.is_some() {
-        crate::features::timeline::domain::render_plan::build_video_cfr_retime_filter_frames(
-            fps,
+) -> String {
+    if layer.duration_frames.is_some() {
+        crate::features::timeline::domain::render_plan::build_video_cfr_retime_filter_frames_rational(
+            rate,
             layer.speed,
             u64::from(frame_count),
         )
     } else {
-        crate::features::timeline::domain::build_video_cfr_retime_filter(
-            fps,
+        crate::features::timeline::domain::render_plan::build_video_cfr_retime_filter_rational(
+            rate,
             layer.speed,
             layer.duration_ms,
         )
+    }
+}
+
+#[cfg(unix)]
+fn spawn_video_frame_decoder(
+    ffmpeg_path: &Path,
+    layer: &VideoLayerPlan,
+    rate: RationalFps,
+    frame_count: u32,
+) -> Result<Child, String> {
+    let dur_sec = if layer.duration_frames.is_some() {
+        (f64::from(frame_count) / rate.as_f64()) + 0.05
+    } else {
+        f64::from(layer.duration_ms) / 1_000.0
     };
+    let source_dur_sec = (dur_sec * layer.speed).max(0.1) + 0.5;
+    let vf = build_video_decoder_retime_filter(layer, rate, frame_count);
 
     let mut cmd = Command::new(ffmpeg_path);
     cmd.args(["-v", "error"]);

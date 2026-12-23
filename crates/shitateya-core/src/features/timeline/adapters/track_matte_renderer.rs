@@ -26,8 +26,8 @@ use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 #[cfg(unix)]
 use crate::features::timeline::domain::{
     apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba, apply_tracked_mosaic_blur_rgba,
-    ClipAdvancedColorSpec, ClipTransform, CustomLutEntry, Model3dClipSpec, SmoothZoomMapping,
-    VideoLayerPlan,
+    ClipAdvancedColorSpec, ClipTransform, CustomLutEntry, Model3dClipSpec, RationalFps,
+    SmoothZoomMapping, VideoLayerPlan,
 };
 use crate::features::timeline::domain::{
     matte_factor_from_channel, raw_matte_channel_value, ClipTrackMatteSpec,
@@ -182,7 +182,7 @@ impl ExportTrackMatteEvaluator {
         matte_layer: Option<VideoLayerPlan>,
         canvas_w: u32,
         canvas_h: u32,
-        fps: u32,
+        rate: RationalFps,
     ) -> Result<Self, String> {
         let frame_bytes = (canvas_w as usize) * (canvas_h as usize) * 4;
         let mut still_img = None;
@@ -207,16 +207,16 @@ impl ExportTrackMatteEvaluator {
                     .duration_frames
                     .map(|df| df.clamp(1, u64::from(u32::MAX)) as u32)
                     .unwrap_or_else(|| {
-                        ((f64::from(ml.duration_ms) * f64::from(fps.max(1))) / 1_000.0)
-                            .ceil()
-                            .max(1.0) as u32
+                        rate.duration_ms_to_frame_count(ml.duration_ms)
+                            .clamp(1, u64::from(u32::MAX)) as u32
                     });
                 let (src_w, src_h) = probe_video_dimensions_for_matte(
                     ffmpeg_path,
                     &ml.source_path,
                     ml.source_in_ms,
                 )?;
-                let child = spawn_video_decoder_for_matte(ffmpeg_path, ml, fps, matte_frame_count)?;
+                let child =
+                    spawn_video_decoder_for_matte(ffmpeg_path, ml, rate, matte_frame_count)?;
                 let raw_buf = vec![0u8; (src_w as usize) * (src_h as usize) * 4];
                 video_decoder = Some((child, src_w, src_h, raw_buf));
             }
@@ -250,21 +250,23 @@ impl ExportTrackMatteEvaluator {
         timeline_ms: f64,
         canvas_w: u32,
         canvas_h: u32,
-        fps: u32,
+        rate: RationalFps,
         custom_luts: &BTreeMap<String, CustomLutEntry>,
         model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     ) -> Result<Option<&[u8]>, String> {
         let Some(ref ml) = self.matte_layer else {
             return Ok(None);
         };
+        let fps = rate.nominal_int_fps().max(1);
+        let fps_f = rate.as_f64();
 
         let (active, matte_local_ms, target_video_frame_idx) =
-            if let Some((sf, ef)) = ml.effective_frame_range(fps) {
+            if let Some((sf, ef)) = ml.effective_frame_range_rational(rate) {
                 if timeline_frame_idx < sf || timeline_frame_idx >= ef {
                     (false, 0.0, 0_u32)
                 } else {
                     let local_f = timeline_frame_idx.saturating_sub(sf);
-                    let local_ms = (local_f as f64) * 1_000.0 / f64::from(fps.max(1));
+                    let local_ms = (local_f as f64) * 1_000.0 / fps_f;
                     (true, local_ms, local_f.min(u64::from(u32::MAX)) as u32)
                 }
             } else {
@@ -274,9 +276,7 @@ impl ExportTrackMatteEvaluator {
                     (false, 0.0, 0_u32)
                 } else {
                     let local_ms = (timeline_ms - start).max(0.0);
-                    let local_f = ((local_ms * f64::from(fps.max(1))) / 1_000.0)
-                        .round()
-                        .max(0.0) as u32;
+                    let local_f = ((local_ms * fps_f) / 1_000.0).round().max(0.0) as u32;
                     (true, local_ms, local_f)
                 }
             };
