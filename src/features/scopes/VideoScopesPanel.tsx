@@ -2,10 +2,21 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Bookmark,
   CheckCircle2,
   Compass,
+  Copy,
+  Download,
+  GitCompare,
   Grid2x2,
+  Redo2,
+  Search,
+  Share2,
   SlidersHorizontal,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
 } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useMemo, useRef, useState } from "react";
 import {
@@ -34,6 +45,31 @@ import {
   type VectorscopeData,
   type VideoScopeAnalysis,
 } from "./scopeMath";
+import {
+  addScopePreset,
+  buildScopeCsvReport,
+  buildScopeJsonPack,
+  buildScopeMarkdownReport,
+  captureScopeSnapshot,
+  computeScopeAbDiff,
+  createScopeHistory,
+  deleteScopePreset,
+  filterAndSortScopePresets,
+  formatScopeSettingsSummary,
+  importScopeJsonPack,
+  loadScopePresets,
+  MAX_SCOPE_HISTORY,
+  pushScopeHistory,
+  redoScopeHistory,
+  type ScopeExportFormat,
+  type ScopeImportPolicy,
+  saveScopePresets,
+  toggleFavoriteScopePreset,
+  undoScopeHistory,
+  type VideoScopeMonitorSettings,
+  type VideoScopePreset,
+  type VideoScopeSnapshot,
+} from "./videoScopesPresetsStore";
 
 export type VideoScopeMode = "quad" | "waveform" | "parade" | "vectorscope";
 
@@ -82,12 +118,31 @@ const CAST_LABELS: Record<ParadeDominantCast, string> = {
   magenta: "マゼンタ寄り",
 };
 
+const OPS_BTN_CLS =
+  "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+const OPS_BTN_ACTIVE_CLS =
+  "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
 function ireToY(ire: number, plot: ScopePlotRect): number {
   return plot.y + plot.height - (clampNumber(ire, 0, 100) / 100) * plot.height;
 }
 
 function formatPct(ratio: number): string {
   return `${(clampNumber(ratio, 0, 1) * 100).toFixed(1)}%`;
+}
+
+function triggerDownload(filename: string, content: string, mime: string): void {
+  if (typeof document === "undefined" || typeof URL === "undefined") return;
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
 }
 
 function renderModeIcon(mode: VideoScopeMode) {
@@ -138,13 +193,13 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
   return (
     <div
       data-testid="scope-card-waveform"
-      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      className="flex min-w-0 flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
     >
       <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[10px]">
         <span className="font-semibold tracking-[0.04em] text-[var(--tone-emerald-fg)]">
           LUMA WAVEFORM
         </span>
-        <span className="font-timecode text-[10px] text-[var(--text-muted)]">
+        <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
           Avg {waveform.avgIre.toFixed(1)} / Peak {waveform.maxIre.toFixed(0)} IRE
         </span>
       </div>
@@ -154,18 +209,18 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
         aria-label="ルマ波形モニター (Luma Waveform)"
         data-testid="scope-waveform-svg"
         viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-        className="block h-auto w-full rounded-[2px] bg-[#0b0d10]"
+        className="block h-auto w-full rounded-[2px] bg-[var(--bg-panel)]"
       >
         <title>Luma Waveform (Rec.709 IRE 0-100)</title>
 
-        {/* プロット枠背景 */}
+        {/* プロット枠背景（テーマ連動） */}
         <rect
           x={plot.x}
           y={plot.y}
           width={plot.width}
           height={plot.height}
-          fill="#0c0e12"
-          stroke="#232833"
+          fill="var(--bg-canvas)"
+          stroke="var(--border-default)"
           strokeWidth={1}
         />
 
@@ -179,7 +234,7 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
               y1={plot.y}
               x2={gx}
               y2={plot.y + plot.height}
-              stroke="#1a1e27"
+              stroke="var(--border-subtle)"
               strokeWidth={1}
             />
           );
@@ -196,14 +251,14 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
                 y1={y}
                 x2={plot.x + plot.width}
                 y2={y}
-                stroke={isExtreme ? "#343b4a" : "#1f2430"}
+                stroke={isExtreme ? "var(--border-default)" : "var(--border-subtle)"}
                 strokeWidth={isExtreme ? 1 : 0.8}
               />
               <text
                 x={plot.x - 4}
                 y={y + 3.5}
                 textAnchor="end"
-                fill={isExtreme ? "#b0b8c5" : "#8b95a5"}
+                fill={isExtreme ? "var(--text-primary)" : "var(--text-secondary)"}
                 fontSize={10}
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
               >
@@ -221,8 +276,8 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
               y1={safeHighY}
               x2={plot.x + plot.width}
               y2={safeHighY}
-              stroke="#d9a441"
-              strokeOpacity={0.55}
+              stroke="var(--tone-amber-border)"
+              strokeOpacity={0.7}
               strokeWidth={0.9}
               strokeDasharray="3 3"
             />
@@ -231,8 +286,8 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
               y1={safeLowY}
               x2={plot.x + plot.width}
               y2={safeLowY}
-              stroke="#4b8df8"
-              strokeOpacity={0.55}
+              stroke="var(--accent-focus)"
+              strokeOpacity={0.7}
               strokeWidth={0.9}
               strokeDasharray="3 3"
             />
@@ -240,7 +295,7 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
               x={plot.x + plot.width - 3}
               y={safeHighY - 3}
               textAnchor="end"
-              fill="#eab308"
+              fill="var(--tone-amber-fg)"
               fillOpacity={1}
               fontSize={10}
               fontFamily="JetBrains Mono, ui-monospace, monospace"
@@ -251,7 +306,7 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
               x={plot.x + plot.width - 3}
               y={safeLowY - 3}
               textAnchor="end"
-              fill="#6ba2fa"
+              fill="var(--accent-focus)"
               fillOpacity={1}
               fontSize={10}
               fontFamily="JetBrains Mono, ui-monospace, monospace"
@@ -263,15 +318,15 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
 
         {/* エンベロープ帯（min-max レンジ） */}
         {envelope.bandPath && (
-          <path d={envelope.bandPath} fill="#38d996" fillOpacity={0.11} stroke="none" />
+          <path d={envelope.bandPath} fill="var(--status-ok)" fillOpacity={0.14} stroke="none" />
         )}
 
-        {/* 4 階調リン光トレース層 */}
+        {/* 4 階調リン光トレース層（明暗高コントラスト） */}
         {traceLayers.map((layer) => (
           <path
             key={layer.id}
             d={layer.path}
-            stroke={layer.id === "tier-3" ? "#d5ffec" : "#4ee2a8"}
+            stroke={layer.id === "tier-3" ? "var(--tone-emerald-fg)" : "var(--status-ok)"}
             strokeOpacity={layer.opacity}
             strokeWidth={expanded ? 2.1 : 1.7}
             strokeLinecap="square"
@@ -283,8 +338,8 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
         {envelope.meanPath && (
           <path
             d={envelope.meanPath}
-            stroke="#c8ffe7"
-            strokeOpacity={0.42}
+            stroke="var(--text-primary)"
+            strokeOpacity={0.45}
             strokeWidth={1}
             fill="none"
           />
@@ -323,27 +378,27 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
         key: "r" as const,
         label: "R",
         data: parade.r,
-        stroke: "#ef5a5a",
-        peakStroke: "#ffc2c2",
-        fill: "#ef5a5a",
+        stroke: "var(--status-danger)",
+        peakStroke: "var(--btn-danger-fg)",
+        fill: "var(--status-danger)",
         x: padLeft,
       },
       {
         key: "g" as const,
         label: "G",
         data: parade.g,
-        stroke: "#4cd680",
-        peakStroke: "#c7ffd9",
-        fill: "#4cd680",
+        stroke: "var(--status-ok)",
+        peakStroke: "var(--tone-emerald-fg)",
+        fill: "var(--status-ok)",
         x: padLeft + channelW + gap,
       },
       {
         key: "b" as const,
         label: "B",
         data: parade.b,
-        stroke: "#5794ff",
-        peakStroke: "#c7dcff",
-        fill: "#5794ff",
+        stroke: "var(--accent-focus)",
+        peakStroke: "var(--tone-blue-fg)",
+        fill: "var(--accent-focus)",
         x: padLeft + (channelW + gap) * 2,
       },
     ];
@@ -367,7 +422,7 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
   return (
     <div
       data-testid="scope-card-parade"
-      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      className="flex min-w-0 flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
     >
       <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[10px]">
         <span className="font-semibold tracking-[0.04em] text-[var(--text-primary)]">
@@ -386,7 +441,7 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]" />B{" "}
             {parade.b.avgIre.toFixed(1)}
           </span>
-          <span className="text-[var(--text-muted)]">({CAST_LABELS[parade.dominantCast]})</span>
+          <span className="text-[var(--text-secondary)]">({CAST_LABELS[parade.dominantCast]})</span>
         </span>
       </div>
 
@@ -395,7 +450,7 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
         aria-label="RGB パレード (RGB Parade)"
         data-testid="scope-parade-svg"
         viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-        className="block h-auto w-full rounded-[2px] bg-[#0b0d10]"
+        className="block h-auto w-full rounded-[2px] bg-[var(--bg-panel)]"
       >
         <title>RGB Parade (Rec.709 R / G / B IRE 0-100)</title>
 
@@ -407,8 +462,8 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
               y={ch.rect.y}
               width={ch.rect.width}
               height={ch.rect.height}
-              fill="#0c0e12"
-              stroke="#232833"
+              fill="var(--bg-canvas)"
+              stroke="var(--border-default)"
               strokeWidth={1}
             />
             <text
@@ -436,14 +491,14 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
                 y1={y}
                 x2={padLeft + totalPlotW}
                 y2={y}
-                stroke={isExtreme ? "#343b4a" : "#1f2430"}
+                stroke={isExtreme ? "var(--border-default)" : "var(--border-subtle)"}
                 strokeWidth={isExtreme ? 1 : 0.8}
               />
               <text
                 x={padLeft - 4}
                 y={y + 3.5}
                 textAnchor="end"
-                fill={isExtreme ? "#b0b8c5" : "#8b95a5"}
+                fill={isExtreme ? "var(--text-primary)" : "var(--text-secondary)"}
                 fontSize={10}
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
               >
@@ -461,8 +516,8 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
               y1={safeHighY}
               x2={padLeft + totalPlotW}
               y2={safeHighY}
-              stroke="#d9a441"
-              strokeOpacity={0.5}
+              stroke="var(--tone-amber-border)"
+              strokeOpacity={0.65}
               strokeWidth={0.9}
               strokeDasharray="3 3"
             />
@@ -471,8 +526,8 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
               y1={safeLowY}
               x2={padLeft + totalPlotW}
               y2={safeLowY}
-              stroke="#4b8df8"
-              strokeOpacity={0.5}
+              stroke="var(--accent-focus)"
+              strokeOpacity={0.65}
               strokeWidth={0.9}
               strokeDasharray="3 3"
             />
@@ -483,7 +538,7 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
         {channelTraces.map((ch) => (
           <g key={`parade-trace-${ch.key}`}>
             {ch.envelope.bandPath && (
-              <path d={ch.envelope.bandPath} fill={ch.fill} fillOpacity={0.12} stroke="none" />
+              <path d={ch.envelope.bandPath} fill={ch.fill} fillOpacity={0.14} stroke="none" />
             )}
             {ch.layers.map((layer) => (
               <path
@@ -536,13 +591,13 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
   return (
     <div
       data-testid="scope-card-vectorscope"
-      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      className="flex min-w-0 flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
     >
       <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[10px]">
         <span className="font-semibold tracking-[0.04em] text-[var(--tone-amber-fg)]">
           VECTORSCOPE (Rec.709)
         </span>
-        <span className="font-timecode text-[10px] text-[var(--text-muted)]">
+        <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
           MaxSat {vectorscope.maxSaturation.toFixed(0)}% / I-Line{" "}
           {vectorscope.skinToneAlignment.toFixed(0)}%
         </span>
@@ -553,12 +608,19 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
         aria-label="肌色基準線付きベクトルスコープ (Vectorscope)"
         data-testid="scope-vectorscope-svg"
         viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-        className="block h-auto w-full rounded-[2px] bg-[#0b0d10]"
+        className="block h-auto w-full rounded-[2px] bg-[var(--bg-panel)]"
       >
         <title>Vectorscope (Rec.709 75% Targets &amp; 123 deg Skin-Tone I-Line)</title>
 
         {/* 外円・同心円グリッド（25% / 50% / 75% / 100%） */}
-        <circle cx={cx} cy={cy} r={radius} fill="#0c0e12" stroke="#313847" strokeWidth={1.1} />
+        <circle
+          cx={cx}
+          cy={cy}
+          r={radius}
+          fill="var(--bg-canvas)"
+          stroke="var(--border-default)"
+          strokeWidth={1.1}
+        />
         {[0.25, 0.5, 0.75].map((ring) => (
           <circle
             key={`vec-ring-${ring}`}
@@ -566,7 +628,7 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
             cy={cy}
             r={radius * ring}
             fill="none"
-            stroke="#1e232e"
+            stroke="var(--border-subtle)"
             strokeWidth={0.8}
             strokeDasharray={ring === 0.75 ? "3 2" : undefined}
           />
@@ -578,7 +640,8 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
           y1={cy}
           x2={cx + radius}
           y2={cy}
-          stroke="#232836"
+          stroke="var(--border-default)"
+          strokeOpacity={0.75}
           strokeWidth={0.85}
         />
         <line
@@ -586,7 +649,8 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
           y1={cy - radius}
           x2={cx}
           y2={cy + radius}
-          stroke="#232836"
+          stroke="var(--border-default)"
+          strokeOpacity={0.75}
           strokeWidth={0.85}
         />
 
@@ -601,8 +665,8 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
               y1={cy}
               x2={skinEndX}
               y2={skinEndY}
-              stroke="#f2a973"
-              strokeOpacity={0.85}
+              stroke="var(--tone-amber-border)"
+              strokeOpacity={0.9}
               strokeWidth={1.2}
               strokeDasharray="4 2.5"
             />
@@ -610,7 +674,7 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
               x={skinEndX - 3}
               y={skinEndY - 3}
               textAnchor="end"
-              fill="#f2a973"
+              fill="var(--tone-amber-fg)"
               fontSize={10}
               fontWeight={600}
               fontFamily="JetBrains Mono, ui-monospace, monospace"
@@ -636,15 +700,15 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
                 height={boxSize}
                 fill="none"
                 stroke={target.colorHex}
-                strokeOpacity={0.85}
-                strokeWidth={1}
+                strokeOpacity={0.9}
+                strokeWidth={1.1}
               />
-              <circle cx={tx} cy={ty} r={1.2} fill={target.colorHex} />
+              <circle cx={tx} cy={ty} r={1.3} fill={target.colorHex} />
               <text
                 x={lx}
                 y={ly + 3.5}
                 textAnchor="middle"
-                fill={target.colorHex}
+                fill="var(--text-primary)"
                 fontSize={10}
                 fontWeight={600}
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
@@ -668,7 +732,7 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
           />
         ))}
 
-        {/* 平均彩度重心レティクル */}
+        {/* 平均彩度重心レティクル（テーマ連動高コントラスト） */}
         {vectorscope.chromaticPixelRatio > 0.005 && (
           <g data-testid="vectorscope-centroid">
             <line
@@ -676,8 +740,8 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
               y1={cy}
               x2={centroidX}
               y2={centroidY}
-              stroke="#ffffff"
-              strokeOpacity={0.35}
+              stroke="var(--text-primary)"
+              strokeOpacity={0.45}
               strokeWidth={0.9}
             />
             <circle
@@ -685,8 +749,8 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
               cy={centroidY}
               r={2.8}
               fill="none"
-              stroke="#ffffff"
-              strokeWidth={1.1}
+              stroke="var(--text-primary)"
+              strokeWidth={1.2}
             />
           </g>
         )}
@@ -722,13 +786,13 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
   return (
     <div
       data-testid="scope-card-histogram"
-      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      className="flex min-w-0 flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
     >
       <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[10px]">
         <span className="font-semibold tracking-[0.04em] text-[var(--text-secondary)]">
           HISTOGRAM &amp; BALANCE
         </span>
-        <span className="font-timecode text-[10px] text-[var(--text-muted)]">
+        <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
           R-B {parade.redBlueBalance >= 0 ? "+" : ""}
           {parade.redBlueBalance.toFixed(1)} IRE
         </span>
@@ -739,7 +803,7 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
         aria-label="RGB・ルマ ヒストグラム (Histogram)"
         data-testid="scope-histogram-svg"
         viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-        className="block h-auto w-full rounded-[2px] bg-[#0b0d10]"
+        className="block h-auto w-full rounded-[2px] bg-[var(--bg-panel)]"
       >
         <title>RGB &amp; Luma Histogram (IRE 0-100)</title>
         <rect
@@ -747,8 +811,8 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
           y={plot.y}
           width={plot.width}
           height={plot.height}
-          fill="#0c0e12"
-          stroke="#232833"
+          fill="var(--bg-canvas)"
+          stroke="var(--border-default)"
           strokeWidth={1}
         />
 
@@ -761,14 +825,14 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
                 y1={plot.y}
                 x2={x}
                 y2={plot.y + plot.height}
-                stroke="#1d222c"
+                stroke="var(--border-subtle)"
                 strokeWidth={0.8}
               />
               <text
                 x={x}
                 y={svgHeight - 4}
                 textAnchor="middle"
-                fill="#8b95a5"
+                fill="var(--text-secondary)"
                 fontSize={10}
                 fontFamily="JetBrains Mono, ui-monospace, monospace"
               >
@@ -779,32 +843,37 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
         })}
 
         {paths.luma.fillPath && (
-          <path d={paths.luma.fillPath} fill="#cbd5e1" fillOpacity={0.14} stroke="none" />
+          <path
+            d={paths.luma.fillPath}
+            fill="var(--text-secondary)"
+            fillOpacity={0.14}
+            stroke="none"
+          />
         )}
         {paths.r.fillPath && (
           <path
             d={paths.r.fillPath}
-            fill="#ef5a5a"
+            fill="var(--status-danger)"
             fillOpacity={0.2}
-            stroke="#ef5a5a"
+            stroke="var(--status-danger)"
             strokeWidth={1}
           />
         )}
         {paths.g.fillPath && (
           <path
             d={paths.g.fillPath}
-            fill="#4cd680"
+            fill="var(--status-ok)"
             fillOpacity={0.18}
-            stroke="#4cd680"
+            stroke="var(--status-ok)"
             strokeWidth={1}
           />
         )}
         {paths.b.fillPath && (
           <path
             d={paths.b.fillPath}
-            fill="#5794ff"
+            fill="var(--accent-focus)"
             fillOpacity={0.2}
-            stroke="#5794ff"
+            stroke="var(--accent-focus)"
             strokeWidth={1}
           />
         )}
@@ -812,8 +881,8 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
           <path
             d={paths.luma.strokePath}
             fill="none"
-            stroke="#e6e8ec"
-            strokeOpacity={0.55}
+            stroke="var(--text-primary)"
+            strokeOpacity={0.62}
             strokeWidth={1}
           />
         )}
@@ -825,8 +894,8 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
             y={plot.y}
             width={3}
             height={plot.height}
-            fill="#e05a5a"
-            fillOpacity={0.75}
+            fill="var(--status-danger)"
+            fillOpacity={0.78}
           />
         )}
         {waveform.shadowClipped && (
@@ -835,8 +904,8 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
             y={plot.y}
             width={3}
             height={plot.height}
-            fill="#4b8df8"
-            fillOpacity={0.75}
+            fill="var(--accent-focus)"
+            fillOpacity={0.78}
           />
         )}
       </svg>
@@ -866,12 +935,115 @@ export function VideoScopesPanel({
   const modeTabRefs = useRef<Partial<Record<VideoScopeMode, HTMLButtonElement | null>>>({});
 
   const activeMode = controlledMode ?? internalMode;
+
+  const [history, setHistory] = useState(() =>
+    createScopeHistory<VideoScopeMonitorSettings>({
+      mode: controlledMode ?? initialMode,
+      showSafeGuides: initialShowSafeGuides,
+      showSkinToneLine: initialShowSkinToneLine,
+      gain: clampNumber(initialGain, 0.5, 3.0),
+    }),
+  );
+
+  // Presets & Drawers
+  const [presets, setPresets] = useState<VideoScopePreset[]>(() => loadScopePresets());
+  const [isPresetsOpen, setIsPresetsOpen] = useState<boolean>(false);
+  const [presetNameDraft, setPresetNameDraft] = useState<string>("");
+  const [presetMemoDraft, setPresetMemoDraft] = useState<string>("");
+  const [presetSearch, setPresetSearch] = useState<string>("");
+  const [presetFeedback, setPresetFeedback] = useState<{ text: string; isError: boolean } | null>(
+    null,
+  );
+
+  // A/B measurement snapshots
+  const [snapshotA, setSnapshotA] = useState<VideoScopeSnapshot | null>(null);
+  const [snapshotB, setSnapshotB] = useState<VideoScopeSnapshot | null>(null);
+  const [isCompareOpen, setIsCompareOpen] = useState<boolean>(false);
+
+  // 3-format Share drawer
+  const [isShareOpen, setIsShareOpen] = useState<boolean>(false);
+  const [exportFormat, setExportFormat] = useState<ScopeExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<ScopeImportPolicy>("skip");
+  const [shareText, setShareText] = useState<string>("");
+  const [shareFeedback, setShareFeedback] = useState<{ text: string; isError: boolean } | null>(
+    null,
+  );
+
+  const currentSettings: VideoScopeMonitorSettings = {
+    mode: activeMode,
+    showSafeGuides,
+    showSkinToneLine,
+    gain,
+  };
+
+  const applySettings = (next: VideoScopeMonitorSettings, recordHistory: boolean) => {
+    if (next.mode !== activeMode) {
+      if (!controlledMode) {
+        setInternalMode(next.mode);
+      }
+      onModeChange?.(next.mode);
+    }
+    setShowSafeGuides(next.showSafeGuides);
+    setShowSkinToneLine(next.showSkinToneLine);
+    setGain(clampNumber(next.gain, 0.5, 3.0));
+    if (recordHistory) {
+      setHistory((prev) => pushScopeHistory(prev, next, MAX_SCOPE_HISTORY));
+    }
+  };
+
   const selectMode = (nextMode: VideoScopeMode) => {
     if (nextMode === activeMode) return;
     if (!controlledMode) {
       setInternalMode(nextMode);
     }
     onModeChange?.(nextMode);
+    setHistory((prev) =>
+      pushScopeHistory(prev, { ...currentSettings, mode: nextMode }, MAX_SCOPE_HISTORY),
+    );
+  };
+
+  const handleToggleSafeGuides = () => {
+    const next = !showSafeGuides;
+    setShowSafeGuides(next);
+    setHistory((prev) =>
+      pushScopeHistory(prev, { ...currentSettings, showSafeGuides: next }, MAX_SCOPE_HISTORY),
+    );
+  };
+
+  const handleToggleSkinLine = () => {
+    const next = !showSkinToneLine;
+    setShowSkinToneLine(next);
+    setHistory((prev) =>
+      pushScopeHistory(prev, { ...currentSettings, showSkinToneLine: next }, MAX_SCOPE_HISTORY),
+    );
+  };
+
+  const handleCommitGain = (nextGain: number) => {
+    const clamped = clampNumber(nextGain, 0.5, 3.0);
+    setGain(clamped);
+    setHistory((prev) =>
+      pushScopeHistory(prev, { ...currentSettings, gain: clamped }, MAX_SCOPE_HISTORY),
+    );
+  };
+
+  const handleUndo = () => {
+    setHistory((prev) => {
+      const nextHist = undoScopeHistory(prev);
+      if (nextHist !== prev) {
+        applySettings(nextHist.present, false);
+      }
+      return nextHist;
+    });
+  };
+
+  const handleRedo = () => {
+    setHistory((prev) => {
+      const nextHist = redoScopeHistory(prev);
+      if (nextHist !== prev) {
+        applySettings(nextHist.present, false);
+      }
+      return nextHist;
+    });
   };
 
   const handleModeTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -908,6 +1080,132 @@ export function VideoScopesPanel({
   }, [providedAnalysis, frame, colorGrade]);
 
   const { waveform, parade, vectorscope, histogram } = analysis;
+  const visiblePresets = useMemo(
+    () => filterAndSortScopePresets(presets, presetSearch),
+    [presets, presetSearch],
+  );
+  const customPresetCount = useMemo(() => presets.filter((p) => !p.builtIn).length, [presets]);
+  const abDiff = useMemo(() => computeScopeAbDiff(snapshotA, snapshotB), [snapshotA, snapshotB]);
+
+  const persistPresets = (next: VideoScopePreset[]) => {
+    setPresets(next);
+    saveScopePresets(next);
+  };
+
+  const handleSavePreset = () => {
+    const res = addScopePreset(presets, {
+      name: presetNameDraft,
+      memo: presetMemoDraft,
+      settings: currentSettings,
+    });
+    if (res.ok) {
+      persistPresets(res.presets);
+      setPresetNameDraft("");
+      setPresetMemoDraft("");
+    }
+    setPresetFeedback({ text: res.message, isError: !res.ok });
+  };
+
+  const handleToggleFavorite = (id: string) => {
+    const res = toggleFavoriteScopePreset(presets, id);
+    if (res.ok) persistPresets(res.presets);
+    setPresetFeedback({ text: res.message, isError: !res.ok });
+  };
+
+  const handleApplyPreset = (preset: VideoScopePreset) => {
+    applySettings(preset.settings, true);
+    setPresetFeedback({ text: `「${preset.name}」を適用しました。`, isError: false });
+  };
+
+  const handleDeletePreset = (id: string) => {
+    const res = deleteScopePreset(presets, id);
+    if (res.ok) persistPresets(res.presets);
+    setPresetFeedback({ text: res.message, isError: !res.ok });
+  };
+
+  const handleCaptureA = () => {
+    setSnapshotA(captureScopeSnapshot("案A", analysis, currentSettings));
+    setIsCompareOpen(true);
+  };
+
+  const handleCaptureB = () => {
+    setSnapshotB(captureScopeSnapshot("案B", analysis, currentSettings));
+    setIsCompareOpen(true);
+  };
+
+  const buildShareContent = (fmt: ScopeExportFormat) => {
+    const input = { analysis, settings: currentSettings, presets, snapshotA, snapshotB };
+    if (fmt === "markdown") {
+      return {
+        text: buildScopeMarkdownReport(input),
+        filename: "video-scopes-report.md",
+        mime: "text/markdown;charset=utf-8",
+        warning: null as string | null,
+      };
+    }
+    if (fmt === "csv") {
+      return {
+        text: buildScopeCsvReport(input),
+        filename: "video-scopes-report.csv",
+        mime: "text/csv;charset=utf-8",
+        warning: null as string | null,
+      };
+    }
+    const pack = buildScopeJsonPack(input);
+    return {
+      text: pack.json,
+      filename: "video-scopes-pack.json",
+      mime: "application/json;charset=utf-8",
+      warning: pack.warning,
+    };
+  };
+
+  const handleGenerateExport = (fmt: ScopeExportFormat, download: boolean) => {
+    setExportFormat(fmt);
+    const built = buildShareContent(fmt);
+    setShareText(built.text);
+    if (download) {
+      triggerDownload(built.filename, built.text, built.mime);
+    }
+    setShareFeedback({
+      text:
+        built.warning ?? `${fmt.toUpperCase()} を${download ? "書き出しました" : "生成しました"}。`,
+      isError: false,
+    });
+  };
+
+  const handleCopyShare = async () => {
+    const content = shareText || buildShareContent(exportFormat).text;
+    if (!shareText) setShareText(content);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(content);
+        setShareFeedback({ text: "クリップボードへコピーしました。", isError: false });
+      } else {
+        setShareFeedback({
+          text: "クリップボード非対応のためテキスト欄からコピーしてください。",
+          isError: true,
+        });
+      }
+    } catch {
+      setShareFeedback({
+        text: "コピーに失敗しました。手動でコピーしてください。",
+        isError: true,
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    const res = importScopeJsonPack(shareText, presets, importPolicy);
+    if (res.ok) {
+      persistPresets(res.presets);
+      const detail = res.warnings.length > 0 ? `（${res.warnings[0]}）` : "";
+      setShareFeedback({ text: `${res.message}${detail}`, isError: false });
+    } else {
+      setShareFeedback({ text: res.message, isError: true });
+    }
+  };
+
   const hasClipping = waveform.highlightClipped || waveform.shadowClipped;
   const clippingLabel =
     waveform.highlightClipped && waveform.shadowClipped
@@ -920,7 +1218,7 @@ export function VideoScopesPanel({
 
   const skinAlignmentTone =
     vectorscope.chromaticPixelRatio < 0.01
-      ? "text-[var(--text-muted)]"
+      ? "text-[var(--text-secondary)]"
       : vectorscope.skinToneAlignment >= 75
         ? "text-[var(--status-ok)]"
         : vectorscope.skinToneAlignment >= 45
@@ -934,18 +1232,18 @@ export function VideoScopesPanel({
       data-scope-active-mode={activeMode}
       data-highlight-clipped={waveform.highlightClipped ? "true" : "false"}
       data-shadow-clipped={waveform.shadowClipped ? "true" : "false"}
-      className={`flex flex-col gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${
+      className={`flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${
         compact ? "p-2" : "p-2.5"
       }`}
     >
       {/* ヘッダー：タイトル + 4 モード切替 + ガイドトグル + ゲインスライダー */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
-        <div className="flex items-center gap-2">
-          <span className="inline-flex h-2 w-2 rounded-full bg-[var(--status-ok)]" />
+      <header className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] pb-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-[var(--status-ok)]" />
           <h2 className="m-0 text-[11px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             VIDEO SCOPES
           </h2>
-          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+          <span className="truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
             {targetLabel}
           </span>
         </div>
@@ -971,7 +1269,7 @@ export function VideoScopesPanel({
                 data-scope-mode={opt.id}
                 onClick={() => selectMode(opt.id)}
                 onKeyDown={(event) => handleModeTabKeyDown(event, idx)}
-                className={`flex items-center gap-1 rounded-[2px] px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                className={`flex items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                   active
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-xs"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -985,16 +1283,16 @@ export function VideoScopesPanel({
         </div>
 
         {/* ゲイン（輝度強調）スライダー & 補助ガイド切替 */}
-        <div className="flex flex-wrap items-center gap-2 text-[10px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
           <button
             type="button"
             aria-pressed={showSafeGuides}
             data-testid="scope-toggle-safe-guides"
-            onClick={() => setShowSafeGuides((v) => !v)}
-            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
+            onClick={handleToggleSafeGuides}
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
               showSafeGuides
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
             }`}
           >
             安全域
@@ -1003,19 +1301,24 @@ export function VideoScopesPanel({
             type="button"
             aria-pressed={showSkinToneLine}
             data-testid="scope-toggle-skin-line"
-            onClick={() => setShowSkinToneLine((v) => !v)}
-            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
+            onClick={handleToggleSkinLine}
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
               showSkinToneLine
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
             }`}
           >
             I-Line
           </button>
 
-          <label className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5">
-            <SlidersHorizontal className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.75} />
-            <span className="text-[10px] text-[var(--text-secondary)]">ゲイン</span>
+          <label className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+            <SlidersHorizontal
+              className="h-3 w-3 shrink-0 text-[var(--text-secondary)]"
+              strokeWidth={1.75}
+            />
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
+              ゲイン
+            </span>
             <input
               type="range"
               min={0.5}
@@ -1027,23 +1330,394 @@ export function VideoScopesPanel({
               title="ドラッグで輝度強調調整 / Escで取消 / ダブルクリックで1.5xへ戻す"
               onDoubleClick={() => {
                 if (Math.abs(gain - 1.5) > 1e-9) {
-                  setGain(1.5);
+                  handleCommitGain(1.5);
                 }
               }}
               {...sliderDrafts.bindRange("scope-gain", gain, undefined, (next) =>
-                setGain(clampNumber(next, 0.5, 3.0)),
+                handleCommitGain(next),
               )}
-              className="st-range w-16"
+              className="st-range w-14"
             />
             <span
               data-testid="scope-gain-value"
-              className="font-timecode w-8 text-right text-[10px] text-[var(--text-primary)]"
+              className="font-timecode w-7 text-right text-[10px] text-[var(--text-primary)]"
             >
               {displayGain.toFixed(1)}x
             </span>
           </label>
         </div>
       </header>
+
+      {/* Ops Bar: Undo/Redo, A/B Snapshot Compare, Presets, 3-Format Share (260px safe wrapping) */}
+      <div
+        data-testid="video-scopes-ops-bar"
+        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1"
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="scopes-undo-btn"
+            aria-label="監視設定をひとつ戻す"
+            disabled={history.past.length === 0}
+            onClick={handleUndo}
+            className={OPS_BTN_CLS}
+          >
+            <Undo2 className="h-2.5 w-2.5 shrink-0" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="scopes-redo-btn"
+            aria-label="監視設定をやり直す"
+            disabled={history.future.length === 0}
+            onClick={handleRedo}
+            className={OPS_BTN_CLS}
+          >
+            <Redo2 className="h-2.5 w-2.5 shrink-0" />
+            <span>進む</span>
+          </button>
+          <span
+            data-testid="scopes-history-count"
+            className="font-timecode text-[10px] text-[var(--text-secondary)]"
+          >
+            {history.past.length}/{MAX_SCOPE_HISTORY}
+          </span>
+          <button
+            type="button"
+            data-testid="scopes-capture-a-btn"
+            onClick={handleCaptureA}
+            className={snapshotA ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
+          >
+            <span>{snapshotA ? "A更新" : "A記録"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="scopes-capture-b-btn"
+            onClick={handleCaptureB}
+            className={snapshotB ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
+          >
+            <span>{snapshotB ? "B更新" : "B記録"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="scopes-compare-toggle"
+            aria-expanded={isCompareOpen}
+            onClick={() => setIsCompareOpen((v) => !v)}
+            className={isCompareOpen ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
+          >
+            <GitCompare className="h-2.5 w-2.5 shrink-0" />
+            <span>比較</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <span
+            data-testid="scopes-ab-diff-badge"
+            className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)]"
+          >
+            {abDiff
+              ? `差${abDiff.avgIreDelta >= 0 ? "+" : ""}${abDiff.avgIreDelta.toFixed(1)} IRE`
+              : "未比較"}
+          </span>
+          <button
+            type="button"
+            data-testid="scopes-presets-toggle"
+            aria-expanded={isPresetsOpen}
+            onClick={() => {
+              setIsPresetsOpen((v) => !v);
+              setIsShareOpen(false);
+            }}
+            className={isPresetsOpen ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
+          >
+            <Bookmark className="h-2.5 w-2.5 shrink-0" />
+            <span>基準({customPresetCount})</span>
+          </button>
+          <button
+            type="button"
+            data-testid="scopes-share-toggle"
+            aria-expanded={isShareOpen}
+            onClick={() => {
+              const next = !isShareOpen;
+              setIsShareOpen(next);
+              setIsPresetsOpen(false);
+              if (next && !shareText) {
+                setShareText(buildShareContent(exportFormat).text);
+              }
+            }}
+            className={isShareOpen ? OPS_BTN_ACTIVE_CLS : OPS_BTN_CLS}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            <span>共有</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible A/B Compare Drawer */}
+      {isCompareOpen && (
+        <div
+          data-testid="video-scopes-compare-panel"
+          className="grid min-w-0 grid-cols-1 gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
+        >
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+            <div className="font-semibold text-[var(--text-primary)]">案A（調整前）</div>
+            <div className="font-timecode text-[var(--text-secondary)]">
+              {snapshotA
+                ? `Avg ${snapshotA.avgIre.toFixed(1)} / Peak ${snapshotA.peakIre.toFixed(0)} / 肌${snapshotA.skinToneAlignment}%`
+                : "未記録（「A記録」で保存）"}
+            </div>
+          </div>
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+            <div className="font-semibold text-[var(--text-primary)]">案B（調整後）</div>
+            <div className="font-timecode text-[var(--text-secondary)]">
+              {snapshotB
+                ? `Avg ${snapshotB.avgIre.toFixed(1)} / Peak ${snapshotB.peakIre.toFixed(0)} / 肌${snapshotB.skinToneAlignment}%`
+                : "未記録（「B記録」で保存）"}
+            </div>
+          </div>
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+            <div className="font-semibold text-[var(--text-primary)]">差分（A → B）</div>
+            <div className="font-timecode text-[var(--text-secondary)]">
+              {abDiff
+                ? `Avg ${abDiff.avgIreDelta >= 0 ? "+" : ""}${abDiff.avgIreDelta.toFixed(1)} / Peak ${abDiff.peakIreDelta >= 0 ? "+" : ""}${abDiff.peakIreDelta.toFixed(1)} / 肌${abDiff.skinAlignmentDelta >= 0 ? "+" : ""}${abDiff.skinAlignmentDelta}% / 設定差${abDiff.settingsDiffCount}`
+                : "案A・B両方の記録で差分を表示します。"}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Monitoring Presets Drawer */}
+      {isPresetsOpen && (
+        <div
+          data-testid="video-scopes-presets-drawer"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
+        >
+          <div className="flex flex-col gap-1">
+            <input
+              data-testid="scopes-preset-name-input"
+              type="text"
+              value={presetNameDraft}
+              onChange={(e) => setPresetNameDraft(e.target.value)}
+              placeholder="基準名（例：人物CM検品）"
+              className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <div className="flex items-center gap-1">
+              <input
+                data-testid="scopes-preset-memo-input"
+                type="text"
+                value={presetMemoDraft}
+                onChange={(e) => setPresetMemoDraft(e.target.value)}
+                placeholder="用途メモ（任意）"
+                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="scopes-preset-save-btn"
+                onClick={handleSavePreset}
+                className={OPS_BTN_ACTIVE_CLS}
+              >
+                <Bookmark className="h-2.5 w-2.5 shrink-0" />
+                <span>保存</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-secondary)]" />
+              <input
+                data-testid="scopes-preset-search-input"
+                type="text"
+                value={presetSearch}
+                onChange={(e) => setPresetSearch(e.target.value)}
+                placeholder="名前・メモ検索"
+                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+            <span
+              data-testid="scopes-preset-count"
+              className="shrink-0 whitespace-nowrap font-timecode text-[var(--text-secondary)]"
+            >
+              {visiblePresets.length}/{presets.length}
+            </span>
+          </div>
+
+          {presetFeedback && (
+            <div
+              data-testid="scopes-preset-feedback"
+              className={`rounded-[2px] border px-1.5 py-1 text-[10px] ${
+                presetFeedback.isError
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              }`}
+            >
+              {presetFeedback.text}
+            </div>
+          )}
+
+          <div className="max-h-[190px] space-y-1 overflow-y-auto">
+            {visiblePresets.map((preset) => (
+              <div
+                key={preset.id}
+                data-testid="scopes-preset-card"
+                data-preset-favorite={preset.favorite ? "true" : "false"}
+                data-preset-builtin={preset.builtIn ? "true" : "false"}
+                className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-semibold text-[var(--text-primary)]">
+                    {preset.favorite ? "★ " : ""}
+                    {preset.name}
+                  </span>
+                  {preset.builtIn && (
+                    <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-[1px] text-[10px] text-[var(--text-secondary)]">
+                      既定
+                    </span>
+                  )}
+                </div>
+                {preset.memo && (
+                  <div className="truncate text-[var(--text-secondary)]">{preset.memo}</div>
+                )}
+                <div className="font-timecode text-[var(--text-secondary)]">
+                  {formatScopeSettingsSummary(preset.settings)}
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFavorite(preset.id)}
+                    className={OPS_BTN_CLS}
+                  >
+                    <Star className="h-2.5 w-2.5 shrink-0" />
+                    <span>{preset.favorite ? "解除" : "固定"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset(preset)}
+                    className={OPS_BTN_ACTIVE_CLS}
+                  >
+                    <span>適用</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={preset.builtIn}
+                    title={preset.builtIn ? "既定基準は削除できません" : "この基準を削除"}
+                    onClick={() => handleDeletePreset(preset.id)}
+                    className={OPS_BTN_CLS}
+                  >
+                    <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                    <span>削除</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+            {visiblePresets.length === 0 && (
+              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-2 text-center text-[var(--text-secondary)]">
+                該当する監視基準がありません。
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible 3-Format Share & Safe JSON Import Drawer */}
+      {isShareOpen && (
+        <div
+          data-testid="video-scopes-share-drawer"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <div className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+              {(
+                [
+                  ["markdown", "MD"],
+                  ["csv", "CSV"],
+                  ["json", "JSON"],
+                ] as const
+              ).map(([fmt, label]) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  data-testid={`scopes-share-fmt-${fmt}`}
+                  aria-pressed={exportFormat === fmt}
+                  onClick={() => handleGenerateExport(fmt, false)}
+                  className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
+                    exportFormat === fmt
+                      ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-secondary)]">
+              <span>重複時の扱い</span>
+              <select
+                data-testid="scopes-import-policy-select"
+                value={importPolicy}
+                onChange={(e) => setImportPolicy(e.target.value as ScopeImportPolicy)}
+                className="h-[20px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+              >
+                <option value="skip">スキップ</option>
+                <option value="overwrite">上書き</option>
+                <option value="rename">別名保存</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              data-testid="scopes-share-export-btn"
+              onClick={() => handleGenerateExport(exportFormat, true)}
+              className={OPS_BTN_CLS}
+            >
+              <Download className="h-2.5 w-2.5 shrink-0" />
+              <span>書出</span>
+            </button>
+            <button
+              type="button"
+              data-testid="scopes-share-copy-btn"
+              onClick={handleCopyShare}
+              className={OPS_BTN_CLS}
+            >
+              <Copy className="h-2.5 w-2.5 shrink-0" />
+              <span>コピー</span>
+            </button>
+            <button
+              type="button"
+              data-testid="scopes-share-import-btn"
+              onClick={handleImportJson}
+              className={OPS_BTN_ACTIVE_CLS}
+            >
+              <Upload className="h-2.5 w-2.5 shrink-0" />
+              <span>読込</span>
+            </button>
+          </div>
+
+          <textarea
+            data-testid="scopes-share-textarea"
+            rows={4}
+            value={shareText}
+            onChange={(e) => setShareText(e.target.value)}
+            placeholder="検品表・JSON 共有パックのプレビューまたは貼付"
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+
+          {shareFeedback && (
+            <div
+              data-testid="scopes-share-feedback"
+              className={`rounded-[2px] border px-1.5 py-1 text-[10px] ${
+                shareFeedback.isError
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              }`}
+            >
+              {shareFeedback.text}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 計器ビューポート */}
       {activeMode === "quad" && (
@@ -1108,7 +1782,7 @@ export function VideoScopesPanel({
         }`}
       >
         <div data-testid="telemetry-avg-ire" className="flex flex-col">
-          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-secondary)]">
             Avg IRE
           </span>
           <span className="font-timecode text-[11px] font-semibold text-[var(--text-primary)]">
@@ -1117,7 +1791,7 @@ export function VideoScopesPanel({
         </div>
 
         <div data-testid="telemetry-peak-ire" className="flex flex-col">
-          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-secondary)]">
             Peak
           </span>
           <span
@@ -1132,7 +1806,7 @@ export function VideoScopesPanel({
         </div>
 
         <div data-testid="telemetry-shadow-ire" className="flex flex-col">
-          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-secondary)]">
             Shadow
           </span>
           <span
@@ -1145,7 +1819,7 @@ export function VideoScopesPanel({
         </div>
 
         <div data-testid="telemetry-clipping-status" className="flex flex-col">
-          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-secondary)]">
             Clipping
           </span>
           <span
@@ -1163,12 +1837,12 @@ export function VideoScopesPanel({
         </div>
 
         <div data-testid="telemetry-skin-alignment" className="flex flex-col">
-          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] uppercase tracking-[0.04em] text-[var(--text-secondary)]">
             Skin-Tone Alignment
           </span>
           <span className={`font-timecode text-[11px] font-semibold ${skinAlignmentTone}`}>
             {vectorscope.skinToneAlignment.toFixed(0)}%{" "}
-            <span className="text-[10px] font-normal text-[var(--text-muted)]">
+            <span className="text-[10px] font-normal text-[var(--text-secondary)]">
               (±{vectorscope.skinToneAngularErrorDeg.toFixed(1)}°)
             </span>
           </span>
