@@ -326,9 +326,6 @@ function validateWheelsPackJsonStrict(rawText: string): WheelsJsonGateResult {
   if (!rawText.trim()) {
     return { ok: false, error: "取り込む共有データを貼り付けてください。" };
   }
-  if (containsControlOrInvisibleChar(rawText.replace(/[\r\n\t]/g, ""))) {
-    // Allow control chars inside JSON string values; raw key scanner rejects key control chars below.
-  }
   const bytes = utf8ByteLength(rawText);
   if (bytes > JSON_MAX_UTF8_BYTES) {
     return {
@@ -906,6 +903,9 @@ interface SinglePhotoColorWheelProps {
   onReset: () => void;
 }
 
+const DISABLED_BTN_CLASS_LOCAL =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
 function SinglePhotoColorWheel({
   meta,
   vector,
@@ -1158,7 +1158,7 @@ function SinglePhotoColorWheel({
           }}
           aria-label={`${meta.label} (${meta.englishLabel}) ホイールをリセット`}
           title={`${meta.label} (${meta.englishLabel}) をリセット`}
-          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] ${
+          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] ${DISABLED_BTN_CLASS_LOCAL} ${
             isModified
               ? "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               : "pointer-events-none text-[var(--select-fg-disabled)]"
@@ -1606,6 +1606,22 @@ export function PhotoColorWheelsPanel({
       setSlotA(null);
       setSlotB(null);
       setActiveSlot(null);
+      const focused = focusedFieldRef.current;
+      setPrecisionDrafts((prev) => {
+        const next: Partial<Record<PrecisionField, string>> = {};
+        if (focused === "x" && prev.x !== undefined) next.x = prev.x;
+        if (focused === "y" && prev.y !== undefined) next.y = prev.y;
+        if (focused === "luma" && prev.luma !== undefined) next.luma = prev.luma;
+        latestPrecisionDraftsRef.current = next;
+        return next;
+      });
+      setPrecisionErrors((prev) => {
+        const next: Partial<Record<PrecisionField, string>> = {};
+        if (focused === "x" && prev.x !== undefined) next.x = prev.x;
+        if (focused === "y" && prev.y !== undefined) next.y = prev.y;
+        if (focused === "luma" && prev.luma !== undefined) next.luma = prev.luma;
+        return next;
+      });
     }
     lastEmittedRef.current = cloneWheelsState(activeWheels);
   }, [activeWheels, projectKey]);
@@ -1616,12 +1632,10 @@ export function PhotoColorWheelsPanel({
       revertingRef.current = true;
       try {
         if (field === "x" || field === "y" || field === "luma") {
-          setPrecisionDrafts((prev) => {
-            if (!(field in prev)) return prev;
-            const next = { ...prev };
-            delete next[field];
-            return next;
-          });
+          const nextDrafts = { ...latestPrecisionDraftsRef.current };
+          delete nextDrafts[field];
+          latestPrecisionDraftsRef.current = nextDrafts;
+          setPrecisionDrafts(nextDrafts);
           setPrecisionErrors((prev) => {
             if (!(field in prev)) return prev;
             const next = { ...prev };
@@ -1681,6 +1695,15 @@ export function PhotoColorWheelsPanel({
   const isNeutral = areColorWheelsEqual(activeWheels, createDefaultPhotoColorWheels());
   const disabled = !effectiveProject;
 
+  // Release isolated field focus Escape registration when panel becomes disabled
+  useEffect(() => {
+    if (!disabled) return;
+    if (focusedFieldRef.current !== null) {
+      focusedFieldRef.current = null;
+      setFocusedField(null);
+    }
+  }, [disabled]);
+
   const commitWheels = (
     next: PhotoColorWheelsState,
     options?: {
@@ -1711,16 +1734,23 @@ export function PhotoColorWheelsPanel({
     const rollbackWithAlert = (errMsg: string, isStale: boolean) => {
       if (!mountedRef.current) return;
       if (isStale) {
-        setFeedback({ tone: "error", text: `${errMsg}（その後の最新操作は保持しました）` });
+        setFeedback({ tone: "error", text: errMsg });
         return;
       }
       lastEmittedRef.current = prevLastEmitted ? cloneWheelsState(prevLastEmitted) : null;
+      latestWheelsRef.current = cloneWheelsState(before);
+      latestUndoPastRef.current = prevUndoPast;
+      latestUndoFutureRef.current = prevUndoFuture;
+      latestSlotARef.current = prevSlotA;
+      latestSlotBRef.current = prevSlotB;
+      latestActiveSlotRef.current = prevActiveSlot;
       setUndoPast(prevUndoPast);
       setUndoFuture(prevUndoFuture);
       setSlotA(prevSlotA);
       setSlotB(prevSlotB);
       setActiveSlot(prevActiveSlot);
       if (!controlledWheels) {
+        latestLocalByProjectRef.current = prevLocalByProject;
         setLocalByProject(prevLocalByProject);
       }
       let compNote = "";
@@ -1752,10 +1782,12 @@ export function PhotoColorWheelsPanel({
     setSlotB(nextSlotB);
     setActiveSlot(nextActiveSlot);
     if (!controlledWheels) {
-      setLocalByProject((prev) => ({
-        ...prev,
+      const nextLocal = {
+        ...prevLocalByProject,
         [projectKey]: cloneWheelsState(next),
-      }));
+      };
+      latestLocalByProjectRef.current = nextLocal;
+      setLocalByProject(nextLocal);
     }
     latestWheelsRef.current = cloneWheelsState(next);
     latestUndoPastRef.current = nextUndoPast;
@@ -1781,7 +1813,9 @@ export function PhotoColorWheelsPanel({
             void (maybePromise as Promise<void>).catch(() => {
               const isStale = commitGenRef.current !== gen;
               rollbackWithAlert(
-                "カラーホイール同期に失敗したため、直前の状態に戻しました。",
+                isStale
+                  ? "以前のカラーホイール同期に失敗しました（その後の最新操作は保持しているため、直前の状態へは戻していません）。"
+                  : "カラーホイール同期に失敗したため、直前の状態に戻しました。",
                 isStale,
               );
             });
@@ -1984,12 +2018,10 @@ export function PhotoColorWheelsPanel({
       const ok = commitWheels(updatePhotoColorWheel(latestWheelsRef.current, wheelId, nextVec));
       if (!ok) return false;
     }
-    setPrecisionDrafts((prev) => {
-      if (!(field in prev)) return prev;
-      const next = { ...prev };
-      delete next[field];
-      return next;
-    });
+    const clearedDrafts = { ...latestPrecisionDraftsRef.current };
+    delete clearedDrafts[field];
+    latestPrecisionDraftsRef.current = clearedDrafts;
+    setPrecisionDrafts(clearedDrafts);
     return true;
   };
 
@@ -2016,12 +2048,10 @@ export function PhotoColorWheelsPanel({
     const ok = validateAndCommitPrecisionField(field, draft);
     if (!ok) {
       // blur 時は途中入力・範囲外を直前有効値へ復帰しエラーをクリアする
-      setPrecisionDrafts((prev) => {
-        if (!(field in prev)) return prev;
-        const next = { ...prev };
-        delete next[field];
-        return next;
-      });
+      const clearedDrafts = { ...latestPrecisionDraftsRef.current };
+      delete clearedDrafts[field];
+      latestPrecisionDraftsRef.current = clearedDrafts;
+      setPrecisionDrafts(clearedDrafts);
       setPrecisionErrors((prev) => {
         if (!(field in prev)) return prev;
         const next = { ...prev };

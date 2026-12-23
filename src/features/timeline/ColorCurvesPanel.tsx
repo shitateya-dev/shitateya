@@ -354,10 +354,9 @@ function stripCurveLabelControlChars(raw: unknown): string {
   for (let i = 0; i < raw.length; i += 1) {
     const code = raw.charCodeAt(i);
     if ((code >= 0x00 && code <= 0x1f) || code === 0x7f) {
-      cleaned += " ";
-    } else {
-      cleaned += raw[i];
+      continue;
     }
+    cleaned += raw[i];
   }
   return cleaned.trim();
 }
@@ -404,7 +403,8 @@ function validateCurvesPackJsonStrict(rawText: string): { ok: boolean; error?: s
   let validCount = 0;
   for (const item of pack.presets) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const rec = item as { name?: unknown };
+    const rec = item as { name?: unknown; spec?: unknown };
+    if (!rec.spec || typeof rec.spec !== "object" || Array.isArray(rec.spec)) continue;
     const cleaned = stripCurveLabelControlChars(rec.name).slice(0, COLOR_CURVES_PRESET_NAME_MAX);
     if (!cleaned) continue;
     const lower = cleaned.toLowerCase();
@@ -721,6 +721,8 @@ export function ColorCurvesPanel({
   const focusedFieldRef = useRef<FocusedFieldId>(null);
   const revertingRef = useRef(false);
   const mountedRef = useRef(true);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
   const activeLocksRef = useRef<Set<string>>(new Set());
   const pendingObjectUrlsRef = useRef<Set<string>>(new Set());
   const pendingTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
@@ -790,6 +792,8 @@ export function ColorCurvesPanel({
   );
 
   const clearPointDraftsAndErrors = useCallback(() => {
+    latestPointXDraftRef.current = null;
+    latestPointYDraftRef.current = null;
     setPointXDraft(null);
     setPointXError(null);
     setPointYDraft(null);
@@ -836,6 +840,7 @@ export function ColorCurvesPanel({
     if (changed) {
       lastEmittedRef.current = clonedNext;
     }
+    specRef.current = clonedNext;
     setLocalPast(nextPast);
     setLocalFuture(nextFuture);
     setSlotA(nextSlotA);
@@ -855,6 +860,13 @@ export function ColorCurvesPanel({
       onChangeRef.current(clonedNext);
     } catch {
       lastEmittedRef.current = prevLastEmitted ? cloneColorCurvesSpec(prevLastEmitted) : null;
+      specRef.current = cloneColorCurvesSpec(current);
+      latestLocalPastRef.current = prevPast;
+      latestLocalFutureRef.current = prevFuture;
+      latestSlotARef.current = prevSlotA;
+      latestSlotBRef.current = prevSlotB;
+      latestActiveSlotRef.current = prevActiveSlot;
+      latestSelectedIdxRef.current = prevSelectedIdx;
       setLocalPast(prevPast);
       setLocalFuture(prevFuture);
       setSlotA(prevSlotA);
@@ -946,19 +958,41 @@ export function ColorCurvesPanel({
       setSlotA(null);
       setSlotB(null);
       setActiveSlot(null);
+      if (focusedFieldRef.current !== "ptX") {
+        latestPointXDraftRef.current = null;
+        setPointXDraft(null);
+        setPointXError(null);
+      }
+      if (focusedFieldRef.current !== "ptY") {
+        latestPointYDraftRef.current = null;
+        setPointYDraft(null);
+        setPointYError(null);
+      }
     }
     lastEmittedRef.current = cloneColorCurvesSpec(spec);
   }, [spec, clipScopeKey, clearPointDraftsAndErrors, defaultExchangeOpen]);
+
+  // Cancel active drag and release isolated field focus Escape registration when disabled
+  useEffect(() => {
+    if (!disabled) return;
+    cancelActiveDragRef.current();
+    if (focusedFieldRef.current !== null) {
+      focusedFieldRef.current = null;
+      setFocusedField(null);
+    }
+  }, [disabled]);
 
   const revertFocusedField = useCallback((field: FocusedFieldId) => {
     if (!field) return;
     revertingRef.current = true;
     try {
       if (field === "ptX") {
+        latestPointXDraftRef.current = null;
         setPointXDraft(null);
         setPointXError(null);
         ptXInputRef.current?.blur();
       } else if (field === "ptY") {
+        latestPointYDraftRef.current = null;
         setPointYDraft(null);
         setPointYError(null);
         ptYInputRef.current?.blur();
@@ -1021,6 +1055,7 @@ export function ColorCurvesPanel({
     clearAbortListeners();
     setDraftSpec(null);
     releasePointerCaptureSafely(svgRef.current, drag.pointerId);
+    if (disabledRef.current) return;
     if (haveColorCurvesChanged(drag.startSpec, drag.latestSpec)) {
       const ok = commitSpecRef.current(drag.latestSpec);
       if (!ok) {
@@ -1041,6 +1076,21 @@ export function ColorCurvesPanel({
       ? activePoints[selectedPointIndex]
       : null;
 
+  // Release orphaned ptX/ptY focus and stale drafts when selectedPoint disappears externally
+  useEffect(() => {
+    if (selectedPoint) return;
+    if (focusedFieldRef.current === "ptX" || focusedFieldRef.current === "ptY") {
+      focusedFieldRef.current = null;
+      setFocusedField(null);
+    }
+    if (latestPointXDraftRef.current !== null || latestPointYDraftRef.current !== null) {
+      clearPointDraftsAndErrors();
+    } else {
+      setPointXError(null);
+      setPointYError(null);
+    }
+  }, [selectedPoint, clearPointDraftsAndErrors]);
+
   const { curvePathD, areaPathD } = useMemo(() => {
     const cmds: string[] = [];
     for (let i = 0; i <= CURVE_SAMPLES; i += 1) {
@@ -1057,6 +1107,7 @@ export function ColorCurvesPanel({
 
   useEffect(() => {
     const handleWindowPointerMove = (event: PointerEvent) => {
+      if (disabledRef.current) return;
       const drag = dragStateRef.current;
       const svg = svgRef.current;
       if (!drag || !svg || !matchesActivePointerId(drag.pointerId, event.pointerId)) return;
@@ -1220,16 +1271,25 @@ export function ColorCurvesPanel({
       const prevLastEmitted = lastEmittedRef.current;
       const shouldPushPast = !hasParentUndo && !isColorCurvesDefault(specRef.current);
       if (shouldPushPast) {
-        setLocalPast([...prevPast, cloneColorCurvesSpec(specRef.current)].slice(-MAX_UNDO_STEPS));
+        const nextPast = [...prevPast, cloneColorCurvesSpec(specRef.current)].slice(
+          -MAX_UNDO_STEPS,
+        );
+        latestLocalPastRef.current = nextPast;
+        latestLocalFutureRef.current = [];
+        setLocalPast(nextPast);
         setLocalFuture([]);
       }
       lastEmittedRef.current = cloneColorCurvesSpec(createDefaultColorCurvesSpec());
+      latestSelectedIdxRef.current = null;
       setSelectedPointIndex(null);
       clearPointDraftsAndErrors();
       try {
         const result: unknown = onResetAllRef.current();
         if (result === false) {
           lastEmittedRef.current = prevLastEmitted ? cloneColorCurvesSpec(prevLastEmitted) : null;
+          latestLocalPastRef.current = prevPast;
+          latestLocalFutureRef.current = prevFuture;
+          latestSelectedIdxRef.current = prevSelected;
           setLocalPast(prevPast);
           setLocalFuture(prevFuture);
           setSelectedPointIndex(prevSelected);
@@ -1237,6 +1297,9 @@ export function ColorCurvesPanel({
         }
       } catch {
         lastEmittedRef.current = prevLastEmitted ? cloneColorCurvesSpec(prevLastEmitted) : null;
+        latestLocalPastRef.current = prevPast;
+        latestLocalFutureRef.current = prevFuture;
+        latestSelectedIdxRef.current = prevSelected;
         setLocalPast(prevPast);
         setLocalFuture(prevFuture);
         setSelectedPointIndex(prevSelected);
@@ -1269,6 +1332,13 @@ export function ColorCurvesPanel({
         setActiveKind(targetKind);
       }
       const nextPoints = buildQuickHueAnchorPoints(specRef.current[targetKind], hueDeg);
+      if (nextPoints.length > MAX_COLOR_CURVE_POINTS_PER_CHANNEL) {
+        setFeedback({
+          kind: "error",
+          text: `1系統あたり最大 ${MAX_COLOR_CURVE_POINTS_PER_CHANNEL} 点までのためアンカーを追加できません。不要な点を削除してください。`,
+        });
+        return;
+      }
       const centerIdx = findNearestPointIndex(nextPoints, hueDegToUnit(hueDeg), true);
       const ok = commitSpec(
         {
@@ -1459,12 +1529,14 @@ export function ColorCurvesPanel({
       if (disabled) return;
       const res = colorCurvesPresetActions.exportToJson();
       if (!res.ok) {
+        latestExportJsonRef.current = "";
         setExportJsonText("");
         setExchangeFeedback({ kind: "error", text: res.error ?? "書き出しできませんでした。" });
         return;
       }
       const bytes = utf8ByteLength(res.json);
       if (bytes > JSON_MAX_UTF8_BYTES) {
+        latestExportJsonRef.current = "";
         setExportJsonText("");
         setExchangeFeedback({
           kind: "error",
@@ -1474,6 +1546,7 @@ export function ColorCurvesPanel({
       }
       const hazard = hasRawJsonKeyHazard(res.json);
       if (hazard) {
+        latestExportJsonRef.current = "";
         setExportJsonText("");
         setExchangeFeedback({ kind: "error", text: hazard });
         return;
@@ -1597,8 +1670,12 @@ export function ColorCurvesPanel({
         latestImportJsonRef.current,
         importPolicy,
       );
-      if (!res.ok) {
-        const err = res.error ?? res.summary;
+      if (!res.ok || (res.added + res.overwritten + res.skipped === 0 && res.invalid > 0)) {
+        const err =
+          res.error ??
+          (res.added + res.overwritten + res.skipped === 0 && res.invalid > 0
+            ? `検証の結果、取り込める有効なルックが 0 件でした（除外 ${res.invalid}件）。`
+            : res.summary);
         setImportJsonError(err);
         setExchangeFeedback({ kind: "error", text: err });
         return;
@@ -1657,6 +1734,10 @@ export function ColorCurvesPanel({
           return false;
         }
         nextX = roundTo(hueDegToUnit(parsed), 4);
+        if (nextX >= 1) {
+          setErr("色相位置が 360° に丸められるため、359.95° 未満で入力してください。");
+          return false;
+        }
       } else {
         if (parsed < 0 || parsed > 100) {
           setErr("輝度位置は 0〜100% の範囲で入力してください。");
@@ -1683,8 +1764,11 @@ export function ColorCurvesPanel({
 
     setErr(null);
     const nextPt: ColorCurvePoint = { x: nextX, y: nextY };
-    const nextPoints = upsertColorCurvePoint(kind, points, nextPt, idx);
-    const nextIdx = findNearestPointIndex(nextPoints, nextX, isPeriodic);
+    // Avoid upsertColorCurvePoint's internal 0.004 merge epsilon silently dropping nearby points
+    const nextPoints = points.map((p, i) => (i === idx ? nextPt : p)).sort((a, b) => a.x - b.x);
+    const nextIdx = nextPoints.findIndex(
+      (p) => Math.abs(p.x - nextX) < 1e-9 && Math.abs(p.y - nextY) < 1e-9,
+    );
     const ok = commitSpec(
       {
         ...specRef.current,
@@ -1695,6 +1779,8 @@ export function ColorCurvesPanel({
       { overrideSelectedIdx: nextIdx >= 0 ? nextIdx : null },
     );
     if (!ok) return false;
+    if (axis === "x") latestPointXDraftRef.current = null;
+    else latestPointYDraftRef.current = null;
     setDraft(null);
     return true;
   };
@@ -1711,9 +1797,11 @@ export function ColorCurvesPanel({
     const ok = commitPointAxis(axis, draft);
     if (!ok) {
       if (axis === "x") {
+        latestPointXDraftRef.current = null;
         setPointXDraft(null);
         setPointXError(null);
       } else {
+        latestPointYDraftRef.current = null;
         setPointYDraft(null);
         setPointYError(null);
       }
@@ -1885,7 +1973,14 @@ export function ColorCurvesPanel({
             checked={effectiveSpec.enabled}
             disabled={disabled}
             onChange={(e) => handleToggleEnabled(e.target.checked)}
-            className="h-3.5 w-3.5 rounded-[2px] accent-[var(--accent-focus)]"
+            onKeyDown={(e) => {
+              if (isImeComposingKeyEvent(e)) return;
+              if (e.repeat && (e.key === " " || e.key === "Enter")) {
+                e.preventDefault();
+                e.stopPropagation();
+              }
+            }}
+            className={`h-3.5 w-3.5 rounded-[2px] accent-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
           />
           <span className="text-[10px] font-medium text-[var(--text-primary)]">
             {effectiveSpec.enabled ? "有効" : "無効"}

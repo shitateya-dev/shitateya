@@ -1035,7 +1035,7 @@ describe("Issue #1217: 写真カラーホイール＆カラーカーブパネル
     expect(xInput.value).toBe("0.4");
     const fb = harness.container.findByTestId("photo-wheels-feedback");
     expect(fb?.getAttribute("role")).toBe("alert");
-    expect(fb?.textContent).toContain("最新操作は保持しました");
+    expect(fb?.textContent).toContain("最新操作は保持しているため、直前の状態へは戻していません");
 
     // StrictMode single save = single setItem call
     harness.mem.resetSetCalls();
@@ -1170,5 +1170,205 @@ describe("Issue #1217: 写真カラーホイール＆カラーカーブパネル
     expect(
       harness.container.findByTestId("color-curves-preset-feedback")?.getAttribute("role"),
     ).toBe("alert");
+
+    // Finding #5: quick hue anchor blocked when adding would exceed 24 points
+    await act(async () => {
+      clickEl(harness.container.findByTestId("color-curves-anchor-red") as TestElement);
+    });
+    expect(harness.container.findByTestId("color-curves-preset-feedback")?.textContent).toContain(
+      "最大 24 点",
+    );
+  });
+
+  it("監査回帰: 全件無効JSON(spec欠落)・制御文字重複一致・近接点[1e-4,0.004)非消失・359.99度拒否・disabledドラッグ中断/孤立Escape解除・厳密JSON境界", async () => {
+    // 1. Curves: spec-missing JSON rejected (not fake success), control char strip parity ("a\u0001b" vs "ab")
+    colorCurvesPresetActions.resetAllForTests();
+    const spec = createDefaultColorCurvesSpec();
+    await harness.render(
+      createElement(ColorCurvesPanel, {
+        spec,
+        onChange: () => {},
+        onResetAll: () => {},
+        clipScopeKey: "clip-audit",
+        defaultExchangeOpen: true,
+      }),
+    );
+    const importTa = harness.container.findByTestId(
+      "color-curves-import-json-textarea",
+    ) as TestElement;
+    const importBtn = harness.container.findByTestId("color-curves-import-json-btn") as TestElement;
+
+    const noSpecPack = JSON.stringify({
+      schema: COLOR_CURVES_PRESET_PACK_SCHEMA,
+      version: COLOR_CURVES_PRESET_PACK_VERSION,
+      presets: [{ name: "specなし", note: "" }],
+    });
+    await act(async () => {
+      setInputValue(importTa, noSpecPack);
+      clickEl(importBtn);
+    });
+    expect(importTa.getAttribute("aria-invalid")).toBe("true");
+    expect(
+      harness.container.findByTestId("color-curves-exchange-feedback")?.getAttribute("role"),
+    ).toBe("alert");
+
+    const ctrlDupPack = JSON.stringify({
+      schema: COLOR_CURVES_PRESET_PACK_SCHEMA,
+      version: COLOR_CURVES_PRESET_PACK_VERSION,
+      presets: [
+        { name: "a\u0001b", note: "", spec },
+        { name: "ab", note: "", spec },
+      ],
+    });
+    await act(async () => {
+      setInputValue(importTa, ctrlDupPack);
+      clickEl(importBtn);
+    });
+    expect(importTa.getAttribute("aria-invalid")).toBe("true");
+    expect(harness.container.findByTestId("color-curves-exchange-feedback")?.textContent).toContain(
+      "重複",
+    );
+
+    // 2. Curves: exact boundary depth 16 allowed vs 17 rejected
+    const makeNested = (d: number) => {
+      let s = '"ok"';
+      for (let i = 0; i < d; i += 1) s = `{"n":${s}}`;
+      return s;
+    };
+    await act(async () => {
+      setInputValue(importTa, makeNested(17));
+      clickEl(importBtn);
+    });
+    expect(harness.container.findByTestId("color-curves-exchange-feedback")?.textContent).toContain(
+      "ネスト深さ",
+    );
+
+    // Depth 16 passes structure check (fails only on schema, not depth)
+    await act(async () => {
+      setInputValue(importTa, makeNested(16));
+      clickEl(importBtn);
+    });
+    expect(
+      harness.container.findByTestId("color-curves-exchange-feedback")?.textContent,
+    ).not.toContain("ネスト深さ");
+
+    // 3. Curves: nearby point in [1e-4, 0.004) preserved & 359.99 deg rejected
+    const closeSpec: ColorCurvesSpec = {
+      ...createDefaultColorCurvesSpec(),
+      enabled: true,
+      hue_vs_sat: [
+        { x: 0.25, y: 0.1 },
+        { x: 0.5, y: 0.2 },
+      ],
+    };
+    await harness.render(
+      createElement(CurvePtsHost, { initialSpec: closeSpec, onChangeSpy: () => {} }),
+    );
+    const pt0 = harness.container.findByTestId("color-curve-point-0") as TestElement;
+    await act(async () => {
+      getReactProps(pt0).onPointerDown({
+        button: 0,
+        pointerId: 2,
+        clientX: 60,
+        clientY: 60,
+        stopPropagation: () => {},
+      });
+      harness.mockWindow.dispatchEvent({ type: "pointerup", pointerId: 2 });
+    });
+    const ptXInput = harness.container.findByTestId("color-curves-point-x-input") as TestElement;
+    // 181 deg (0.5028) is distance 0.0028 from 0.5 (inside [1e-4, 0.004)) -> both points kept
+    await act(async () => {
+      ptXInput.focus();
+      setInputValue(ptXInput, "181");
+      getReactProps(ptXInput).onKeyDown(makeKeyEvent(ptXInput, { key: "Enter" }));
+    });
+    expect(harness.container.findAllByTestId("color-curve-point-1")).toHaveLength(1);
+    expect(ptXInput.value).toBe("181");
+
+    // 359.99 deg rounds to 1.0 -> rejected instead of wrapping to 0
+    await act(async () => {
+      setInputValue(ptXInput, "359.99");
+      getReactProps(ptXInput).onKeyDown(makeKeyEvent(ptXInput, { key: "Enter" }));
+    });
+    expect(ptXInput.getAttribute("aria-invalid")).toBe("true");
+
+    // 4. Curves: disabled while focused cancels Escape registration cleanly
+    expect(hasActiveModalEscapeHandler()).toBe(true);
+    await harness.render(
+      createElement(ColorCurvesPanel, {
+        spec: closeSpec,
+        disabled: true,
+        onChange: () => {},
+        onResetAll: () => {},
+        clipScopeKey: "clip-pts",
+      }),
+    );
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+
+    // 5. Curves: explicit false return from onUndo / onResetAll shows alert
+    await harness.render(
+      createElement(ColorCurvesPanel, {
+        spec: closeSpec,
+        canUndo: true,
+        onChange: () => {},
+        onUndo: () => false as unknown as void,
+        onResetAll: () => false as unknown as void,
+        clipScopeKey: "clip-false",
+      }),
+    );
+    await act(async () => {
+      clickEl(harness.container.findByTestId("color-curves-undo-btn") as TestElement);
+    });
+    expect(
+      harness.container.findByTestId("color-curves-preset-feedback")?.getAttribute("role"),
+    ).toBe("alert");
+
+    // 6. Wheels: sync onChange throw rolls back & reports compensation throw
+    let throwCount = 0;
+    const compThrowOnChange = vi.fn(() => {
+      throwCount += 1;
+      throw new Error("boom");
+    });
+    const project = makeProject("p-throw-1");
+    await harness.render(
+      createElement(PhotoColorWheelsPanel, {
+        studio: makeStudio(project),
+        project,
+        onChange: compThrowOnChange,
+      }),
+    );
+    const xInput = harness.container.findByTestId("photo-wheels-precision-x-input") as TestElement;
+    await act(async () => {
+      xInput.focus();
+      setInputValue(xInput, "0.3");
+      getReactProps(xInput).onKeyDown(makeKeyEvent(xInput, { key: "Enter" }));
+    });
+    // Called once for commit + once for compensation (at most 1 retry)
+    expect(throwCount).toBe(2);
+    const fb = harness.container.findByTestId("photo-wheels-feedback");
+    expect(fb?.getAttribute("role")).toBe("alert");
+    expect(fb?.textContent).toContain("補償通知も失敗");
+
+    // 7. Wheels: UTF-8 exact 1 MiB boundary (1,048,576 allowed vs 1,048,577 rejected)
+    await act(async () => {
+      clickEl(harness.container.findByTestId("photo-wheels-share-toggle-btn") as TestElement);
+    });
+    const shareTa = harness.container.findByTestId("photo-wheels-exchange-textarea") as TestElement;
+    const shareImport = harness.container.findByTestId(
+      "photo-wheels-import-pack-btn",
+    ) as TestElement;
+    const prefix = `{"schema":"${PHOTO_WHEELS_PACK_SCHEMA}","looks":[{"name":"b","note":"`;
+    const suffix = `","params":{"lift":{"x":0,"y":0,"luma":0},"gamma":{"x":0,"y":0,"luma":0},"gain":{"x":0,"y":0,"luma":0}}}]}`;
+    const exactPad = 1_048_576 - new TextEncoder().encode(prefix + suffix).byteLength;
+    await act(async () => {
+      setInputValue(shareTa, `${prefix}${"a".repeat(exactPad)}${suffix}`);
+      clickEl(shareImport);
+    });
+    expect(shareTa.getAttribute("aria-invalid")).toBeNull();
+    await act(async () => {
+      setInputValue(shareTa, `${prefix}${"a".repeat(exactPad + 1)}${suffix}`);
+      clickEl(shareImport);
+    });
+    expect(shareTa.getAttribute("aria-invalid")).toBe("true");
   });
 });
