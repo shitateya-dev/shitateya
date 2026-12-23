@@ -1617,6 +1617,36 @@ fn spawn_pyroscope_worker(
 }
 
 #[cfg(unix)]
+fn try_acquire_profiler_guard(
+    freq: i32,
+    stop_signal: &Arc<(Mutex<bool>, Condvar)>,
+) -> Option<pprof::ProfilerGuard<'static>> {
+    loop {
+        if let Ok(guard) = pprof::ProfilerGuardBuilder::default()
+            .frequency(freq)
+            .build()
+        {
+            return Some(guard);
+        }
+        let (lock, cvar) = &**stop_signal;
+        let Ok(mut stopped) = lock.lock() else {
+            return None;
+        };
+        if *stopped {
+            return None;
+        }
+        if let Ok((s, _)) = cvar.wait_timeout(stopped, Duration::from_millis(25)) {
+            stopped = s;
+        } else {
+            return None;
+        }
+        if *stopped {
+            return None;
+        }
+    }
+}
+
+#[cfg(unix)]
 fn run_pyroscope_loop(
     endpoint: ValidatedEndpoint,
     service_name: String,
@@ -1626,10 +1656,7 @@ fn run_pyroscope_loop(
     stop_signal: Arc<(Mutex<bool>, Condvar)>,
 ) {
     let freq = sample_rate_hz.clamp(1, 1000) as i32;
-    let Ok(mut guard) = pprof::ProfilerGuardBuilder::default()
-        .frequency(freq)
-        .build()
-    else {
+    let Some(mut guard) = try_acquire_profiler_guard(freq, &stop_signal) else {
         return;
     };
 
@@ -1690,12 +1717,9 @@ fn run_pyroscope_loop(
         }
         // Reset sampler window cleanly so each uploaded slice contains fresh samples only.
         drop(guard);
-        guard = match pprof::ProfilerGuardBuilder::default()
-            .frequency(freq)
-            .build()
-        {
-            Ok(next) => next,
-            Err(_) => break,
+        guard = match try_acquire_profiler_guard(freq, &stop_signal) {
+            Some(next) => next,
+            None => break,
         };
     }
 }

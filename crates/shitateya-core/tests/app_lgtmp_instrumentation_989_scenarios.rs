@@ -31,6 +31,8 @@ use shitateya_core::shared::observability::{
     SERVICE_NAME_CLI, SERVICE_NAME_DESKTOP,
 };
 
+static PYROSCOPE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[derive(Debug, Clone)]
 struct CapturedRequest {
     method: String,
@@ -263,16 +265,21 @@ fn scenario_a_disabled_subprocess_spawns_zero_threads_and_makes_zero_connections
     assert!(!otlp_only.has_pyroscope_worker());
     otlp_only.shutdown();
 
-    let pyro_server = MockHttpServer::start(200, "", Duration::ZERO);
-    let mut pyro_only = ObservabilityRuntime::start(ObservabilityConfig::from_values(
-        SERVICE_NAME_DESKTOP,
-        None,
-        Some(&pyro_server.url()),
-        None,
-    ));
-    assert!(!pyro_only.has_otel_worker());
-    assert!(pyro_only.has_pyroscope_worker());
-    pyro_only.shutdown();
+    {
+        let _pyro_lock = PYROSCOPE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pyro_server = MockHttpServer::start(200, "", Duration::ZERO);
+        let mut pyro_only = ObservabilityRuntime::start(ObservabilityConfig::from_values(
+            SERVICE_NAME_DESKTOP,
+            None,
+            Some(&pyro_server.url()),
+            None,
+        ));
+        assert!(!pyro_only.has_otel_worker());
+        assert!(pyro_only.has_pyroscope_worker());
+        pyro_only.shutdown();
+    }
 }
 
 #[test]
@@ -655,6 +662,9 @@ fn scenario_c_otlp_json_contract_all_10_metrics_raii_and_correlation() {
 #[cfg(unix)]
 #[test]
 fn scenario_d_pyroscope_folded_nanoseconds_upload_and_offline_resilience() {
+    let _pyro_lock = PYROSCOPE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let server = MockHttpServer::start(200, "", Duration::ZERO);
     let mut config =
         ObservabilityConfig::from_values(SERVICE_NAME_DESKTOP, None, Some(&server.url()), None);
@@ -662,12 +672,17 @@ fn scenario_d_pyroscope_folded_nanoseconds_upload_and_offline_resilience() {
     config.pyroscope_sample_rate_hz = 99;
     let mut rt = ObservabilityRuntime::start(config);
 
-    // Generate genuine CPU work so the sampler records non-empty folded stacks.
-    let deadline = Instant::now() + Duration::from_millis(450);
+    // Generate genuine CPU work so the sampler records non-empty folded stacks,
+    // even on a busy CI runner where SIGPROF delivery may be delayed slightly.
+    let min_deadline = Instant::now() + Duration::from_millis(350);
+    let max_deadline = Instant::now() + Duration::from_millis(1_500);
     let mut acc: u64 = 1;
-    while Instant::now() < deadline {
+    while Instant::now() < max_deadline {
         for i in 0..50_000u64 {
             acc = acc.wrapping_mul(1664525).wrapping_add(i);
+        }
+        if Instant::now() >= min_deadline && !server.captured().is_empty() {
+            break;
         }
     }
     std::hint::black_box(acc);
