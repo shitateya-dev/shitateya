@@ -15,6 +15,7 @@ import {
 } from "./fairlightMixerModel";
 import {
   analyzeLoudness,
+  applyKWeighting,
   computeLoudnessNormalizePlan,
   estimateTruePeakLinear,
 } from "./loudnessMasteringEngine";
@@ -253,7 +254,7 @@ function roundMetric(value: number, digits = 2): number {
 }
 
 const LOCAL_ABS_PATH_RE =
-  /(?:file:\/\/\/?[^\s"'`<>]+|\\\\[A-Za-z0-9._-]+\\[^\s"'`<>]+|\/(?:home|Users|var|tmp|opt|mnt|Volumes|private|etc)\/[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/gi;
+  /(?:file:\/\/\/?[^\s"'`<>]+|(?:\\\\|\/\/)[A-Za-z0-9._-]+(?:\\|\/)[^\s"'`<>]+|\/(?:home|Users|var|tmp|opt|mnt|Volumes|private|etc|root|srv|usr)\/[^\s"'`<>]+|[A-Za-z]:[\\/][^\s"'`<>]+)/gi;
 
 export function stripLocalAbsolutePaths(text: string): string {
   return text.replace(LOCAL_ABS_PATH_RE, "[ローカルパス省略]");
@@ -388,6 +389,11 @@ export function inspectMixerExportConflicts(
   };
 }
 
+export function faderGainDbToLinear(gainDb: number): number {
+  if (!Number.isFinite(gainDb) || gainDb <= FADER_CUT_THRESHOLD_DB) return 0;
+  return dbToLinear(gainDb);
+}
+
 export function isTrackActiveForExport(
   track: StemTrackLike,
   soloPolicy: StemSoloPolicy,
@@ -398,6 +404,14 @@ export function isTrackActiveForExport(
   if (!Number.isFinite(track.gainDb) || track.gainDb <= FADER_CUT_THRESHOLD_DB) return false;
   const bus = buses?.[track.outputBus];
   if (bus?.muted) return false;
+  // Sub-bus fader cut silences routed tracks; master bus gain is evaluated once at master sum.
+  if (
+    track.outputBus !== "master" &&
+    bus !== undefined &&
+    (!Number.isFinite(bus.gainDb) || bus.gainDb <= FADER_CUT_THRESHOLD_DB)
+  ) {
+    return false;
+  }
   if (soloPolicy === "respect_solo" && hasAnySolo) {
     const trackSolo = track.solo;
     const busSolo = Boolean(bus?.solo);
@@ -690,8 +704,8 @@ export function inspectWavHeader(bytes: Uint8Array): WavHeaderInfo {
 // ---------------------------------------------------------------------------
 
 export function sanitizeFilenameSegment(raw: string, fallback: string): string {
-  const cleaned = stripControlChars(raw)
-    .replace(/\.wav$/i, "")
+  const cleaned = stripControlChars(stripLocalAbsolutePaths(raw))
+    .replace(/(?:\.wav)+$/gi, "")
     .replace(FORBIDDEN_FILENAME_CHARS_RE, "_")
     .replace(/\s+/g, "_")
     .replace(/_+/g, "_")
@@ -737,12 +751,13 @@ export function resolveStemOutputFilenames(params: {
   readonly bitDepth: StemBitDepth;
   readonly sampleRateHz: number;
 }): Record<AudioStemId, string> {
-  const validation = validateNamingTemplate(params.namingTemplate);
+  const safeTemplateInput = stripLocalAbsolutePaths(params.namingTemplate);
+  const validation = validateNamingTemplate(safeTemplateInput);
   const template = validation.valid ? validation.normalized : DEFAULT_NAMING_TEMPLATE;
-  const projectSlug = sanitizeFilenameSegment(params.projectName || "project", "project").slice(
-    0,
-    40,
-  );
+  const projectSlug = sanitizeFilenameSegment(
+    stripLocalAbsolutePaths(params.projectName || "project"),
+    "project",
+  ).slice(0, 40);
   const dateSlug = sanitizeFilenameSegment(
     params.dateToken || formatUtcDateToken(),
     formatUtcDateToken(),
@@ -873,22 +888,56 @@ export interface StemBatchRenderResult {
   readonly generatedAtIso: string;
 }
 
+function computeStereoIntegratedLufs(
+  left: Float32Array,
+  right: Float32Array,
+  sampleRateHz: number,
+): number {
+  const n = Math.min(left.length, right.length);
+  if (n === 0) return Number.NEGATIVE_INFINITY;
+  // ITU-R BS.1770-4 stereo energy sum: K-weight L/R independently, sum z_L + z_R (no mono cancellation).
+  const yL = applyKWeighting(left, sampleRateHz);
+  const yR = applyKWeighting(right, sampleRateHz);
+  const prefix = new Float64Array(n + 1);
+  for (let i = 0; i < n; i += 1) {
+    prefix[i + 1] = prefix[i] + yL[i] * yL[i] + yR[i] * yR[i];
+  }
+  const blockLen = Math.max(1, Math.round(sampleRateHz * 0.4));
+  const hopLen = Math.max(1, Math.round(sampleRateHz * 0.1));
+  const msToLufs = (z: number) =>
+    z <= 1e-12 ? Number.NEGATIVE_INFINITY : -0.691 + 10 * Math.log10(z);
+  const blockZs: number[] = [];
+  if (n < blockLen) {
+    blockZs.push(prefix[n] / n);
+  } else {
+    for (let s = 0; s + blockLen <= n; s += hopLen) {
+      blockZs.push((prefix[s + blockLen] - prefix[s]) / blockLen);
+    }
+  }
+  const absPass = blockZs.filter((z) => msToLufs(z) > -70.0);
+  if (absPass.length === 0) return Number.NEGATIVE_INFINITY;
+  const meanAbs = absPass.reduce((acc, z) => acc + z, 0) / absPass.length;
+  const relGate = msToLufs(meanAbs) - 10.0;
+  const relPass = absPass.filter((z) => msToLufs(z) > relGate);
+  if (relPass.length === 0) return Number.NEGATIVE_INFINITY;
+  const meanRel = relPass.reduce((acc, z) => acc + z, 0) / relPass.length;
+  return roundMetric(msToLufs(meanRel), 2);
+}
+
 function measureStereoMetrics(pcm: StereoPcmBuffer, ceilingDbtp: number) {
   const n = pcm.left.length;
-  const mono = new Float32Array(n);
   let sumSq = 0;
   let samplePeak = 0;
   for (let i = 0; i < n; i += 1) {
     const l = sanitizeFiniteSample(pcm.left[i]);
     const r = sanitizeFiniteSample(pcm.right[i]);
-    mono[i] = 0.5 * (l + r);
     sumSq += 0.5 * (l * l + r * r);
     const absL = Math.abs(l);
     const absR = Math.abs(r);
     if (absL > samplePeak) samplePeak = absL;
     if (absR > samplePeak) samplePeak = absR;
   }
-  const analysis = analyzeLoudness(mono, pcm.sampleRateHz, ceilingDbtp);
+  const integratedLufs = computeStereoIntegratedLufs(pcm.left, pcm.right, pcm.sampleRateHz);
   const tpL = estimateTruePeakLinear(pcm.left);
   const tpR = estimateTruePeakLinear(pcm.right);
   const truePeakLinear = Math.max(tpL, tpR, samplePeak);
@@ -899,10 +948,11 @@ function measureStereoMetrics(pcm: StereoPcmBuffer, ceilingDbtp: number) {
   const rmsLinear = n > 0 ? Math.sqrt(sumSq / n) : 0;
   const rmsDb =
     rmsLinear > 1e-9 ? roundMetric(20 * Math.log10(rmsLinear), 2) : Number.NEGATIVE_INFINITY;
-  const isSilent = analysis.isSilent && rmsLinear <= 1e-5;
+  const monoCheck = analyzeLoudness(pcm.left, pcm.sampleRateHz, ceilingDbtp);
+  const isSilent = !Number.isFinite(integratedLufs) && rmsLinear <= 1e-5 && monoCheck.isSilent;
   const isClipping = !isSilent && Number.isFinite(truePeakDbtp) && truePeakDbtp > ceilingDbtp;
   return {
-    integratedLufs: analysis.integratedLufs,
+    integratedLufs,
     truePeakLinear,
     truePeakDbtp,
     samplePeakLinear: samplePeak,
@@ -969,14 +1019,14 @@ function applyGainAndCeiling(
   return { pcm: { left, right, sampleRateHz: pcm.sampleRateHz }, appliedGainDb, ceilingLimited };
 }
 
-function applyDialogueDuckingToBgm(
-  bgm: StereoPcmBuffer,
-  dialogue: StereoPcmBuffer,
+function applySidechainDucking(
+  target: StereoPcmBuffer,
+  trigger: StereoPcmBuffer,
   ducking: SidechainDuckingConfig,
 ): void {
-  const n = bgm.left.length;
+  const n = target.left.length;
   if (n === 0) return;
-  const sr = bgm.sampleRateHz;
+  const sr = target.sampleRateHz;
   const threshLin = dbToLinear(clamp(ducking.thresholdDb, -60, 0));
   const ratio = clamp(ducking.ratio, 1, 20);
   const maxRedDb = clamp(ducking.maxReductionDb, 0, 36);
@@ -986,8 +1036,8 @@ function applyDialogueDuckingToBgm(
   let env = 0;
   for (let i = 0; i < n; i += 1) {
     const det = Math.max(
-      Math.abs(sanitizeFiniteSample(dialogue.left[i])),
-      Math.abs(sanitizeFiniteSample(dialogue.right[i])),
+      Math.abs(sanitizeFiniteSample(trigger.left[i])),
+      Math.abs(sanitizeFiniteSample(trigger.right[i])),
     );
     const coeff = det > env ? attackCoeff : releaseCoeff;
     env = coeff * env + (1 - coeff) * det;
@@ -995,8 +1045,8 @@ function applyDialogueDuckingToBgm(
       const overDb = 20 * Math.log10(env / threshLin);
       const cutDb = Math.min(maxRedDb, overDb * (1 - 1 / ratio));
       const gain = dbToLinear(-cutDb);
-      bgm.left[i] = normalizeZero(bgm.left[i] * gain);
-      bgm.right[i] = normalizeZero(bgm.right[i] * gain);
+      target.left[i] = normalizeZero(target.left[i] * gain);
+      target.right[i] = normalizeZero(target.right[i] * gain);
     }
   }
 }
@@ -1010,10 +1060,18 @@ function evaluateStemQc(params: {
   ceilingLimited: boolean;
   truePeakDbtp: number;
   maxTruePeakDbtp: number;
+  leakageMaxAbs: number;
   encodeError: string | null;
 }): { status: StemQcStatus; statusJa: string; notesJa: string } {
   if (params.encodeError) {
     return { status: "fail", statusJa: "不合格", notesJa: params.encodeError };
+  }
+  if (params.leakageMaxAbs > LINEAR_SUM_PARITY_TOLERANCE) {
+    return {
+      status: "fail",
+      statusJa: "不合格",
+      notesJa: `他役割からの音漏れ検出（最大振幅 ${params.leakageMaxAbs.toExponential(2)}）`,
+    };
   }
   if (params.isSilent) {
     return { status: "silent", statusJa: "無音", notesJa: "有効な音声信号がありません（要確認）" };
@@ -1140,7 +1198,17 @@ export function renderAudioStemsBatch(options: StemRenderOptions): StemBatchRend
 
   if (hasRealPcm && options.trackPcm) {
     for (const [trackId, buf] of Object.entries(options.trackPcm)) {
-      if (!buf || buf.left.length !== buf.right.length) {
+      if (!buf || !(buf.left instanceof Float32Array) || !(buf.right instanceof Float32Array)) {
+        return emptyBatchFailure(
+          `トラック「${trackId}」の音声バッファが不正です（ステレオ Float32Array が必要です）。`,
+          options,
+          sampleRateHz,
+          bitDepth,
+          assignments,
+          conflicts,
+        );
+      }
+      if (buf.left.length !== buf.right.length) {
         return emptyBatchFailure(
           `トラック「${trackId}」の左右チャンネル長が一致しません。`,
           options,
@@ -1153,6 +1221,16 @@ export function renderAudioStemsBatch(options: StemRenderOptions): StemBatchRend
       if (!isValidSampleRate(buf.sampleRateHz)) {
         return emptyBatchFailure(
           `トラック「${trackId}」のサンプルレートが不正です。`,
+          options,
+          sampleRateHz,
+          bitDepth,
+          assignments,
+          conflicts,
+        );
+      }
+      if (buf.sampleRateHz !== sampleRateHz) {
+        return emptyBatchFailure(
+          `トラック「${trackId}」のサンプルレート（${buf.sampleRateHz} Hz）が出力設定（${sampleRateHz} Hz）と一致しません。`,
           options,
           sampleRateHz,
           bitDepth,
@@ -1229,6 +1307,22 @@ export function renderAudioStemsBatch(options: StemRenderOptions): StemBatchRend
     ambience: [],
   };
 
+  // Independent exclusive reference sums used to audit real leakageMaxAbs & full_mix parity.
+  const refStemBufs: Record<IndividualStemId, StereoPcmBuffer> = {
+    dialogue: {
+      left: new Float32Array(frameCount),
+      right: new Float32Array(frameCount),
+      sampleRateHz,
+    },
+    bgm: { left: new Float32Array(frameCount), right: new Float32Array(frameCount), sampleRateHz },
+    sfx: { left: new Float32Array(frameCount), right: new Float32Array(frameCount), sampleRateHz },
+    ambience: {
+      left: new Float32Array(frameCount),
+      right: new Float32Array(frameCount),
+      sampleRateHz,
+    },
+  };
+
   for (let tIdx = 0; tIdx < options.tracks.length; tIdx += 1) {
     const track = options.tracks[tIdx];
     const stemId = assignments[track.id];
@@ -1245,11 +1339,15 @@ export function renderAudioStemsBatch(options: StemRenderOptions): StemBatchRend
         : null);
     if (!trackPcm) continue;
 
-    const busGainDb = options.buses?.[track.outputBus]?.gainDb ?? 0;
+    // Master bus gain is applied once at master sum, never double-applied on `outputBus: "master"` tracks.
+    const busGainDb =
+      track.outputBus === "master" ? 0 : (options.buses?.[track.outputBus]?.gainDb ?? 0);
     const dspOffsetDb = track.dspBypassed ? 0 : (track.dspGainOffsetDb ?? 0);
-    const totalGain = dbToLinear(track.gainDb + busGainDb + dspOffsetDb);
+    const totalGain =
+      faderGainDbToLinear(track.gainDb) * faderGainDbToLinear(busGainDb) * dbToLinear(dspOffsetDb);
     const pan = computeConstantPowerPanGains(track.pan);
     const target = stemBufs[stemId];
+    const refTarget = refStemBufs[stemId];
     const limit = Math.min(frameCount, trackPcm.left.length);
 
     for (let i = 0; i < limit; i += 1) {
@@ -1257,41 +1355,85 @@ export function renderAudioStemsBatch(options: StemRenderOptions): StemBatchRend
       const r = sanitizeFiniteSample(trackPcm.right[i]) * totalGain * pan.right;
       target.left[i] = normalizeZero(target.left[i] + l);
       target.right[i] = normalizeZero(target.right[i] + r);
+      refTarget.left[i] = normalizeZero(refTarget.left[i] + l);
+      refTarget.right[i] = normalizeZero(refTarget.right[i] + r);
     }
   }
 
-  // Apply sidechain ducking Dialogue -> BGM only when explicitly in post mode.
-  if (duckingMode === "post" && options.ducking?.enabled) {
-    applyDialogueDuckingToBgm(stemBufs.bgm, stemBufs.dialogue, options.ducking);
+  // Apply sidechain ducking using configured triggerBus -> targetBus only when in post mode.
+  if (
+    duckingMode === "post" &&
+    options.ducking?.enabled &&
+    options.ducking.triggerBus !== options.ducking.targetBus
+  ) {
+    const trigId: IndividualStemId = options.ducking.triggerBus;
+    const tgtId: IndividualStemId = options.ducking.targetBus;
+    applySidechainDucking(stemBufs[tgtId], stemBufs[trigId], options.ducking);
+    applySidechainDucking(refStemBufs[tgtId], refStemBufs[trigId], options.ducking);
+  }
+
+  const leakageByStem: Record<AudioStemId, number> = {
+    dialogue: 0,
+    bgm: 0,
+    sfx: 0,
+    ambience: 0,
+    full_mix: 0,
+  };
+  for (const sId of INDIVIDUAL_STEM_IDS) {
+    let maxRes = 0;
+    const actual = stemBufs[sId];
+    const expected = refStemBufs[sId];
+    for (let i = 0; i < frameCount; i += 1) {
+      const d = Math.max(
+        Math.abs(actual.left[i] - expected.left[i]),
+        Math.abs(actual.right[i] - expected.right[i]),
+      );
+      if (d > maxRes) maxRes = d;
+    }
+    leakageByStem[sId] = maxRes;
   }
 
   // Full Mix buffer is summed strictly from the 4 isolated stems.
   // NOTE: `buses.master.dimmed` is monitor-only and intentionally NEVER applied to export!
-  const masterGain = options.masterMuted ? 0 : dbToLinear(options.masterGainDb ?? 0);
+  const resolvedMasterMuted = options.masterMuted ?? Boolean(options.buses?.master?.muted);
+  const resolvedMasterGainDb = options.masterGainDb ?? options.buses?.master?.gainDb ?? 0;
+  const masterGain = resolvedMasterMuted ? 0 : faderGainDbToLinear(resolvedMasterGainDb);
   const fullMixBuf: StereoPcmBuffer = {
     left: new Float32Array(frameCount),
     right: new Float32Array(frameCount),
     sampleRateHz,
   };
-  let fullMixParityMaxDiff = 0;
   for (let i = 0; i < frameCount; i += 1) {
-    const sumL =
+    fullMixBuf.left[i] = normalizeZero(
       (stemBufs.dialogue.left[i] +
         stemBufs.bgm.left[i] +
         stemBufs.sfx.left[i] +
         stemBufs.ambience.left[i]) *
-      masterGain;
-    const sumR =
+        masterGain,
+    );
+    fullMixBuf.right[i] = normalizeZero(
       (stemBufs.dialogue.right[i] +
         stemBufs.bgm.right[i] +
         stemBufs.sfx.right[i] +
         stemBufs.ambience.right[i]) *
-      masterGain;
-    fullMixBuf.left[i] = normalizeZero(sumL);
-    fullMixBuf.right[i] = normalizeZero(sumR);
+        masterGain,
+    );
+  }
+  let fullMixParityMaxDiff = 0;
+  for (let i = 0; i < frameCount; i += 1) {
+    const rawSumL =
+      refStemBufs.dialogue.left[i] +
+      refStemBufs.bgm.left[i] +
+      refStemBufs.sfx.left[i] +
+      refStemBufs.ambience.left[i];
+    const rawSumR =
+      refStemBufs.dialogue.right[i] +
+      refStemBufs.bgm.right[i] +
+      refStemBufs.sfx.right[i] +
+      refStemBufs.ambience.right[i];
     const diff = Math.max(
-      Math.abs(fullMixBuf.left[i] - sumL),
-      Math.abs(fullMixBuf.right[i] - sumR),
+      Math.abs(fullMixBuf.left[i] - rawSumL * masterGain),
+      Math.abs(fullMixBuf.right[i] - rawSumR * masterGain),
     );
     if (diff > fullMixParityMaxDiff) fullMixParityMaxDiff = diff;
   }
@@ -1355,7 +1497,7 @@ export function renderAudioStemsBatch(options: StemRenderOptions): StemBatchRend
         isSilent: m.isSilent,
         appliedGainDb: 0,
         ceilingLimited: false,
-        leakageMaxAbs: 0,
+        leakageMaxAbs: leakageByStem[stemId],
         status: m.isSilent ? "silent" : "pass",
         statusJa: "対象外",
         notesJa: "書き出し対象外",
@@ -1382,6 +1524,7 @@ export function renderAudioStemsBatch(options: StemRenderOptions): StemBatchRend
       ceilingLimited: processed.ceilingLimited,
       truePeakDbtp: metrics.truePeakDbtp,
       maxTruePeakDbtp,
+      leakageMaxAbs: leakageByStem[stemId],
       encodeError,
     });
 
@@ -1403,7 +1546,7 @@ export function renderAudioStemsBatch(options: StemRenderOptions): StemBatchRend
       isSilent: metrics.isSilent,
       appliedGainDb: processed.appliedGainDb,
       ceilingLimited: processed.ceilingLimited,
-      leakageMaxAbs: 0,
+      leakageMaxAbs: leakageByStem[stemId],
       status: qc.status,
       statusJa: qc.statusJa,
       notesJa: qc.notesJa,
@@ -1464,12 +1607,12 @@ function formatMetric(value: number, digits = 1): string {
 }
 
 function escapeMarkdownCell(raw: string): string {
-  return stripLocalAbsolutePaths(raw)
+  return stripLocalAbsolutePaths(stripControlChars(raw))
     .replace(/\r?\n/g, " ")
     .replace(/\|/g, "\\|")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/\b(?:javascript|data|vbscript):/gi, "")
+    .replace(/(?:javascript|data|vbscript)\s*:/gi, "")
     .trim();
 }
 

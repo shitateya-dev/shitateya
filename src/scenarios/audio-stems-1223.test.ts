@@ -31,7 +31,9 @@ import {
   AUDIO_STEMS_STORAGE_KEY,
   audioStemsActions,
   exportAudioStemsPackJson,
+  getAudioStemsStoreSnapshot,
   importAudioStemsPackJson,
+  MAX_CUSTOM_STEM_PRESETS,
   MAX_STEMS_JSON_BYTES,
   useAudioStemsProjectState,
 } from "../features/audio/audioStemsStore";
@@ -458,6 +460,84 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
       normalizeToTarget: false,
       trackPcm: pcm,
     });
+    // Master bus gain MUST NOT double-apply to `outputBus: "master"` tracks, and sub-bus -60 dB cuts to silence.
+    const masterDoubleCheck = renderAudioStemsBatch({
+      projectName: "MasterGainCheck",
+      tracks: [makeTrack({ id: "t_m", name: "予備トラック", outputBus: "master", gainDb: 0 })],
+      includeStems: { dialogue: true, bgm: false, sfx: false, ambience: false, full_mix: true },
+      buses: { master: { muted: false, solo: false, gainDb: -6, dimmed: true } },
+      sampleRateHz: sr,
+      bitDepth: 24,
+      limiterEnabled: false,
+      normalizeToTarget: false,
+      trackPcm: { t_m: makeSineStereo(sr, 0.5, 440, 0.5) },
+    });
+    const mStem = masterDoubleCheck.stems.find((s) => s.stemId === "dialogue");
+    const mMix = masterDoubleCheck.stems.find((s) => s.stemId === "full_mix");
+    // Individual stem stays at track gain (0 dB), full_mix applies master gain (-6 dB) EXACTLY once.
+    expect((mMix?.rmsDb ?? 0) - (mStem?.rmsDb ?? 0)).toBeCloseTo(-6.0, 0);
+
+    // Out-of-phase stereo (L = -R) MUST compute finite BS.1770-4 stereo LUFS (no mono cancellation!)
+    const oopLeft = new Float32Array(sr * 0.5);
+    const oopRight = new Float32Array(sr * 0.5);
+    for (let i = 0; i < oopLeft.length; i += 1) {
+      const v = 0.25 * Math.sin((2 * Math.PI * 1000 * i) / sr);
+      oopLeft[i] = v;
+      oopRight[i] = -v;
+    }
+    const oopBatch = renderAudioStemsBatch({
+      projectName: "OutOfPhase",
+      tracks: [makeTrack({ id: "t_oop", name: "ナレーション", outputBus: "dialogue" })],
+      includeStems: { dialogue: true, bgm: false, sfx: false, ambience: false, full_mix: false },
+      sampleRateHz: sr,
+      bitDepth: 24,
+      limiterEnabled: false,
+      normalizeToTarget: false,
+      trackPcm: { t_oop: { left: oopLeft, right: oopRight, sampleRateHz: sr } },
+    });
+    const oopDlg = oopBatch.stems.find((s) => s.stemId === "dialogue");
+    expect(Number.isFinite(oopDlg?.integratedLufs)).toBe(true);
+    expect(oopDlg?.isSilent).toBe(false);
+
+    // Custom sidechain ducking triggerBus/targetBus (sfx -> bgm)
+    const customDuckCfg = {
+      enabled: true,
+      triggerBus: "sfx" as const,
+      targetBus: "bgm" as const,
+      thresholdDb: -24,
+      ratio: 6,
+      maxReductionDb: 12,
+      attackMs: 5,
+      releaseMs: 50,
+    };
+    const duckCustomPre = renderAudioStemsBatch({
+      projectName: "DuckCustom",
+      tracks: SAMPLE_TRACKS,
+      includeStems: { dialogue: false, bgm: true, sfx: true, ambience: false, full_mix: false },
+      ducking: customDuckCfg,
+      duckingMode: "pre",
+      sampleRateHz: sr,
+      bitDepth: 24,
+      limiterEnabled: false,
+      normalizeToTarget: false,
+      trackPcm: pcm,
+    });
+    const duckCustomPost = renderAudioStemsBatch({
+      projectName: "DuckCustom",
+      tracks: SAMPLE_TRACKS,
+      includeStems: { dialogue: false, bgm: true, sfx: true, ambience: false, full_mix: false },
+      ducking: customDuckCfg,
+      duckingMode: "post",
+      sampleRateHz: sr,
+      bitDepth: 24,
+      limiterEnabled: false,
+      normalizeToTarget: false,
+      trackPcm: pcm,
+    });
+    expect(duckCustomPost.stems.find((s) => s.stemId === "bgm")?.rmsDb ?? 0).toBeLessThan(
+      (duckCustomPre.stems.find((s) => s.stemId === "bgm")?.rmsDb ?? 0) - 1,
+    );
+
     const bgmPreRms = preDuck.stems.find((s) => s.stemId === "bgm")?.rmsDb ?? 0;
     const bgmPostRms = postDuck.stems.find((s) => s.stemId === "bgm")?.rmsDb ?? 0;
     expect(bgmPostRms).toBeLessThan(bgmPreRms - 2);
@@ -572,7 +652,7 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
       includeStems: { dialogue: true, bgm: false, sfx: false, ambience: false, full_mix: false },
       sampleRateHz: sr,
       bitDepth: 24,
-      maxTruePeakDbtp: -3.0,
+      maxTruePeakDbtp: -5.0,
       limiterEnabled: true,
       normalizeToTarget: true,
       targetLufs: -5,
@@ -580,7 +660,7 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
     });
     const limitedDlg = hotWithLim.stems.find((s) => s.stemId === "dialogue");
     expect(limitedDlg?.isClipping).toBe(false);
-    expect(limitedDlg?.truePeakDbtp ?? 99).toBeLessThanOrEqual(-3.0);
+    expect(limitedDlg?.truePeakDbtp ?? 99).toBeLessThanOrEqual(-5.0);
     expect(limitedDlg?.ceilingLimited).toBe(true);
 
     // 16-bit & 24-bit WAV header + signed LE saturation clamp + -0.0 normalization
@@ -620,7 +700,7 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
     // Pre-allocation 4GiB refusal
     const hugeCheck = estimateWavByteLength(Math.ceil((MAX_RIFF_DATA_BYTES + 6) / 6), 2, 24);
     expect(hugeCheck.ok).toBe(false);
-    // Empty & mismatched channel refusal
+    // Empty, mismatched channel, non-Float32Array, and mismatched sampleRateHz refusal
     expect(
       encodeStereoWav(
         { left: new Float32Array(0), right: new Float32Array(0), sampleRateHz: 48_000 },
@@ -633,6 +713,55 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
         24,
       ).ok,
     ).toBe(false);
+    expect(
+      renderAudioStemsBatch({
+        projectName: "BadRate",
+        tracks,
+        includeStems: { dialogue: true, bgm: false, sfx: false, ambience: false, full_mix: false },
+        sampleRateHz: 48_000,
+        trackPcm: { dlg: makeSineStereo(44_100, 0.1, 440, 0.2) },
+      }).ok,
+    ).toBe(false);
+    expect(
+      renderAudioStemsBatch({
+        projectName: "BadBuf",
+        tracks,
+        includeStems: { dialogue: true, bgm: false, sfx: false, ambience: false, full_mix: false },
+        sampleRateHz: 48_000,
+        trackPcm: {
+          dlg: {
+            left: [0, 1] as unknown as Float32Array,
+            right: [0, 1] as unknown as Float32Array,
+            sampleRateHz: 48_000,
+          },
+        },
+      }).ok,
+    ).toBe(false);
+
+    // 4x oversampled inter-sample peak detection (sample peak < 0 dB while true peak > 0 dBTP)
+    const ispLen = 400;
+    const ispL = new Float32Array(ispLen);
+    const ispR = new Float32Array(ispLen);
+    for (let i = 0; i < ispLen; i += 1) {
+      // Fs/4 sine shifted by pi/4: at center pan (-3 dB) sample peak is ~0.82 (< 1.0) while 4x true peak exceeds 0 dBTP!
+      const v = 1.65 * Math.sin((Math.PI / 2) * i + Math.PI / 4);
+      ispL[i] = v;
+      ispR[i] = v;
+    }
+    const ispBatch = renderAudioStemsBatch({
+      projectName: "ISP",
+      tracks: [makeTrack({ id: "t_isp", name: "ナレーション", outputBus: "dialogue" })],
+      includeStems: { dialogue: true, bgm: false, sfx: false, ambience: false, full_mix: false },
+      sampleRateHz: 48_000,
+      maxTruePeakDbtp: 0.0,
+      limiterEnabled: false,
+      normalizeToTarget: false,
+      trackPcm: { t_isp: { left: ispL, right: ispR, sampleRateHz: 48_000 } },
+    });
+    const ispDlg = ispBatch.stems.find((s) => s.stemId === "dialogue");
+    expect(ispDlg?.samplePeakLinear ?? 2).toBeLessThan(1.0);
+    expect(ispDlg?.truePeakDbtp ?? -10).toBeGreaterThan(0.0);
+    expect(ispDlg?.isClipping).toBe(true);
   });
 
   it("シナリオ 3: M&E セリフ除外プリセット・命名サニタイズ＆大文字小文字衝突回避・3形式チェックシート", () => {
@@ -662,7 +791,8 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
     }
 
     const batch = renderAudioStemsBatch({
-      projectName: " =SUM(A1)|<script>javascript:alert(1)</script> /Users/alice/secret.wav",
+      projectName:
+        " =SUM(A1)|<script>_javascript:alert(1)</script> /Users/alice/secret C:/Users/bob/x",
       tracks: [makeTrack({ id: "t1", name: "ナレーション" })],
       includeStems: { dialogue: true, bgm: false, sfx: false, ambience: false, full_mix: false },
       sampleRateHz: 48_000,
@@ -675,13 +805,28 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
     const csv = buildStemDeliveryManifest(batch, "csv");
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv).not.toContain("/Users/alice");
+    expect(csv).not.toContain("Users_alice");
+    expect(csv).not.toContain("Users_bob");
+    expect(csv).toContain(",-24.0,");
     const md = buildStemDeliveryManifest(batch, "markdown");
     expect(md).not.toContain("<script>");
     expect(md.toLowerCase()).not.toContain("javascript:");
     expect(md).not.toContain("/Users/alice");
+    expect(md).not.toContain("Users_alice");
     const json = buildStemDeliveryManifest(batch, "json");
     expect(json).not.toContain("/Users/alice");
+    expect(json).not.toContain("Users_alice");
     expect(JSON.parse(json).masterDimApplied).toBe(false);
+    // Double .wav.wav sanitized completely
+    const dblNames = resolveStemOutputFilenames({
+      stemIds: ["dialogue"],
+      projectName: "foo.wav.wav",
+      namingTemplate: "{project}_{stem}",
+      targetLufs: -24,
+      bitDepth: 24,
+      sampleRateHz: 48_000,
+    });
+    expect(dblNames.dialogue).toBe("foo_dialogue.wav");
   });
 
   it("シナリオ 4: JSON パック原子拒否（1MiB/深さ/Unicodeエスケープ汚染/型厳密性）・永続化ロールバック・作品分離", () => {
@@ -693,13 +838,55 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
     expect(importAudioStemsPackJson(" ".repeat(MAX_STEMS_JSON_BYTES + 10), "proj-a").ok).toBe(
       false,
     );
-    // Prototype pollution with Unicode escape
+    // Prototype pollution with full AND partial Unicode escapes
     expect(
       importAudioStemsPackJson(
         '{"format":"shitateya-audio-stems-pack","version":1,"\\u005f\\u005fproto\\u005f\\u005f":{}}',
         "proj-a",
       ).ok,
     ).toBe(false);
+    expect(
+      importAudioStemsPackJson(
+        '{"format":"shitateya-audio-stems-pack","version":1,"__pr\\u006fto__":{}}',
+        "proj-a",
+      ).ok,
+    ).toBe(false);
+    expect(
+      importAudioStemsPackJson(
+        '{"format":"shitateya-audio-stems-pack","version":1,"constr\\u0075ctor":{}}',
+        "proj-a",
+      ).ok,
+    ).toBe(false);
+    // Invalid sampleRateHz & blank namingTemplate & node count > 10,000 & presets > 64
+    const badSr = { ...basePack, config: { ...basePack.config, sampleRateHz: "48000" } };
+    expect(importAudioStemsPackJson(JSON.stringify(badSr), "proj-a").ok).toBe(false);
+    const negSr = { ...basePack, config: { ...basePack.config, sampleRateHz: -1 } };
+    expect(importAudioStemsPackJson(JSON.stringify(negSr), "proj-a").ok).toBe(false);
+    const blankTmpl = { ...basePack, config: { ...basePack.config, namingTemplate: "   " } };
+    expect(importAudioStemsPackJson(JSON.stringify(blankTmpl), "proj-a").ok).toBe(false);
+    const manyNodes = JSON.stringify({
+      ...basePack,
+      extra: Array.from({ length: 10_050 }, () => 1),
+    });
+    expect(importAudioStemsPackJson(manyNodes, "proj-a").ok).toBe(false);
+    const tooManyPresets = {
+      ...basePack,
+      customPresets: Array.from({ length: MAX_CUSTOM_STEM_PRESETS + 1 }, (_, i) => ({
+        id: `cp_${i}`,
+        name: `P${i}`,
+        includeStems: { dialogue: true, bgm: true, sfx: false, ambience: false, full_mix: false },
+        bitDepth: 24,
+        targetLufs: -24,
+        maxTruePeakDbtp: -2,
+        toleranceLu: 1,
+        limiterEnabled: true,
+        normalizeToTarget: false,
+        soloPolicy: "ignore_solo",
+        duckingMode: "post",
+        namingTemplate: "{project}_{stem}",
+      })),
+    };
+    expect(importAudioStemsPackJson(JSON.stringify(tooManyPresets), "proj-a").ok).toBe(false);
     // Control char key
     expect(
       importAudioStemsPackJson(
@@ -742,7 +929,11 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
     audioStemsActions.setStorageForTesting(memStorage);
     expect(() => useAudioStemsProjectState).not.toThrow();
 
-    // Persistence rollback on read-back mismatch (state + Undo stack stay untouched)
+    // True persistence rollback preserving BOTH state (bitDepth=16) AND undo/redo stacks!
+    audioStemsActions.setStorageForTesting(memStorage);
+    audioStemsActions.resetAllForTesting();
+    expect(audioStemsActions.patchConfig("proj-rb", { bitDepth: 16 }).ok).toBe(true);
+    const snapBeforeFail = getAudioStemsStoreSnapshot();
     const mismatchStorage: Storage = {
       ...memStorage,
       setItem: () => {
@@ -750,14 +941,17 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
       },
       getItem: () => "CORRUPTED_MISMATCH",
     };
-    audioStemsActions.setStorageForTesting(memStorage);
-    audioStemsActions.resetAllForTesting();
-    const okRes = audioStemsActions.patchConfig("proj-rb", { bitDepth: 16 });
-    expect(okRes.ok).toBe(true);
-    audioStemsActions.setStorageForTesting(mismatchStorage);
+    audioStemsActions.swapStoragePreservingStateForTesting(mismatchStorage);
     const failRes = audioStemsActions.patchConfig("proj-rb", { bitDepth: 24 });
     expect(failRes.ok).toBe(false);
     expect(failRes.error).toContain("直前の状態");
+    expect(getAudioStemsStoreSnapshot()).toBe(snapBeforeFail);
+    expect(getAudioStemsStoreSnapshot().projects["proj-rb"]?.current.bitDepth).toBe(16);
+    expect(getAudioStemsStoreSnapshot().projects["proj-rb"]?.past.length).toBe(1);
+    // Import failure rollback leaves state untouched too
+    const importFail = importAudioStemsPackJson(JSON.stringify(basePack), "proj-rb");
+    expect(importFail.ok).toBe(false);
+    expect(getAudioStemsStoreSnapshot().projects["proj-rb"]?.current.bitDepth).toBe(16);
   });
 
   it("シナリオ 5: 実 DOM 操作・IME/Repeat/Escape LIFO・blob 猶予解放・StrictMode・既存 Fairlight 契約非退行", async () => {
@@ -770,7 +964,7 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
       "utf8",
     );
     expect(panelSrc).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-    expect(panelSrc).not.toMatch(/disabled:opacity-(?!100)/);
+    expect(panelSrc).not.toMatch(/disabled:opacity-/);
     expect(panelSrc).not.toMatch(/text-\[[0-9](?:\.\d+)?px\]/);
     expect(panelSrc).toContain("shrink-0");
     expect(panelSrc).toContain("registerModalEscapeHandler");
@@ -861,20 +1055,27 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
       });
     }
 
-    // Click JSON share drawer -> Escape LIFO closes drawer
+    // Open matrix -> share -> verify true LIFO Escape order (share closes first, then matrix)
+    const matrixToggle = container.querySelector('[data-testid="audio-stems-matrix-toggle"]');
     const shareBtn = container.querySelector('[data-testid="audio-stems-share-toggle"]');
-    expect(shareBtn).not.toBeNull();
+    await act(async () => {
+      matrixToggle?.click();
+    });
     await act(async () => {
       shareBtn?.click();
     });
     expect(container.querySelector('[data-testid="audio-stems-share-drawer"]')).not.toBeNull();
-    expect(hasActiveModalEscapeHandler()).toBe(true);
     await act(async () => {
       invokeTopModalEscapeHandler();
     });
     expect(container.querySelector('[data-testid="audio-stems-share-drawer"]')).toBeNull();
+    expect(matrixToggle?.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => {
+      invokeTopModalEscapeHandler();
+    });
+    expect(matrixToggle?.getAttribute("aria-expanded")).toBe("false");
 
-    // Uncheck all stems -> click export -> single role="alert" & aria-invalid
+    // Uncheck all stems -> aria-invalid is on role="group", click export -> single role="alert"
     for (const id of AUDIO_STEM_IDS) {
       const cb = container.querySelector(`[data-testid="audio-stem-include-${id}"]`);
       if (cb) {
@@ -889,8 +1090,9 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
         }
       }
     }
+    const selGroup = container.querySelector('[data-testid="audio-stems-selection-group"]');
+    expect(selGroup?.getAttribute("aria-invalid")).toBe("true");
     const exportBtn = container.querySelector('[data-testid="audio-stems-export-btn"]');
-    expect(exportBtn?.getAttribute("aria-invalid")).toBe("true");
     await act(async () => {
       exportBtn?.click();
     });
@@ -907,6 +1109,17 @@ describe("Issue #1223: 音声ステム一括書き出し・分離納品スタジ
     expect(container.querySelector('[data-testid="audio-stems-result-table"]')).not.toBeNull();
     expect(createdUrls.length).toBeGreaterThanOrEqual(4); // 3 M&E WAVs + 1 manifest
     expect(revokedUrls.length).toBe(0); // Deferred (not revoked synchronously on click!)
+
+    // Download failure marks batch failed (NOT green!) and renders retry button
+    mockUrl.createObjectURL.mockImplementationOnce(() => {
+      throw new Error("blob blocked");
+    });
+    await act(async () => {
+      exportBtn?.click();
+    });
+    const statusBadge = container.querySelector('[data-testid="audio-stems-batch-status"]');
+    expect(statusBadge?.textContent).toBe("一部失敗");
+    expect(container.querySelector('[data-testid="audio-stem-retry-bgm"]')).not.toBeNull();
 
     // Unmount cleans up all pending blob URLs immediately
     await act(async () => {

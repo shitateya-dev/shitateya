@@ -16,10 +16,10 @@ import {
   type AudioStemDeliveryPreset,
   type AudioStemId,
   BUILT_IN_STEM_DELIVERY_PRESETS,
-  DEFAULT_NAMING_TEMPLATE,
   INDIVIDUAL_STEM_IDS,
   type IndividualStemId,
   isValidBitDepth,
+  isValidSampleRate,
   MAX_MAX_TP_DBTP,
   MAX_TARGET_LUFS,
   MAX_TOLERANCE_LU,
@@ -29,6 +29,7 @@ import {
   type StemBitDepth,
   type StemDuckingMode,
   type StemSoloPolicy,
+  validateNamingTemplate,
 } from "./audioStemsEngine";
 
 export const AUDIO_STEMS_STORAGE_KEY = "shitateya.audio.stemsStudio.v1";
@@ -99,8 +100,60 @@ function hasControlChar(input: string): boolean {
   }
   return false;
 }
-const RAW_FORBIDDEN_KEY_RE =
-  /"(?:__proto__|constructor|prototype|\\u005[fF]\\u005[fF]proto\\u005[fF]\\u005[fF])"\s*:/;
+
+/**
+ * Scans raw JSON text before `JSON.parse`, decoding `\uXXXX` escapes in object key literals
+ * so partial-escape prototype pollution (e.g. `"__pr\u006fto__"`) and control-char keys are rejected.
+ */
+function hasForbiddenOrControlRawJsonKey(rawJson: string): string | null {
+  let i = 0;
+  const len = rawJson.length;
+  while (i < len) {
+    if (rawJson[i] !== '"') {
+      i += 1;
+      continue;
+    }
+    let decoded = "";
+    i += 1;
+    while (i < len && rawJson[i] !== '"') {
+      if (rawJson[i] === "\\") {
+        const next = rawJson[i + 1];
+        if (next === "u" && i + 5 < len) {
+          const hex = rawJson.slice(i + 2, i + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            decoded += String.fromCharCode(Number.parseInt(hex, 16));
+            i += 6;
+            continue;
+          }
+        }
+        if (next !== undefined) {
+          decoded += next;
+          i += 2;
+          continue;
+        }
+      }
+      decoded += rawJson[i];
+      i += 1;
+    }
+    i += 1;
+    let j = i;
+    while (
+      j < len &&
+      (rawJson[j] === " " || rawJson[j] === "\t" || rawJson[j] === "\r" || rawJson[j] === "\n")
+    ) {
+      j += 1;
+    }
+    if (rawJson[j] === ":") {
+      if (FORBIDDEN_KEYS.has(decoded)) {
+        return `危険なキー（${decoded}）が含まれているため拒否しました。`;
+      }
+      if (hasControlChar(decoded)) {
+        return "制御文字を含むキーが存在するため拒否しました。";
+      }
+    }
+  }
+  return null;
+}
 
 function normalizeProjectId(projectId?: string | null): string {
   const trimmed = typeof projectId === "string" ? projectId.trim() : "";
@@ -182,28 +235,33 @@ function validateStrictManualAssignments(
   return { ok: true, value: out };
 }
 
-function validateStrictPreset(
-  raw: unknown,
-  seenIds: Set<string>,
-): { ok: true; value: AudioStemDeliveryPreset } | { ok: false; error: string } {
-  if (!isPlainObject(raw))
-    return { ok: false, error: "プリセット要素がオブジェクトではありません。" };
-  if (typeof raw.id !== "string" || !raw.id.trim() || raw.id.length > 64) {
-    return { ok: false, error: "プリセット ID が不正です。" };
-  }
-  const id = raw.id.trim();
-  if (seenIds.has(id)) {
-    return { ok: false, error: `プリセット ID「${id}」が重複しています。` };
-  }
-  seenIds.add(id);
-  if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > 64) {
-    return { ok: false, error: `プリセット「${id}」の名前が不正です。` };
-  }
+interface SharedDeliveryFields {
+  readonly includeStems: Record<AudioStemId, boolean>;
+  readonly bitDepth: StemBitDepth;
+  readonly targetLufs: number;
+  readonly maxTruePeakDbtp: number;
+  readonly toleranceLu: number;
+  readonly limiterEnabled: boolean;
+  readonly normalizeToTarget: boolean;
+  readonly soloPolicy: StemSoloPolicy;
+  readonly duckingMode: StemDuckingMode;
+  readonly namingTemplate: string;
+}
+
+function validateStrictDeliveryFields(
+  raw: Record<string, unknown>,
+  label: string,
+): { ok: true; value: SharedDeliveryFields } | { ok: false; error: string } {
+  const inc = validateStrictIncludeStems(raw.includeStems);
+  if (!inc.ok) return inc;
   if (!isValidBitDepth(raw.bitDepth)) {
-    return {
-      ok: false,
-      error: `プリセット「${raw.name}」のビット深度が不正です（数値 16 または 24）。`,
-    };
+    return { ok: false, error: `${label}のビット深度が不正です（数値 16 または 24）。` };
+  }
+  if (
+    raw.sampleRateHz !== undefined &&
+    (typeof raw.sampleRateHz !== "number" || !isValidSampleRate(raw.sampleRateHz))
+  ) {
+    return { ok: false, error: `${label}のサンプルレートが不正です。` };
   }
   if (
     typeof raw.targetLufs !== "number" ||
@@ -211,7 +269,7 @@ function validateStrictPreset(
     raw.targetLufs < MIN_TARGET_LUFS ||
     raw.targetLufs > MAX_TARGET_LUFS
   ) {
-    return { ok: false, error: `プリセット「${raw.name}」の目標 LUFS が範囲外です。` };
+    return { ok: false, error: `${label}の目標 LUFS が範囲外です。` };
   }
   if (
     typeof raw.maxTruePeakDbtp !== "number" ||
@@ -219,7 +277,7 @@ function validateStrictPreset(
     raw.maxTruePeakDbtp < MIN_MAX_TP_DBTP ||
     raw.maxTruePeakDbtp > MAX_MAX_TP_DBTP
   ) {
-    return { ok: false, error: `プリセット「${raw.name}」の天井 dBTP が範囲外です。` };
+    return { ok: false, error: `${label}のトゥルーピーク天井値が範囲外です。` };
   }
   if (
     typeof raw.toleranceLu !== "number" ||
@@ -227,22 +285,71 @@ function validateStrictPreset(
     raw.toleranceLu < MIN_TOLERANCE_LU ||
     raw.toleranceLu > MAX_TOLERANCE_LU
   ) {
-    return { ok: false, error: `プリセット「${raw.name}」の許容幅 LU が範囲外です。` };
+    return { ok: false, error: `${label}の許容幅 LU が範囲外です。` };
   }
   if (typeof raw.limiterEnabled !== "boolean" || typeof raw.normalizeToTarget !== "boolean") {
-    return { ok: false, error: `プリセット「${raw.name}」のリミッター/正規化指定が不正です。` };
+    return { ok: false, error: `${label}のリミッター/正規化指定が真偽値ではありません。` };
   }
   if (raw.soloPolicy !== "ignore_solo" && raw.soloPolicy !== "respect_solo") {
-    return { ok: false, error: `プリセット「${raw.name}」のソロ方針が不正です。` };
+    return { ok: false, error: `${label}のソロ方針が不正です。` };
   }
   if (raw.duckingMode !== "post" && raw.duckingMode !== "pre") {
-    return { ok: false, error: `プリセット「${raw.name}」のダッキング指定が不正です。` };
+    return { ok: false, error: `${label}のダッキング指定が不正です。` };
   }
-  if (typeof raw.namingTemplate !== "string" || raw.namingTemplate.length > 80) {
-    return { ok: false, error: `プリセット「${raw.name}」の命名テンプレートが不正です。` };
+  if (
+    typeof raw.namingTemplate !== "string" ||
+    raw.namingTemplate.length > 80 ||
+    hasControlChar(raw.namingTemplate) ||
+    !validateNamingTemplate(raw.namingTemplate).valid
+  ) {
+    return { ok: false, error: `${label}の命名テンプレートが不正です。` };
   }
-  const inc = validateStrictIncludeStems(raw.includeStems);
-  if (!inc.ok) return inc;
+  return {
+    ok: true,
+    value: {
+      includeStems: inc.value,
+      bitDepth: raw.bitDepth,
+      targetLufs: raw.targetLufs,
+      maxTruePeakDbtp: raw.maxTruePeakDbtp,
+      toleranceLu: raw.toleranceLu,
+      limiterEnabled: raw.limiterEnabled,
+      normalizeToTarget: raw.normalizeToTarget,
+      soloPolicy: raw.soloPolicy,
+      duckingMode: raw.duckingMode,
+      namingTemplate: validateNamingTemplate(raw.namingTemplate).normalized,
+    },
+  };
+}
+
+function validateStrictPreset(
+  raw: unknown,
+  seenIds: Set<string>,
+): { ok: true; value: AudioStemDeliveryPreset } | { ok: false; error: string } {
+  if (!isPlainObject(raw))
+    return { ok: false, error: "プリセット要素がオブジェクトではありません。" };
+  if (
+    typeof raw.id !== "string" ||
+    !raw.id.trim() ||
+    raw.id.length > 64 ||
+    hasControlChar(raw.id)
+  ) {
+    return { ok: false, error: "プリセット ID が不正です。" };
+  }
+  const id = raw.id.trim();
+  if (seenIds.has(id)) {
+    return { ok: false, error: `プリセット ID「${id}」が重複しています。` };
+  }
+  seenIds.add(id);
+  if (
+    typeof raw.name !== "string" ||
+    !raw.name.trim() ||
+    raw.name.length > 64 ||
+    hasControlChar(raw.name)
+  ) {
+    return { ok: false, error: `プリセット「${id}」の名前が不正です。` };
+  }
+  const fields = validateStrictDeliveryFields(raw, `プリセット「${raw.name}」`);
+  if (!fields.ok) return fields;
   return {
     ok: true,
     value: {
@@ -254,16 +361,7 @@ function validateStrictPreset(
           : raw.name.trim().slice(0, 12),
       description: typeof raw.description === "string" ? raw.description.trim().slice(0, 120) : "",
       builtIn: false,
-      includeStems: inc.value,
-      bitDepth: raw.bitDepth,
-      targetLufs: raw.targetLufs,
-      maxTruePeakDbtp: raw.maxTruePeakDbtp,
-      toleranceLu: raw.toleranceLu,
-      limiterEnabled: raw.limiterEnabled,
-      normalizeToTarget: raw.normalizeToTarget,
-      soloPolicy: raw.soloPolicy,
-      duckingMode: raw.duckingMode,
-      namingTemplate: raw.namingTemplate || DEFAULT_NAMING_TEMPLATE,
+      ...fields.value,
     },
   };
 }
@@ -272,67 +370,24 @@ function validateStrictConfig(
   raw: unknown,
 ): { ok: true; value: AudioStemsProjectConfig } | { ok: false; error: string } {
   if (!isPlainObject(raw)) return { ok: false, error: "作品設定がオブジェクトではありません。" };
-  const inc = validateStrictIncludeStems(raw.includeStems);
-  if (!inc.ok) return inc;
+  if (
+    typeof raw.activePresetId !== "string" ||
+    !raw.activePresetId.trim() ||
+    raw.activePresetId.length > 64 ||
+    hasControlChar(raw.activePresetId)
+  ) {
+    return { ok: false, error: "activePresetId が不正です。" };
+  }
   const assigns = validateStrictManualAssignments(raw.manualAssignments);
   if (!assigns.ok) return assigns;
-  if (!isValidBitDepth(raw.bitDepth)) {
-    return { ok: false, error: "ビット深度は数値 16 または 24 を指定してください。" };
-  }
-  if (
-    typeof raw.targetLufs !== "number" ||
-    !Number.isFinite(raw.targetLufs) ||
-    raw.targetLufs < MIN_TARGET_LUFS ||
-    raw.targetLufs > MAX_TARGET_LUFS
-  ) {
-    return { ok: false, error: "目標 LUFS が範囲外です。" };
-  }
-  if (
-    typeof raw.maxTruePeakDbtp !== "number" ||
-    !Number.isFinite(raw.maxTruePeakDbtp) ||
-    raw.maxTruePeakDbtp < MIN_MAX_TP_DBTP ||
-    raw.maxTruePeakDbtp > MAX_MAX_TP_DBTP
-  ) {
-    return { ok: false, error: "トゥルーピーク天井値が範囲外です。" };
-  }
-  if (
-    typeof raw.toleranceLu !== "number" ||
-    !Number.isFinite(raw.toleranceLu) ||
-    raw.toleranceLu < MIN_TOLERANCE_LU ||
-    raw.toleranceLu > MAX_TOLERANCE_LU
-  ) {
-    return { ok: false, error: "許容幅 LU が範囲外です。" };
-  }
-  if (typeof raw.limiterEnabled !== "boolean" || typeof raw.normalizeToTarget !== "boolean") {
-    return { ok: false, error: "リミッター/正規化設定が真偽値ではありません。" };
-  }
-  if (raw.soloPolicy !== "ignore_solo" && raw.soloPolicy !== "respect_solo") {
-    return { ok: false, error: "ソロ処理方針が不正です。" };
-  }
-  if (raw.duckingMode !== "post" && raw.duckingMode !== "pre") {
-    return { ok: false, error: "ダッキングモードが不正です。" };
-  }
-  if (typeof raw.namingTemplate !== "string" || raw.namingTemplate.length > 80) {
-    return { ok: false, error: "命名テンプレートが不正です。" };
-  }
+  const fields = validateStrictDeliveryFields(raw, "作品設定");
+  if (!fields.ok) return fields;
   return {
     ok: true,
     value: {
-      activePresetId:
-        typeof raw.activePresetId === "string" && raw.activePresetId.trim()
-          ? raw.activePresetId.trim().slice(0, 64)
-          : "broadcast_24",
+      activePresetId: raw.activePresetId.trim(),
       manualAssignments: assigns.value,
-      includeStems: inc.value,
-      bitDepth: raw.bitDepth,
-      targetLufs: raw.targetLufs,
-      maxTruePeakDbtp: raw.maxTruePeakDbtp,
-      toleranceLu: raw.toleranceLu,
-      limiterEnabled: raw.limiterEnabled,
-      normalizeToTarget: raw.normalizeToTarget,
-      soloPolicy: raw.soloPolicy,
-      duckingMode: raw.duckingMode,
-      namingTemplate: raw.namingTemplate,
+      ...fields.value,
     },
   };
 }
@@ -376,7 +431,11 @@ function serializeSnapshot(snapshot: AudioStemsStoreSnapshot): string {
 }
 
 function parsePersistedSnapshot(raw: string | null): AudioStemsStoreSnapshot {
-  if (!raw || getUtf8ByteLength(raw) > MAX_STEMS_JSON_BYTES || RAW_FORBIDDEN_KEY_RE.test(raw)) {
+  if (
+    !raw ||
+    getUtf8ByteLength(raw) > MAX_STEMS_JSON_BYTES ||
+    hasForbiddenOrControlRawJsonKey(raw) !== null
+  ) {
     return { projects: {}, customPresets: [] };
   }
   try {
@@ -526,8 +585,9 @@ export function importAudioStemsPackJson(
   if (getUtf8ByteLength(rawJson) > MAX_STEMS_JSON_BYTES) {
     return { ok: false, error: "JSON サイズが上限（1 MiB）を超えています。" };
   }
-  if (RAW_FORBIDDEN_KEY_RE.test(rawJson)) {
-    return { ok: false, error: "危険なプロトタイプ汚染キーが含まれているため拒否しました。" };
+  const rawKeyError = hasForbiddenOrControlRawJsonKey(rawJson);
+  if (rawKeyError !== null) {
+    return { ok: false, error: rawKeyError };
   }
   let parsed: unknown;
   try {
@@ -591,6 +651,9 @@ export const audioStemsActions = {
       storeSnapshot = { projects: {}, customPresets: [] };
     }
     notifyListeners();
+  },
+  swapStoragePreservingStateForTesting(storage: Storage | null | undefined): void {
+    customStorageOverride = storage;
   },
   resetAllForTesting(): void {
     storeSnapshot = { projects: {}, customPresets: [] };
@@ -700,8 +763,15 @@ export const audioStemsActions = {
     if (BUILT_IN_IDS.has(presetId)) {
       return { ok: false, error: "既定プリセットは削除できません。" };
     }
+    const nextProjects: Record<string, ProjectHistoryBucket> = {};
+    for (const [key, bucket] of Object.entries(storeSnapshot.projects)) {
+      nextProjects[key] =
+        bucket.current.activePresetId === presetId
+          ? { ...bucket, current: { ...bucket.current, activePresetId: "custom" } }
+          : bucket;
+    }
     return commitSnapshot({
-      ...storeSnapshot,
+      projects: nextProjects,
       customPresets: storeSnapshot.customPresets.filter((p) => p.id !== presetId),
     });
   },

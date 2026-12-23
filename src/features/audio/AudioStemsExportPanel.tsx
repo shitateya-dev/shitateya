@@ -38,6 +38,7 @@ import {
   INDIVIDUAL_STEM_IDS,
   type IndividualStemId,
   inspectMixerExportConflicts,
+  isTrackActiveForExport,
   type PartialBusMap,
   renderAudioStemsBatch,
   resolveStemAssignments,
@@ -81,7 +82,7 @@ export interface AudioStemsExportPanelProps {
 }
 
 const DISABLED_BTN_CLASS =
-  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
 
 const ACTION_BTN_CLASS = `flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`;
 
@@ -148,6 +149,7 @@ export function AudioStemsExportPanel({
   const [lastBatch, setLastBatch] = useState<StemBatchRenderResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [noticeTone, setNoticeTone] = useState<"ok" | "warn">("ok");
 
   const exportLockRef = useRef(false);
   const mountedRef = useRef(true);
@@ -168,6 +170,11 @@ export function AudioStemsExportPanel({
     }
     if (auditionSourceRef.current) {
       try {
+        auditionSourceRef.current.disconnect?.();
+      } catch {
+        // ignore disconnect failure
+      }
+      try {
         auditionSourceRef.current.stop();
       } catch {
         // ignore stop failure
@@ -175,12 +182,13 @@ export function AudioStemsExportPanel({
       auditionSourceRef.current = null;
     }
     if (auditionCtxRef.current) {
+      const ctx = auditionCtxRef.current;
+      auditionCtxRef.current = null;
       try {
-        void auditionCtxRef.current.close?.();
+        Promise.resolve(ctx.close?.()).catch(() => {});
       } catch {
         // ignore close failure
       }
-      auditionCtxRef.current = null;
     }
     if (mountedRef.current) {
       setAuditionStemId(null);
@@ -219,16 +227,28 @@ export function AudioStemsExportPanel({
     };
   }, [cleanupTransientResources]);
 
-  // Strict per-project isolation: reset transient notices, batch result, audition, and stale async token.
+  // Strict per-project isolation: abort pending FileReader, stop audition, reset all transient state.
   useEffect(() => {
     if (prevProjectIdRef.current !== projectId) {
       prevProjectIdRef.current = projectId;
       projectGenRef.current += 1;
       stopAudition();
+      if (activeReaderRef.current) {
+        try {
+          activeReaderRef.current.abort();
+        } catch {
+          // ignore abort failure
+        }
+        activeReaderRef.current = null;
+      }
       setLastBatch(null);
       setErrorMsg(null);
       setNoticeMsg(null);
+      setNoticeTone("ok");
       setShareOpen(false);
+      setMatrixOpen(false);
+      setJsonText("");
+      setNewPresetName("");
     }
   }, [projectId, stopAudition]);
 
@@ -237,18 +257,22 @@ export function AudioStemsExportPanel({
     setNamingDraft(config.namingTemplate);
   }, [config.namingTemplate]);
 
-  // Register Escape LIFO handler for open drawers without stealing IME / export-lock focus.
+  // Independent LIFO Escape registration so opening matrix -> share or share -> matrix unwinds in exact order.
   useEffect(() => {
-    if (!shareOpen && !matrixOpen) return undefined;
+    if (!matrixOpen) return undefined;
     return registerModalEscapeHandler(() => {
       if (exportLockRef.current) return;
-      if (shareOpen) {
-        setShareOpen(false);
-      } else if (matrixOpen) {
-        setMatrixOpen(false);
-      }
+      setMatrixOpen(false);
     });
-  }, [shareOpen, matrixOpen]);
+  }, [matrixOpen]);
+
+  useEffect(() => {
+    if (!shareOpen) return undefined;
+    return registerModalEscapeHandler(() => {
+      if (exportLockRef.current) return;
+      setShareOpen(false);
+    });
+  }, [shareOpen]);
 
   const assignments = useMemo(
     () => resolveStemAssignments(tracks, config.manualAssignments),
@@ -276,13 +300,15 @@ export function AudioStemsExportPanel({
     [selectedStemIds, projectName, namingDraft, config.targetLufs, config.bitDepth, sampleRateHz],
   );
 
-  // Fast non-encoding preview levels per stem role
+  // Fast non-encoding preview levels per stem role (shares `isTrackActiveForExport` with renderer)
   const previewLevels = useMemo(() => {
     const result = new Map<AudioStemId, { trackCount: number; peakDb: number; estLufs: number }>();
     for (const def of AUDIO_STEM_DEFINITIONS) {
       const owned =
         def.id === "full_mix" ? tracks : tracks.filter((t) => assignments[t.id] === def.id);
-      const active = owned.filter((t) => !t.muted && t.gainDb > -60);
+      const active = owned.filter((t) =>
+        isTrackActiveForExport(t, config.soloPolicy, conflicts.hasSoloConflict, buses),
+      );
       if (active.length === 0) {
         result.set(def.id, {
           trackCount: owned.length,
@@ -307,7 +333,15 @@ export function AudioStemsExportPanel({
       });
     }
     return result;
-  }, [tracks, assignments, config.limiterEnabled, config.maxTruePeakDbtp]);
+  }, [
+    tracks,
+    assignments,
+    buses,
+    conflicts.hasSoloConflict,
+    config.soloPolicy,
+    config.limiterEnabled,
+    config.maxTruePeakDbtp,
+  ]);
 
   const scheduleBlobRevoke = useCallback((url: string) => {
     blobUrlsRef.current.add(url);
@@ -432,6 +466,9 @@ export function AudioStemsExportPanel({
           return;
         }
         auditionCtxRef.current = ctx;
+        if (ctx.state === "suspended") {
+          Promise.resolve(ctx.resume?.()).catch(() => {});
+        }
         const pcm = item.pcm;
         const buffer = ctx.createBuffer(2, pcm.left.length, pcm.sampleRateHz);
         buffer.getChannelData(0).set(pcm.left);
@@ -533,32 +570,33 @@ export function AudioStemsExportPanel({
 
         if (!mountedRef.current || projectGenRef.current !== genAtStart) return;
 
-        setLastBatch(result);
-        onBatchExported?.(result);
-
         if (!result.ok && result.stems.length === 0) {
+          setLastBatch(result);
+          onBatchExported?.(result);
           setErrorMsg(result.error ?? "一括書き出しを実行できませんでした。");
           return;
         }
 
-        let downloadFailures = 0;
+        const dlFailedByStem = new Map<AudioStemId, string>();
         const failedNames: string[] = [];
         for (const item of result.stems) {
           if (!item.included) continue;
           if (!item.wavBytes) {
-            downloadFailures += 1;
+            const msg = item.error ?? "WAV データ生成に失敗しました。";
+            dlFailedByStem.set(item.stemId, msg);
             failedNames.push(item.labelJa);
             continue;
           }
           const copy = new Uint8Array(item.wavBytes);
           const dl = triggerBlobDownload(copy, "audio/wav", item.filename);
           if (!dl.ok) {
-            downloadFailures += 1;
+            dlFailedByStem.set(item.stemId, dl.error ?? "ダウンロード起動に失敗しました。");
             failedNames.push(item.filename);
           }
         }
 
-        if (downloadFailures === 0) {
+        let manifestDlError: string | null = null;
+        if (dlFailedByStem.size === 0) {
           const manifestText = buildStemDeliveryManifest(result, manifestFormat);
           const ext = manifestFormat === "markdown" ? "md" : manifestFormat;
           const mime =
@@ -567,20 +605,54 @@ export function AudioStemsExportPanel({
               : manifestFormat === "csv"
                 ? "text/csv;charset=utf-8"
                 : "text/markdown;charset=utf-8";
-          triggerBlobDownload(manifestText, mime, `stems_manifest.${ext}`);
+          const mdl = triggerBlobDownload(manifestText, mime, `stems_manifest.${ext}`);
+          if (!mdl.ok) {
+            manifestDlError = mdl.error ?? "納品チェックシートのダウンロードに失敗しました。";
+          }
         }
 
-        if (downloadFailures > 0) {
+        const hasDlFailure = dlFailedByStem.size > 0 || manifestDlError !== null;
+        const finalResult: StemBatchRenderResult = hasDlFailure
+          ? {
+              ...result,
+              ok: false,
+              batchStatus: "failed",
+              batchStatusJa: "一部失敗",
+              error: manifestDlError ?? `ダウンロード失敗: ${failedNames.join(" / ")}`,
+              stems: result.stems.map((s) => {
+                const err = dlFailedByStem.get(s.stemId);
+                if (!err) return s;
+                return {
+                  ...s,
+                  status: "fail",
+                  statusJa: "不合格",
+                  error: err,
+                  notesJa: err,
+                };
+              }),
+            }
+          : result;
+
+        setLastBatch(finalResult);
+        onBatchExported?.(finalResult);
+
+        if (dlFailedByStem.size > 0) {
           setErrorMsg(
             `一部ファイルのダウンロードに失敗しました（${failedNames.join(" / ")}）。各行から再試行してください。`,
           );
-        } else if (result.batchStatus === "needs_review") {
+          setNoticeTone("warn");
+        } else if (manifestDlError) {
+          setErrorMsg(manifestDlError);
+          setNoticeTone("warn");
+        } else if (finalResult.batchStatus === "needs_review") {
+          setNoticeTone("warn");
           setNoticeMsg(
             "書き出しは完了しましたが、要確認または無音・音割れのステムが含まれます。一覧を確認してください。",
           );
         } else {
+          setNoticeTone("ok");
           setNoticeMsg(
-            `${result.stems.filter((s) => s.included).length} ステムの WAV と納品チェックシートを書き出しました。`,
+            `${finalResult.stems.filter((s) => s.included).length} ステムの WAV と納品チェックシートを書き出しました。`,
           );
         }
       } catch {
@@ -614,7 +686,7 @@ export function AudioStemsExportPanel({
   );
 
   const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
-    if (e.repeat || isImeComposingKeyEvent(e)) return;
+    if (exportLockRef.current || e.repeat || isImeComposingKeyEvent(e)) return;
     if (isEditableTarget(e.target)) return;
     const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
     if (mod && e.key.toLowerCase() === "z") {
@@ -632,10 +704,14 @@ export function AudioStemsExportPanel({
       setErrorMsg(namingValidation.error);
       return;
     }
-    reportStoreResult(
+    const ok = reportStoreResult(
       audioStemsActions.patchConfig(projectId, { namingTemplate: namingValidation.normalized }),
       "命名テンプレートを更新しました",
     );
+    if (!ok) {
+      // Explicitly restore draft & filename preview when persistence rolled back store state.
+      setNamingDraft(config.namingTemplate);
+    }
   };
 
   const handleImportJson = () => {
@@ -650,6 +726,14 @@ export function AudioStemsExportPanel({
     if (file.size > MAX_STEMS_JSON_BYTES) {
       setErrorMsg("JSON ファイルサイズが上限（1 MiB）を超えています。");
       return;
+    }
+    if (activeReaderRef.current) {
+      try {
+        activeReaderRef.current.abort();
+      } catch {
+        // ignore abort failure
+      }
+      activeReaderRef.current = null;
     }
     const reader = new FileReader();
     activeReaderRef.current = reader;
@@ -667,6 +751,11 @@ export function AudioStemsExportPanel({
       activeReaderRef.current = null;
       if (mountedRef.current && projectGenRef.current === gen) {
         setErrorMsg("JSON ファイルの読み込みに失敗しました。");
+      }
+    };
+    reader.onabort = () => {
+      if (activeReaderRef.current === reader) {
+        activeReaderRef.current = null;
       }
     };
     reader.readAsText(file, "utf-8");
@@ -787,9 +876,18 @@ export function AudioStemsExportPanel({
           {noticeMsg && !errorMsg && (
             <div
               data-testid="audio-stems-notice"
-              className="flex items-start gap-1.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2.5 py-1.5 text-[10px] text-[var(--tone-emerald-fg)]"
+              data-notice-tone={noticeTone}
+              className={`flex items-start gap-1.5 rounded-[2px] border px-2.5 py-1.5 text-[10px] ${
+                noticeTone === "warn"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              }`}
             >
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              {noticeTone === "warn" ? (
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
               <span className="min-w-0 break-words">{noticeMsg}</span>
             </div>
           )}
@@ -814,6 +912,7 @@ export function AudioStemsExportPanel({
                 <input
                   type="text"
                   value={newPresetName}
+                  disabled={exporting}
                   onChange={(e) => setNewPresetName(e.target.value)}
                   onKeyDown={(e) => {
                     if (isImeComposingKeyEvent(e)) return;
@@ -874,6 +973,7 @@ export function AudioStemsExportPanel({
                     {!preset.builtIn && (
                       <button
                         type="button"
+                        disabled={exporting}
                         aria-label={`「${preset.name}」を削除`}
                         onClick={() =>
                           reportStoreResult(
@@ -881,7 +981,7 @@ export function AudioStemsExportPanel({
                             "独自プリセットを削除しました",
                           )
                         }
-                        className="flex h-[24px] items-center rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
+                        className={`flex h-[24px] items-center rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] ${DISABLED_BTN_CLASS}`}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -1033,7 +1133,12 @@ export function AudioStemsExportPanel({
           </div>
 
           {/* Stem Role Rows */}
-          <div className="flex flex-col gap-1 overflow-x-auto">
+          <fieldset
+            data-testid="audio-stems-selection-group"
+            aria-label="出力するステム選択"
+            aria-invalid={!hasAnySelectedStem}
+            className="m-0 flex min-w-0 flex-col gap-1 overflow-x-auto border-0 p-0"
+          >
             {AUDIO_STEM_DEFINITIONS.map((def) => {
               const checked = Boolean(config.includeStems[def.id]);
               const preview = previewLevels.get(def.id) ?? {
@@ -1122,7 +1227,7 @@ export function AudioStemsExportPanel({
                 </div>
               );
             })}
-          </div>
+          </fieldset>
 
           {/* Expandable Track Assignment Matrix */}
           <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)]">
@@ -1264,9 +1369,8 @@ export function AudioStemsExportPanel({
                 type="button"
                 data-testid="audio-stems-export-btn"
                 disabled={exporting}
-                aria-invalid={!hasAnySelectedStem || !namingValidation.valid}
                 onClick={() => handleBatchExport()}
-                className={`flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:opacity-95 ${DISABLED_BTN_CLASS}`}
+                className={`flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:border-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
               >
                 {exporting ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -1318,6 +1422,7 @@ export function AudioStemsExportPanel({
                   <button
                     type="button"
                     data-testid="audio-stems-export-json-btn"
+                    disabled={exporting}
                     onClick={() => setJsonText(exportAudioStemsPackJson(projectId))}
                     className={ACTION_BTN_CLASS}
                   >
@@ -1327,6 +1432,7 @@ export function AudioStemsExportPanel({
                   <button
                     type="button"
                     data-testid="audio-stems-import-json-btn"
+                    disabled={exporting}
                     onClick={handleImportJson}
                     className={ACTION_BTN_CLASS}
                   >
@@ -1335,6 +1441,7 @@ export function AudioStemsExportPanel({
                   </button>
                   <button
                     type="button"
+                    disabled={exporting}
                     onClick={() => jsonFileInputRef.current?.click()}
                     className={ACTION_BTN_CLASS}
                   >
@@ -1440,11 +1547,13 @@ export function AudioStemsExportPanel({
                           </td>
                           <td className="py-1 flex items-center gap-1.5 whitespace-nowrap text-[var(--text-secondary)]">
                             <span>{item.notesJa}</span>
-                            {item.status === "fail" && (
+                            {(item.status === "fail" || item.error !== null) && (
                               <button
                                 type="button"
+                                data-testid={`audio-stem-retry-${item.stemId}`}
+                                disabled={exporting}
                                 onClick={() => handleBatchExport(item.stemId)}
-                                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                               >
                                 再試行
                               </button>
