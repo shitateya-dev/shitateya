@@ -173,13 +173,22 @@ fn hsl_deg_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
 /// Applies primary `ClipColorAdjustment` in-place to an RGBA buffer.
 /// Matches `frame_renderer::apply_color_adjustment` identically.
 pub fn apply_base_color_adjustment_rgba(rgba: &mut [u8], adj: &ClipColorAdjustment) {
-    if adj.is_neutral() {
+    let safe_adj = ClipColorAdjustment {
+        exposure: clamp_range(adj.exposure, -5.0, 5.0, 0.0),
+        contrast: clamp_range(adj.contrast, -1.0, 1.0, 0.0),
+        highlights: clamp_range(adj.highlights, -1.0, 1.0, 0.0),
+        shadows: clamp_range(adj.shadows, -1.0, 1.0, 0.0),
+        saturation: clamp_range(adj.saturation, -1.0, 1.0, 0.0),
+        temperature: clamp_range(adj.temperature, -1.0, 1.0, 0.0),
+        tint: clamp_range(adj.tint, -1.0, 1.0, 0.0),
+    };
+    if safe_adj.is_neutral() {
         return;
     }
 
-    let exp_mult = 2.0_f64.powf(adj.exposure * 0.5);
-    let contrast_mult = 1.0 + adj.contrast * 0.6;
-    let sat_mult = (1.0 + adj.saturation).max(0.0);
+    let exp_mult = 2.0_f64.powf(safe_adj.exposure * 0.5);
+    let contrast_mult = 1.0 + safe_adj.contrast * 0.6;
+    let sat_mult = (1.0 + safe_adj.saturation).max(0.0);
 
     for px in rgba.as_chunks_mut::<4>().0 {
         if px[3] == 0 {
@@ -194,8 +203,8 @@ pub fn apply_base_color_adjustment_rgba(rgba: &mut [u8], adj: &ClipColorAdjustme
         b *= exp_mult;
 
         let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let shadow_lift = adj.shadows * 0.2 * (1.0 - luma).max(0.0);
-        let highlight_shift = adj.highlights * 0.15 * luma.min(1.0);
+        let shadow_lift = safe_adj.shadows * 0.2 * (1.0 - luma).max(0.0);
+        let highlight_shift = safe_adj.highlights * 0.15 * luma.min(1.0);
         r += shadow_lift + highlight_shift;
         g += shadow_lift + highlight_shift;
         b += shadow_lift + highlight_shift;
@@ -209,13 +218,13 @@ pub fn apply_base_color_adjustment_rgba(rgba: &mut [u8], adj: &ClipColorAdjustme
         g = l2 + (g - l2) * sat_mult;
         b = l2 + (b - l2) * sat_mult;
 
-        r += adj.temperature * 0.12;
-        b -= adj.temperature * 0.12;
-        g += adj.tint * 0.10;
+        r += safe_adj.temperature * 0.12;
+        b -= safe_adj.temperature * 0.12;
+        g += safe_adj.tint * 0.10;
 
-        px[0] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
-        px[1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
-        px[2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[0] = clamp_u8(clamp_unit(r) * 255.0);
+        px[1] = clamp_u8(clamp_unit(g) * 255.0);
+        px[2] = clamp_u8(clamp_unit(b) * 255.0);
     }
 }
 
@@ -276,7 +285,25 @@ pub fn apply_power_window_rgba(
         return;
     }
 
-    let rad = (-spec.rotation_deg * std::f64::consts::PI) / 180.0;
+    let w = width as usize;
+    let h = height as usize;
+    let Some(total_px) = w.checked_mul(h) else {
+        return;
+    };
+    if total_px.checked_mul(4).is_none() {
+        return;
+    }
+    let valid_px = total_px.min(rgba.len() / 4);
+    if valid_px == 0 {
+        return;
+    }
+
+    let safe_rotation_deg = if spec.rotation_deg.is_finite() {
+        spec.rotation_deg.rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    let rad = (-safe_rotation_deg * std::f64::consts::PI) / 180.0;
     let cos = rad.cos();
     let sin = rad.sin();
     let rx = clamp_range(
@@ -305,21 +332,18 @@ pub fn apply_power_window_rgba(
     let sat_factor = 1.0 + clamp_range(spec.grade.saturation, -1.0, 1.0, 0.0);
     let temp_shift = clamp_range(spec.grade.temperature, -1.0, 1.0, 0.0) * 28.0;
 
-    let w = width as usize;
-    let h = height as usize;
     let inv_w = 1.0 / (w as f64);
     let inv_h = 1.0 / (h as f64);
     let center_x = clamp_range(spec.center_x, 0.0, 1.0, 0.5);
     let center_y = clamp_range(spec.center_y, 0.0, 1.0, 0.5);
+    let max_y = valid_px.div_ceil(w);
 
-    for y in 0..h {
+    for y in 0..max_y {
         let dy = (y as f64 + 0.5) * inv_h - center_y;
         let row_offset = y * w;
-        for x in 0..w {
+        let row_len = (valid_px - row_offset).min(w);
+        for x in 0..row_len {
             let idx = (row_offset + x) * 4;
-            if idx + 3 >= rgba.len() {
-                break;
-            }
             if rgba[idx + 3] == 0 {
                 continue;
             }
@@ -500,15 +524,20 @@ pub fn apply_hsl_qualifier_rgba(
     let temp_shift = clamp_range(spec.grade.temperature, -1.0, 1.0, 0.0) * 28.0;
     let has_hsl_adjust = hue_shift_deg.abs() > 0.01 || (sat_factor - 1.0).abs() > 0.001;
 
-    let pixel_count = ((width as usize) * (height as usize)).min(rgba.len() / 4);
-    for i in 0..pixel_count {
-        let idx = i * 4;
-        if rgba[idx + 3] == 0 {
+    let Some(total_px) = (width as usize).checked_mul(height as usize) else {
+        return;
+    };
+    if total_px.checked_mul(4).is_none() {
+        return;
+    }
+    let pixel_count = total_px.min(rgba.len() / 4);
+    for px in rgba.as_chunks_mut::<4>().0.iter_mut().take(pixel_count) {
+        if px[3] == 0 {
             continue;
         }
-        let orig_r = f64::from(rgba[idx]);
-        let orig_g = f64::from(rgba[idx + 1]);
-        let orig_b = f64::from(rgba[idx + 2]);
+        let orig_r = f64::from(px[0]);
+        let orig_g = f64::from(px[1]);
+        let orig_b = f64::from(px[2]);
 
         let (h, s, l) = rgb_to_hsl_deg(orig_r, orig_g, orig_b);
         let mask = evaluate_hsl_mask_from_hsl(
@@ -566,9 +595,9 @@ pub fn apply_hsl_qualifier_rgba(
             }
         }
 
-        rgba[idx] = clamp_u8(out_r);
-        rgba[idx + 1] = clamp_u8(out_g);
-        rgba[idx + 2] = clamp_u8(out_b);
+        px[0] = clamp_u8(out_r);
+        px[1] = clamp_u8(out_g);
+        px[2] = clamp_u8(out_b);
     }
 }
 
@@ -905,7 +934,7 @@ fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize
             sum += src[row_offset + clamped_x];
         }
         for x in 0..width {
-            dst[row_offset + x] = sum * inv_window;
+            dst[row_offset + x] = (sum * inv_window).max(0.0);
             let left_idx = x.saturating_sub(radius);
             let right_idx = (x + radius + 1).min(max_x);
             sum += src[row_offset + right_idx] - src[row_offset + left_idx];
@@ -924,7 +953,7 @@ fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, 
             sum += src[clamped_y * width + x];
         }
         for y in 0..height {
-            dst[y * width + x] = sum * inv_window;
+            dst[y * width + x] = (sum * inv_window).max(0.0);
             let top_idx = y.saturating_sub(radius);
             let bot_idx = (y + radius + 1).min(max_y);
             sum += src[bot_idx * width + x] - src[top_idx * width + x];
@@ -986,8 +1015,13 @@ pub fn apply_film_look_rgba(
 
     let w = width as usize;
     let h = height as usize;
-    let pixel_count = w * h;
-    if rgba.len() < pixel_count * 4 {
+    let Some(pixel_count) = w.checked_mul(h) else {
+        return;
+    };
+    let Some(required_bytes) = pixel_count.checked_mul(4) else {
+        return;
+    };
+    if rgba.len() < required_bytes {
         return;
     }
 
@@ -1123,9 +1157,9 @@ pub fn apply_film_look_rgba(
             }
 
             if let Some((ref br_buf, ref bg_buf, ref bb_buf)) = bloom_rgb {
-                let br = ((f64::from(br_buf[i]) / 255.0) * bloom_scale).min(0.95);
-                let bg = ((f64::from(bg_buf[i]) / 255.0) * bloom_scale).min(0.95);
-                let bb = ((f64::from(bb_buf[i]) / 255.0) * bloom_scale).min(0.95);
+                let br = ((f64::from(br_buf[i]) / 255.0) * bloom_scale).clamp(0.0, 0.95);
+                let bg = ((f64::from(bg_buf[i]) / 255.0) * bloom_scale).clamp(0.0, 0.95);
+                let bb = ((f64::from(bb_buf[i]) / 255.0) * bloom_scale).clamp(0.0, 0.95);
                 r = 255.0 - (255.0 - r.min(255.0)) * (1.0 - br);
                 g = 255.0 - (255.0 - g.min(255.0)) * (1.0 - bg);
                 b = 255.0 - (255.0 - b.min(255.0)) * (1.0 - bb);
@@ -1287,21 +1321,39 @@ pub fn apply_clip_color_pipeline_rgba(
 
     match (topology, active_pw, active_hsl) {
         (ColorNodeTopology::Parallel, Some(pw), Some(hsl)) => {
-            let base_rgba = rgba.to_vec();
+            let Some(total_px) = (width as usize).checked_mul(height as usize) else {
+                return;
+            };
+            if total_px.checked_mul(4).is_none() {
+                return;
+            }
+            let valid_px = total_px.min(rgba.len() / 4);
+            if valid_px == 0 {
+                return;
+            }
+            let valid_bytes = valid_px * 4;
+            let base_rgba = rgba[..valid_bytes].to_vec();
             let mut branch_a = base_rgba.clone();
             let mut branch_b = base_rgba.clone();
             apply_power_window_rgba(&mut branch_a, width, height, pw, include_preview_overlays);
             apply_hsl_qualifier_rgba(&mut branch_b, width, height, hsl, include_preview_overlays);
-            for i in (0..rgba.len()).step_by(4) {
-                if rgba[i + 3] == 0 {
+            for (((dst_px, base_px), a_px), b_px) in rgba[..valid_bytes]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(base_rgba.as_chunks::<4>().0.iter())
+                .zip(branch_a.as_chunks::<4>().0.iter())
+                .zip(branch_b.as_chunks::<4>().0.iter())
+            {
+                if dst_px[3] == 0 {
                     continue;
                 }
                 for ch in 0..3 {
-                    let base_v = i32::from(base_rgba[i + ch]);
-                    let a_v = i32::from(branch_a[i + ch]);
-                    let b_v = i32::from(branch_b[i + ch]);
+                    let base_v = i32::from(base_px[ch]);
+                    let a_v = i32::from(a_px[ch]);
+                    let b_v = i32::from(b_px[ch]);
                     let mixed = (base_v + (a_v - base_v) + (b_v - base_v)).clamp(0, 255);
-                    rgba[i + ch] = mixed as u8;
+                    dst_px[ch] = mixed as u8;
                 }
             }
         }

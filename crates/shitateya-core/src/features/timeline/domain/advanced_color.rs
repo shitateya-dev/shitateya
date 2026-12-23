@@ -226,7 +226,16 @@ impl FilmLookSpec {
             warmth: clamp_finite(self.warmth, -1.0, 1.0, 0.0),
             shadow_fade: clamp_finite(self.shadow_fade, 0.0, MAX_SHADOW_FADE, 0.0),
             vignette: clamp_finite(self.vignette, 0.0, 1.0, 0.0),
-            split_tone: clamp_finite(self.split_tone, -1.0, 1.0, 0.0),
+            split_tone: clamp_finite(
+                self.split_tone,
+                -1.0,
+                1.0,
+                if preset_id.as_deref() == Some("cinema_2383") {
+                    0.68
+                } else {
+                    0.0
+                },
+            ),
             monochrome: self.monochrome || preset_id.as_deref() == Some("silver_bw"),
         }
     }
@@ -293,11 +302,12 @@ impl SerialCustomGradeDelta {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.exposure.abs() > 0.004
-            || self.contrast.abs() > 0.004
-            || self.saturation.abs() > 0.004
-            || self.temperature.abs() > 0.004
-            || self.tint.abs() > 0.004
+        let n = self.normalized();
+        n.exposure.abs() > 0.004
+            || n.contrast.abs() > 0.004
+            || n.saturation.abs() > 0.004
+            || n.temperature.abs() > 0.004
+            || n.tint.abs() > 0.004
     }
 }
 
@@ -456,17 +466,41 @@ pub fn evaluate_effective_grade_with_node_graph(
         .find(|n| n.kind == ColorNodeKind::Primary)
         .is_some_and(|n| !n.bypassed);
 
-    let mut exposure = if primary_active { base.exposure } else { 0.0 };
-    let mut contrast = if primary_active { base.contrast } else { 0.0 };
-    let highlights = if primary_active { base.highlights } else { 0.0 };
-    let shadows = if primary_active { base.shadows } else { 0.0 };
-    let mut saturation = if primary_active { base.saturation } else { 0.0 };
-    let mut temperature = if primary_active {
-        base.temperature
+    let mut exposure = if primary_active {
+        clamp_finite(base.exposure, -5.0, 5.0, 0.0)
     } else {
         0.0
     };
-    let mut tint = if primary_active { base.tint } else { 0.0 };
+    let mut contrast = if primary_active {
+        clamp_finite(base.contrast, -1.0, 1.0, 0.0)
+    } else {
+        0.0
+    };
+    let highlights = if primary_active {
+        clamp_finite(base.highlights, -1.0, 1.0, 0.0)
+    } else {
+        0.0
+    };
+    let shadows = if primary_active {
+        clamp_finite(base.shadows, -1.0, 1.0, 0.0)
+    } else {
+        0.0
+    };
+    let mut saturation = if primary_active {
+        clamp_finite(base.saturation, -1.0, 1.0, 0.0)
+    } else {
+        0.0
+    };
+    let mut temperature = if primary_active {
+        clamp_finite(base.temperature, -1.0, 1.0, 0.0)
+    } else {
+        0.0
+    };
+    let mut tint = if primary_active {
+        clamp_finite(base.tint, -1.0, 1.0, 0.0)
+    } else {
+        0.0
+    };
 
     for node in &graph.nodes {
         if node.kind != ColorNodeKind::SerialCustom || node.bypassed {
@@ -507,10 +541,24 @@ pub struct HslQualifierGrade {
 
 impl HslQualifierGrade {
     pub fn is_active(&self) -> bool {
-        self.hue_shift_deg.abs() > 0.01
-            || self.saturation.abs() > 0.001
-            || self.exposure.abs() > 0.001
-            || self.temperature.abs() > 0.001
+        clamp_finite(
+            self.hue_shift_deg,
+            MIN_HSL_GRADE_HUE_SHIFT_DEG,
+            MAX_HSL_GRADE_HUE_SHIFT_DEG,
+            0.0,
+        )
+        .abs()
+            > 0.01
+            || clamp_finite(self.saturation, -1.0, 1.0, 0.0).abs() > 0.001
+            || clamp_finite(
+                self.exposure,
+                MIN_HSL_GRADE_EXPOSURE,
+                MAX_HSL_GRADE_EXPOSURE,
+                0.0,
+            )
+            .abs()
+                > 0.001
+            || clamp_finite(self.temperature, -1.0, 1.0, 0.0).abs() > 0.001
     }
 }
 
@@ -598,7 +646,10 @@ impl ColorCurvesSpec {
         if !self.enabled {
             return false;
         }
-        let non_flat = |pts: &[ColorCurvePoint]| pts.iter().any(|p| p.y.abs() > 1e-4);
+        let non_flat = |pts: &[ColorCurvePoint]| {
+            pts.iter()
+                .any(|p| p.x.is_finite() && p.y.is_finite() && p.y.abs() > 1e-4)
+        };
         non_flat(&self.hue_vs_hue)
             || non_flat(&self.hue_vs_sat)
             || non_flat(&self.hue_vs_lum)
@@ -629,10 +680,10 @@ pub struct PowerWindowGrade {
 
 impl PowerWindowGrade {
     pub fn is_active(&self) -> bool {
-        self.exposure.abs() > 0.001
-            || self.contrast.abs() > 0.001
-            || self.saturation.abs() > 0.001
-            || self.temperature.abs() > 0.001
+        clamp_finite(self.exposure, -2.0, 2.0, 0.0).abs() > 0.001
+            || clamp_finite(self.contrast, -1.0, 1.0, 0.0).abs() > 0.001
+            || clamp_finite(self.saturation, -1.0, 1.0, 0.0).abs() > 0.001
+            || clamp_finite(self.temperature, -1.0, 1.0, 0.0).abs() > 0.001
     }
 }
 
