@@ -80,6 +80,8 @@ export interface TitleAnimationPresetMeta {
 export interface TitleTemplateFilter {
   readonly category?: TitleTemplateCategory | "all";
   readonly query?: string;
+  readonly favoriteOnly?: boolean;
+  readonly favoriteIds?: ReadonlySet<string> | readonly string[];
 }
 
 export interface TitleKeyframePoint {
@@ -156,6 +158,9 @@ export const DEFAULT_PRIMARY_FALLBACK_TEXT = "タイトル";
 export const MAX_PRIMARY_TEXT_LENGTH = 160;
 export const MAX_SECONDARY_TEXT_LENGTH = 240;
 export const CUSTOM_TITLE_TEMPLATES_STORAGE_KEY = "shitateya:custom-title-templates:v1";
+export const FAVORITE_TITLE_TEMPLATES_STORAGE_KEY = "shitateya:favorite-title-templates:v1";
+export const TITLE_TEMPLATE_EXPORT_FORMAT = "shitateya-title-templates";
+export const TITLE_TEMPLATE_EXPORT_VERSION = 1;
 
 export const TITLE_TEMPLATE_CATEGORIES: readonly TitleTemplateCategoryMeta[] = [
   { id: "lower_third", label: "ローワーサード", shortLabel: "ローワーサード" },
@@ -526,8 +531,16 @@ export function filterTitleTemplates(
 ): TitleTemplateDefinition[] {
   const category = filter.category ?? "all";
   const normalizedQuery = (filter.query ?? "").trim().toLowerCase();
+  const favSet = filter.favoriteIds
+    ? filter.favoriteIds instanceof Set
+      ? filter.favoriteIds
+      : new Set(filter.favoriteIds)
+    : null;
 
-  return templates.filter((template) => {
+  const matched = templates.filter((template) => {
+    if (filter.favoriteOnly && !favSet?.has(template.id)) {
+      return false;
+    }
     if (category !== "all" && template.category !== category) {
       return false;
     }
@@ -547,6 +560,17 @@ export function filterTitleTemplates(
       .toLowerCase();
     return haystack.includes(normalizedQuery);
   });
+
+  if (!favSet || favSet.size === 0) {
+    return matched;
+  }
+  const favorites: TitleTemplateDefinition[] = [];
+  const rest: TitleTemplateDefinition[] = [];
+  for (const tpl of matched) {
+    if (favSet.has(tpl.id)) favorites.push(tpl);
+    else rest.push(tpl);
+  }
+  return [...favorites, ...rest];
 }
 
 function sanitizeTemplateDefaults(
@@ -1241,3 +1265,330 @@ export const customTitleTemplatesStore = {
   remove: deleteCustomTitleTemplate,
   clear: clearCustomTitleTemplates,
 };
+
+function loadFavoriteTitleTemplateIds(explicitStorage?: Storage | null): string[] {
+  const storage = resolveBrowserStorage(explicitStorage);
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(FAVORITE_TITLE_TEMPLATES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === "string" && item.trim().length > 0 && !seen.has(item.trim())) {
+        const id = item.trim();
+        seen.add(id);
+        result.push(id);
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function saveFavoriteTitleTemplateIds(
+  ids: readonly string[],
+  explicitStorage?: Storage | null,
+): string[] {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0))];
+  const storage = resolveBrowserStorage(explicitStorage);
+  if (storage) {
+    try {
+      storage.setItem(FAVORITE_TITLE_TEMPLATES_STORAGE_KEY, JSON.stringify(unique));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return unique;
+}
+
+function toggleFavoriteTitleTemplateId(
+  templateId: string,
+  explicitStorage?: Storage | null,
+): string[] {
+  const id = templateId.trim();
+  const current = loadFavoriteTitleTemplateIds(explicitStorage);
+  if (!id) return current;
+  const next = current.includes(id) ? current.filter((item) => item !== id) : [id, ...current];
+  return saveFavoriteTitleTemplateIds(next, explicitStorage);
+}
+
+function clearFavoriteTitleTemplateIds(explicitStorage?: Storage | null): void {
+  const storage = resolveBrowserStorage(explicitStorage);
+  if (!storage) return;
+  try {
+    storage.removeItem(FAVORITE_TITLE_TEMPLATES_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export const favoriteTitleTemplatesStore = {
+  storageKey: FAVORITE_TITLE_TEMPLATES_STORAGE_KEY,
+  load: loadFavoriteTitleTemplateIds,
+  save: saveFavoriteTitleTemplateIds,
+  toggle: toggleFavoriteTitleTemplateId,
+  clear: clearFavoriteTitleTemplateIds,
+};
+
+/** 存在するテンプレートのみを対象にお気に入り件数を集計（削除済み孤立 ID を除外）。 */
+export function countActiveFavoriteTemplates(
+  templates: readonly TitleTemplateDefinition[],
+  favoriteIds: ReadonlySet<string> | readonly string[],
+): number {
+  const set = favoriteIds instanceof Set ? favoriteIds : new Set(favoriteIds);
+  let count = 0;
+  for (const tpl of templates) {
+    if (set.has(tpl.id)) count += 1;
+  }
+  return count;
+}
+
+function buildUniqueTemplateName(baseName: string, existingNames: ReadonlySet<string>): string {
+  const cleanBase = stripControlChars(baseName).trim().slice(0, 52) || "テンプレート";
+  const first = `${cleanBase}（コピー）`;
+  if (!existingNames.has(first)) return first;
+  let seq = 2;
+  while (existingNames.has(`${cleanBase}（コピー ${seq}）`)) {
+    seq += 1;
+  }
+  return `${cleanBase}（コピー ${seq}）`;
+}
+
+function buildUniqueTemplateId(
+  category: TitleTemplateCategory,
+  existingIds: ReadonlySet<string>,
+): string {
+  let seq = 1;
+  const stamp = Date.now().toString(36);
+  let candidate = `custom_${category}_${stamp}_${Math.random().toString(36).slice(2, 6)}`;
+  while (existingIds.has(candidate)) {
+    candidate = `custom_${category}_${stamp}_${seq}`;
+    seq += 1;
+  }
+  return candidate;
+}
+
+/** 既定またはカスタムテンプレートを非破壊複製し、一意名・一意 ID の新規カスタムテンプレートを返す。 */
+export function duplicateTitleTemplate(
+  source: TitleTemplateDefinition,
+  existingTemplates: readonly TitleTemplateDefinition[],
+  overrides?: TitleTemplateOverrides,
+): TitleTemplateDefinition {
+  const existingNames = new Set(existingTemplates.map((t) => t.name));
+  const existingIds = new Set(existingTemplates.map((t) => t.id));
+  const name = buildUniqueTemplateName(source.name, existingNames);
+  const id = buildUniqueTemplateId(source.category, existingIds);
+  return createCustomTemplateFromOverrides(source, overrides ?? {}, {
+    id,
+    name,
+    description: `${source.name} を複製して作成したマイテンプレート`,
+  });
+}
+
+export interface TitleTemplatesExportResult {
+  readonly ok: boolean;
+  readonly json?: string;
+  readonly count: number;
+  readonly error?: string;
+}
+
+/** カスタムテンプレート群をチーム共有用 JSON 文字列へ書き出す。 */
+export function exportCustomTitleTemplatesJson(
+  customTemplates: readonly TitleTemplateDefinition[],
+): TitleTemplatesExportResult {
+  const customOnly = customTemplates.filter((t) => Boolean(t.isCustom));
+  if (customOnly.length === 0) {
+    return {
+      ok: false,
+      count: 0,
+      error: "書き出すマイテンプレートがまだありません。先に保存または複製してください。",
+    };
+  }
+  const payload = {
+    format: TITLE_TEMPLATE_EXPORT_FORMAT,
+    version: TITLE_TEMPLATE_EXPORT_VERSION,
+    exportedAt: new Date().toISOString(),
+    templates: customOnly,
+  };
+  return {
+    ok: true,
+    count: customOnly.length,
+    json: JSON.stringify(payload, null, 2),
+  };
+}
+
+export interface TitleTemplatesImportResult {
+  readonly ok: boolean;
+  readonly imported: TitleTemplateDefinition[];
+  readonly skippedInvalid: number;
+  readonly renamedCount: number;
+  readonly error?: string;
+}
+
+/** 外部 JSON からカスタムテンプレートを取り込む（ID 重複は安全にリネームし既存を保護）。 */
+export function importCustomTitleTemplatesJson(
+  rawJson: string,
+  existingTemplates: readonly TitleTemplateDefinition[],
+): TitleTemplatesImportResult {
+  const trimmed = rawJson.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      imported: [],
+      skippedInvalid: 0,
+      renamedCount: 0,
+      error: "JSON テキストを入力またはファイルを選択してください。",
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return {
+      ok: false,
+      imported: [],
+      skippedInvalid: 0,
+      renamedCount: 0,
+      error: "JSON の形式が正しくありません。既存のマイテンプレートは保持されています。",
+    };
+  }
+
+  let rawList: unknown[] | null = null;
+  if (Array.isArray(parsed)) {
+    rawList = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    const rec = parsed as Record<string, unknown>;
+    if (Array.isArray(rec.templates)) {
+      rawList = rec.templates;
+    }
+  }
+  if (!rawList) {
+    return {
+      ok: false,
+      imported: [],
+      skippedInvalid: 0,
+      renamedCount: 0,
+      error: "テンプレート一覧が見つかりません。共有用 JSON を確認してください。",
+    };
+  }
+
+  const usedIds = new Set(existingTemplates.map((t) => t.id));
+  const usedNames = new Set(existingTemplates.map((t) => t.name));
+  const imported: TitleTemplateDefinition[] = [];
+  let skippedInvalid = 0;
+  let renamedCount = 0;
+
+  for (const rawItem of rawList) {
+    const sanitized = sanitizeStoredCustomTemplate(rawItem);
+    if (!sanitized) {
+      skippedInvalid += 1;
+      continue;
+    }
+    let nextId = sanitized.id;
+    let nextName = sanitized.name;
+    let wasRenamed = false;
+    if (usedIds.has(nextId)) {
+      nextId = buildUniqueTemplateId(sanitized.category, usedIds);
+      wasRenamed = true;
+    }
+    if (usedNames.has(nextName)) {
+      nextName = buildUniqueTemplateName(nextName, usedNames);
+      wasRenamed = true;
+    }
+    usedIds.add(nextId);
+    usedNames.add(nextName);
+    if (wasRenamed) renamedCount += 1;
+    imported.push({
+      ...sanitized,
+      id: nextId,
+      name: nextName,
+      isCustom: true,
+    });
+  }
+
+  if (imported.length === 0) {
+    return {
+      ok: false,
+      imported: [],
+      skippedInvalid,
+      renamedCount: 0,
+      error: "有効なテンプレートが見つかりませんでした。既存のマイテンプレートは保持されています。",
+    };
+  }
+
+  return {
+    ok: true,
+    imported,
+    skippedInvalid,
+    renamedCount,
+  };
+}
+
+/** 選択中テンプレートのスタイル（配色・背景・配置・フォント・サイズ）を字幕スタイルへ変換。 */
+export function applyTemplateStyleToSubtitleCues(
+  cues: readonly SubtitleCueDto[],
+  payload: TitleInsertionPayload,
+): {
+  readonly cues: SubtitleCueDto[];
+  readonly previousStyles: Record<string, SubtitleCueDto["style"]>;
+  readonly appliedCount: number;
+} {
+  const sourceStyle = payload.subtitleCue.style;
+  const previousStyles: Record<string, SubtitleCueDto["style"]> = {};
+  const nextCues: SubtitleCueDto[] = cues.map((cue) => {
+    previousStyles[cue.id] = { ...cue.style };
+    return {
+      ...cue,
+      style: {
+        ...cue.style,
+        fontFamily: sourceStyle.fontFamily,
+        fontSize: sourceStyle.fontSize,
+        fontWeight: sourceStyle.fontWeight,
+        colorHex: sourceStyle.colorHex,
+        outlineColorHex: sourceStyle.outlineColorHex,
+        outlineWidth: sourceStyle.outlineWidth,
+        backgroundHex: sourceStyle.backgroundHex,
+        backgroundOpacity: sourceStyle.backgroundOpacity,
+        position: sourceStyle.position,
+        offsetX: sourceStyle.offsetX,
+        offsetY: sourceStyle.offsetY,
+        letterSpacing: sourceStyle.letterSpacing,
+        animation: sourceStyle.animation,
+        typewriterRevealMs: sourceStyle.typewriterRevealMs ?? null,
+      },
+    };
+  });
+  return {
+    cues: nextCues,
+    previousStyles,
+    appliedCount: nextCues.length,
+  };
+}
+
+/** 保存済みスタイルマップで字幕の本文・時刻を変更せずにスタイルだけ復元する（Undo/Redo 用）。 */
+export function restoreSubtitleCueStyles(
+  cues: readonly SubtitleCueDto[],
+  styleMap: Readonly<Record<string, SubtitleCueDto["style"]>>,
+): {
+  readonly cues: SubtitleCueDto[];
+  readonly currentStyles: Record<string, SubtitleCueDto["style"]>;
+  readonly restoredCount: number;
+} {
+  const currentStyles: Record<string, SubtitleCueDto["style"]> = {};
+  let restoredCount = 0;
+  const nextCues = cues.map((cue) => {
+    const target = styleMap[cue.id];
+    if (!target) return cue;
+    currentStyles[cue.id] = { ...cue.style };
+    restoredCount += 1;
+    return {
+      ...cue,
+      style: { ...target },
+    };
+  });
+  return { cues: nextCues, currentStyles, restoredCount };
+}
