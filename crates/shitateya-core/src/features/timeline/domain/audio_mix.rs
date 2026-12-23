@@ -85,6 +85,9 @@ impl AudioMixPlan {
         start_frame: u64,
         frame_count: usize,
     ) -> Vec<&AudioClipPlan> {
+        if frame_count == 0 {
+            return Vec::new();
+        }
         let end_frame = start_frame.saturating_add(frame_count as u64);
         let total_frames = self.total_frames();
         let mut overlapping = Vec::new();
@@ -100,6 +103,9 @@ impl AudioMixPlan {
                 } else {
                     clip_body_end
                 };
+                if clip_active_end <= clip_start {
+                    continue;
+                }
                 if clip_start < end_frame && start_frame < clip_active_end {
                     overlapping.push(clip);
                 }
@@ -193,19 +199,19 @@ fn clip_start_frame(clip: &AudioClipPlan) -> u64 {
 
 #[inline]
 fn sanitize_f32(v: f32) -> f32 {
-    if v.is_finite() {
-        v
-    } else {
+    if !v.is_finite() || v == 0.0 {
         0.0
+    } else {
+        v
     }
 }
 
 #[inline]
 fn sanitize_f64(v: f64) -> f64 {
-    if v.is_finite() {
-        v
-    } else {
+    if !v.is_finite() || v == 0.0 {
         0.0
+    } else {
+        v
     }
 }
 
@@ -242,7 +248,7 @@ pub fn stereo_pan_gains(pan: f64) -> (f64, f64) {
 /// constant `10^(attenuation_db/20)` in `[t0, t1]`, linear recovery in `[t1, t_post]`).
 #[inline]
 pub fn ducking_window_linear_gain(window: &DuckingWindow, time_sec: f64) -> f64 {
-    if !time_sec.is_finite() {
+    if !time_sec.is_finite() || window.end_ms < window.start_ms {
         return 1.0;
     }
     let att_db = if window.attenuation_db.is_finite() {
@@ -250,7 +256,7 @@ pub fn ducking_window_linear_gain(window: &DuckingWindow, time_sec: f64) -> f64 
     } else {
         0.0
     };
-    let linear_gain = db_to_linear_gain(att_db);
+    let linear_gain = sanitize_f64(db_to_linear_gain(att_db));
     let t0 = f64::from(window.start_ms) / 1_000.0;
     let t1 = f64::from(window.end_ms) / 1_000.0;
     if time_sec >= t0 && time_sec <= t1 {
@@ -259,12 +265,12 @@ pub fn ducking_window_linear_gain(window: &DuckingWindow, time_sec: f64) -> f64 
     let attack = f64::from(window.attack_ms.max(1)) / 1_000.0;
     let t_pre = (t0 - attack).max(0.0);
     if time_sec >= t_pre && time_sec < t0 {
-        return 1.0 - (1.0 - linear_gain) * (time_sec - t_pre) / attack;
+        return sanitize_f64(1.0 - (1.0 - linear_gain) * (time_sec - t_pre) / attack);
     }
     let release = f64::from(window.release_ms.max(1)) / 1_000.0;
     let t_post = t1 + release;
     if time_sec > t1 && time_sec <= t_post {
-        return linear_gain + (1.0 - linear_gain) * (time_sec - t1) / release;
+        return sanitize_f64(linear_gain + (1.0 - linear_gain) * (time_sec - t1) / release);
     }
     1.0
 }
@@ -503,8 +509,8 @@ pub fn mix_audio_window(
                 for local_frame in 0..warmup_end {
                     if local_frame < usable_frames_u64 {
                         let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
-                        let in_l = f64::from(src_samples[src_idx]);
-                        let in_r = f64::from(src_samples[src_idx + 1]);
+                        let in_l = f64::from(sanitize_f32(src_samples[src_idx]));
+                        let in_r = f64::from(sanitize_f32(src_samples[src_idx + 1]));
                         if has_spatial {
                             let (pl, pr) = proc.process_pre_spatial_frame(in_l, in_r);
                             let fade_env = eval_fade_envelope(local_frame);
@@ -565,8 +571,8 @@ pub fn mix_audio_window(
                         proc.process_spatial_frame(0.0, 0.0)
                     } else {
                         let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
-                        let in_l = f64::from(src_samples[src_idx]);
-                        let in_r = f64::from(src_samples[src_idx + 1]);
+                        let in_l = f64::from(sanitize_f32(src_samples[src_idx]));
+                        let in_r = f64::from(sanitize_f32(src_samples[src_idx + 1]));
                         if has_spatial_dsp {
                             // Apply clip fades prior to spatial DSP so reverb/echo tails ring out
                             // naturally even when a clip fades out at its trimmed boundary.
@@ -629,7 +635,8 @@ pub fn mix_audio_window(
             let idx = offset * AUDIO_CHANNELS;
             let mut duck_gain = 1.0_f64;
             if has_ducking {
-                let t_sec = (start_frame + offset as u64) as f64 / f64::from(AUDIO_SAMPLE_RATE);
+                let t_sec =
+                    start_frame.saturating_add(offset as u64) as f64 / f64::from(AUDIO_SAMPLE_RATE);
                 for window in &track.ducking_windows {
                     let g = ducking_window_linear_gain(window, t_sec);
                     let next = duck_gain * g;
@@ -678,9 +685,13 @@ pub fn mix_audio_window(
 
     let mut master_peak_left = 0.0_f32;
     let mut master_peak_right = 0.0_f32;
-    for pair in master.as_chunks::<AUDIO_CHANNELS>().0 {
-        let abs_l = sanitize_f32(pair[0]).abs();
-        let abs_r = sanitize_f32(pair[1]).abs();
+    for pair in master.as_chunks_mut::<AUDIO_CHANNELS>().0 {
+        let l = sanitize_f32(pair[0]);
+        let r = sanitize_f32(pair[1]);
+        pair[0] = l;
+        pair[1] = r;
+        let abs_l = l.abs();
+        let abs_r = r.abs();
         if abs_l > master_peak_left {
             master_peak_left = abs_l;
         }
@@ -757,13 +768,25 @@ pub fn decode_audio_chunk_binary(bytes: &[u8]) -> Option<DecodedBinaryAudioChunk
     };
 
     let sample_rate = read_u32(4);
+    if sample_rate == 0 {
+        return None;
+    }
     let channels = u16::try_from(read_u32(8)).ok()?;
     if channels == 0 {
         return None;
     }
     let frame_count = read_u32(12) as usize;
-    let master_peak_left = read_f32(16);
-    let master_peak_right = read_f32(20);
+    let raw_peak_left = read_f32(16);
+    let raw_peak_right = read_f32(20);
+    if !raw_peak_left.is_finite()
+        || raw_peak_left < 0.0
+        || !raw_peak_right.is_finite()
+        || raw_peak_right < 0.0
+    {
+        return None;
+    }
+    let master_peak_left = sanitize_f32(raw_peak_left);
+    let master_peak_right = sanitize_f32(raw_peak_right);
     let flags = read_u32(24);
     let revision = read_u32(28);
 
@@ -773,7 +796,11 @@ pub fn decode_audio_chunk_binary(bytes: &[u8]) -> Option<DecodedBinaryAudioChunk
     let payload = bytes.get(AUDIO_CHUNK_HEADER_BYTES..payload_end)?;
     let mut samples = Vec::with_capacity(expected_samples);
     for &chunk in payload.as_chunks::<4>().0 {
-        samples.push(f32::from_le_bytes(chunk));
+        let sample = f32::from_le_bytes(chunk);
+        if !sample.is_finite() {
+            return None;
+        }
+        samples.push(sanitize_f32(sample));
     }
 
     Some(DecodedBinaryAudioChunk {
