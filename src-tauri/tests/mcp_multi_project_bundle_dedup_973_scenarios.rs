@@ -137,11 +137,31 @@ fn scenario_7_cli_and_mcp_bundle_extract_and_discovery() {
     assert!(cmds.iter().any(|c| c == "bundle-projects"));
     assert!(cmds.iter().any(|c| c == "extract-bundle-project"));
 
-    // 2. CLI 引数不足は終了コード 2
+    // 2. CLI 引数不足・重複フラグは終了コード 2
     let bad_cli = run_cli(&["bundle-projects"]);
     assert_eq!(bad_cli.status.code(), Some(2));
     let bad_extract = run_cli(&["extract-bundle-project", "--output", "x"]);
     assert_eq!(bad_extract.status.code(), Some(2));
+    let dup_flag = run_cli(&[
+        "bundle-projects",
+        "--output",
+        "a",
+        "--output",
+        "b",
+        "--projects",
+        sht_a.to_str().unwrap(),
+    ]);
+    assert_eq!(dup_flag.status.code(), Some(2));
+    let dup_proj_flag = run_cli(&[
+        "extract-bundle-project",
+        "--project",
+        "a.sht",
+        "--project",
+        "b.sht",
+        "--output",
+        "out",
+    ]);
+    assert_eq!(dup_proj_flag.status.code(), Some(2));
 
     // 3. CLI bundle-projects 実行（再配布不可除外付き）
     let cli_bundle_dir = td.root.join("cli_bundle");
@@ -258,4 +278,23 @@ fn scenario_7_cli_and_mcp_bundle_extract_and_discovery() {
         }),
     );
     assert!(Path::new(mcp_ext["extracted_project_path"].as_str().unwrap()).is_file());
+
+    // 7. 元フォルダ削除＋別 CWD から実 CLI で欠損 0 件を確認
+    let other_cwd = td.root.join("other_cwd");
+    fs::create_dir_all(&other_cwd).unwrap();
+    fs::remove_dir_all(td.root.join("src")).unwrap();
+    let bin = env!("CARGO_BIN_EXE_shitateya");
+    let iso_out = Command::new(bin)
+        .current_dir(&other_cwd)
+        .args(["cli", "apply", mcp_bundled_b, "list_missing_assets"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        iso_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&iso_out.stderr)
+    );
+    let iso_json: Value = serde_json::from_slice(&iso_out.stdout).unwrap();
+    assert_eq!(iso_json["missing_count"], 0);
 }

@@ -568,6 +568,10 @@ fn run_cli_bundle_projects(
     while idx < args.len() {
         match args[idx].as_str() {
             "--output" | "-o" => {
+                if output_dir.is_some() {
+                    eprintln!("Error: duplicate --output option for bundle-projects.\n{usage}");
+                    return 2;
+                }
                 let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
                     eprintln!("Error: --output requires a directory path.\n{usage}");
                     return 2;
@@ -653,6 +657,12 @@ fn run_cli_extract_bundle_project(
     while idx < args.len() {
         match args[idx].as_str() {
             "--project" => {
+                if project_path.is_some() {
+                    eprintln!(
+                        "Error: duplicate --project option for extract-bundle-project.\n{usage}"
+                    );
+                    return 2;
+                }
                 let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
                     eprintln!("Error: --project requires a bundled .sht path.\n{usage}");
                     return 2;
@@ -661,6 +671,12 @@ fn run_cli_extract_bundle_project(
                 idx += 2;
             }
             "--output" | "-o" => {
+                if output_dir.is_some() {
+                    eprintln!(
+                        "Error: duplicate --output option for extract-bundle-project.\n{usage}"
+                    );
+                    return 2;
+                }
                 let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
                     eprintln!("Error: --output requires a directory path.\n{usage}");
                     return 2;

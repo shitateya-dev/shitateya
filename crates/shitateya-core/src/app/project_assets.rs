@@ -284,12 +284,16 @@ impl ShitateyaApp {
             })?;
         let bundle_shared_dir = bundle_dir.join(SHARED_ASSETS_DIR_NAME);
         let bundle_manifests_dir = bundle_dir.join(BUNDLE_MANIFESTS_DIR_NAME);
+        if !bundle_shared_dir.is_dir() {
+            return Err(CoreError::Project(ProjectError::InvalidSpec(format!(
+                "Project '{bundled_project_path}' is not inside a valid multi-project bundle (missing '{SHARED_ASSETS_DIR_NAME}/')"
+            ))));
+        }
 
         let output_dir_abs = self.validate_clean_output_dir(output_dir)?;
         let output_path = Path::new(&output_dir_abs);
-        if is_path_inside_or_equal(output_path, &bundle_shared_dir)
-            || is_path_inside_or_equal(output_path, &bundle_manifests_dir)
-            || normalize_lexically(output_path) == normalize_lexically(bundle_dir)
+        if is_path_inside_or_equal(output_path, bundle_dir)
+            || is_path_inside_or_equal(bundle_dir, output_path)
         {
             return Err(CoreError::Project(ProjectError::InvalidSpec(format!(
                 "Extract destination '{}' must not overlap the source bundle '{}'",

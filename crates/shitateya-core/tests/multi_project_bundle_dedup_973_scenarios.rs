@@ -125,6 +125,13 @@ fn collect_all_asset_strings(sht_json: &Value) -> Vec<String> {
             }
         }
     }
+    if let Some(splits) = sht_json["timeline"]["audio_split_edits"].as_array() {
+        for split in splits {
+            if let Some(p) = split["audio_source_path"].as_str() {
+                paths.push(p.to_string());
+            }
+        }
+    }
     paths
 }
 
@@ -630,7 +637,57 @@ fn scenario_3_isolated_open_render_parity_and_single_variant_replacement_isolati
         &[("背景", &bg), ("手元", &hand_orig)],
         None,
     );
-    make_photo_project(
+    app.add_text_layer(
+        &pid1,
+        "見出し".to_string(),
+        shitateya_core::features::project::domain::TextLayerSpec {
+            text: "テスト見出し".to_string(),
+            font_family: "Sans".to_string(),
+            font_size: 16.0,
+            color_hex: "#ffffff".to_string(),
+            align: shitateya_core::features::project::domain::TextAlign::Center,
+            line_height: 1.2,
+            outline_color_hex: None,
+            outline_width: 0.0,
+        },
+        "test",
+    )
+    .expect("add text layer");
+    app.set_workspace(&pid1, WorkspaceMode::Timeline, "test")
+        .unwrap();
+    app.add_timeline_clip(
+        &pid1,
+        "v1",
+        TimelineClip {
+            id: "clip_bg".to_string(),
+            name: "背景クリップ".to_string(),
+            source_path: bg.to_string_lossy().into_owned(),
+            start_ms: 0,
+            duration_ms: 1000,
+            source_in_ms: 0,
+            transform: ClipTransform::default(),
+            adjustment: ClipColorAdjustment::default(),
+            transition_in: None,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            volume_db: 0.0,
+            audio_gain_db: 0.0,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            muted: false,
+            fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
+        },
+        ClipPlacementMode::Exact,
+        "test",
+    )
+    .unwrap();
+    app.save_project_to_path(&pid1, &sht1.to_string_lossy())
+        .unwrap();
+
+    let pid2 = make_photo_project(
         &app,
         "案2",
         &sht2,
@@ -638,11 +695,25 @@ fn scenario_3_isolated_open_render_parity_and_single_variant_replacement_isolati
         None,
     );
 
-    // 事前レンダリング（孤立環境で同一画素が得られる基準）
+    // 事前レンダリング（孤立環境で同一画素が得られる基準：Photo と Timeline 両方 + 案2基準）
     let pre_render = ws.path("pre_render.png");
+    let pre_v2_render = ws.path("pre_v2_render.png");
     app.export_project_image(&pid1, &pre_render.to_string_lossy(), ImageExportFormat::Png)
         .expect("pre-bundle render");
+    app.export_project_image(
+        &pid2,
+        &pre_v2_render.to_string_lossy(),
+        ImageExportFormat::Png,
+    )
+    .expect("pre-bundle v2 render");
     let pre_pixels = image::open(&pre_render).unwrap().to_rgba8();
+    let pre_v2_pixels = image::open(&pre_v2_render).unwrap().to_rgba8();
+    let pre_tl_frame = app
+        .render_timeline_frame(&pid1, 100, None)
+        .expect("pre-bundle timeline frame");
+    let pre_tl_pixels = image::load_from_memory(&pre_tl_frame.bytes)
+        .unwrap()
+        .to_rgba8();
 
     let bundle_dir = ws.path("portable_bundle");
     let report = app
@@ -696,48 +767,52 @@ fn scenario_3_isolated_open_render_parity_and_single_variant_replacement_isolati
         )
         .expect("isolated render");
     assert_eq!(image::open(&post_render).unwrap().to_rgba8(), pre_pixels);
+    let post_tl_frame = iso_app
+        .render_timeline_frame(&iso_v1.document.id, 100, None)
+        .expect("isolated timeline frame");
+    assert_eq!(
+        image::load_from_memory(&post_tl_frame.bytes)
+            .unwrap()
+            .to_rgba8(),
+        pre_tl_pixels
+    );
 
-    // 案1 の手元レイヤーだけを差し替えて保存（背景・他案・shared_assets は不変）
+    // 案1 の手元レイヤーだけを ShitateyaApp::relink_missing_assets で差し替えて保存（背景・文字・他案・shared_assets は不変）
     let bg_layer_id = iso_v1.document.layers[0].id.clone();
-    let hand_layer_id = iso_v1.document.layers[1].id.clone();
+    let text_layer_id = iso_v1.document.layers[2].id.clone();
     let old_hand_path = iso_v1.document.layers[1].source_path.clone().unwrap();
     iso_app
         .relink_missing_assets(
             &iso_v1.document.id,
             &shitateya_core::features::project::domain::asset_links::AssetRelinkRequest {
                 search_dir: None,
-                replacements: vec![],
+                replacements: vec![
+                    shitateya_core::features::project::domain::asset_links::AssetMove {
+                        from: old_hand_path.clone(),
+                        to: hand_new.to_string_lossy().into_owned(),
+                    },
+                ],
             },
             "test",
         )
-        .unwrap_err();
-    // 案1の手元だけ別ファイルへ差し替え（新レイヤー追加＋旧手元削除ではなく、明示置換のため直接別パスで再保存）
-    let mut modified_raw: Value = serde_json::from_str(
-        &fs::read_to_string(&report.bundled_projects[0].bundled_project_path).unwrap(),
-    )
-    .unwrap();
-    for layer in modified_raw["layers"].as_array_mut().unwrap() {
-        if layer["id"] == hand_layer_id {
-            layer["source_path"] = Value::String(hand_new.to_string_lossy().into_owned());
-        }
-    }
-    fs::write(
-        &report.bundled_projects[0].bundled_project_path,
-        serde_json::to_string_pretty(&modified_raw).unwrap(),
-    )
-    .unwrap();
+        .expect("replace hand asset via relink_missing_assets");
 
     let v1_after = iso_app
         .open_project_from_path(&report.bundled_projects[0].bundled_project_path, "test")
         .unwrap();
     assert_eq!(v1_after.document.layers[0].id, bg_layer_id);
+    assert_eq!(v1_after.document.layers[2].id, text_layer_id);
     assert_eq!(
-        Path::new(v1_after.document.layers[1].source_path.as_deref().unwrap()),
-        hand_new
+        v1_after.document.layers[2].text_spec.as_ref().unwrap().text,
+        "テスト見出し"
+    );
+    assert_eq!(
+        fs::canonicalize(v1_after.document.layers[1].source_path.as_deref().unwrap()).unwrap(),
+        fs::canonicalize(&hand_new).unwrap()
     );
     assert_ne!(old_hand_path, hand_new.to_string_lossy());
 
-    // shared_assets/ の全共有ファイルと案2の .sht はバイト完全不変
+    // shared_assets/ の全共有ファイルと案2の .sht・レンダリング画素は完全不変
     for (p, bytes) in shared_snapshots {
         assert_eq!(
             fs::read(&p).unwrap(),
@@ -749,6 +824,18 @@ fn scenario_3_isolated_open_render_parity_and_single_variant_replacement_isolati
     assert_eq!(
         fs::read(&report.bundled_projects[1].bundled_project_path).unwrap(),
         v2_sht_before
+    );
+    let post_v2_render = ws.path("post_v2_render.png");
+    iso_app
+        .export_project_image(
+            &iso_v2.document.id,
+            &post_v2_render.to_string_lossy(),
+            ImageExportFormat::Png,
+        )
+        .expect("post v2 render");
+    assert_eq!(
+        image::open(&post_v2_render).unwrap().to_rgba8(),
+        pre_v2_pixels
     );
 }
 
@@ -1010,6 +1097,70 @@ fn scenario_5_non_redistributable_original_guard_two_pass_and_extract() {
         .open_project_from_path(&report.bundled_projects[0].bundled_project_path, "test")
         .unwrap();
     assert_eq!(legacy_snap.document.media_pool[0].redistributable, None);
+
+    // 追加検証: media_pool 未登録の相対参照レイヤーが制限原本を指す場合も除外＋絶対化され、
+    // 3D モデル本体が redistributable: false の場合は付随 .bin もカスケード除外される
+    let sht_d = ws.path("proj_d/variant_d.sht");
+    let local_secret = ws.path("proj_d/local_secret.png");
+    let model_restricted = ws.path("proj_d/restricted_model.gltf");
+    let model_restricted_bin = ws.path("proj_d/restricted_model.bin");
+    fs::create_dir_all(sht_d.parent().unwrap()).unwrap();
+    fs::copy(&secret_img, &local_secret).unwrap();
+    write_minimal_gltf_with_bin(&model_restricted, &model_restricted_bin, 0.75);
+    make_photo_project(
+        &app,
+        "案D",
+        &sht_d,
+        &[("秘密相対", &local_secret), ("制限3D", &model_restricted)],
+        None,
+    );
+    let mut json_d: Value = serde_json::from_str(&fs::read_to_string(&sht_d).unwrap()).unwrap();
+    // 秘密相対レイヤーを相対パス化し media_pool から外す
+    json_d["layers"][0]["source_path"] = Value::String("local_secret.png".to_string());
+    json_d["media_pool"].as_array_mut().unwrap().retain(|a| {
+        !a["path"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("local_secret.png")
+    });
+    // 制限 3D モデル本体に redistributable: false を設定
+    for asset in json_d["media_pool"].as_array_mut().unwrap() {
+        if asset["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("restricted_model.gltf"))
+        {
+            asset["redistributable"] = Value::Bool(false);
+        }
+    }
+    fs::write(&sht_d, serde_json::to_string_pretty(&json_d).unwrap()).unwrap();
+
+    let bundle_d = ws.path("safe_bundle_d");
+    let report_d = app
+        .bundle_projects(&MultiProjectBundleRequest {
+            project_files: vec![
+                sht_d.to_string_lossy().into_owned(),
+                sht_a.to_string_lossy().into_owned(),
+            ],
+            output_dir: bundle_d.to_string_lossy().into_owned(),
+            excluded_non_redistributable_paths: vec![],
+        })
+        .expect("bundle D with relative non-pool ref and restricted 3d model");
+    let shared_d = dir_files_recursive(&bundle_d.join(SHARED_ASSETS_DIR_NAME));
+    assert_eq!(shared_d.len(), 1, "only public.png allowed: {shared_d:?}");
+    assert_eq!(
+        shared_d[0].file_name().unwrap().to_string_lossy(),
+        "public.png"
+    );
+    let bundled_d: Value = serde_json::from_str(
+        &fs::read_to_string(&report_d.bundled_projects[0].bundled_project_path).unwrap(),
+    )
+    .unwrap();
+    let rel_layer_after = bundled_d["layers"][0]["source_path"].as_str().unwrap();
+    assert!(
+        Path::new(rel_layer_after).is_absolute(),
+        "excluded relative reference must be normalized to absolute path, got: {rel_layer_after}"
+    );
+    assert!(!rel_layer_after.starts_with("shared_assets/"));
 }
 
 #[test]
@@ -1091,7 +1242,7 @@ fn scenario_6_atomic_staging_validation_missing_assets_and_rollback() {
     assert!(refs.iter().any(|r| r == "shared_assets/ok.png"));
     assert!(refs.iter().all(|r| !r.contains("shared_assets/gone.png")));
 
-    // 5. extract 先が shared_assets/ 内またはバンドル自身なら拒否
+    // 5. extract 先がバンドル内サブフォルダ・shared_assets/ 内・バンドル自身・バンドル外 .sht なら拒否
     assert!(app
         .extract_bundle_project(
             &report.bundled_projects[0].bundled_project_path,
@@ -1104,10 +1255,107 @@ fn scenario_6_atomic_staging_validation_missing_assets_and_rollback() {
             &empty_target.to_string_lossy()
         )
         .is_err());
+    assert!(app
+        .extract_bundle_project(
+            &report.bundled_projects[0].bundled_project_path,
+            &empty_target.join("sub_extract").to_string_lossy()
+        )
+        .is_err());
+    assert!(app
+        .extract_bundle_project(
+            &sht.to_string_lossy(),
+            &ws.path("non_bundle_out").to_string_lossy()
+        )
+        .is_err());
 
-    // 6. ../ トラバーサル参照を含む .sht の単体取り出しを拒否
+    // 5b. 破損 .sht・不在 .sht・シンボリックリンク経由重複 .sht 入力
+    let corrupt_sht = ws.path("corrupt.sht");
+    fs::write(&corrupt_sht, b"{not json").unwrap();
+    assert!(app
+        .bundle_projects(&MultiProjectBundleRequest {
+            project_files: vec![corrupt_sht.to_string_lossy().into_owned()],
+            output_dir: ws.path("corrupt_out").to_string_lossy().into_owned(),
+            excluded_non_redistributable_paths: vec![],
+        })
+        .is_err());
+    assert!(app
+        .bundle_projects(&MultiProjectBundleRequest {
+            project_files: vec![ws.path("no_such.sht").to_string_lossy().into_owned()],
+            output_dir: ws.path("nosuch_out").to_string_lossy().into_owned(),
+            excluded_non_redistributable_paths: vec![],
+        })
+        .is_err());
+    #[cfg(unix)]
+    {
+        let symlink_sht = ws.path("src/valid_link.sht");
+        std::os::unix::fs::symlink(&sht, &symlink_sht).unwrap();
+        let sym_report = app
+            .bundle_projects(&MultiProjectBundleRequest {
+                project_files: vec![
+                    sht.to_string_lossy().into_owned(),
+                    symlink_sht.to_string_lossy().into_owned(),
+                ],
+                output_dir: ws.path("sym_bundle").to_string_lossy().into_owned(),
+                excluded_non_redistributable_paths: vec![],
+            })
+            .expect("dedup symlinked duplicate project input");
+        assert_eq!(sym_report.bundled_projects.len(), 1);
+    }
+
+    // 5c. ケース違い同内容 3D 二重計上防止 & ケース違い異内容フラット素材衝突回避
+    let gltf_upper = ws.path("case_a/Cube.gltf");
+    let bin_lower = ws.path("case_a/mesh.bin");
+    let gltf_lower = ws.path("case_b/cube.gltf");
+    let bin_upper = ws.path("case_b/Mesh.bin");
+    write_minimal_gltf_with_bin(&gltf_upper, &bin_lower, 0.5);
+    write_minimal_gltf_with_bin(&gltf_lower, &bin_upper, 0.5);
+    // 両 gltf が参照する URI が同一になるよう内容を合わせる（実 FS 上は Cube/cube, mesh/Mesh）
+    let gltf_body = fs::read_to_string(&gltf_upper).unwrap();
+    fs::write(&gltf_lower, &gltf_body).unwrap();
+    let flat_upper = ws.path("case_a/Hand.png");
+    let flat_lower = ws.path("case_b/hand.png");
+    write_solid_png(&flat_upper, 16, 16, [255, 20, 20, 255], 5);
+    write_solid_png(&flat_lower, 20, 16, [20, 20, 255, 255], 6);
+    let case_sht_a = ws.path("case_a/ca.sht");
+    let case_sht_b = ws.path("case_b/cb.sht");
+    make_photo_project(
+        &app,
+        "CaseA",
+        &case_sht_a,
+        &[("M", &gltf_upper), ("H", &flat_upper)],
+        None,
+    );
+    make_photo_project(
+        &app,
+        "CaseB",
+        &case_sht_b,
+        &[("M", &gltf_lower), ("H", &flat_lower)],
+        None,
+    );
+    let case_out = ws.path("case_bundle");
+    let case_rep = app
+        .bundle_projects(&MultiProjectBundleRequest {
+            project_files: vec![
+                case_sht_a.to_string_lossy().into_owned(),
+                case_sht_b.to_string_lossy().into_owned(),
+            ],
+            output_dir: case_out.to_string_lossy().into_owned(),
+            excluded_non_redistributable_paths: vec![],
+        })
+        .expect("case collision bundle");
+    let case_actual_files = dir_files_recursive(&case_out.join(SHARED_ASSETS_DIR_NAME));
+    assert_eq!(
+        case_rep.unique_shared_assets as usize,
+        case_actual_files.len()
+    );
+    assert_eq!(
+        case_rep.deduplicated_shared_bytes,
+        dir_total_bytes(&case_out.join(SHARED_ASSETS_DIR_NAME))
+    );
+
+    // 6. 有効な shared_assets/ を持つバンドル内の ../ トラバーサル参照を拒否
     let traversal_sht = ws.path("evil_bundle/evil.sht");
-    fs::create_dir_all(traversal_sht.parent().unwrap()).unwrap();
+    fs::create_dir_all(ws.path("evil_bundle").join(SHARED_ASSETS_DIR_NAME)).unwrap();
     let mut evil_json = bundled_json;
     evil_json["layers"][0]["source_path"] = Value::String("../../etc/passwd".to_string());
     fs::write(
@@ -1121,6 +1369,47 @@ fn scenario_6_atomic_staging_validation_missing_assets_and_rollback() {
             &ws.path("evil_out").to_string_lossy()
         )
         .is_err());
+
+    // 6b. ShitateyaApp::bundle_projects での実ファイルコピー失敗時ロールバック＆残骸 0 件
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let is_root = fs::metadata("/").is_ok()
+            && std::process::Command::new("id")
+                .arg("-u")
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .is_some_and(|s| s.trim() == "0");
+        if !is_root {
+            let locked_img = ws.path("locked_src/secret_unreadable.png");
+            write_solid_png(&locked_img, 16, 16, [100, 100, 100, 255], 7);
+            let locked_sht = ws.path("locked_src/locked.sht");
+            make_photo_project(&app, "Locked", &locked_sht, &[("L", &locked_img)], None);
+            let mut perms = fs::metadata(&locked_img).unwrap().permissions();
+            perms.set_mode(0o000);
+            fs::set_permissions(&locked_img, perms).unwrap();
+            let rollback_target = ws.path("rollback_out");
+            let rb_res = app.bundle_projects(&MultiProjectBundleRequest {
+                project_files: vec![locked_sht.to_string_lossy().into_owned()],
+                output_dir: rollback_target.to_string_lossy().into_owned(),
+                excluded_non_redistributable_paths: vec![],
+            });
+            // cleanup permission before drop
+            let mut restore = fs::metadata(&locked_img).unwrap().permissions();
+            restore.set_mode(0o644);
+            fs::set_permissions(&locked_img, restore).unwrap();
+            assert!(
+                rb_res.is_err(),
+                "unreadable asset must fail bundle_projects"
+            );
+            assert!(
+                !rollback_target.exists(),
+                "failed bundle must not create output_dir"
+            );
+            assert_no_staging_leftovers(&ws.root);
+        }
+    }
 
     // 7. 途中コピー失敗が起きたらエラーを返す（ロールバック契約）
     struct FailingCopyStore;

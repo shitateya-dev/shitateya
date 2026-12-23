@@ -252,15 +252,13 @@ pub fn normalize_lexically(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                let can_pop_normal =
-                    matches!(out.components().next_back(), Some(Component::Normal(_)));
-                if can_pop_normal {
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
                     out.pop();
-                } else {
-                    out.push(component.as_os_str());
                 }
-            }
+                Some(Component::RootDir) => {}
+                _ => out.push(component.as_os_str()),
+            },
             other => out.push(other.as_os_str()),
         }
     }

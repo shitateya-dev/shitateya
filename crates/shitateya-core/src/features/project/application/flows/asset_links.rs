@@ -136,6 +136,8 @@ impl RestrictedAssetIndex {
 
 struct SharedAssetCollector {
     taken_targets: BTreeSet<String>,
+    /// 大文字小文字非区別 FS（macOS/Windows）での二重計上と衝突を防ぐための索引（小文字キー → 採用済みパス）。
+    taken_targets_lower: BTreeMap<String, String>,
     /// 通常ファイルの内容一致重複排除用（サイズ → 既に `shared_assets/` へ置いたファイル群）。
     flat_targets_by_size: BTreeMap<u64, Vec<String>>,
     copied_assets: Vec<AssetMove>,
@@ -146,20 +148,34 @@ impl SharedAssetCollector {
     fn new() -> Self {
         Self {
             taken_targets: BTreeSet::new(),
+            taken_targets_lower: BTreeMap::new(),
             flat_targets_by_size: BTreeMap::new(),
             copied_assets: Vec::new(),
             reused_assets: Vec::new(),
         }
     }
 
-    fn record_placed(&mut self, files: &dyn AssetFileStorePort, target: &str) {
-        self.taken_targets.insert(target.to_string());
-        if let Some(size) = files.file_size(target) {
+    fn canonical_existing_target(&self, candidate: &str) -> Option<&str> {
+        self.taken_targets_lower
+            .get(&candidate.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    fn record_placed(&mut self, files: &dyn AssetFileStorePort, target: &str) -> String {
+        let lower_key = target.to_ascii_lowercase();
+        if let Some(existing) = self.taken_targets_lower.get(&lower_key) {
+            return existing.clone();
+        }
+        let adopted = target.to_string();
+        self.taken_targets.insert(adopted.clone());
+        self.taken_targets_lower.insert(lower_key, adopted.clone());
+        if let Some(size) = files.file_size(&adopted) {
             let bucket = self.flat_targets_by_size.entry(size).or_default();
-            if !bucket.iter().any(|existing| existing == target) {
-                bucket.push(target.to_string());
+            if !bucket.iter().any(|existing| existing == &adopted) {
+                bucket.push(adopted.clone());
             }
         }
+        adopted
     }
 
     fn find_content_match(
@@ -452,20 +468,28 @@ impl<'a> AssetLinkFlows<'a> {
                 }
                 if is_multi_file_model3d_path(&source) {
                     let companions = self.discover_model3d_companions(&source)?;
-                    let mut blocked_companion: Option<(String, String)> = None;
+                    let mut blocked_companions: Vec<(String, String)> = Vec::new();
                     for companion in &companions {
                         let comp_abs = self.files.absolute_path(&companion.source)?;
                         if let Some(reason) = restricted.match_reason(self.files, &comp_abs)? {
-                            blocked_companion = Some((comp_abs, reason));
-                            break;
+                            blocked_companions.push((comp_abs, reason));
                         }
                     }
-                    if let Some((comp_abs, comp_reason)) = blocked_companion {
-                        excluded_recorder.record(&comp_abs, comp_reason, &project.source_path);
+                    if !blocked_companions.is_empty() {
+                        let blocked_list: Vec<&str> =
+                            blocked_companions.iter().map(|(p, _)| p.as_str()).collect();
+                        for (comp_abs, comp_reason) in &blocked_companions {
+                            excluded_recorder.record(
+                                comp_abs,
+                                comp_reason.clone(),
+                                &project.source_path,
+                            );
+                        }
                         excluded_recorder.record(
                             &source,
                             format!(
-                                "再配布不可の付随素材を含む 3D モデルのため同梱しませんでした ({comp_abs})"
+                                "再配布不可の付随素材を含む 3D モデルのため同梱しませんでした ({})",
+                                blocked_list.join(", ")
                             ),
                             &project.source_path,
                         );
@@ -510,25 +534,22 @@ impl<'a> AssetLinkFlows<'a> {
                         });
                         existing
                     } else {
-                        let (chosen, reuse) = self.choose_collection_target(
-                            &source,
-                            shared_assets_dir,
-                            &collector.taken_targets,
-                        )?;
+                        let (chosen, reuse) =
+                            self.choose_shared_flat_target(&source, shared_assets_dir, &collector)?;
                         if reuse {
                             collector.reused_assets.push(AssetMove {
                                 from: source.clone(),
                                 to: chosen.clone(),
                             });
+                            chosen
                         } else {
                             self.files.copy_file(&source, &chosen)?;
                             collector.copied_assets.push(AssetMove {
                                 from: source.clone(),
                                 to: chosen.clone(),
                             });
+                            collector.record_placed(self.files, &chosen)
                         }
-                        collector.record_placed(self.files, &chosen);
-                        chosen
                     };
                 remap.insert(reference.path.clone(), target);
             }
@@ -666,12 +687,44 @@ impl<'a> AssetLinkFlows<'a> {
         Ok(index)
     }
 
+    fn choose_shared_flat_target(
+        &self,
+        source: &str,
+        shared_assets_dir: &str,
+        collector: &SharedAssetCollector,
+    ) -> Result<(String, bool), ProjectError> {
+        let file_name = Path::new(source)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "asset".to_string());
+        for name in candidate_file_names(&file_name) {
+            let candidate = Path::new(shared_assets_dir)
+                .join(&name)
+                .to_string_lossy()
+                .into_owned();
+            if let Some(existing) = collector.canonical_existing_target(&candidate) {
+                if self.files.is_file(existing) && self.files.same_content(source, existing)? {
+                    return Ok((existing.to_string(), true));
+                }
+                continue;
+            }
+            if !self.files.is_file(&candidate) {
+                return Ok((candidate, false));
+            }
+            if self.files.same_content(source, &candidate)? {
+                return Ok((candidate, true));
+            }
+        }
+        unreachable!("candidate_file_names never ends")
+    }
+
     fn choose_shared_model3d_dir(
         &self,
         source_model: &str,
         file_name: &str,
         shared_assets_dir: &str,
         companions: &[ModelCompanion],
+        collector: &SharedAssetCollector,
     ) -> Result<String, ProjectError> {
         let candidates = std::iter::once(shared_assets_dir.to_string()).chain(
             candidate_model_subdir_names(file_name).map(|subdir| {
@@ -690,6 +743,7 @@ impl<'a> AssetLinkFlows<'a> {
                 file_name,
                 &candidate_dir,
                 companions,
+                collector,
             )? {
                 return Ok(candidate_dir);
             }
@@ -703,18 +757,35 @@ impl<'a> AssetLinkFlows<'a> {
         file_name: &str,
         candidate_dir: &str,
         companions: &[ModelCompanion],
+        collector: &SharedAssetCollector,
     ) -> Result<bool, ProjectError> {
         let model_dst = Path::new(candidate_dir)
             .join(file_name)
             .to_string_lossy()
             .into_owned();
-        if self.files.is_file(&model_dst) && !self.files.same_content(source_model, &model_dst)? {
+        if let Some(existing_model) = collector.canonical_existing_target(&model_dst) {
+            if !self.files.is_file(existing_model)
+                || !self.files.same_content(source_model, existing_model)?
+            {
+                return Ok(false);
+            }
+        } else if self.files.is_file(&model_dst)
+            && !self.files.same_content(source_model, &model_dst)?
+        {
             return Ok(false);
         }
         for companion in companions {
+            if !self.files.is_file(&companion.source) {
+                continue;
+            }
             let comp_dst = resolve_reference(&companion.rel_subpath, candidate_dir);
-            if self.files.is_file(&companion.source)
-                && self.files.is_file(&comp_dst)
+            if let Some(existing_comp) = collector.canonical_existing_target(&comp_dst) {
+                if !self.files.is_file(existing_comp)
+                    || !self.files.same_content(&companion.source, existing_comp)?
+                {
+                    return Ok(false);
+                }
+            } else if self.files.is_file(&comp_dst)
                 && !self.files.same_content(&companion.source, &comp_dst)?
             {
                 return Ok(false);
@@ -739,44 +810,67 @@ impl<'a> AssetLinkFlows<'a> {
             &file_name,
             shared_assets_dir,
             companions,
+            collector,
         )?;
-        let target_model = Path::new(&target_dir)
+        let model_candidate = Path::new(&target_dir)
             .join(&file_name)
             .to_string_lossy()
             .into_owned();
-        let model_move = AssetMove {
-            from: source_model.to_string(),
-            to: target_model.clone(),
-        };
-        if self.files.is_file(&target_model)
-            && self.files.same_content(source_model, &target_model)?
-        {
-            collector.reused_assets.push(model_move);
-        } else {
-            self.files.copy_file(source_model, &target_model)?;
-            collector.copied_assets.push(model_move);
-        }
-        collector.record_placed(self.files, &target_model);
+        let target_model =
+            if let Some(existing) = collector.canonical_existing_target(&model_candidate) {
+                let adopted = existing.to_string();
+                collector.reused_assets.push(AssetMove {
+                    from: source_model.to_string(),
+                    to: adopted.clone(),
+                });
+                adopted
+            } else if self.files.is_file(&model_candidate)
+                && self.files.same_content(source_model, &model_candidate)?
+            {
+                let adopted = collector.record_placed(self.files, &model_candidate);
+                collector.reused_assets.push(AssetMove {
+                    from: source_model.to_string(),
+                    to: adopted.clone(),
+                });
+                adopted
+            } else {
+                self.files.copy_file(source_model, &model_candidate)?;
+                let adopted = collector.record_placed(self.files, &model_candidate);
+                collector.copied_assets.push(AssetMove {
+                    from: source_model.to_string(),
+                    to: adopted.clone(),
+                });
+                adopted
+            };
 
         for companion in companions {
             if !self.files.is_file(&companion.source) {
                 continue;
             }
-            let comp_dst = resolve_reference(&companion.rel_subpath, &target_dir);
-            let comp_move = AssetMove {
-                from: companion.source.clone(),
-                to: comp_dst.clone(),
-            };
-            if collector.taken_targets.contains(&comp_dst)
-                || (self.files.is_file(&comp_dst)
-                    && self.files.same_content(&companion.source, &comp_dst)?)
+            let comp_candidate = resolve_reference(&companion.rel_subpath, &target_dir);
+            if let Some(existing) = collector.canonical_existing_target(&comp_candidate) {
+                collector.reused_assets.push(AssetMove {
+                    from: companion.source.clone(),
+                    to: existing.to_string(),
+                });
+            } else if self.files.is_file(&comp_candidate)
+                && self
+                    .files
+                    .same_content(&companion.source, &comp_candidate)?
             {
-                collector.reused_assets.push(comp_move);
+                let adopted = collector.record_placed(self.files, &comp_candidate);
+                collector.reused_assets.push(AssetMove {
+                    from: companion.source.clone(),
+                    to: adopted,
+                });
             } else {
-                self.files.copy_file(&companion.source, &comp_dst)?;
-                collector.copied_assets.push(comp_move);
+                self.files.copy_file(&companion.source, &comp_candidate)?;
+                let adopted = collector.record_placed(self.files, &comp_candidate);
+                collector.copied_assets.push(AssetMove {
+                    from: companion.source.clone(),
+                    to: adopted,
+                });
             }
-            collector.record_placed(self.files, &comp_dst);
         }
         Ok(target_model)
     }
