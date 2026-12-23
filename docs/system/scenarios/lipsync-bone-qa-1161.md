@@ -96,7 +96,7 @@
   - `BoneDeformEvalStudioModal.tsx` の `open: true -> false`・`projectId` 切替・アンマウント時に、進行中の `FileReader` を `abort()` し、`importReading` / `shareNotice` / `shareError` / `manualInputError` を安全にリセットする。また `projectId` 切替時に前案件の `importDraft` と `poseSearch` を持ち越さない。
   - `LipsyncEvalPanel.tsx` はアンマウント時にコピー完了タイマーを解除し、`getLipsyncEvalState().isPlaying === true` の場合のみ再生を停止する（不要 emit 回避）。リセット時もコピー 2 種のリクエスト ID・タイマー・エラー／成功通知・フィードバックを初期化する。
   - `handleDownloadShareExport` は `try { ... } catch { setShareNotice(null); setShareError(...); } finally { if (a.parentNode) a.parentNode.removeChild(a); if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url); }` とし、最小 DOM ハーネス（`.remove()` 非実装）でも例外を起こさず正常時・例外時の双方で一時 URL と DOM 要素を確実に解放する。`URL.createObjectURL` 不在時は `role="alert"` で保存不可を通知する。
-  - すべてのリスト key を一意（`ring_${ringIdx}`、`${defect.kind}_${defectIdx}`、`${idx}-${reason}`、`${recipe.builtIn ? "builtin" : "custom"}:${recipe.name.toLowerCase()}`）に統一し、実 DOM テスト全体で `console.error` / React `act` 警告 / 重複 key 警告 **0 件** を達成する。
+  - すべてのリスト key を出現カウンタ方式等で一意（`ring_${pts}#n`、`${defect.kind}_${defect.value}#n`、`${reason}#n`、`${recipe.builtIn ? "builtin" : "custom"}:${recipe.name.toLowerCase()}`）に統一し、実 DOM テスト全体で `console.error` / React `act` 警告 / 重複 key 警告 **0 件** を達成する。
   - **偽グリーン防止**：連続ファイル読込（遅いファイル A → 速いファイル B での意図的 `abort()` と `onabort` 遅延発火）、閉鎖後・アンマウント後のクリップボード遅延解決／拒否、レポートコピーと共有コピーの独立競合、`a.click()` 例外時の `URL.revokeObjectURL` 呼び出し（`a.remove` 未定義環境含む）、メッシュリング座標重複時の React key 警告 0 件を実際に検証する。
 
 ## 既存の維持対象契約
