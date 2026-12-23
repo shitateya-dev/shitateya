@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CreativePreset, CubicBezierCurve, PresetCategory, PresetColorTemplate, PresetEffectTemplate,
-    PresetError, PresetMaskShape, PresetMaskTemplate,
+    validate_color_hex, CreativePreset, CubicBezierCurve, PresetCategory, PresetColorTemplate,
+    PresetEffectTemplate, PresetError, PresetMaskShape, PresetMaskTemplate,
 };
 
 const DEFAULT_TRANSITION_DURATION_MS: u32 = 500;
@@ -268,12 +268,31 @@ fn decompose_transition(preset: &CreativePreset) -> Result<DecomposedClipTransit
     ]
     .iter()
     .find_map(|key| preset.parameters.get(*key).and_then(|v| v.as_str()))
-    .or_else(|| preset.effects.iter().find_map(|e| e.color_hex.as_deref()))
+    .or_else(|| {
+        preset
+            .effects
+            .iter()
+            .filter(|e| e.enabled)
+            .find_map(|e| e.color_hex.as_deref())
+    })
     .map(str::to_string);
+
+    if let Some(ref hex) = color_hex {
+        validate_color_hex(hex, "transition.color_hex")?;
+    }
 
     let angle_deg = ["spin_angle_deg", "angle_deg"]
         .iter()
         .find_map(|key| preset.parameters.get(*key).and_then(|v| v.as_f64()));
+
+    if let Some(angle) = angle_deg {
+        if !angle.is_finite() || !(-720.0..=720.0).contains(&angle) {
+            return Err(PresetError::InvalidSpec(format!(
+                "Transition preset '{}' angle_deg ({angle}) must be finite and within [-720.0, 720.0]",
+                preset.id
+            )));
+        }
+    }
 
     Ok(DecomposedClipTransition {
         style,
@@ -303,7 +322,10 @@ fn resolve_transition_style(preset: &CreativePreset) -> Option<PresetTransitionS
         }
     }
     for effect in &preset.effects {
-        match effect.kind.as_str() {
+        if !effect.enabled {
+            continue;
+        }
+        match effect.kind.trim().to_ascii_lowercase().as_str() {
             "flash" => return Some(PresetTransitionStyleKey::WhiteFlash),
             "color_dip" => return Some(PresetTransitionStyleKey::DipBlack),
             "light_leak" => return Some(PresetTransitionStyleKey::LightLeak),
@@ -360,11 +382,24 @@ fn decompose_crop_mask(
         });
     }
 
+    let x = mask.x.clamp(0.0, 1.0);
+    let y = mask.y.clamp(0.0, 1.0);
+    let width = mask.width.min((1.0 - x).max(0.0));
+    let height = mask.height.min((1.0 - y).max(0.0));
+    if width <= 0.0 || height <= 0.0 {
+        skipped.push(SkippedPresetPart {
+            kind: "crop_mask".to_string(),
+            target: "rectangle".to_string(),
+            reason: "正規範囲内に収まる正の切り抜き幅・高さが残らないため未反映".to_string(),
+        });
+        return None;
+    }
+
     Some(DecomposedClipCrop {
-        x: mask.x,
-        y: mask.y,
-        width: mask.width,
-        height: mask.height,
+        x,
+        y,
+        width,
+        height,
         fit_cover: mask.fit_cover,
     })
 }

@@ -137,9 +137,9 @@ impl PresetParamValue {
     }
 
     pub fn validate(&self, key: &str) -> Result<(), PresetError> {
-        if key.trim().is_empty() {
+        if key.trim().is_empty() || key.trim() != key || key.contains('\0') {
             return Err(PresetError::InvalidSpec(
-                "Preset parameter key must not be empty".to_string(),
+                "Preset parameter key must not be empty, padded with whitespace, or contain null characters".to_string(),
             ));
         }
         match self {
@@ -200,6 +200,7 @@ impl PresetParamValue {
         key: &str,
         incoming: PresetParamValue,
     ) -> Result<PresetParamValue, PresetError> {
+        self.validate(key)?;
         incoming.validate(key)?;
         match (self, incoming) {
             (
@@ -226,6 +227,8 @@ impl PresetParamValue {
                 Self::Range {
                     min: base_min,
                     max: base_max,
+                    step: base_step,
+                    unit: base_unit,
                     ..
                 },
                 Self::Range {
@@ -245,8 +248,8 @@ impl PresetParamValue {
                     value,
                     min: min.max(*base_min),
                     max: max.min(*base_max),
-                    step,
-                    unit,
+                    step: step.or(*base_step),
+                    unit: unit.or_else(|| base_unit.clone()),
                 };
                 updated.validate(key)?;
                 Ok(updated)
@@ -458,8 +461,8 @@ impl PresetMaskTemplate {
             || !self.y.is_finite()
             || !self.width.is_finite()
             || !self.height.is_finite()
-            || !(0.0..=1.0).contains(&self.x)
-            || !(0.0..=1.0).contains(&self.y)
+            || !(0.0..1.0).contains(&self.x)
+            || !(0.0..1.0).contains(&self.y)
             || self.width <= 0.0
             || self.height <= 0.0
             || self.x + self.width > 1.000_1
@@ -468,6 +471,9 @@ impl PresetMaskTemplate {
             return Err(PresetError::InvalidSpec(
                 "Preset crop_mask bounds must remain within normalized [0.0, 1.0]".to_string(),
             ));
+        }
+        if let Some(ref aspect_ratio) = self.aspect_ratio {
+            validate_aspect_ratio(aspect_ratio)?;
         }
         if !self.corner_radius.is_finite() || !(0.0..=0.5).contains(&self.corner_radius) {
             return Err(PresetError::InvalidSpec(
@@ -514,9 +520,10 @@ pub struct PresetSubtitleTemplate {
 
 impl PresetSubtitleTemplate {
     pub fn validate(&self) -> Result<(), PresetError> {
-        if self.font_family.trim().is_empty() {
+        if self.font_family.trim().is_empty() || self.font_family.contains('\0') {
             return Err(PresetError::InvalidSpec(
-                "Preset subtitle font_family must not be empty".to_string(),
+                "Preset subtitle font_family must not be empty or contain null characters"
+                    .to_string(),
             ));
         }
         if !(8..=240).contains(&self.font_size) {
@@ -563,6 +570,16 @@ impl PresetSubtitleTemplate {
             return Err(PresetError::InvalidSpec(
                 "Preset subtitle letter_spacing must be within [-10.0, 50.0]".to_string(),
             ));
+        }
+        let animation_norm = self.animation.trim().to_ascii_lowercase();
+        if !matches!(
+            animation_norm.as_str(),
+            "" | "none" | "fade" | "slide_up" | "pop" | "typewriter"
+        ) {
+            return Err(PresetError::InvalidSpec(format!(
+                "Preset subtitle animation '{}' must be one of none, fade, slide_up, pop, typewriter",
+                self.animation
+            )));
         }
         Ok(())
     }
@@ -700,6 +717,7 @@ pub fn tune_preset(
     base: &CreativePreset,
     overrides: &PresetTuningOverrides,
 ) -> Result<CreativePreset, PresetError> {
+    base.validate()?;
     let mut tuned = base.clone();
     tuned.is_builtin = false;
 
@@ -791,6 +809,7 @@ pub fn create_custom_macro(
     let mut derived_curve: Option<CubicBezierCurve> = None;
 
     for base in base_presets {
+        base.validate()?;
         if !source_preset_ids.iter().any(|id| id == &base.id) {
             source_preset_ids.push(base.id.clone());
         }
@@ -927,6 +946,29 @@ pub(crate) fn validate_color_hex(value: &str, field: &str) -> Result<(), PresetE
     if !valid_hex {
         return Err(PresetError::InvalidSpec(format!(
             "Field '{field}' must be a valid #RRGGBB or #RRGGBBAA hex color, got '{value}'"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_aspect_ratio(value: &str) -> Result<(), PresetError> {
+    let mut parts = value.split(':');
+    let (Some(w_raw), Some(h_raw), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(PresetError::InvalidSpec(format!(
+            "Preset crop_mask aspect_ratio must have format 'W:H', got '{value}'"
+        )));
+    };
+    let parse_positive = |part: &str| -> Option<f64> {
+        if part.is_empty() || part.trim() != part || part.starts_with('-') || part.starts_with('+')
+        {
+            return None;
+        }
+        let parsed: f64 = part.parse().ok()?;
+        (parsed.is_finite() && parsed > 0.0).then_some(parsed)
+    };
+    if parse_positive(w_raw).is_none() || parse_positive(h_raw).is_none() {
+        return Err(PresetError::InvalidSpec(format!(
+            "Preset crop_mask aspect_ratio parts must be positive finite numbers, got '{value}'"
         )));
     }
     Ok(())

@@ -9,6 +9,9 @@ use super::{
 };
 
 const MAX_SLOT_TRANSITION_DURATION_MS: u32 = 10_000;
+const MAX_SCENE_SLOTS: usize = 256;
+const MAX_SCENE_OVERLAYS: usize = 64;
+const MAX_SPLIT_DIVIDER_POSITIONS: usize = 64;
 const VALID_SLOT_KINDS: &[&str] = &["image", "video", "model3d", "any"];
 const VALID_FIT_MODES: &[&str] = &["cover", "contain", "auto"];
 const VALID_BLEND_MODES: &[&str] = &[
@@ -131,6 +134,12 @@ impl SceneOverlaySpec {
                             .to_string(),
                     ));
                 }
+                if positions.len() > MAX_SPLIT_DIVIDER_POSITIONS {
+                    return Err(PresetError::InvalidSpec(format!(
+                        "SplitDivider positions count ({}) must be <= {MAX_SPLIT_DIVIDER_POSITIONS}",
+                        positions.len()
+                    )));
+                }
                 for pos in positions {
                     if !pos.is_finite() || *pos <= 0.0 || *pos >= 1.0 {
                         return Err(PresetError::InvalidSpec(format!(
@@ -197,14 +206,17 @@ pub struct SceneSlotSpec {
 
 impl SceneSlotSpec {
     pub fn validate(&self, scene_duration_ms: u32) -> Result<(), PresetError> {
-        if self.slot_key.trim().is_empty() {
+        if self.slot_key.trim().is_empty()
+            || self.slot_key.trim() != self.slot_key
+            || self.slot_key.contains('\0')
+        {
             return Err(PresetError::InvalidSpec(
-                "SceneSlotSpec slot_key must not be empty".to_string(),
+                "SceneSlotSpec slot_key must not be empty, padded with whitespace, or contain null characters".to_string(),
             ));
         }
-        if self.label.trim().is_empty() {
+        if self.label.trim().is_empty() || self.label.contains('\0') {
             return Err(PresetError::InvalidSpec(format!(
-                "SceneSlotSpec '{}' label must not be empty",
+                "SceneSlotSpec '{}' label must not be empty or contain null characters",
                 self.slot_key
             )));
         }
@@ -384,9 +396,10 @@ pub struct SceneCompositionPreset {
 impl SceneCompositionPreset {
     pub fn validate(&self) -> Result<(), PresetError> {
         validate_preset_id(&self.id)?;
-        if self.name.trim().is_empty() {
+        if self.name.trim().is_empty() || self.name.contains('\0') {
             return Err(PresetError::InvalidSpec(
-                "SceneCompositionPreset name must not be empty".to_string(),
+                "SceneCompositionPreset name must not be empty or contain null characters"
+                    .to_string(),
             ));
         }
         validate_duration_ms(self.default_duration_ms)?;
@@ -395,10 +408,22 @@ impl SceneCompositionPreset {
                 "SceneCompositionPreset must contain at least one slot".to_string(),
             ));
         }
+        if self.slots.len() > MAX_SCENE_SLOTS {
+            return Err(PresetError::InvalidSpec(format!(
+                "SceneCompositionPreset slots count ({}) must be <= {MAX_SCENE_SLOTS}",
+                self.slots.len()
+            )));
+        }
+        if self.overlays.len() > MAX_SCENE_OVERLAYS {
+            return Err(PresetError::InvalidSpec(format!(
+                "SceneCompositionPreset overlays count ({}) must be <= {MAX_SCENE_OVERLAYS}",
+                self.overlays.len()
+            )));
+        }
         let mut seen_keys = BTreeSet::new();
         for slot in &self.slots {
             slot.validate(self.default_duration_ms)?;
-            if !seen_keys.insert(slot.slot_key.clone()) {
+            if !seen_keys.insert(slot.slot_key.trim().to_string()) {
                 return Err(PresetError::InvalidSpec(format!(
                     "Duplicate slot_key '{}' in SceneCompositionPreset '{}'",
                     slot.slot_key, self.id
