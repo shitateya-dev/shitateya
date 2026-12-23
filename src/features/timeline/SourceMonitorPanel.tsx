@@ -1,14 +1,26 @@
 import {
   ArrowDownToLine,
+  Bookmark,
+  Copy,
+  Download,
   Film,
   Image as ImageIcon,
   Layers,
   Music,
   Pause,
   Play,
+  Redo2,
   Repeat,
   RotateCcw,
+  Save,
   Scissors,
+  Search,
+  Share2,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+  X,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -17,6 +29,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import {
   createStudioDragSessionController,
@@ -42,6 +55,26 @@ import {
   type ThreePointEditMode,
   type ThreePointEditSource,
 } from "./sourceMonitorEngine";
+import {
+  deleteSourceBookmark,
+  exportSourceMonitorLogCsv,
+  exportSourceMonitorLogJson,
+  exportSourceMonitorLogMarkdown,
+  filterSourceBookmarks,
+  importSourceMonitorLogPack,
+  loadSourceBookmarks,
+  pushAssetHistory,
+  redoAssetHistory,
+  type SourceMonitorBookmark,
+  type SourceMonitorExportFormat,
+  type SourceMonitorHistoryEntry,
+  type SourceMonitorHistorySnapshot,
+  type SourceMonitorImportPolicy,
+  saveSourceBookmarks,
+  toggleFavoriteSourceBookmark,
+  undoAssetHistory,
+  upsertSourceBookmark,
+} from "./sourceMonitorLogStore";
 import {
   getSourceMonitorStoreSnapshot,
   sourceMonitorStoreActions,
@@ -291,12 +324,230 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   }, []);
 
   const prevAssetIdRef = useRef<string | null>(source.assetId);
+  const [bookmarks, setBookmarks] = useState<readonly SourceMonitorBookmark[]>(() =>
+    loadSourceBookmarks(source.assetId),
+  );
+  const [bookmarksOpen, setBookmarksOpen] = useState<boolean>(false);
+  const [shareOpen, setShareOpen] = useState<boolean>(false);
+  const [bookmarkNameDraft, setBookmarkNameDraft] = useState<string>("");
+  const [bookmarkNoteDraft, setBookmarkNoteDraft] = useState<string>("");
+  const [bookmarkSearch, setBookmarkSearch] = useState<string>("");
+  const [exportFormat, setExportFormat] = useState<SourceMonitorExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<SourceMonitorImportPolicy>("rename");
+  const [shareText, setShareText] = useState<string>("");
+  const [logFeedback, setLogFeedback] = useState<{
+    readonly tone: "ok" | "warn" | "error";
+    readonly text: string;
+  } | null>(null);
+  const assetHistoryMapRef = useRef<Map<string, SourceMonitorHistoryEntry>>(new Map());
+  const [historyCounts, setHistoryCounts] = useState<{ past: number; future: number }>({
+    past: 0,
+    future: 0,
+  });
+
   useEffect(() => {
     if (prevAssetIdRef.current !== source.assetId) {
       prevAssetIdRef.current = source.assetId;
       scrubControllerRef.current?.dispose();
+      setBookmarks(loadSourceBookmarks(source.assetId));
+      const entry = source.assetId ? assetHistoryMapRef.current.get(source.assetId) : undefined;
+      setHistoryCounts({ past: entry?.past.length ?? 0, future: entry?.future.length ?? 0 });
+      setLogFeedback(null);
     }
   }, [source.assetId]);
+
+  const filteredBookmarks = useMemo(
+    () => filterSourceBookmarks(bookmarks, bookmarkSearch),
+    [bookmarks, bookmarkSearch],
+  );
+
+  const captureHistorySnapshot = useCallback(
+    (): SourceMonitorHistorySnapshot => ({
+      inMs: sourceRef.current.inMs,
+      outMs: sourceRef.current.outMs,
+      bookmarks,
+    }),
+    [bookmarks],
+  );
+
+  const applyHistorySnapshot = useCallback(
+    (assetId: string, snap: SourceMonitorHistorySnapshot) => {
+      sourceMonitorStoreActions.clearInOut();
+      if (snap.inMs !== null) {
+        sourceMonitorStoreActions.markIn(snap.inMs);
+      }
+      if (snap.outMs !== null) {
+        sourceMonitorStoreActions.markOut(snap.outMs);
+      }
+      if (snap.inMs !== null) {
+        sourceMonitorStoreActions.setPlayheadMs(snap.inMs);
+      }
+      setBookmarks(snap.bookmarks);
+      saveSourceBookmarks(assetId, snap.bookmarks);
+    },
+    [],
+  );
+
+  const recordActionBeforeMutate = useCallback(() => {
+    const assetId = sourceRef.current.assetId;
+    if (!assetId) return;
+    const nextCounts = pushAssetHistory(
+      assetHistoryMapRef.current,
+      assetId,
+      captureHistorySnapshot(),
+    );
+    setHistoryCounts(nextCounts);
+  }, [captureHistorySnapshot]);
+
+  const handleUndoLog = useCallback(() => {
+    const assetId = sourceRef.current.assetId;
+    if (!assetId) return;
+    const res = undoAssetHistory(assetHistoryMapRef.current, assetId, captureHistorySnapshot());
+    setHistoryCounts(res.counts);
+    if (res.restored) {
+      applyHistorySnapshot(assetId, res.restored);
+      setLogFeedback({ tone: "ok", text: "1つ前の区間・控え状態へ戻しました。" });
+    }
+  }, [applyHistorySnapshot, captureHistorySnapshot]);
+
+  const handleRedoLog = useCallback(() => {
+    const assetId = sourceRef.current.assetId;
+    if (!assetId) return;
+    const res = redoAssetHistory(assetHistoryMapRef.current, assetId, captureHistorySnapshot());
+    setHistoryCounts(res.counts);
+    if (res.restored) {
+      applyHistorySnapshot(assetId, res.restored);
+      setLogFeedback({ tone: "ok", text: "取り消した区間・控え状態をやり直しました。" });
+    }
+  }, [applyHistorySnapshot, captureHistorySnapshot]);
+
+  const buildFormattedExport = useCallback(
+    (format: SourceMonitorExportFormat, targetBookmarks: readonly SourceMonitorBookmark[]) => {
+      const name = sourceRef.current.assetName || "素材";
+      const currentFps = studio.timeline?.fps ?? 30;
+      if (format === "markdown")
+        return exportSourceMonitorLogMarkdown(name, targetBookmarks, currentFps);
+      if (format === "csv") return exportSourceMonitorLogCsv(name, targetBookmarks, currentFps);
+      return exportSourceMonitorLogJson(name, targetBookmarks);
+    },
+    [studio.timeline?.fps],
+  );
+
+  const handleSaveBookmark = () => {
+    const assetId = source.assetId;
+    if (!assetId || source.durationMs <= 0) return;
+    const range = resolveSourceSelectionRange(source);
+    const res = upsertSourceBookmark(bookmarks, {
+      name: bookmarkNameDraft,
+      note: bookmarkNoteDraft,
+      inMs: range.startMs,
+      outMs: range.endMs,
+      durationMs: source.durationMs,
+    });
+    if (!res.ok) {
+      setLogFeedback({ tone: "warn", text: res.message });
+      return;
+    }
+    recordActionBeforeMutate();
+    setBookmarks(res.bookmarks);
+    saveSourceBookmarks(assetId, res.bookmarks);
+    setBookmarkNameDraft("");
+    setBookmarkNoteDraft("");
+    setLogFeedback({
+      tone: "ok",
+      text: res.updated
+        ? `見どころ区間「${res.bookmark.name}」を更新しました。`
+        : `見どころ区間「${res.bookmark.name}」を保存しました。`,
+    });
+  };
+
+  const handleApplyBookmark = (bookmark: SourceMonitorBookmark) => {
+    const assetId = source.assetId;
+    if (!assetId) return;
+    recordActionBeforeMutate();
+    const clampedIn = Math.max(0, Math.min(source.durationMs, bookmark.inMs));
+    const clampedOut = Math.max(clampedIn, Math.min(source.durationMs, bookmark.outMs));
+    sourceMonitorStoreActions.clearInOut();
+    sourceMonitorStoreActions.markIn(clampedIn);
+    sourceMonitorStoreActions.markOut(clampedOut);
+    sourceMonitorStoreActions.setPlayheadMs(clampedIn);
+    setLogFeedback({
+      tone: "ok",
+      text: `「${bookmark.name}」（${formatSourceDurationShort(clampedOut - clampedIn)}）を呼び出しました。`,
+    });
+  };
+
+  const handleToggleFavoriteBookmark = (name: string) => {
+    const assetId = source.assetId;
+    if (!assetId) return;
+    const next = toggleFavoriteSourceBookmark(bookmarks, name);
+    setBookmarks(next);
+    saveSourceBookmarks(assetId, next);
+  };
+
+  const handleDeleteBookmark = (name: string) => {
+    const assetId = source.assetId;
+    if (!assetId) return;
+    recordActionBeforeMutate();
+    const res = deleteSourceBookmark(bookmarks, name);
+    if (!res.deleted) return;
+    setBookmarks(res.bookmarks);
+    saveSourceBookmarks(assetId, res.bookmarks);
+    setLogFeedback({ tone: "ok", text: `見どころ区間「${name}」を削除しました。` });
+  };
+
+  const handleExportLog = (fmt: SourceMonitorExportFormat = exportFormat) => {
+    const res = buildFormattedExport(fmt, bookmarks);
+    if (!res.ok) {
+      setLogFeedback({ tone: "warn", text: res.message });
+      return;
+    }
+    setShareText(res.text);
+    const label = fmt === "markdown" ? "Markdown" : fmt === "csv" ? "CSV（BOM・数式防御）" : "JSON";
+    setLogFeedback({
+      tone: "ok",
+      text: `${res.count} 件を ${label} 形式で書き出しました（内部IDなし）。`,
+    });
+  };
+
+  const handleCopyShareText = () => {
+    const res = buildFormattedExport(exportFormat, bookmarks);
+    const text = shareText.trim() || (res.ok ? res.text : "");
+    if (!text) {
+      setLogFeedback({ tone: "warn", text: res.ok ? "コピーする内容がありません。" : res.message });
+      return;
+    }
+    if (!shareText.trim() && res.ok) setShareText(res.text);
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => undefined);
+    }
+    setLogFeedback({ tone: "ok", text: "共有テキストをクリップボードへコピーしました。" });
+  };
+
+  const handleImportLog = () => {
+    const assetId = source.assetId;
+    if (!assetId || source.durationMs <= 0) {
+      setLogFeedback({ tone: "warn", text: "先に素材を読み込んでから取り込んでください。" });
+      return;
+    }
+    const res = importSourceMonitorLogPack(shareText, bookmarks, source.durationMs, importPolicy);
+    if (!res.ok) {
+      setLogFeedback({ tone: "error", text: res.message });
+      return;
+    }
+    recordActionBeforeMutate();
+    setBookmarks(res.bookmarks);
+    saveSourceBookmarks(assetId, res.bookmarks);
+    const s = res.summary;
+    const parts = [`追加 ${s.added}件`, `上書き ${s.overwritten}件`, `スキップ ${s.skipped}件`];
+    if (s.renamed > 0) parts.push(`別名 ${s.renamed}件`);
+    if (s.normalized > 0) parts.push(`補正 ${s.normalized}箇所`);
+    if (s.invalid > 0) parts.push(`無効 ${s.invalid}件`);
+    setLogFeedback({
+      tone: s.invalid > 0 || s.normalized > 0 ? "warn" : "ok",
+      text: `取り込み完了: ${parts.join("・")}`,
+    });
+  };
 
   const fps = studio.timeline?.fps ?? 30;
 
@@ -601,7 +852,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       data-source-focused={sourceFocused ? "true" : "false"}
       data-source-playing={source.isPlaying ? "true" : "false"}
       className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] ${
-        sourceFocused && compactDual ? "ring-1 ring-inset ring-cyan-400/35" : ""
+        sourceFocused && compactDual ? "ring-1 ring-inset ring-[var(--tone-cyan-border)]" : ""
       }`}
     >
       {/* Compact Source Header Strip (24px) */}
@@ -633,7 +884,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 handleLoadMediaItem(match);
               }
             }}
-            className={`h-[19px] min-w-[56px] flex-1 truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-cyan-400 ${
+            className={`h-[19px] min-w-[56px] flex-1 truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--tone-cyan-border)] ${
               compactDual ? "max-w-[116px]" : "max-w-[160px] xl:max-w-[200px]"
             }`}
           >
@@ -749,7 +1000,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
               {/* Highlighted IN..OUT Range on Waveform */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 border-x-2 border-cyan-400 bg-cyan-400/15"
+                className="pointer-events-none absolute inset-y-0 border-x-2 border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-border)]/20"
                 style={{
                   left: `${inPct.toFixed(2)}%`,
                   width: `${Math.max(0.5, outPct - inPct).toFixed(2)}%`,
@@ -765,7 +1016,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
               {/* Live Playhead Cursor */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 z-[2] w-[2px] bg-amber-300 shadow-[0_0_6px_rgba(252,211,77,0.8)]"
+                className="pointer-events-none absolute inset-y-0 z-[2] w-[2px] bg-[var(--tone-amber-border)]"
                 style={{ left: `${playheadPct.toFixed(2)}%` }}
               />
             </div>
@@ -878,14 +1129,16 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
           onKeyDown={handleScrubKeyDown}
           className="relative flex h-[16px] min-w-0 flex-1 cursor-ew-resize touch-none items-center select-none"
         >
-          <div className="relative h-[6px] w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#0c0e12]">
+          <div className="relative h-[6px] w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
             {hasLoadedAsset && (
               <div
                 data-testid="source-monitor-range-highlight"
                 data-in-ms={String(selectionRange.startMs)}
                 data-out-ms={String(selectionRange.endMs)}
                 className={`absolute inset-y-0 ${
-                  hasExplicitRange ? "border-x-2 border-cyan-300 bg-cyan-400/45" : "bg-cyan-400/20"
+                  hasExplicitRange
+                    ? "border-x-2 border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)]"
+                    : "bg-[var(--tone-cyan-border)]/25"
                 }`}
                 style={{
                   left: `${inPct.toFixed(2)}%`,
@@ -897,7 +1150,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
           {hasLoadedAsset && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-0.5 bottom-0.5 w-[2px] -translate-x-1/2 rounded-full bg-amber-300 shadow-[0_0_4px_rgba(252,211,77,0.85)]"
+              className="pointer-events-none absolute top-0.5 bottom-0.5 w-[2px] -translate-x-1/2 rounded-full bg-[var(--tone-amber-fg)]"
               style={{ left: `${playheadPct.toFixed(2)}%` }}
             />
           )}
@@ -982,7 +1235,10 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             type="button"
             data-testid="source-mark-in-button"
             disabled={!hasLoadedAsset}
-            onClick={() => sourceMonitorStoreActions.markIn()}
+            onClick={() => {
+              recordActionBeforeMutate();
+              sourceMonitorStoreActions.markIn();
+            }}
             title="現在位置を開始点（IN）に設定 (I)"
             className={`inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               compactDual ? "px-1" : "px-1.5"
@@ -999,7 +1255,10 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             type="button"
             data-testid="source-mark-out-button"
             disabled={!hasLoadedAsset}
-            onClick={() => sourceMonitorStoreActions.markOut()}
+            onClick={() => {
+              recordActionBeforeMutate();
+              sourceMonitorStoreActions.markOut();
+            }}
             title="現在位置を終了点（OUT）に設定 (O)"
             className={`inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               compactDual ? "px-1" : "px-1.5"
@@ -1016,7 +1275,10 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             type="button"
             data-testid="source-clear-inout-button"
             disabled={!hasLoadedAsset || !hasExplicitRange}
-            onClick={() => sourceMonitorStoreActions.clearInOut()}
+            onClick={() => {
+              recordActionBeforeMutate();
+              sourceMonitorStoreActions.clearInOut();
+            }}
             title="IN / OUT の範囲指定を解除"
             className={`inline-flex h-[24px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               compactDual ? "px-1" : "px-1.5"
@@ -1072,6 +1334,302 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             <span>上書き配置 (F10)</span>
           </button>
         </div>
+      </div>
+
+      {/* Logging Bar: Dedicated Undo/Redo + Bookmarks + 3-Format Share */}
+      <div
+        data-testid="source-log-bar"
+        className="flex shrink-0 flex-col gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="source-undo-btn"
+              disabled={!hasLoadedAsset || historyCounts.past === 0}
+              onClick={handleUndoLog}
+              title="この素材の直前の区間・控え操作を戻す"
+              className="inline-flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-2.5 w-2.5 shrink-0" />
+              戻す
+            </button>
+            <button
+              type="button"
+              data-testid="source-redo-btn"
+              disabled={!hasLoadedAsset || historyCounts.future === 0}
+              onClick={handleRedoLog}
+              title="この素材の取り消した区間・控え操作をやり直す"
+              className="inline-flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-2.5 w-2.5 shrink-0" />
+              やり直す
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="source-bookmarks-toggle"
+              aria-expanded={bookmarksOpen}
+              disabled={!hasLoadedAsset}
+              onClick={() => setBookmarksOpen((prev) => !prev)}
+              className={`inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                bookmarksOpen
+                  ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Bookmark className="h-2.5 w-2.5 shrink-0" />
+              区間控え ({bookmarks.length})
+            </button>
+            <button
+              type="button"
+              data-testid="source-log-share-toggle"
+              aria-expanded={shareOpen}
+              disabled={!hasLoadedAsset}
+              onClick={() => {
+                const nextOpen = !shareOpen;
+                setShareOpen(nextOpen);
+                if (nextOpen && !shareText.trim() && bookmarks.length > 0) {
+                  const res = buildFormattedExport(exportFormat, bookmarks);
+                  if (res.ok) setShareText(res.text);
+                }
+              }}
+              className={`inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                shareOpen
+                  ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Share2 className="h-2.5 w-2.5 shrink-0" />
+              ロギング共有
+            </button>
+          </div>
+        </div>
+
+        {bookmarksOpen ? (
+          <div
+            data-testid="source-bookmarks-drawer"
+            className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+          >
+            <div className="flex flex-wrap items-center gap-1">
+              <input
+                type="text"
+                data-testid="source-bookmark-name-input"
+                placeholder="見どころ区間名"
+                value={bookmarkNameDraft}
+                onChange={(e) => setBookmarkNameDraft(e.target.value)}
+                className="h-[22px] min-w-[110px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+              />
+              <input
+                type="text"
+                data-testid="source-bookmark-note-input"
+                placeholder="メモ（任意）"
+                value={bookmarkNoteDraft}
+                onChange={(e) => setBookmarkNoteDraft(e.target.value)}
+                className="h-[22px] min-w-[110px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+              />
+              <button
+                type="button"
+                data-testid="source-bookmark-save-btn"
+                onClick={handleSaveBookmark}
+                className="inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+              >
+                <Save className="h-2.5 w-2.5 shrink-0" />
+                控え保存
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-1.5 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <input
+                  type="text"
+                  data-testid="source-bookmark-search-input"
+                  placeholder="名前・メモで検索"
+                  value={bookmarkSearch}
+                  onChange={(e) => setBookmarkSearch(e.target.value)}
+                  className="h-[20px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+                />
+              </div>
+              <span
+                data-testid="source-bookmark-count"
+                className="shrink-0 whitespace-nowrap font-timecode text-[10px] text-[var(--text-secondary)]"
+              >
+                {filteredBookmarks.length}/{bookmarks.length}件
+              </span>
+              {bookmarkSearch ? (
+                <button
+                  type="button"
+                  data-testid="source-bookmark-search-clear"
+                  aria-label="検索を解除"
+                  onClick={() => setBookmarkSearch("")}
+                  className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              ) : null}
+            </div>
+
+            <div className="flex max-h-[112px] flex-col gap-1 overflow-y-auto">
+              {filteredBookmarks.length === 0 ? (
+                <p className="m-0 py-1.5 text-center text-[10px] text-[var(--text-secondary)]">
+                  該当する区間控えはありません
+                </p>
+              ) : (
+                filteredBookmarks.map((bm) => (
+                  <div
+                    key={bm.name}
+                    data-testid={`source-bookmark-item-${bm.name}`}
+                    className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleApplyBookmark(bm)}
+                      className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-left"
+                    >
+                      <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                        {bm.name}
+                      </span>
+                      <span className="shrink-0 font-timecode text-[10px] text-[var(--tone-cyan-fg)]">
+                        {formatTimecode(bm.inMs, fps)}–{formatTimecode(bm.outMs, fps)}
+                      </span>
+                      {bm.note ? (
+                        <span className="truncate text-[10px] text-[var(--text-secondary)]">
+                          {bm.note}
+                        </span>
+                      ) : null}
+                    </button>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        aria-label={`${bm.name} をお気に入り切替`}
+                        aria-pressed={bm.favorite}
+                        onClick={() => handleToggleFavoriteBookmark(bm.name)}
+                        className={`inline-flex h-5 w-5 items-center justify-center rounded-[2px] border ${
+                          bm.favorite
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        <Star
+                          className="h-2.5 w-2.5"
+                          fill={bm.favorite ? "currentColor" : "none"}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${bm.name} を削除`}
+                        onClick={() => handleDeleteBookmark(bm.name)}
+                        className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {shareOpen ? (
+          <div
+            data-testid="source-log-share-drawer"
+            className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="flex items-center gap-1">
+                {(["markdown", "csv", "json"] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    data-testid={`source-log-format-${fmt}`}
+                    aria-pressed={exportFormat === fmt}
+                    onClick={() => {
+                      setExportFormat(fmt);
+                      const res = buildFormattedExport(fmt, bookmarks);
+                      if (res.ok) setShareText(res.text);
+                    }}
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                      exportFormat === fmt
+                        ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {fmt === "markdown" ? "Markdown" : fmt.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                <span className="whitespace-nowrap">重複時の扱い</span>
+                <select
+                  data-testid="source-log-policy-select"
+                  value={importPolicy}
+                  onChange={(e) => setImportPolicy(e.target.value as SourceMonitorImportPolicy)}
+                  className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] outline-none"
+                >
+                  <option value="rename">別名追加</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="skip">スキップ</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="source-log-export-btn"
+                onClick={() => handleExportLog(exportFormat)}
+                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-2.5 w-2.5" />
+                書き出し
+              </button>
+              <button
+                type="button"
+                data-testid="source-log-copy-btn"
+                onClick={handleCopyShareText}
+                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Copy className="h-2.5 w-2.5" />
+                コピー
+              </button>
+              <button
+                type="button"
+                data-testid="source-log-import-btn"
+                onClick={handleImportLog}
+                className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)]"
+              >
+                <Upload className="h-2.5 w-2.5" />
+                JSON取り込み
+              </button>
+            </div>
+            <textarea
+              data-testid="source-log-textarea"
+              rows={3}
+              placeholder="書き出したロギング表、または受け取った共有 JSON を貼り付け"
+              value={shareText}
+              onChange={(e) => setShareText(e.target.value)}
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+            />
+          </div>
+        ) : null}
+
+        {logFeedback ? (
+          <div
+            data-testid="source-log-feedback"
+            role="status"
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] leading-snug ${
+              logFeedback.tone === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : logFeedback.tone === "warn"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+            }`}
+          >
+            {logFeedback.text}
+          </div>
+        ) : null}
       </div>
     </div>
   );
