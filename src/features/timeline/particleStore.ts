@@ -7,6 +7,7 @@ import {
   type ParticleLayerDepth,
   type ParticleLayerSpec,
 } from "./particleMath";
+import { materializeOverridesForLayer, type ParticleRecipeParams } from "./particlePresetStore";
 
 export interface ParticleIpcBridge {
   /** 同期成功時 `true`/`void`、失敗時は `false` を返すと直前の有効状態と Undo 履歴へ巻き戻す。 */
@@ -633,6 +634,162 @@ export const particleStoreActions = {
       ...prev,
       densityOverrides: prev.densityOverrides.filter((ov) => ov.id !== overrideId),
     }));
+  },
+
+  duplicateLayer(layerId: string): ParticleLayerSpec | null {
+    const source = state.particleLayers.find((p) => p.id === layerId);
+    if (!source) return null;
+    activeGesture = null;
+    const prevSnapshot = cloneLayers(state.particleLayers);
+    const prevSelected = state.selectedId;
+    const opId = nextOpId++;
+    const callMutationId = ++mutationSeq;
+    const callSessionSeq = sessionSeq;
+    pushUndoSnapshot(opId, prevSnapshot);
+
+    const existingNames = new Set(state.particleLayers.map((p) => p.name.trim()));
+    let nextName = `${source.name.trim()} コピー`;
+    let suffix = 2;
+    while (existingNames.has(nextName)) {
+      nextName = `${source.name.trim()} コピー ${suffix}`;
+      suffix += 1;
+    }
+
+    const cloned: ParticleLayerSpec = normalizeLayer({
+      ...source,
+      id: `particle_${Date.now().toString(36)}_${idCounter++}`,
+      name: nextName,
+      densityOverrides: source.densityOverrides.map((ov) => ({
+        id: `ov_${Date.now().toString(36)}_${idCounter++}`,
+        startMs: ov.startMs,
+        endMs: ov.endMs,
+        density: ov.density,
+      })),
+    });
+
+    const nextList = [...state.particleLayers, cloned].sort(
+      (a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id),
+    );
+    state = {
+      particleLayers: nextList,
+      selectedId: cloned.id,
+      canUndo: historyPast.length > 0,
+      lastError: state.lastError,
+    };
+    emit();
+    handleMutationIpcResult(ipcBridge?.upsertParticleLayer?.(cloned), {
+      callMutationId,
+      callSessionSeq,
+      prevSnapshot,
+      prevSelected,
+      pushedOpId: opId,
+      errorMessage: "パーティクル層の複製を保存できませんでした。",
+    });
+    return cloned;
+  },
+
+  applyParamsToLayer(layerId: string, params: ParticleRecipeParams): boolean {
+    const current = state.particleLayers.find((p) => p.id === layerId);
+    if (!current) return false;
+    const nextOverrides = materializeOverridesForLayer(
+      params,
+      current.startMs,
+      current.durationMs,
+      () => `ov_${Date.now().toString(36)}_${idCounter++}`,
+    );
+    particleStoreActions.updateLayer(layerId, (prev) => ({
+      ...prev,
+      kind: params.kind,
+      depth: params.depth,
+      seed: params.seed,
+      density: params.density,
+      angleDeg: params.angleDeg,
+      windSpeed: params.windSpeed,
+      sizePx: params.sizePx,
+      speed: params.speed,
+      opacity: params.opacity,
+      colorHex: params.colorHex,
+      densityOverrides: nextOverrides,
+    }));
+    return true;
+  },
+
+  addLayerFromParams(
+    params: ParticleRecipeParams,
+    startMs: number,
+    durationMs = 3000,
+    preferredName?: string,
+  ): ParticleLayerSpec {
+    activeGesture = null;
+    const prevSnapshot = cloneLayers(state.particleLayers);
+    const prevSelected = state.selectedId;
+    const opId = nextOpId++;
+    const callMutationId = ++mutationSeq;
+    const callSessionSeq = sessionSeq;
+    pushUndoSnapshot(opId, prevSnapshot);
+
+    const safeStart = Math.max(0, Math.round(startMs));
+    const safeDuration = Math.max(1000, Math.round(durationMs));
+    const baseName =
+      preferredName?.trim() ||
+      (params.kind === "confetti"
+        ? params.depth === "behind"
+          ? "奥の紙吹雪"
+          : "手前の紙吹雪"
+        : params.depth === "behind"
+          ? "奥の雨"
+          : "手前の雨");
+    const existingNames = new Set(state.particleLayers.map((p) => p.name.trim()));
+    let nextName = baseName;
+    let suffix = 2;
+    while (existingNames.has(nextName)) {
+      nextName = `${baseName} ${suffix}`;
+      suffix += 1;
+    }
+
+    const created: ParticleLayerSpec = normalizeLayer({
+      id: `particle_${Date.now().toString(36)}_${idCounter++}`,
+      name: nextName,
+      enabled: true,
+      kind: params.kind,
+      depth: params.depth,
+      startMs: safeStart,
+      durationMs: safeDuration,
+      seed: params.seed,
+      density: params.density,
+      angleDeg: params.angleDeg,
+      windSpeed: params.windSpeed,
+      sizePx: params.sizePx,
+      speed: params.speed,
+      opacity: params.opacity,
+      colorHex: params.colorHex,
+      densityOverrides: materializeOverridesForLayer(
+        params,
+        safeStart,
+        safeDuration,
+        () => `ov_${Date.now().toString(36)}_${idCounter++}`,
+      ),
+    });
+
+    const nextList = [...state.particleLayers, created].sort(
+      (a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id),
+    );
+    state = {
+      particleLayers: nextList,
+      selectedId: created.id,
+      canUndo: historyPast.length > 0,
+      lastError: state.lastError,
+    };
+    emit();
+    handleMutationIpcResult(ipcBridge?.upsertParticleLayer?.(created), {
+      callMutationId,
+      callSessionSeq,
+      prevSnapshot,
+      prevSelected,
+      pushedOpId: opId,
+      errorMessage: "レシピからのパーティクル層追加を保存できませんでした。",
+    });
+    return created;
   },
 
   undo(): boolean {

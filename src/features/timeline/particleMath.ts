@@ -278,3 +278,22 @@ export function evaluateParticleLayerAtTimeMs(
     scale,
   );
 }
+
+export function isStrictParticleHexColor(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  return /^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/.test(raw.trim());
+}
+
+export function normalizeParticleHexColor(raw: string, fallback: string): string {
+  const trimmed = raw.trim();
+  const six = /^#?([0-9a-fA-F]{6})$/.exec(trimmed);
+  if (six) {
+    return `#${six[1].toLowerCase()}`;
+  }
+  const three = /^#?([0-9a-fA-F]{3})$/.exec(trimmed);
+  if (three) {
+    const [r, g, b] = three[1].toLowerCase().split("");
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return fallback;
+}
