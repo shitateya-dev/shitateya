@@ -219,19 +219,16 @@ impl ParticleFifoSession {
             ParticleLayerDepth::Behind => "behind",
             ParticleLayerDepth::Front => "front",
         };
-        let seq = PARTICLE_FIFO_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let fifo_dir = std::env::temp_dir().join(format!(
-            "shitateya_particles_fifo_{depth_tag}_{}_{}",
-            std::process::id(),
-            seq
-        ));
-        fs::create_dir_all(&fifo_dir).map_err(|err| {
-            TimelineError::Export(format!(
-                "パーティクル FIFO ディレクトリを作成できませんでした: {err}"
-            ))
-        })?;
+        let fifo_dir = super::create_exclusive_temp_dir(
+            &format!("shitateya_particles_fifo_{depth_tag}"),
+            &PARTICLE_FIFO_COUNTER,
+            "パーティクル FIFO ディレクトリを作成できませんでした",
+        )?;
         let fifo_path = fifo_dir.join(format!("particles_{depth_tag}.rgba"));
-        create_particle_fifo(&fifo_path).map_err(TimelineError::Export)?;
+        create_particle_fifo(&fifo_path).map_err(|err| {
+            let _ = fs::remove_dir_all(&fifo_dir);
+            TimelineError::Export(err)
+        })?;
 
         Ok(Some(Self {
             fifo_dir,

@@ -1171,12 +1171,11 @@ impl SmoothZoomExportSession {
         layer_indices: &[usize],
         model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
     ) -> Result<Self, TimelineError> {
-        let seq = FIFO_SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let fifo_dir = std::env::temp_dir().join(format!("shitateya_smooth_zoom_fifo_{pid}_{seq}"));
-        fs::create_dir_all(&fifo_dir).map_err(|err| {
-            TimelineError::Export(format!("ズーム供給用の一時フォルダを作れません: {err}"))
-        })?;
+        let fifo_dir = super::create_exclusive_temp_dir(
+            "shitateya_smooth_zoom_fifo",
+            &FIFO_SESSION_COUNTER,
+            "ズーム供給用の一時フォルダを作れません",
+        )?;
 
         let mut specs = Vec::with_capacity(layer_indices.len());
         for &layer_idx in layer_indices {

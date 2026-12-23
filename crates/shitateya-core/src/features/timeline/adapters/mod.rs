@@ -47,6 +47,31 @@ pub use preview_cache_renderer::{
 pub use smooth_zoom_renderer::build_video_decoder_retime_filter;
 pub use subtitle_renderer::{resolve_subtitle_font, resolve_subtitle_font_with_weight};
 
+#[cfg(unix)]
+pub(super) fn create_exclusive_temp_dir(
+    prefix: &str,
+    counter: &std::sync::atomic::AtomicU64,
+    context: &str,
+) -> Result<std::path::PathBuf, TimelineError> {
+    const MAX_ATTEMPTS: usize = 1024;
+    let pid = std::process::id();
+    let temp_root = std::env::temp_dir();
+    for _ in 0..MAX_ATTEMPTS {
+        let seq = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = temp_root.join(format!("{prefix}_{pid}_{seq}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(TimelineError::Export(format!("{context}: {err}")));
+            }
+        }
+    }
+    Err(TimelineError::Export(format!(
+        "{context}: 一時フォルダ名を確保できませんでした"
+    )))
+}
+
 pub struct InMemoryTimelineRepository {
     store: RwLock<HashMap<String, TimelineSequence>>,
 }

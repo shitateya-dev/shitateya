@@ -413,14 +413,11 @@ impl KaraokeSubtitleFifoSession {
 
         let has_animated = cues.iter().any(SubtitleCue::has_animated_frames);
         let fifo_dir = if has_animated {
-            let seq = KARAOKE_FIFO_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let pid = std::process::id();
-            let dir = std::env::temp_dir().join(format!("shitateya_karaoke_fifo_{pid}_{seq}"));
-            fs::create_dir_all(&dir).map_err(|err| {
-                TimelineError::Export(format!(
-                    "アニメーション字幕 FIFO フォルダを作れません: {err}"
-                ))
-            })?;
+            let dir = super::create_exclusive_temp_dir(
+                "shitateya_karaoke_fifo",
+                &KARAOKE_FIFO_COUNTER,
+                "アニメーション字幕 FIFO フォルダを作れません",
+            )?;
             Some(dir)
         } else {
             None

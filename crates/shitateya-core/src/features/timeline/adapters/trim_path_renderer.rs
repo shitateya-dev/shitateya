@@ -492,19 +492,16 @@ impl TrimPathFifoSession {
             }
         }
 
-        let seq = TRIM_PATH_FIFO_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let fifo_dir = std::env::temp_dir().join(format!(
-            "shitateya_trim_path_fifo_{}_{}",
-            std::process::id(),
-            seq
-        ));
-        fs::create_dir_all(&fifo_dir).map_err(|err| {
-            TimelineError::Export(format!(
-                "パストリミング FIFO ディレクトリを作成できませんでした: {err}"
-            ))
-        })?;
+        let fifo_dir = super::create_exclusive_temp_dir(
+            "shitateya_trim_path_fifo",
+            &TRIM_PATH_FIFO_COUNTER,
+            "パストリミング FIFO ディレクトリを作成できませんでした",
+        )?;
         let fifo_path = fifo_dir.join("trim_paths.rgba");
-        create_trim_path_fifo(&fifo_path).map_err(TimelineError::Export)?;
+        create_trim_path_fifo(&fifo_path).map_err(|err| {
+            let _ = fs::remove_dir_all(&fifo_dir);
+            TimelineError::Export(err)
+        })?;
 
         Ok(Some(Self {
             fifo_dir,
