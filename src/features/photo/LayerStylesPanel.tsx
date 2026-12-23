@@ -1,5 +1,19 @@
-import { ClipboardCopy, ClipboardPaste, Eye, EyeOff, RotateCcw, Sparkles } from "lucide-react";
-import { useState } from "react";
+import {
+  BookmarkPlus,
+  ClipboardCopy,
+  ClipboardPaste,
+  Download,
+  Eye,
+  EyeOff,
+  Maximize2,
+  RotateCcw,
+  Sparkles,
+  Star,
+  Sun,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { type ChangeEvent, useMemo, useRef, useState } from "react";
 import { InspectorSlider } from "../inspector/InspectorSlider";
 import {
   applyLayerStylePreset,
@@ -24,6 +38,33 @@ import {
   toggleLayerStyleMaster,
   updateLayerStyleEffect,
 } from "./layerStylesEngine";
+import {
+  ALL_LAYER_STYLE_KEYS,
+  applyGlobalLight,
+  type CustomLayerStylePreset,
+  countActiveFavoriteLayerStyles,
+  deleteCustomLayerStyle,
+  exportCustomLayerStylesJson,
+  importCustomLayerStylesJson,
+  loadCustomLayerStyles,
+  loadFavoriteLayerStyleIds,
+  MAX_SCALE_EFFECTS_PCT,
+  MIN_SCALE_EFFECTS_PCT,
+  pasteLayerStyleSelective,
+  persistCustomLayerStyles,
+  saveCustomLayerStyle,
+  scaleLayerStyles,
+  toggleFavoriteLayerStyleId,
+} from "./layerStylesPresetStore";
+
+const SELECTIVE_LABELS: Record<LayerStyleKey, string> = {
+  dropShadow: "影",
+  stroke: "縁取り",
+  outerGlow: "光彩",
+  colorOverlay: "色重ね",
+  gradientOverlay: "グラデ",
+  bevelEmboss: "立体感",
+};
 
 export interface LayerStylesPanelProps {
   config: LayerStyleConfig;
@@ -36,6 +77,7 @@ export interface LayerStylesPanelProps {
   onCopyStyle?: (style: LayerStyleConfig) => void;
   onPasteStyle?: () => void;
   onReset?: () => void;
+  storage?: Storage | null;
 }
 
 interface ColorRowProps {
@@ -132,8 +174,50 @@ export function LayerStylesPanel({
   onCopyStyle,
   onPasteStyle,
   onReset,
+  storage,
 }: LayerStylesPanelProps) {
   const [activeStyle, setActiveStyle] = useState<LayerStyleKey>(defaultActiveStyle);
+  const [customPresets, setCustomPresets] = useState<CustomLayerStylePreset[]>(() =>
+    loadCustomLayerStyles(storage),
+  );
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
+    loadFavoriteLayerStyleIds(storage),
+  );
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [customName, setCustomName] = useState("");
+  const [localCopied, setLocalCopied] = useState<LayerStyleConfig | null>(null);
+  const [pasteKeys, setPasteKeys] = useState<LayerStyleKey[]>(["dropShadow"]);
+  const [globalLightLinked, setGlobalLightLinked] = useState(true);
+  const [globalAngle, setGlobalAngle] = useState(String(config.dropShadow.angleDeg));
+  const [globalAltitude, setGlobalAltitude] = useState("30");
+  const [scalePctInput, setScalePctInput] = useState("150");
+  const [jsonText, setJsonText] = useState("");
+  const [duplicateMode, setDuplicateMode] = useState<"rename" | "skip">("rename");
+  const [opNotice, setOpNotice] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const effectiveCopied = copiedStyle ?? localCopied;
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const activeFavoriteCount = useMemo(
+    () => countActiveFavoriteLayerStyles(customPresets, favoriteIds),
+    [customPresets, favoriteIds],
+  );
+  const sortedBuiltins = useMemo(() => {
+    const list = favoriteOnly
+      ? LAYER_STYLE_PRESETS.filter((p) => favoriteSet.has(p.id))
+      : LAYER_STYLE_PRESETS;
+    return [
+      ...list.filter((p) => favoriteSet.has(p.id)),
+      ...list.filter((p) => !favoriteSet.has(p.id)),
+    ];
+  }, [favoriteOnly, favoriteSet]);
+  const sortedCustoms = useMemo(() => {
+    const list = favoriteOnly ? customPresets.filter((p) => favoriteSet.has(p.id)) : customPresets;
+    return [
+      ...list.filter((p) => favoriteSet.has(p.id)),
+      ...list.filter((p) => !favoriteSet.has(p.id)),
+    ];
+  }, [customPresets, favoriteOnly, favoriteSet]);
 
   const enabledCount = countEnabledLayerStyles(config);
   const fxActive = hasActiveLayerStyles(config);
@@ -158,16 +242,183 @@ export function LayerStylesPanel({
 
   const handleCopy = () => {
     if (disabled) return;
-    onCopyStyle?.(cloneLayerStyleConfig(config));
+    const cloned = cloneLayerStyleConfig(config);
+    setLocalCopied(cloned);
+    onCopyStyle?.(cloned);
+    setOpNotice({ tone: "ok", message: "現在のスタイルをコピーしました。" });
   };
 
   const handlePaste = () => {
-    if (disabled || !copiedStyle) return;
-    if (onPasteStyle) {
+    if (disabled || !effectiveCopied) return;
+    if (onPasteStyle && copiedStyle) {
       onPasteStyle();
       return;
     }
-    onChange(cloneLayerStyleConfig(copiedStyle));
+    onChange(cloneLayerStyleConfig(effectiveCopied));
+  };
+
+  const handleSelectivePaste = () => {
+    if (disabled) return;
+    const res = pasteLayerStyleSelective(config, effectiveCopied, pasteKeys);
+    if (!res.ok) {
+      setOpNotice({ tone: "error", message: res.error ?? "貼り付けできませんでした。" });
+      return;
+    }
+    onChange(res.config);
+    setOpNotice({
+      tone: "ok",
+      message: `選択した ${res.appliedCount} 項目だけを貼り付けました。`,
+    });
+  };
+
+  const handleTogglePasteKey = (key: LayerStyleKey) => {
+    setPasteKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+
+  const handleSaveCustom = () => {
+    if (disabled) return;
+    const res = saveCustomLayerStyle(customName, config, customPresets, storage);
+    if (!res.ok || !res.presets || !res.preset) {
+      setOpNotice({ tone: "error", message: res.error ?? "保存できませんでした。" });
+      return;
+    }
+    setCustomPresets(res.presets);
+    setCustomName("");
+    setOpNotice({ tone: "ok", message: `「${res.preset.name}」を保存しました。` });
+  };
+
+  const handleDeleteCustom = (id: string, name: string) => {
+    if (disabled) return;
+    const res = deleteCustomLayerStyle(id, customPresets, storage);
+    if (!res.ok) {
+      setOpNotice({ tone: "error", message: res.error ?? "削除できませんでした。" });
+      return;
+    }
+    setCustomPresets(res.presets);
+    setOpNotice({ tone: "ok", message: `「${name}」を削除しました。` });
+  };
+
+  const handleToggleFavorite = (id: string) => {
+    if (disabled) return;
+    const next = toggleFavoriteLayerStyleId(id, favoriteIds, storage);
+    setFavoriteIds(next);
+  };
+
+  const handleApplyGlobalLight = () => {
+    if (disabled) return;
+    const res = applyGlobalLight(
+      config,
+      Number.parseFloat(globalAngle),
+      Number.parseFloat(globalAltitude),
+      globalLightLinked,
+    );
+    setGlobalAngle(String(res.angleDeg));
+    setGlobalAltitude(String(res.altitudeDeg));
+    if (globalLightLinked) {
+      onChange(res.config);
+      setOpNotice({
+        tone: "ok",
+        message: `光源を角度 ${res.angleDeg}°・高度 ${res.altitudeDeg}° に統一しました。`,
+      });
+    } else {
+      setOpNotice({ tone: "ok", message: "光源連動がオフのため個別角度を保持しました。" });
+    }
+  };
+
+  const handleScaleEffects = (rawPct?: number) => {
+    if (disabled) return;
+    const pct = rawPct ?? Number.parseFloat(scalePctInput);
+    const res = scaleLayerStyles(config, pct);
+    setScalePctInput(String(Math.round(res.scalePct)));
+    onChange(res.config);
+    setOpNotice({
+      tone: "ok",
+      message:
+        res.scaledCount > 0
+          ? `有効な ${res.scaledCount} 項目を ${Math.round(res.scalePct)}% に拡大縮小しました。`
+          : "拡大縮小できる有効な項目がありません。",
+    });
+  };
+
+  const handleExportJson = () => {
+    if (disabled) return;
+    const res = exportCustomLayerStylesJson(customPresets);
+    if (!res.ok || !res.json) {
+      setOpNotice({ tone: "error", message: res.error ?? "書き出せませんでした。" });
+      return;
+    }
+    setJsonText(res.json);
+    setOpNotice({ tone: "ok", message: `自作スタイル ${res.count} 件を JSON に書き出しました。` });
+  };
+
+  const handleCopyJson = async () => {
+    if (disabled) return;
+    const source = jsonText.trim() || exportCustomLayerStylesJson(customPresets).json || "";
+    if (!source) {
+      setOpNotice({ tone: "error", message: "コピーする自作スタイルがありません。" });
+      return;
+    }
+    setJsonText(source);
+    try {
+      await navigator.clipboard.writeText(source);
+      setOpNotice({ tone: "ok", message: "JSON をクリップボードへコピーしました。" });
+    } catch {
+      setOpNotice({ tone: "ok", message: "下の入力欄からテキストをコピーしてください。" });
+    }
+  };
+
+  const handleDownloadJson = () => {
+    if (disabled) return;
+    const res = exportCustomLayerStylesJson(customPresets);
+    if (!res.ok || !res.json) {
+      setOpNotice({ tone: "error", message: res.error ?? "保存できませんでした。" });
+      return;
+    }
+    setJsonText(res.json);
+    if (typeof document !== "undefined" && typeof Blob !== "undefined") {
+      const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "layer-styles-pack.json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    setOpNotice({
+      tone: "ok",
+      message: `layer-styles-pack.json（${res.count} 件）を保存しました。`,
+    });
+  };
+
+  const applyImportJson = (raw: string) => {
+    const res = importCustomLayerStylesJson(raw, customPresets, duplicateMode);
+    if (!res.ok) {
+      setOpNotice({ tone: "error", message: res.error ?? "読み込めませんでした。" });
+      return;
+    }
+    const next = [...res.imported, ...customPresets];
+    persistCustomLayerStyles(next, storage);
+    setCustomPresets(next);
+    const notes = [`${res.imported.length} 件を読み込みました`];
+    if (res.renamedCount > 0) notes.push(`別名追加 ${res.renamedCount} 件`);
+    if (res.skippedDuplicate > 0) notes.push(`重複スキップ ${res.skippedDuplicate} 件`);
+    if (res.skippedInvalid > 0) notes.push(`不正スキップ ${res.skippedInvalid} 件`);
+    setOpNotice({ tone: "ok", message: `${notes.join(" / ")}。` });
+  };
+
+  const handleJsonFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === "string" ? reader.result : "";
+      setJsonText(content);
+      applyImportJson(content);
+    };
+    reader.readAsText(file);
+    event.target.value = "";
   };
 
   const handleReset = () => {
@@ -259,11 +510,11 @@ export function LayerStylesPanel({
         </button>
         <button
           type="button"
-          disabled={disabled || !copiedStyle}
+          disabled={disabled || !effectiveCopied}
           data-testid="layer-styles-paste-button"
           onClick={handlePaste}
           title={
-            copiedStyle
+            effectiveCopied
               ? "コピー済みのレイヤースタイルを適用"
               : "先に別レイヤーでスタイルをコピーしてください"
           }
@@ -284,6 +535,59 @@ export function LayerStylesPanel({
           <span className="truncate">リセット</span>
         </button>
       </div>
+
+      {/* Selective Paste Controls */}
+      <div
+        data-testid="layer-styles-selective-paste"
+        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          {ALL_LAYER_STYLE_KEYS.map((key) => {
+            const checked = pasteKeys.includes(key);
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={disabled}
+                data-testid={`layer-styles-paste-key-${key}`}
+                aria-pressed={checked}
+                onClick={() => handleTogglePasteKey(key)}
+                className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                  checked
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {SELECTIVE_LABELS[key]}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          disabled={disabled || !effectiveCopied || pasteKeys.length === 0}
+          data-testid="layer-styles-selective-paste-btn"
+          onClick={handleSelectivePaste}
+          className="flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+        >
+          <ClipboardPaste className="h-3 w-3 shrink-0" />
+          <span>選択項目のみ貼付（{pasteKeys.length} 項目）</span>
+        </button>
+      </div>
+
+      {opNotice && (
+        <div
+          role={opNotice.tone === "error" ? "alert" : "status"}
+          data-testid="layer-styles-op-notice"
+          className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
+            opNotice.tone === "error"
+              ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--status-ok)]"
+          }`}
+        >
+          {opNotice.message}
+        </div>
+      )}
 
       {/* Live Miniature Preview Badge */}
       <div
@@ -336,37 +640,151 @@ export function LayerStylesPanel({
         </div>
       )}
 
-      {/* Pro Thumbnail / Title Preset Strip */}
+      {/* Pro Thumbnail / Title Preset Strip + Custom Styles & Favorites */}
       <div className="space-y-1">
-        <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-secondary)]">
-          <Sparkles className="h-3 w-3 text-[var(--accent-focus)]" />
-          <span>プロ用プリセット</span>
+        <div className="flex items-center justify-between gap-1 text-[10px] font-medium text-[var(--text-secondary)]">
+          <span className="inline-flex items-center gap-1">
+            <Sparkles className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>プロ用プリセット / 自作</span>
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="layer-styles-fav-filter-btn"
+            aria-pressed={favoriteOnly}
+            onClick={() => setFavoriteOnly((prev) => !prev)}
+            className={`inline-flex items-center gap-0.5 rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              favoriteOnly
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Star className={`h-2.5 w-2.5 ${favoriteOnly ? "fill-current" : ""}`} />
+            <span>お気に入り {activeFavoriteCount}</span>
+          </button>
+        </div>
+        <div data-testid="layer-styles-custom-section" className="flex items-center gap-1">
+          <input
+            type="text"
+            disabled={disabled}
+            data-testid="layer-styles-custom-name"
+            aria-label="自作スタイル名"
+            value={customName}
+            onChange={(e) => setCustomName(e.target.value)}
+            placeholder="自作スタイル名（例: 番組見出し）"
+            className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          />
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="layer-styles-save-custom-btn"
+            onClick={handleSaveCustom}
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <BookmarkPlus className="h-3 w-3 shrink-0" />
+            <span>保存</span>
+          </button>
         </div>
         <div data-testid="layer-styles-presets" className="grid grid-cols-1 gap-1">
-          {LAYER_STYLE_PRESETS.map((preset) => {
-            const isMatched = isMatchingLayerStylePreset(config, preset.id);
+          {sortedCustoms.map((custom) => {
+            const isFav = favoriteSet.has(custom.id);
             return (
-              <button
+              <div
+                key={custom.id}
+                data-custom-layer-style={custom.name}
+                className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/50 bg-[var(--bg-surface)] px-1.5 py-1"
+              >
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-fav-layer-style={custom.id}
+                  aria-pressed={isFav}
+                  aria-label={`${custom.name} をお気に入り${isFav ? "解除" : "登録"}`}
+                  onClick={() => handleToggleFavorite(custom.id)}
+                  className={`shrink-0 rounded-[2px] p-0.5 disabled:cursor-not-allowed disabled:opacity-100 ${
+                    isFav
+                      ? "text-[var(--tone-amber-fg)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    onChange(cloneLayerStyleConfig(custom.config));
+                    setOpNotice({ tone: "ok", message: `「${custom.name}」を適用しました。` });
+                  }}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-1 text-left text-[10px] font-medium text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-100"
+                >
+                  <span className="truncate">{custom.name}</span>
+                  <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] text-[var(--tone-blue-fg)]">
+                    自作
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-delete-layer-style={custom.name}
+                  aria-label={`${custom.name} を削除`}
+                  onClick={() => handleDeleteCustom(custom.id, custom.name)}
+                  className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:opacity-100"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+          {sortedBuiltins.map((preset) => {
+            const isMatched = isMatchingLayerStylePreset(config, preset.id);
+            const isFav = favoriteSet.has(preset.id);
+            return (
+              <div
                 key={preset.id}
-                type="button"
-                disabled={disabled}
-                data-layer-style-preset={preset.id}
-                aria-pressed={isMatched}
-                onClick={() => handlePresetClick(preset.id)}
-                title={preset.description}
-                className={`flex items-center justify-between gap-2 rounded-[2px] border px-2 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-1 transition-colors ${
                   isMatched
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <span className="truncate text-[10px] font-medium">{preset.label}</span>
-                <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                  {preset.englishLabel}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-fav-layer-style={preset.id}
+                  aria-pressed={isFav}
+                  aria-label={`${preset.label} をお気に入り${isFav ? "解除" : "登録"}`}
+                  onClick={() => handleToggleFavorite(preset.id)}
+                  className={`shrink-0 rounded-[2px] p-0.5 disabled:cursor-not-allowed disabled:opacity-100 ${
+                    isFav
+                      ? "text-[var(--tone-amber-fg)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-layer-style-preset={preset.id}
+                  aria-pressed={isMatched}
+                  onClick={() => handlePresetClick(preset.id)}
+                  title={preset.description}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <span className="truncate text-[10px] font-medium">{preset.label}</span>
+                  <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                    {preset.englishLabel}
+                  </span>
+                </button>
+              </div>
             );
           })}
+          {favoriteOnly && sortedCustoms.length === 0 && sortedBuiltins.length === 0 && (
+            <div className="rounded-[2px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
+              お気に入り登録されたスタイルがありません。星印から登録できます。
+            </div>
+          )}
         </div>
       </div>
 
@@ -849,6 +1267,201 @@ export function LayerStylesPanel({
             />
           </div>
         )}
+      </div>
+
+      {/* Global Light & Scale Effects */}
+      <div className="grid grid-cols-1 gap-1.5">
+        <div
+          data-testid="layer-styles-global-light"
+          className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+        >
+          <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-1">
+              <Sun className="h-3 w-3 text-[var(--accent-focus)]" />
+              <span>グローバル光源</span>
+            </span>
+            <label className="inline-flex items-center gap-1 font-normal">
+              <input
+                type="checkbox"
+                disabled={disabled}
+                data-testid="layer-styles-global-light-link"
+                checked={globalLightLinked}
+                onChange={(e) => setGlobalLightLinked(e.target.checked)}
+              />
+              <span>連動</span>
+            </label>
+          </div>
+          <div className="flex items-center gap-1">
+            <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+              <span className="shrink-0">角度</span>
+              <input
+                type="number"
+                disabled={disabled}
+                data-testid="layer-styles-global-angle"
+                min={-180}
+                max={180}
+                value={globalAngle}
+                onChange={(e) => setGlobalAngle(e.target.value)}
+                className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)]"
+              />
+            </label>
+            <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+              <span className="shrink-0">高度</span>
+              <input
+                type="number"
+                disabled={disabled}
+                data-testid="layer-styles-global-altitude"
+                min={0}
+                max={90}
+                value={globalAltitude}
+                onChange={(e) => setGlobalAltitude(e.target.value)}
+                className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)]"
+              />
+            </label>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="layer-styles-global-light-apply"
+              onClick={handleApplyGlobalLight}
+              className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              統一
+            </button>
+          </div>
+        </div>
+
+        <div
+          data-testid="layer-styles-scale-section"
+          className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+        >
+          <div className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+            <Maximize2 className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>効果の一括拡大縮小（25%〜400%）</span>
+          </div>
+          <div className="flex items-center gap-1">
+            {([50, 150, 200] as const).map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                disabled={disabled}
+                data-testid={`layer-styles-scale-${pct}`}
+                onClick={() => handleScaleEffects(pct)}
+                className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                {pct}%
+              </button>
+            ))}
+            <input
+              type="number"
+              disabled={disabled}
+              data-testid="layer-styles-scale-input"
+              aria-label="拡大縮小倍率 (%)"
+              min={MIN_SCALE_EFFECTS_PCT}
+              max={MAX_SCALE_EFFECTS_PCT}
+              value={scalePctInput}
+              onChange={(e) => setScalePctInput(e.target.value)}
+              className="h-[22px] w-full min-w-[44px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-center font-mono text-[10px] tabular-nums text-[var(--text-primary)]"
+            />
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="layer-styles-scale-apply"
+              onClick={() => handleScaleEffects()}
+              className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              適用
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* JSON Pack Export / Import */}
+      <div
+        data-testid="layer-styles-json-share"
+        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+      >
+        <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+          <span>自作スタイルパック JSON 共有</span>
+          <select
+            disabled={disabled}
+            aria-label="重複時の処理"
+            data-testid="layer-styles-dup-mode"
+            value={duplicateMode}
+            onChange={(e) => setDuplicateMode(e.target.value as "rename" | "skip")}
+            className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)]"
+          >
+            <option value="rename">重複は別名追加</option>
+            <option value="skip">重複はスキップ</option>
+          </select>
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="layer-styles-json-export-btn"
+            onClick={handleExportJson}
+            className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            書き出し
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="layer-styles-json-copy-btn"
+            onClick={() => void handleCopyJson()}
+            className="inline-flex h-[22px] items-center justify-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <ClipboardCopy className="h-2.5 w-2.5" />
+            <span>コピー</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="layer-styles-json-download-btn"
+            onClick={handleDownloadJson}
+            className="inline-flex h-[22px] items-center justify-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Download className="h-2.5 w-2.5" />
+            <span>保存</span>
+          </button>
+        </div>
+        <textarea
+          data-testid="layer-styles-json-textarea"
+          aria-label="レイヤースタイル共有 JSON"
+          disabled={disabled}
+          rows={3}
+          value={jsonText}
+          onChange={(e) => setJsonText(e.target.value)}
+          placeholder="共有用 JSON を貼り付け、または「書き出し」を押してください"
+          className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+        />
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="layer-styles-json-import-btn"
+            onClick={() => applyImportJson(jsonText)}
+            className="inline-flex h-[22px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Upload className="h-2.5 w-2.5" />
+            <span>JSON から読み込み</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => jsonFileInputRef.current?.click()}
+            className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            選択
+          </button>
+          <input
+            ref={jsonFileInputRef}
+            type="file"
+            accept=".json,.txt"
+            onChange={handleJsonFileChange}
+            className="hidden"
+          />
+        </div>
       </div>
     </section>
   );
