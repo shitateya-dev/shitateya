@@ -24,11 +24,11 @@ use crate::features::presets::domain::{
 use crate::features::project::application::ports::IdGeneratorPort;
 use crate::features::project::domain::{MediaAssetKind, ProjectError};
 use crate::features::timeline::domain::{
-    is_model3d_path, AdjustmentClip, ClipColorAdjustment, ClipFitMode, ClipPlacementMode,
-    ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
-    Model3dClipSpec, StyledTransitionSpec, SubtitleAnimation, SubtitlePosition, SubtitleStyle,
-    TimelineBlendMode, TimelineClip, TimelineError, TimelineSequence, TrackKind, TransitionKind,
-    TransitionSpec, TransitionStyle,
+    is_model3d_path, is_still_image_path, AdjustmentClip, ClipColorAdjustment, ClipFitMode,
+    ClipPlacementMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty,
+    KeyframeSpec, Model3dClipSpec, StyledTransitionSpec, SubtitleAnimation, SubtitlePosition,
+    SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineSequence, TrackKind,
+    TransitionKind, TransitionSpec, TransitionStyle,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,7 +173,7 @@ impl ShitateyaApp {
                     sequence.clip_model3d(&clip.id).is_some() || is_model3d_path(&clip.source_path);
                 let accepted_kinds = if is_3d {
                     vec!["model3d".to_string()]
-                } else if is_still_extension(&clip.source_path) {
+                } else if is_still_image_path(&clip.source_path) {
                     vec!["image".to_string(), "video".to_string()]
                 } else {
                     vec!["video".to_string(), "image".to_string()]
@@ -1319,13 +1319,4 @@ fn subtitle_style_to_template(style: &SubtitleStyle) -> PresetSubtitleTemplate {
         letter_spacing: style.letter_spacing,
         animation: animation.to_string(),
     }
-}
-
-fn is_still_extension(path: &str) -> bool {
-    path.rsplit('.').next().is_some_and(|ext| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"
-        )
-    })
 }
