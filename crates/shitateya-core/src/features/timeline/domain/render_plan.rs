@@ -43,6 +43,15 @@ use super::{
 /// streams so codec frame/packet boundaries never truncate the final segment early.
 const SPEED_RAMP_INPUT_READ_MARGIN_MS: u32 = 250;
 
+/// Returns `value` when finite, otherwise `fallback`.
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
 fn default_trim_path_scale() -> f64 {
     1.0
 }
@@ -275,18 +284,19 @@ pub struct DuckingWindow {
 impl DuckingWindow {
     /// Returns attenuation in dB (<= 0.0) contributed by this window at `time_ms`.
     pub fn attenuation_db_at(&self, time_ms: u32) -> f64 {
+        let attenuation_db = finite_or(self.attenuation_db, 0.0);
         if time_ms >= self.start_ms && time_ms <= self.end_ms {
-            return self.attenuation_db;
+            return attenuation_db;
         }
         let ramp_in_start = self.start_ms.saturating_sub(self.attack_ms);
         if self.attack_ms > 0 && time_ms >= ramp_in_start && time_ms < self.start_ms {
             let ratio = f64::from(time_ms - ramp_in_start) / f64::from(self.attack_ms);
-            return self.attenuation_db * ratio;
+            return attenuation_db * ratio;
         }
         let ramp_out_end = self.end_ms.saturating_add(self.release_ms);
         if self.release_ms > 0 && time_ms > self.end_ms && time_ms <= ramp_out_end {
             let ratio = 1.0 - (f64::from(time_ms - self.end_ms) / f64::from(self.release_ms));
-            return self.attenuation_db * ratio;
+            return attenuation_db * ratio;
         }
         0.0
     }
@@ -309,7 +319,10 @@ pub struct AudioTrackPlan {
 
 impl AudioTrackPlan {
     pub fn effective_gain_db(&self) -> f64 {
-        self.volume_db + self.gain_db
+        finite_or(
+            finite_or(self.volume_db, 0.0) + finite_or(self.gain_db, 0.0),
+            0.0,
+        )
     }
 }
 
@@ -2798,8 +2811,9 @@ fn build_filter_graph(
                 let mut base = format!(
                     "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=N/SR/TB"
                 );
-                if (clip.speed - 1.0).abs() > 1e-3 {
-                    for factor in decompose_atempo(clip.speed) {
+                let clip_speed = finite_or(clip.speed, 1.0);
+                if (clip_speed - 1.0).abs() > 1e-3 {
+                    for factor in decompose_atempo(clip_speed) {
                         base.push_str(&format!(",atempo={factor:.4}"));
                     }
                 }
@@ -2824,8 +2838,9 @@ fn build_filter_graph(
                     ",afade=t=out:st={fade_out_start:.3}:d={fade_out_sec:.3}"
                 ));
             }
-            if clip.clip_gain_db.abs() > 0.01 {
-                chain.push_str(&format!(",volume={:.2}dB", clip.clip_gain_db));
+            let clip_gain_db = finite_or(clip.clip_gain_db, 0.0);
+            if clip_gain_db.abs() > 0.01 {
+                chain.push_str(&format!(",volume={clip_gain_db:.2}dB"));
             }
             if clip.start_ms > 0 {
                 chain.push_str(&format!(",adelay={0}|{0},asetpts=N/SR/TB", clip.start_ms));
@@ -2864,8 +2879,9 @@ fn build_filter_graph(
         if track_gain_db.abs() > 0.01 {
             track_ops.push(format!("volume={track_gain_db:.2}dB"));
         }
-        if track.pan.abs() > 1e-4 {
-            track_ops.push(build_stereo_pan_filter(track.pan));
+        let track_pan = finite_or(track.pan, 0.0);
+        if track_pan.abs() > 1e-4 {
+            track_ops.push(build_stereo_pan_filter(track_pan));
         }
         for window in &track.ducking_windows {
             track_ops.push(build_ducking_volume_filter(window));
@@ -3123,8 +3139,9 @@ pub fn build_clip_audio_decode_filter(clip: &AudioClipPlan) -> String {
         build_audio_speed_ramp_prefix(0, 0, clip.duration_ms, clip.speed, ramp, &mut filters)
     } else {
         let mut base = "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=N/SR/TB".to_string();
-        if (clip.speed - 1.0).abs() > 1e-3 {
-            for factor in decompose_atempo(clip.speed) {
+        let clip_speed = finite_or(clip.speed, 1.0);
+        if (clip_speed - 1.0).abs() > 1e-3 {
+            for factor in decompose_atempo(clip_speed) {
                 base.push_str(&format!(",atempo={factor:.4}"));
             }
         }
@@ -3140,7 +3157,7 @@ pub fn build_clip_audio_decode_filter(clip: &AudioClipPlan) -> String {
 
 /// Decomposes an arbitrary speed multiplier into chained FFmpeg `atempo` factors in `[0.5, 2.0]`.
 fn decompose_atempo(speed: f64) -> Vec<f64> {
-    let mut rem = speed.clamp(0.1, 8.0);
+    let mut rem = finite_or(speed, 1.0).clamp(0.1, 8.0);
     let mut factors = Vec::new();
     while rem > 2.0 {
         factors.push(2.0);
@@ -3155,20 +3172,25 @@ fn decompose_atempo(speed: f64) -> Vec<f64> {
 }
 
 fn build_eq_filter(adj: &ClipColorAdjustment) -> Option<String> {
-    let is_neutral = adj.exposure.abs() < 1e-4
-        && adj.contrast.abs() < 1e-4
-        && adj.highlights.abs() < 1e-4
-        && adj.shadows.abs() < 1e-4
-        && adj.saturation.abs() < 1e-4;
+    let exposure = finite_or(adj.exposure, 0.0);
+    let contrast_in = finite_or(adj.contrast, 0.0);
+    let highlights = finite_or(adj.highlights, 0.0);
+    let shadows = finite_or(adj.shadows, 0.0);
+    let saturation_in = finite_or(adj.saturation, 0.0);
+    let is_neutral = exposure.abs() < 1e-4
+        && contrast_in.abs() < 1e-4
+        && highlights.abs() < 1e-4
+        && shadows.abs() < 1e-4
+        && saturation_in.abs() < 1e-4;
     if is_neutral {
         return None;
     }
 
     let brightness =
-        (adj.exposure * 0.12 + adj.shadows * 0.08 - adj.highlights * 0.04).clamp(-1.0, 1.0);
-    let contrast = (1.0 + adj.contrast * 0.5).clamp(0.1, 3.0);
-    let saturation = (1.0 + adj.saturation).clamp(0.0, 3.0);
-    let gamma = (1.0 + adj.shadows * 0.25 - adj.highlights * 0.15).clamp(0.1, 3.0);
+        finite_or(exposure * 0.12 + shadows * 0.08 - highlights * 0.04, 0.0).clamp(-1.0, 1.0);
+    let contrast = finite_or(1.0 + contrast_in * 0.5, 1.0).clamp(0.1, 3.0);
+    let saturation = finite_or(1.0 + saturation_in, 1.0).clamp(0.0, 3.0);
+    let gamma = finite_or(1.0 + shadows * 0.25 - highlights * 0.15, 1.0).clamp(0.1, 3.0);
 
     Some(format!(
         "eq=brightness={brightness:.3}:contrast={contrast:.3}:saturation={saturation:.3}:gamma={gamma:.3}"
@@ -3176,24 +3198,28 @@ fn build_eq_filter(adj: &ClipColorAdjustment) -> Option<String> {
 }
 
 fn build_colorbalance_filter(adj: &ClipColorAdjustment) -> Option<String> {
-    if adj.temperature.abs() < 1e-4 && adj.tint.abs() < 1e-4 {
+    let temperature = finite_or(adj.temperature, 0.0);
+    let tint = finite_or(adj.tint, 0.0);
+    if temperature.abs() < 1e-4 && tint.abs() < 1e-4 {
         return None;
     }
-    let rs = (adj.temperature * 0.25).clamp(-1.0, 1.0);
-    let bs = (-adj.temperature * 0.25).clamp(-1.0, 1.0);
-    let gs = (adj.tint * 0.25).clamp(-1.0, 1.0);
+    let rs = finite_or(temperature * 0.25, 0.0).clamp(-1.0, 1.0);
+    let bs_raw = finite_or(-temperature * 0.25, 0.0).clamp(-1.0, 1.0);
+    let bs = if bs_raw == 0.0 { 0.0 } else { bs_raw };
+    let gs = finite_or(tint * 0.25, 0.0).clamp(-1.0, 1.0);
     Some(format!("colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}"))
 }
 
 fn build_stereo_pan_filter(pan: f64) -> String {
-    let clamped = pan.clamp(-1.0, 1.0);
+    let clamped = finite_or(pan, 0.0).clamp(-1.0, 1.0);
     let left_gain = (1.0 - clamped).clamp(0.0, 1.0);
     let right_gain = (1.0 + clamped).clamp(0.0, 1.0);
     format!("pan=stereo|c0={left_gain:.4}*c0|c1={right_gain:.4}*c1")
 }
 
 fn build_ducking_volume_filter(window: &DuckingWindow) -> String {
-    let linear_gain = 10f64.powf(window.attenuation_db / 20.0);
+    let attenuation_db = finite_or(window.attenuation_db, 0.0).clamp(-240.0, 20.0);
+    let linear_gain = finite_or(10f64.powf(attenuation_db / 20.0), 1.0);
     let t0 = f64::from(window.start_ms) / 1_000.0;
     let t1 = f64::from(window.end_ms) / 1_000.0;
     let attack = f64::from(window.attack_ms.max(1)) / 1_000.0;
