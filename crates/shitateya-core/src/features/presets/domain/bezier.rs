@@ -4,10 +4,12 @@ use super::PresetError;
 
 const MIN_Y_CONTROL: f64 = -4.0;
 const MAX_Y_CONTROL: f64 = 4.0;
+const MAX_SAMPLE_STEPS: usize = 10_000;
 const NEWTON_ITERATIONS: usize = 8;
-const BISECTION_ITERATIONS: usize = 60;
-const SOLVE_EPSILON: f64 = 1e-10;
+const BISECTION_ITERATIONS: usize = 52;
+const SOLVE_EPSILON: f64 = 1e-13;
 const DERIVATIVE_EPSILON: f64 = 1e-9;
+const EARLY_EXIT_MIN_DERIVATIVE: f64 = 1e-4;
 
 /// Parametric cubic Bezier easing curve with endpoints fixed at `(0, 0)` and `(1, 1)`
 /// and control handles `(x1, y1)` and `(x2, y2)`.
@@ -133,17 +135,38 @@ impl CubicBezierCurve {
         if t >= 1.0 {
             return 1.0;
         }
-        if (self.x1 - self.y1).abs() < 1e-12 && (self.x2 - self.y2).abs() < 1e-12 {
+        if !self.x1.is_finite()
+            || !self.y1.is_finite()
+            || !self.x2.is_finite()
+            || !self.y2.is_finite()
+            || !(3.0 * self.y1).is_finite()
+            || !(3.0 * self.y2).is_finite()
+        {
             return t;
         }
 
-        let u = self.solve_curve_parameter(t);
-        self.sample_y(u)
+        let clamped = Self {
+            x1: self.x1.clamp(0.0, 1.0),
+            y1: self.y1,
+            x2: self.x2.clamp(0.0, 1.0),
+            y2: self.y2,
+        };
+        if (clamped.x1 - clamped.y1).abs() < 1e-12 && (clamped.x2 - clamped.y2).abs() < 1e-12 {
+            return t;
+        }
+
+        let u = clamped.solve_curve_parameter(t);
+        let y = clamped.sample_y(u);
+        if y.is_finite() {
+            y
+        } else {
+            t
+        }
     }
 
     /// Generates `steps + 1` evenly spaced `(t, y)` pairs across `[0.0, 1.0]` for UI previewing.
     pub fn sample_points(&self, steps: usize) -> Vec<(f64, f64)> {
-        let count = steps.max(1);
+        let count = steps.clamp(1, MAX_SAMPLE_STEPS);
         (0..=count)
             .map(|idx| {
                 let t = idx as f64 / count as f64;
@@ -161,7 +184,11 @@ impl CubicBezierCurve {
 
         for _ in 0..NEWTON_ITERATIONS {
             let err = self.sample_x(u) - target_x;
-            if err.abs() < tol {
+            if err == 0.0 {
+                return u;
+            }
+            let dx = self.sample_dx(u);
+            if err.abs() < tol && dx.abs() > EARLY_EXIT_MIN_DERIVATIVE {
                 return u;
             }
             if err < 0.0 {
@@ -170,7 +197,6 @@ impl CubicBezierCurve {
                 hi = u;
             }
 
-            let dx = self.sample_dx(u);
             if dx.abs() > DERIVATIVE_EPSILON {
                 let candidate = u - err / dx;
                 if candidate > lo && candidate < hi {
@@ -183,7 +209,11 @@ impl CubicBezierCurve {
 
         for _ in 0..BISECTION_ITERATIONS {
             let err = self.sample_x(u) - target_x;
-            if err.abs() < tol || (hi - lo) < 1e-14 {
+            let dx = self.sample_dx(u);
+            if err == 0.0
+                || (hi - lo) < 1e-14
+                || (err.abs() < tol && dx.abs() > EARLY_EXIT_MIN_DERIVATIVE)
+            {
                 break;
             }
             if err < 0.0 {
@@ -198,23 +228,23 @@ impl CubicBezierCurve {
     }
 
     fn sample_x(&self, u: f64) -> f64 {
-        let cx = 3.0 * self.x1;
-        let bx = 3.0 * (self.x2 - self.x1) - cx;
-        let ax = 1.0 - cx - bx;
-        ((ax * u + bx) * u + cx) * u
+        let omt = 1.0 - u;
+        let omt2 = omt * omt;
+        let u2 = u * u;
+        (3.0 * omt2 * u) * self.x1 + (3.0 * omt * u2) * self.x2 + u2 * u
     }
 
     fn sample_dx(&self, u: f64) -> f64 {
-        let cx = 3.0 * self.x1;
-        let bx = 3.0 * (self.x2 - self.x1) - cx;
-        let ax = 1.0 - cx - bx;
-        (3.0 * ax * u + 2.0 * bx) * u + cx
+        let omt = 1.0 - u;
+        3.0 * omt * omt * self.x1
+            + 6.0 * omt * u * (self.x2 - self.x1)
+            + 3.0 * u * u * (1.0 - self.x2)
     }
 
     fn sample_y(&self, u: f64) -> f64 {
-        let cy = 3.0 * self.y1;
-        let by = 3.0 * (self.y2 - self.y1) - cy;
-        let ay = 1.0 - cy - by;
-        ((ay * u + by) * u + cy) * u
+        let omt = 1.0 - u;
+        let omt2 = omt * omt;
+        let u2 = u * u;
+        (3.0 * omt2 * u) * self.y1 + (3.0 * omt * u2) * self.y2 + u2 * u
     }
 }
