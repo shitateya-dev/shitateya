@@ -1734,15 +1734,7 @@ impl ShitateyaApp {
                     .and_then(|n| n.to_str())
                     .unwrap_or("Clip")
                     .to_string();
-                let ext = path
-                    .rsplit('.')
-                    .next()
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_default();
-                let is_aud = matches!(
-                    ext.as_str(),
-                    "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus"
-                );
+                let is_aud = is_audio_source_path(path);
                 (
                     path.clone(),
                     item.name.clone().unwrap_or(fallback_name),
@@ -4022,4 +4014,15 @@ impl ShitateyaApp {
             )?,
         )
     }
+}
+
+const AUDIO_CLIP_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus"];
+
+fn is_audio_source_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let Some((stem, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty() && AUDIO_CLIP_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
 }
