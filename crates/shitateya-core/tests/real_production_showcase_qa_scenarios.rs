@@ -904,6 +904,19 @@ fn production_1_collage_letterbox_lut_dissolve_subtitle_audio_ducking_qa() {
 
     // 4. 個別演出の非脱落確認
     let f2200 = decode_png(&preview_before[2]);
+    // (a) 上端映画風黒帯が実際に黒として描画されていること（黒帯脱落の防止）
+    let top_bar_non_black = (0..w)
+        .flat_map(|x| (0..bar_h.saturating_sub(2)).map(move |y| (x, y)))
+        .filter(|&(x, y)| {
+            let p = f2200.get_pixel(x, y);
+            p[0] > 8 || p[1] > 8 || p[2] > 8
+        })
+        .count();
+    println!("[Prod1] Non-black pixels inside upper letterbox bar: {top_bar_non_black}");
+    assert_eq!(
+        top_bar_non_black, 0,
+        "Upper cinema letterbox bar missing or polluted (non_black={top_bar_non_black})"
+    );
     let sub_band_yellow = (0..w)
         .flat_map(|x| (h * 60 / 100..h).map(move |y| (x, y)))
         .filter(|&(x, y)| {
@@ -1576,6 +1589,10 @@ fn production_2_vertical_9x16_23976_mograph_3d_depth_matte_cache_qa() {
         .expect("video dur");
     println!("[Prod2] r_fps={r_fps} avg_fps={avg_fps} nb_frames={nb_frames} dur={v_dur:.3}s");
     assert_eq!(r_fps, "24000/1001", "unexpected r_frame_rate: {r_fps}");
+    assert_eq!(
+        avg_fps, "24000/1001",
+        "unexpected avg_frame_rate: {avg_fps}"
+    );
     assert!(
         (52..=54).contains(&nb_frames),
         "unexpected nb_frames={nb_frames} (expected 52..=54 for 2.2s @ 23.976fps)"
@@ -1842,13 +1859,25 @@ fn production_2_vertical_9x16_23976_mograph_3d_depth_matte_cache_qa() {
         let report = app
             .analyze_preview_cache_invalidation(&pid, plan_before, Some("half"), &[])
             .expect("analyze invalidation");
+        let after_plan = app.inspect_preview_cache(&pid, Some("half")).unwrap();
+        let changed_hashes = plan_before
+            .segments
+            .iter()
+            .zip(after_plan.segments.iter())
+            .filter(|(b, a)| b.hash != a.hash)
+            .count();
         println!(
-            "[Prod2] Cache invalidation [{label}]: invalidated={:?} reused={:?}",
+            "[Prod2] Cache invalidation [{label}]: invalidated={:?} reused={:?} changed_hashes={changed_hashes}",
             report.invalidated_indices, report.reused_indices
         );
-        assert!(
-            !report.invalidated_indices.is_empty(),
-            "PreviewCache was NOT invalidated after mutating [{label}]"
+        assert_eq!(
+            report.invalidated_indices,
+            vec![0, 1],
+            "PreviewCache did NOT invalidate both segments [0, 1] after mutating [{label}]"
+        );
+        assert_eq!(
+            changed_hashes, 2,
+            "PreviewCache hashes did NOT change for both segments after mutating [{label}]"
         );
     };
 
@@ -2398,13 +2427,21 @@ fn production_3_photo_multilayer_blends_masks_selection_3d_psd_roundtrip_qa() {
             "JPEG corner ({x},{y}) should be white-matted, got {p:?}"
         );
     }
+    // 等倍 JPEG の半透明境界 (x=18, y=60: 元 [28,56,110,128] -> 黒合成 [14,28,55] / 白合成 [142,156,183])
+    let full_edge_px = jpg_img.get_pixel(18, 60);
+    println!("[Prod3] Full-size JPEG semi-transparent edge px={full_edge_px:?}");
+    assert!(
+        full_edge_px[0] >= 100 && full_edge_px[1] >= 120 && full_edge_px[2] >= 150,
+        "Full-size JPEG semi-transparent edge is not white-matted (black fringe?): {full_edge_px:?}"
+    );
+    // 縮小 JPEG の半透明境界 (x=9, y=30: 実測白合成 [127,171,216] / 黒合成最大 ~55)
     let jpg_small = image::open(&jpg_small_path)
         .expect("open small jpg")
         .to_rgba8();
     let edge_px = jpg_small.get_pixel(9, 30);
     println!("[Prod3] Resized JPEG semi-transparent edge px={edge_px:?}");
     assert!(
-        edge_px[0] > 40 || edge_px[1] > 40 || edge_px[2] > 40,
+        edge_px[0] >= 90 && edge_px[1] >= 120 && edge_px[2] >= 150,
         "Resized JPEG semi-transparent edge shows black fringe: {edge_px:?}"
     );
 
@@ -2765,6 +2802,42 @@ fn cross_feature_model3d_clip_on_depth_camera_plane_stays_visible_and_matches_ex
         psnr >= 28.0 && ssim >= 0.96,
         "3D+DepthCamera preview/export diverged: PSNR={psnr:.2}dB SSIM={ssim:.4}"
     );
+
+    // model3d_renderer: None 経路ではサイレント消失せず明示エラーを返すこと
+    {
+        use shitateya_core::features::timeline::adapters::{
+            FfmpegAudioClipDecoder, FfmpegVideoExporter,
+        };
+        use shitateya_core::features::timeline::domain::{
+            ResolvedVideoEncoding, TimelineRenderPlan,
+        };
+        let seq = app.get_timeline(&pid).unwrap();
+        let no_3d_out = root.join("bug1_no_renderer.mp4");
+        let plan = TimelineRenderPlan::from_sequence(
+            &seq,
+            &VideoExportSpec {
+                output_path: no_3d_out.to_string_lossy().to_string(),
+                width: w,
+                height: h,
+                fps,
+                mix_preset: AudioMixPreset::FullMix,
+                include_subtitles: false,
+            },
+        )
+        .unwrap();
+        let err = FfmpegVideoExporter
+            .export_video_encoded_with_decoder(
+                &plan,
+                &ResolvedVideoEncoding::defaults_for(fps),
+                &FfmpegAudioClipDecoder::default(),
+            )
+            .expect_err("3D depth plane export without model3d_renderer must return Err");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("3D") && msg.contains("レンダラー"),
+            "unexpected error for missing model3d_renderer: {msg}"
+        );
+    }
 }
 
 /// Bug #2: 23.976fps (24000/1001) の有理フレームレート下で DepthCamera の書き出し FIFO が
@@ -2874,19 +2947,32 @@ fn cross_feature_depth_camera_export_honors_rational_23976_fps() {
             .bytes,
     );
     let out_mp4 = root.join("bug2_23976.mp4");
-    app.export_video_with_encoding(
-        &pid,
-        &VideoExportSpec {
-            output_path: out_mp4.to_string_lossy().to_string(),
-            width: w,
-            height: h,
-            fps: 24,
-            mix_preset: AudioMixPreset::FullMix,
-            include_subtitles: false,
-        },
-        &fast_export_encoding(),
-    )
-    .expect("export bug2 mp4");
+    let export_res = app
+        .export_video_with_encoding(
+            &pid,
+            &VideoExportSpec {
+                output_path: out_mp4.to_string_lossy().to_string(),
+                width: w,
+                height: h,
+                fps: 24,
+                mix_preset: AudioMixPreset::FullMix,
+                include_subtitles: false,
+            },
+            &fast_export_encoding(),
+        )
+        .expect("export bug2 mp4");
+    let depth_input_rate = export_res
+        .ffmpeg_args
+        .windows(4)
+        .find(|win| win[0] == "-framerate" && win[2] == "-i" && win[3].contains("depth_camera"))
+        .map(|win| win[1].as_str());
+    println!("[Bug2] depth_camera FIFO -framerate arg = {depth_input_rate:?}");
+    assert_eq!(
+        depth_input_rate,
+        Some("24000/1001"),
+        "depth_camera FIFO -framerate must use rational rate 24000/1001, args={:?}",
+        export_res.ffmpeg_args
+    );
     let mp4_f24 = extract_mp4_frame_at_index(&out_mp4, 24, &root.join("bug2_f24.png"));
     let (psnr, ssim) = compute_psnr_and_ssim(&prev_f24, &mp4_f24);
     println!(

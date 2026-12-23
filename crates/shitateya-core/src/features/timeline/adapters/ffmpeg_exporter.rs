@@ -587,7 +587,7 @@ impl FfmpegVideoExporter {
                 "-video_size".to_string(),
                 format!("{}x{}", plan.width, plan.height),
                 "-framerate".to_string(),
-                plan.fps.to_string(),
+                fps_rate.clone(),
                 "-i".to_string(),
                 fifo_path.to_string_lossy().to_string(),
             ]);

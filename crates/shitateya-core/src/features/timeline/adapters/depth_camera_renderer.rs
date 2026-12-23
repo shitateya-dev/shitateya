@@ -677,9 +677,13 @@ fn load_plane_source_rgba(
             stage_width,
             stage_height,
         )?;
-        let Some(img) = RgbaImage::from_raw(stage_width, stage_height, rgba) else {
-            return Ok(None);
-        };
+        let expected_len = (stage_width as usize) * (stage_height as usize) * 4;
+        let actual_len = rgba.len();
+        let img = RgbaImage::from_raw(stage_width, stage_height, rgba).ok_or_else(|| {
+            TimelineError::Preview(format!(
+                "奥行きステージの 3D 描画バッファ長が不正です: expected={expected_len}, actual={actual_len} ({stage_width}x{stage_height})"
+            ))
+        })?;
         Arc::new(img)
     } else if plane.is_still_image {
         if let Some(cached) = image_cache.get(plane.source_path) {
@@ -885,6 +889,12 @@ impl DepthCameraFifoSession {
             .collect();
         if depth_layers.is_empty() {
             return Ok(None);
+        }
+        if depth_layers.iter().any(VideoLayerPlan::is_model3d) && model3d_renderer.is_none() {
+            return Err(TimelineError::Export(
+                "3D モデルクリップを含む多層カメラ書き出しには 3D レンダラーの接続が必要です"
+                    .to_string(),
+            ));
         }
 
         let fps = plan.fps.max(1);
