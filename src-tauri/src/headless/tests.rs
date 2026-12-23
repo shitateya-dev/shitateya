@@ -1648,6 +1648,47 @@ mod sns_export_finish_entry_tests {
                 }),
             )
             .is_err());
+
+        // Symlink input_path is rejected
+        #[cfg(unix)]
+        {
+            let link_path = dir.join("link.edl");
+            std::os::unix::fs::symlink(&edl_path, &link_path).unwrap();
+            assert!(executor
+                .execute_tool(
+                    "import_timeline_interchange",
+                    &json!({
+                        "project_path": dst_project.to_string_lossy(),
+                        "format": "edl",
+                        "input_path": link_path.to_string_lossy()
+                    }),
+                )
+                .is_err());
+        }
+
+        // B6: Tauri IPC ExportTimelineInterchangeInput defaults include_audio/include_markers to true
+        let ipc_in: crate::contracts::ExportTimelineInterchangeInput =
+            serde_json::from_value(json!({
+                "projectId": "p1",
+                "format": "edl"
+            }))
+            .unwrap();
+        assert!(ipc_in.include_audio);
+        assert!(ipc_in.include_markers);
+
+        // DF mismatch append (29.97 DF into 24 NDF) is rejected without mutating dst_project
+        let df_edl = "TITLE: DF\nFCM: DROP FRAME\n* SHITATEYA_FPS: 30000/1001\n";
+        assert!(executor
+            .execute_tool(
+                "import_timeline_interchange",
+                &json!({
+                    "project_path": dst_project.to_string_lossy(),
+                    "format": "edl",
+                    "content": df_edl
+                }),
+            )
+            .is_err());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

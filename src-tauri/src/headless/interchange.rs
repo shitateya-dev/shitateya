@@ -69,6 +69,16 @@ fn read_bounded_interchange_file(path_str: &str) -> Result<String, AgentBridgeEr
     let file = fs::File::open(path).map_err(|err| {
         AgentBridgeError::InvalidRequest(format!("入力ファイル '{path_str}' を開けません: {err}"))
     })?;
+    let opened_meta = file.metadata().map_err(|err| {
+        AgentBridgeError::InvalidRequest(format!(
+            "入力ファイル '{path_str}' の属性を確認できません: {err}"
+        ))
+    })?;
+    if !opened_meta.file_type().is_file() {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "入力パス '{path_str}' は通常ファイルではありません"
+        )));
+    }
     let mut bytes = Vec::new();
     file.take((MAX_INTERCHANGE_BYTES as u64) + 1)
         .read_to_end(&mut bytes)

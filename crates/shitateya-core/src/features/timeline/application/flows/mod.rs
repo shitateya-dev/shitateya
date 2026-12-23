@@ -1012,7 +1012,28 @@ impl<'a> TimelineFlows<'a> {
             )?,
         };
         if !options.replace_existing {
-            let is_empty_import = parsed.sequence.tracks.is_empty()
+            // Always validate fps/DF compatibility before checking for empty no-op.
+            let target_rate = current.rational_fps();
+            let incoming_rate = parsed.sequence.rational_fps();
+            if target_rate != incoming_rate {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "追記先のフレームレート ({}) と取り込みデータ ({}) が一致しません（全置換には replace_existing: true を指定してください）",
+                    target_rate.display_label(),
+                    incoming_rate.display_label()
+                )));
+            }
+            if current.drop_frame_timecode != parsed.sequence.drop_frame_timecode {
+                return Err(TimelineError::InvalidSpec(
+                    "追記先のドロップフレーム設定と取り込みデータが一致しません（全置換には replace_existing: true を指定してください）"
+                        .to_string(),
+                ));
+            }
+            let has_new_tracks = parsed
+                .sequence
+                .tracks
+                .iter()
+                .any(|inc| !current.tracks.iter().any(|cur| cur.id == inc.id));
+            let is_empty_import = !has_new_tracks
                 && parsed.sequence.markers.is_empty()
                 && parsed.summary.clip_count == 0;
             if is_empty_import {

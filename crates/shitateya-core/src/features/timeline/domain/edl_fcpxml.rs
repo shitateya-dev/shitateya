@@ -420,11 +420,12 @@ fn hex_nibble(b: u8) -> Result<u8, TimelineError> {
     }
 }
 
-fn encode_uri_path_bytes(path: &str) -> String {
+fn encode_uri_path_bytes_with_colon(path: &str, keep_colon: bool) -> String {
     let mut out = String::with_capacity(path.len() + 16);
     for &b in path.as_bytes() {
-        let safe =
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/' | b':');
+        let safe = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/')
+            || (keep_colon && b == b':');
         if safe {
             out.push(b as char);
         } else {
@@ -434,6 +435,10 @@ fn encode_uri_path_bytes(path: &str) -> String {
         }
     }
     out
+}
+
+fn encode_uri_path_bytes(path: &str) -> String {
+    encode_uri_path_bytes_with_colon(path, true)
 }
 
 fn upper_hex_digit(v: u8) -> char {
@@ -471,7 +476,8 @@ fn source_path_to_fcpxml_src(path: &str) -> Result<String, TimelineError> {
         let slash = path.replace('\\', "/");
         Ok(format!("file:///{}", encode_uri_path_bytes(&slash)))
     } else {
-        Ok(encode_uri_path_bytes(path))
+        // Encode ':' inside bare relative paths so scheme detection on import won't misclassify them.
+        Ok(encode_uri_path_bytes_with_colon(path, false))
     }
 }
 
@@ -1059,8 +1065,10 @@ pub fn export_timeline_to_edl(
         out.push_str(&format!(
             "{event_num:03}  {reel:<8} {channel:<5} {edit_col} {src_in_tc} {src_out_tc} {rec_in_tc} {rec_out_tc}\n"
         ));
-        if !is_unit_speed(item.speed) {
+        if item.speed_ramp.is_some() || !is_unit_speed(item.speed) {
             speed_modified_count += 1;
+        }
+        if !is_unit_speed(item.speed) {
             let m2_fps = rate.as_f64() * item.speed;
             out.push_str(&format!(
                 "M2   {reel:<8} {m2_fps:07.3}                {src_in_tc}\n"
@@ -1766,14 +1774,9 @@ pub fn import_edl_to_timeline(
     for track in &mut sequence.tracks {
         track.sort_clips();
     }
-    // Keep track ordering deterministic (video tracks first, then audio tracks, sorted by id)
-    // regardless of whether a leading <gap> carried connected clips before the first V1 clip.
-    sequence.tracks.sort_by(|a, b| {
-        a.kind
-            .is_audio()
-            .cmp(&b.kind.is_audio())
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    // Preserve EDL track declaration order (and video-before-audio order for undeclared channels)
+    // without scrambling non-lexical track IDs such as v_main/v_bg or v1/v10.
+    sequence.tracks.sort_by_key(|t| t.kind.is_audio());
     sequence
         .markers
         .sort_by(|a, b| a.time_ms.cmp(&b.time_ms).then_with(|| a.id.cmp(&b.id)));
@@ -1854,17 +1857,16 @@ fn write_fcpxml_timemap(
     rate: RationalFps,
 ) -> Result<(), TimelineError> {
     if let Some(ramp) = item.speed_ramp {
-        if ramp.segments.is_empty() {
+        let resolved = ramp.resolved_segments();
+        if resolved.is_empty() {
             return Ok(());
         }
         out.push_str(&format!("{indent}<timeMap>\n"));
         let mut src_acc_num: u128 = 0;
-        let first_start_ms = ramp.segments[0].start_ms;
         out.push_str(&format!(
-            "{indent}  <timept time=\"{}\" value=\"0s\" interp=\"linear\"/>\n",
-            format_fcpxml_ms_s(first_start_ms)
+            "{indent}  <timept time=\"0s\" value=\"0s\" interp=\"linear\"/>\n"
         ));
-        for seg in &ramp.segments {
+        for seg in &resolved {
             seg.validate()?;
             let dur_ms = seg.output_duration_ms();
             let delta_src = (f64::from(dur_ms) * 1_000.0 * seg.speed).round() as u128; // microseconds
@@ -1877,9 +1879,24 @@ fn write_fcpxml_timemap(
         }
         out.push_str(&format!("{indent}</timeMap>\n"));
     } else if !is_unit_speed(item.speed) {
-        let src_dur_frames = source_duration_frames_for_speed(item.duration_frames, item.speed)?;
-        let out_dur = format_fcpxml_frames_s(item.duration_frames, rate);
-        let src_dur = format_fcpxml_frames_s(src_dur_frames, rate);
+        let valid_speed = validate_speed(item.speed, "timeMap")?;
+        let out_us_n = u128::from(item.duration_frames)
+            .checked_mul(u128::from(rate.den))
+            .and_then(|v| v.checked_mul(1_000_000))
+            .ok_or_else(|| {
+                TimelineError::InvalidSpec("timeMap 出力尺がオーバーフローしました".to_string())
+            })?;
+        let r_num = u128::from(rate.num);
+        let out_us = (out_us_n / r_num) + u128::from((out_us_n % r_num) >= r_num.div_ceil(2));
+        let src_us_f = (out_us as f64) * valid_speed;
+        if !src_us_f.is_finite() || src_us_f > u128::MAX as f64 {
+            return Err(TimelineError::InvalidSpec(
+                "timeMap 素材尺がオーバーフローしました".to_string(),
+            ));
+        }
+        let src_us = (src_us_f.round() as u128).max(1);
+        let out_dur = format_reduced_rational_s(out_us, 1_000_000);
+        let src_dur = format_reduced_rational_s(src_us, 1_000_000);
         out.push_str(&format!("{indent}<timeMap>\n"));
         out.push_str(&format!(
             "{indent}  <timept time=\"0s\" value=\"0s\" interp=\"linear\"/>\n"
@@ -1948,6 +1965,7 @@ pub fn export_timeline_to_fcpxml(
     for item in &items {
         let src_uri = source_path_to_fcpxml_src(&item.clip.source_path)?;
         if let Some(entry) = asset_meta.iter_mut().find(|(_, _, u, _, _)| u == &src_uri) {
+            asset_ids.insert(item.clip.source_path.clone(), entry.0.clone());
             if item.track_is_audio {
                 entry.4 = true;
             } else {
@@ -2361,10 +2379,15 @@ impl<'a> XmlParser<'a> {
 
     fn consume_comment(&mut self) -> Result<(), TimelineError> {
         let rest = self.rest();
-        let end = rest.find("-->").ok_or_else(|| {
+        if !rest.starts_with("<!--") || rest.len() < 7 {
+            return Err(TimelineError::InvalidSpec(
+                "XML コメントが閉じられていません".to_string(),
+            ));
+        }
+        let end = rest[4..].find("-->").ok_or_else(|| {
             TimelineError::InvalidSpec("XML コメントが閉じられていません".to_string())
         })?;
-        self.pos += end + 3;
+        self.pos += 4 + end + 3;
         Ok(())
     }
 
@@ -2564,8 +2587,20 @@ impl<'a> XmlParser<'a> {
 
         let mut children = Vec::new();
         let mut text = String::new();
+        let mut text_chars = 0usize;
+        let mut pending_text = String::new();
+        let mut pending_chars = 0usize;
+        let mut pending_has_non_ws = false;
         while !self.rest().is_empty() {
             if self.rest().starts_with("</") {
+                if pending_has_non_ws {
+                    if text_chars + pending_chars > MAX_INTERCHANGE_TEXT_CHARS {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "XML テキスト長が上限 ({MAX_INTERCHANGE_TEXT_CHARS} 文字) を超えています"
+                        )));
+                    }
+                    text.push_str(&pending_text);
+                }
                 self.pos += 2;
                 let close_name = self.parse_name()?;
                 self.skip_ws();
@@ -2587,6 +2622,18 @@ impl<'a> XmlParser<'a> {
                     text,
                 });
             } else if self.rest().starts_with("<!--") {
+                if pending_has_non_ws {
+                    if text_chars + pending_chars > MAX_INTERCHANGE_TEXT_CHARS {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "XML テキスト長が上限 ({MAX_INTERCHANGE_TEXT_CHARS} 文字) を超えています"
+                        )));
+                    }
+                    text.push_str(&pending_text);
+                    text_chars += pending_chars;
+                }
+                pending_text.clear();
+                pending_chars = 0;
+                pending_has_non_ws = false;
                 self.consume_comment()?;
             } else if self.rest().starts_with("<!") {
                 return Err(TimelineError::InvalidSpec(
@@ -2594,24 +2641,46 @@ impl<'a> XmlParser<'a> {
                         .to_string(),
                 ));
             } else if self.rest().starts_with('<') {
+                // Drop whitespace-only inter-element formatting text so large FCPXML files
+                // don't exhaust MAX_INTERCHANGE_TEXT_CHARS on indentation alone.
+                if pending_has_non_ws {
+                    if text_chars + pending_chars > MAX_INTERCHANGE_TEXT_CHARS {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "XML テキスト長が上限 ({MAX_INTERCHANGE_TEXT_CHARS} 文字) を超えています"
+                        )));
+                    }
+                    text.push_str(&pending_text);
+                    text_chars += pending_chars;
+                }
+                pending_text.clear();
+                pending_chars = 0;
+                pending_has_non_ws = false;
                 children.push(self.parse_element(depth + 1)?);
             } else {
                 let ch = self.rest().chars().next().unwrap();
-                if ch == '&' {
-                    text.push(self.parse_entity()?);
+                let emitted = if ch == '&' {
+                    self.parse_entity()?
                 } else {
                     if ch.is_control() && !matches!(ch, '\t' | '\r' | '\n') {
                         return Err(TimelineError::InvalidSpec(
                             "XML テキスト内に禁止された制御文字があります".to_string(),
                         ));
                     }
-                    text.push(ch);
                     self.pos += ch.len_utf8();
+                    ch
+                };
+                if !emitted.is_ascii_whitespace() {
+                    pending_has_non_ws = true;
                 }
-                if text.chars().count() > MAX_INTERCHANGE_TEXT_CHARS {
-                    return Err(TimelineError::InvalidSpec(format!(
-                        "XML テキスト長が上限 ({MAX_INTERCHANGE_TEXT_CHARS} 文字) を超えています"
-                    )));
+                if pending_has_non_ws || !pending_text.is_empty() {
+                    pending_text.push(emitted);
+                    pending_chars += 1;
+                    if pending_has_non_ws && text_chars + pending_chars > MAX_INTERCHANGE_TEXT_CHARS
+                    {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "XML テキスト長が上限 ({MAX_INTERCHANGE_TEXT_CHARS} 文字) を超えています"
+                        )));
+                    }
                 }
             }
         }
@@ -2642,17 +2711,44 @@ impl RationalSec {
         if num == 0 {
             return Ok(Self { num: 0, den: 1 });
         }
+        let neg = num < 0;
         let g = gcd_u128(num.unsigned_abs(), den);
+        let abs_num = num.unsigned_abs() / g;
+        let red_den = den / g;
+        let signed_num = if neg {
+            if abs_num == (i128::MAX as u128) + 1 {
+                i128::MIN
+            } else {
+                let pos = i128::try_from(abs_num).map_err(|_| {
+                    TimelineError::InvalidSpec(
+                        "FCPXML 時刻分子がオーバーフローしました".to_string(),
+                    )
+                })?;
+                pos.checked_neg().ok_or_else(|| {
+                    TimelineError::InvalidSpec(
+                        "FCPXML 時刻分子がオーバーフローしました".to_string(),
+                    )
+                })?
+            }
+        } else {
+            i128::try_from(abs_num).map_err(|_| {
+                TimelineError::InvalidSpec("FCPXML 時刻分子がオーバーフローしました".to_string())
+            })?
+        };
         Ok(Self {
-            num: num / g as i128,
-            den: den / g,
+            num: signed_num,
+            den: red_den,
         })
     }
 
     fn add(self, other: Self) -> Result<Self, TimelineError> {
         let g = gcd_u128(self.den, other.den);
-        let lhs_scale = (other.den / g) as i128;
-        let rhs_scale = (self.den / g) as i128;
+        let lhs_scale = i128::try_from(other.den / g).map_err(|_| {
+            TimelineError::InvalidSpec("FCPXML 時刻加算の係数がオーバーフローしました".to_string())
+        })?;
+        let rhs_scale = i128::try_from(self.den / g).map_err(|_| {
+            TimelineError::InvalidSpec("FCPXML 時刻加算の係数がオーバーフローしました".to_string())
+        })?;
         let n1 = self.num.checked_mul(lhs_scale).ok_or_else(|| {
             TimelineError::InvalidSpec("FCPXML 時刻加算がオーバーフローしました".to_string())
         })?;
@@ -2696,7 +2792,7 @@ impl RationalSec {
                 "{label} のフレーム換算分母がオーバーフローしました"
             ))
         })?;
-        let frames = (n + d / 2) / d;
+        let frames = (n / d) + u128::from((n % d) >= d.div_ceil(2));
         u64::try_from(frames).map_err(|_| {
             TimelineError::InvalidSpec(format!("{label} のフレーム番号が u64 範囲を超えています"))
         })
@@ -2711,7 +2807,7 @@ impl RationalSec {
         let n = (self.num as u128).checked_mul(1_000).ok_or_else(|| {
             TimelineError::InvalidSpec(format!("{label} のミリ秒換算がオーバーフローしました"))
         })?;
-        let ms = (n + self.den / 2) / self.den;
+        let ms = (n / self.den) + u128::from((n % self.den) >= self.den.div_ceil(2));
         u32::try_from(ms).map_err(|_| {
             TimelineError::InvalidSpec(format!("{label} のミリ秒が u32 範囲を超えています"))
         })
@@ -3036,6 +3132,7 @@ pub fn import_fcpxml_to_timeline(
     let mut assets: BTreeMap<String, FcpxmlParsedAsset> = BTreeMap::new();
     let mut seen_res_ids = BTreeSet::new();
 
+    // Two-pass resource parsing so <asset format="r1"> declared before <format id="r1"> is accepted.
     for res in &resources.children {
         let rid = res.attr("id").ok_or_else(|| {
             TimelineError::InvalidSpec(format!(
@@ -3049,76 +3146,77 @@ pub fn import_fcpxml_to_timeline(
                 "<resources> 内に重複 id '{rid}' があります"
             )));
         }
-        match res.name.as_str() {
-            "format" => {
-                let fd_raw = res.attr("frameDuration").ok_or_else(|| {
-                    TimelineError::InvalidSpec(format!(
-                        "<format id='{rid}'> に frameDuration がありません"
-                    ))
-                })?;
-                let fd = parse_fcpxml_time(fd_raw, "format/@frameDuration")?;
-                if fd.num <= 0 {
-                    return Err(TimelineError::InvalidSpec(format!(
-                        "<format id='{rid}'> の frameDuration は正の値でなければなりません"
-                    )));
-                }
-                let fps_num = u32::try_from(fd.den).map_err(|_| {
-                    TimelineError::InvalidSpec("frameDuration 分母が u32 範囲外です".to_string())
-                })?;
-                let fps_den = u32::try_from(fd.num as u128).map_err(|_| {
-                    TimelineError::InvalidSpec("frameDuration 分子が u32 範囲外です".to_string())
-                })?;
-                let rate = RationalFps::new(fps_num, fps_den)?;
-                let w = res
-                    .attr("width")
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .filter(|&v| v > 0)
-                    .unwrap_or(1920);
-                let h = res
-                    .attr("height")
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .filter(|&v| v > 0)
-                    .unwrap_or(1080);
-                formats.insert(rid.to_string(), (rate, w, h));
+        if res.name == "format" {
+            let fd_raw = res.attr("frameDuration").ok_or_else(|| {
+                TimelineError::InvalidSpec(format!(
+                    "<format id='{rid}'> に frameDuration がありません"
+                ))
+            })?;
+            let fd = parse_fcpxml_time(fd_raw, "format/@frameDuration")?;
+            if fd.num <= 0 {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "<format id='{rid}'> の frameDuration は正の値でなければなりません"
+                )));
             }
-            "asset" => {
-                let name = res.attr("name").unwrap_or(rid).to_string();
-                validate_field_text(&name, "asset/@name", false)?;
-                let src = if let Some(s) = res.attr("src") {
-                    fcpxml_src_to_source_path(s)?
-                } else if let Some(rep) = res.first_child("media-rep") {
-                    let s = rep.attr("src").ok_or_else(|| {
-                        TimelineError::InvalidSpec(format!(
-                            "<asset id='{rid}'>/media-rep に src がありません"
-                        ))
-                    })?;
-                    fcpxml_src_to_source_path(s)?
-                } else {
-                    return Err(TimelineError::InvalidSpec(format!(
-                        "<asset id='{rid}'> に src 属性がありません"
-                    )));
-                };
-                if let Some(fref) = res.attr("format") {
-                    if !formats.contains_key(fref) {
-                        return Err(TimelineError::InvalidSpec(format!(
-                            "<asset id='{rid}'> が未定義の format '{fref}' を参照しています"
-                        )));
-                    }
-                }
-                let has_video = res.attr("hasVideo").unwrap_or("1") != "0";
-                let has_audio = res.attr("hasAudio").unwrap_or("0") != "0";
-                assets.insert(
-                    rid.to_string(),
-                    FcpxmlParsedAsset {
-                        name,
-                        source_path: src,
-                        has_video,
-                        has_audio,
-                    },
-                );
-            }
-            _ => {}
+            let fps_num = u32::try_from(fd.den).map_err(|_| {
+                TimelineError::InvalidSpec("frameDuration 分母が u32 範囲外です".to_string())
+            })?;
+            let fps_den = u32::try_from(fd.num as u128).map_err(|_| {
+                TimelineError::InvalidSpec("frameDuration 分子が u32 範囲外です".to_string())
+            })?;
+            let rate = RationalFps::new(fps_num, fps_den)?;
+            let w = res
+                .attr("width")
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(1920);
+            let h = res
+                .attr("height")
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(1080);
+            formats.insert(rid.to_string(), (rate, w, h));
         }
+    }
+    for res in &resources.children {
+        if res.name != "asset" {
+            continue;
+        }
+        let rid = res.attr("id").expect("validated in pass 1");
+        let name = res.attr("name").unwrap_or(rid).to_string();
+        validate_field_text(&name, "asset/@name", false)?;
+        let src = if let Some(s) = res.attr("src") {
+            fcpxml_src_to_source_path(s)?
+        } else if let Some(rep) = res.first_child("media-rep") {
+            let s = rep.attr("src").ok_or_else(|| {
+                TimelineError::InvalidSpec(format!(
+                    "<asset id='{rid}'>/media-rep に src がありません"
+                ))
+            })?;
+            fcpxml_src_to_source_path(s)?
+        } else {
+            return Err(TimelineError::InvalidSpec(format!(
+                "<asset id='{rid}'> に src 属性がありません"
+            )));
+        };
+        if let Some(fref) = res.attr("format") {
+            if !formats.contains_key(fref) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "<asset id='{rid}'> が未定義の format '{fref}' を参照しています"
+                )));
+            }
+        }
+        let has_video = res.attr("hasVideo").unwrap_or("1") != "0";
+        let has_audio = res.attr("hasAudio").unwrap_or("0") != "0";
+        assets.insert(
+            rid.to_string(),
+            FcpxmlParsedAsset {
+                name,
+                source_path: src,
+                has_video,
+                has_audio,
+            },
+        );
     }
 
     let library = root
@@ -3146,7 +3244,8 @@ pub fn import_fcpxml_to_timeline(
             "<sequence> が未定義の format '{fmt_ref}' を参照しています"
         ))
     })?;
-    let rate = options.fallback_fps.unwrap_or(fmt_rate);
+    // Authoritative <format frameDuration> must never be overridden by fallback_fps.
+    let rate = fmt_rate;
     let tc_format_df = match seq_el.attr("tcFormat") {
         Some("DF") => true,
         Some("NDF") | None => false,
@@ -3182,7 +3281,7 @@ pub fn import_fcpxml_to_timeline(
     sequence.set_rational_fps(rate, mode == TimecodeDisplayMode::DropFrame)?;
     sequence.tracks.clear();
 
-    let mut track_indices: BTreeMap<String, usize> = BTreeMap::new();
+    let mut track_indices: BTreeMap<String, (usize, i64)> = BTreeMap::new();
     let mut seen_clip_ids: BTreeSet<String> = BTreeSet::new();
     let mut seen_marker_ids: BTreeSet<String> = BTreeSet::new();
     let mut pending_transition: Option<(TransitionKind, u32)> = None;
@@ -3366,13 +3465,14 @@ pub fn import_fcpxml_to_timeline(
     for track in &mut sequence.tracks {
         track.sort_clips();
     }
-    // Keep track ordering deterministic (video tracks first, then audio tracks, sorted by id)
-    // regardless of whether a leading <gap> carried connected clips before the first V1 clip.
-    sequence.tracks.sort_by(|a, b| {
-        a.kind
-            .is_audio()
-            .cmp(&b.kind.is_audio())
-            .then_with(|| a.id.cmp(&b.id))
+    // Preserve FCPXML lane order: video tracks ascending (0, +1, +2...), then audio tracks descending (-1, -2...).
+    sequence.tracks.sort_by_key(|t| {
+        let lane = track_indices.get(&t.id).map_or(0, |&(_, l)| l);
+        if t.kind.is_audio() {
+            (1u8, lane.unsigned_abs())
+        } else {
+            (0u8, lane.unsigned_abs())
+        }
     });
     sequence
         .markers
@@ -3411,7 +3511,7 @@ fn import_fcpxml_children(
     assets: &BTreeMap<String, FcpxmlParsedAsset>,
     rate: RationalFps,
     sequence: &mut TimelineSequence,
-    track_indices: &mut BTreeMap<String, usize>,
+    track_indices: &mut BTreeMap<String, (usize, i64)>,
     seen_clip_ids: &mut BTreeSet<String>,
     seen_marker_ids: &mut BTreeSet<String>,
     clip_counter: &mut usize,
@@ -3513,7 +3613,7 @@ fn import_single_fcpxml_clip(
     assets: &BTreeMap<String, FcpxmlParsedAsset>,
     rate: RationalFps,
     sequence: &mut TimelineSequence,
-    track_indices: &mut BTreeMap<String, usize>,
+    track_indices: &mut BTreeMap<String, (usize, i64)>,
     seen_clip_ids: &mut BTreeSet<String>,
     clip_counter: &mut usize,
     transition_count: &mut usize,
@@ -3661,11 +3761,11 @@ fn import_single_fcpxml_clip(
         }
     }
 
-    let t_idx = if let Some(&existing) = track_indices.get(&track_id) {
+    let t_idx = if let Some(&(existing, _)) = track_indices.get(&track_id) {
         existing
     } else {
         let i = sequence.tracks.len();
-        track_indices.insert(track_id.clone(), i);
+        track_indices.insert(track_id.clone(), (i, lane));
         sequence
             .tracks
             .push(new_track_with(track_id, track_name, track_kind));
@@ -3722,6 +3822,18 @@ pub fn merge_interchange_sequence(
         ));
     }
 
+    // Pre-validate track kind compatibility before mutating `target` so errors are atomic.
+    for inc_track in &incoming.sequence.tracks {
+        if let Some(existing) = target.tracks.iter().find(|t| t.id == inc_track.id) {
+            if existing.kind != inc_track.kind {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "トラック ID '{}' の種別が既存タイムラインと一致しません",
+                    inc_track.id
+                )));
+            }
+        }
+    }
+
     let mut used_clip_ids: BTreeSet<String> = target
         .tracks
         .iter()
@@ -3731,12 +3843,6 @@ pub fn merge_interchange_sequence(
 
     for inc_track in incoming.sequence.tracks {
         let dest_idx = if let Some(pos) = target.tracks.iter().position(|t| t.id == inc_track.id) {
-            if target.tracks[pos].kind != inc_track.kind {
-                return Err(TimelineError::InvalidSpec(format!(
-                    "トラック ID '{}' の種別が既存タイムラインと一致しません",
-                    inc_track.id
-                )));
-            }
             pos
         } else {
             let pos = target.tracks.len();

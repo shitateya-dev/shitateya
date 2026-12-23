@@ -743,3 +743,282 @@ fn s5_append_cascades_remapped_ids_rejects_fps_mismatch_and_supports_undo_redo()
     app.redo(&pid, "test").expect("redo");
     assert_eq!(app.get_timeline(&pid).unwrap().tracks[0].clips.len(), 4);
 }
+
+#[test]
+fn s6_audit_regressions_scale_overflow_track_order_timemap_and_resources() {
+    use shitateya_core::features::timeline::domain::merge_interchange_sequence;
+
+    let rate = RationalFps::FPS_24;
+
+    // B1: 400-clip self-exported FCPXML roundtrips cleanly without hitting 4,096-char text cap
+    let mut big = TimelineSequence::default_studio_layout("big".to_string(), 1920, 1080, 24);
+    big.set_rational_fps(rate, false).unwrap();
+    big.tracks.clear();
+    let mut v1 = empty_track("v1", "Video 1", TrackKind::Video);
+    for i in 0..400u64 {
+        v1.clips.push(build_frame_clip(
+            &format!("big_{i:03}"),
+            &format!("Clip {i:03}"),
+            "/media/big.mp4",
+            i * 12,
+            12,
+            0,
+            rate,
+        ));
+    }
+    big.tracks.push(v1);
+    let big_xml = export_timeline_to_fcpxml(&big, &InterchangeExportOptions::default())
+        .expect("export 400-clip fcpxml")
+        .content;
+    let big_imp = import_fcpxml_to_timeline(
+        &big_xml,
+        "big_dst",
+        1920,
+        1080,
+        &InterchangeImportOptions {
+            replace_existing: true,
+            ..Default::default()
+        },
+    )
+    .expect("import 400-clip fcpxml");
+    assert_eq!(big_imp.summary.clip_count, 400);
+
+    // B2: Huge rational numbers near u128::MAX never panic or wrap negative
+    let huge_rat_xml = r#"<fcpxml version="1.11"><resources><format id="r1" frameDuration="1/24s"/><asset id="r2" name="a" src="file:///a.mp4" hasVideo="1"/></resources><library><event name="e"><project name="p"><sequence format="r1" tcStart="0s"><spine><asset-clip ref="r2" offset="340282366920938463463374607431768211/340282366920938463463374607431768211451s" start="0s" duration="1s"/></spine></sequence></project></event></library></fcpxml>"#;
+    let _ = import_fcpxml_to_timeline(huge_rat_xml, "p", 1920, 1080, &Default::default());
+    let huge_den_xml = r#"<fcpxml version="1.11"><resources><format id="r1" frameDuration="1/24s"/><asset id="r2" name="a" src="file:///a.mp4" hasVideo="1"/></resources><library><event name="e"><project name="p"><sequence format="r1" tcStart="0s"><spine><asset-clip ref="r2" offset="1/340282366920938463463374607431768211455s" start="0s" duration="1s"/></spine></sequence></project></event></library></fcpxml>"#;
+    let _ = import_fcpxml_to_timeline(huge_den_xml, "p", 1920, 1080, &Default::default());
+
+    // B3: Dual source_path spellings normalizing to the same file:// URI export without panic
+    let mut dual = TimelineSequence::default_studio_layout("dual".to_string(), 1920, 1080, 24);
+    dual.set_rational_fps(rate, false).unwrap();
+    dual.tracks.clear();
+    let mut dv = empty_track("v1", "Video 1", TrackKind::Video);
+    dv.clips
+        .push(build_frame_clip("d1", "A", "/media/a.mp4", 0, 24, 0, rate));
+    dv.clips.push(build_frame_clip(
+        "d2",
+        "B",
+        "file:///media/a.mp4",
+        24,
+        24,
+        0,
+        rate,
+    ));
+    dual.tracks.push(dv);
+    let dual_xml = export_timeline_to_fcpxml(&dual, &InterchangeExportOptions::default())
+        .expect("dual URI export must not panic")
+        .content;
+    assert!(import_fcpxml_to_timeline(&dual_xml, "d", 1920, 1080, &Default::default()).is_ok());
+
+    // B4: fallback_fps must NOT override authoritative <format frameDuration>
+    let xml_24 = export_timeline_to_fcpxml(&dual, &InterchangeExportOptions::default())
+        .unwrap()
+        .content;
+    let imp_24 = import_fcpxml_to_timeline(
+        &xml_24,
+        "p",
+        1920,
+        1080,
+        &InterchangeImportOptions {
+            replace_existing: true,
+            fallback_fps: Some(RationalFps::FPS_60),
+            drop_frame: None,
+        },
+    )
+    .expect("import with ignored fallback_fps");
+    assert_eq!(imp_24.sequence.rational_fps(), RationalFps::FPS_24);
+
+    // B5: Non-lexical track IDs preserve declaration order in EDL and lane order in FCPXML
+    let mut nl = TimelineSequence::default_studio_layout("nl".to_string(), 1920, 1080, 24);
+    nl.set_rational_fps(rate, false).unwrap();
+    nl.tracks.clear();
+    let mut vt_main = empty_track("v_main", "Main", TrackKind::Video);
+    vt_main.clips.push(build_frame_clip(
+        "cm",
+        "Main",
+        "rel:colon/a.mp4",
+        24,
+        24,
+        0,
+        rate,
+    ));
+    let mut vt_bg = empty_track("v_bg", "BG", TrackKind::Video);
+    vt_bg.clips.push(build_frame_clip(
+        "cb",
+        "BG",
+        "/media/bg.mp4",
+        0,
+        48,
+        0,
+        rate,
+    ));
+    let mut at_sfx = empty_track("a_sfx", "SFX", TrackKind::AudioSfx);
+    at_sfx.clips.push(build_frame_clip(
+        "cs",
+        "SFX",
+        "/media/s.wav",
+        0,
+        24,
+        0,
+        rate,
+    ));
+    let mut at_bgm = empty_track("a_bgm", "BGM", TrackKind::AudioBgm);
+    at_bgm.clips.push(build_frame_clip(
+        "cg",
+        "BGM",
+        "/media/b.wav",
+        0,
+        24,
+        0,
+        rate,
+    ));
+    nl.tracks.extend([vt_main, vt_bg, at_sfx, at_bgm]);
+
+    let nl_edl = export_timeline_to_edl(&nl, &InterchangeExportOptions::default())
+        .unwrap()
+        .content;
+    let nl_edl_imp =
+        import_edl_to_timeline(&nl_edl, "nl2", 1920, 1080, &Default::default()).unwrap();
+    let edl_ids: Vec<&str> = nl_edl_imp
+        .sequence
+        .tracks
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(edl_ids, vec!["v_main", "v_bg", "a_sfx", "a_bgm"]);
+
+    let nl_xml = export_timeline_to_fcpxml(&nl, &InterchangeExportOptions::default())
+        .unwrap()
+        .content;
+    let nl_xml_imp =
+        import_fcpxml_to_timeline(&nl_xml, "nl3", 1920, 1080, &Default::default()).unwrap();
+    let xml_ids: Vec<&str> = nl_xml_imp
+        .sequence
+        .tracks
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(xml_ids, vec!["v_main", "v_bg", "a_sfx", "a_bgm"]);
+    // M6: relative path containing ':' roundtrips cleanly
+    assert_eq!(
+        nl_xml_imp.sequence.tracks[0].clips[0].source_path,
+        "rel:colon/a.mp4"
+    );
+
+    // B7: Gap-filled SpeedRampSpec & short constant-speed clip accuracy
+    let mut spd = TimelineSequence::default_studio_layout("spd".to_string(), 1920, 1080, 24);
+    spd.set_rational_fps(rate, false).unwrap();
+    spd.tracks.clear();
+    let mut sv = empty_track("v1", "Video 1", TrackKind::Video);
+    let mut short_c = build_frame_clip("cs1", "Short", "/media/s.mp4", 0, 1, 0, rate);
+    short_c.effects.push(EffectSpec {
+        id: "fx_half".to_string(),
+        kind: EffectKind::Speed,
+        enabled: true,
+        intensity: 0.5,
+        color_hex: None,
+        secondary: None,
+    });
+    let gapped_c = build_frame_clip("cg1", "Gapped", "/media/g.mp4", 1, 120, 0, rate);
+    sv.clips.push(short_c);
+    sv.clips.push(gapped_c);
+    spd.tracks.push(sv);
+    spd.speed_ramps.push(SpeedRampSpec::new(
+        "cg1",
+        vec![SpeedRampSegment {
+            start_ms: 1_000,
+            end_ms: 2_000,
+            speed: 2.0,
+        }],
+    ));
+    let spd_xml = export_timeline_to_fcpxml(&spd, &InterchangeExportOptions::default())
+        .unwrap()
+        .content;
+    let spd_imp =
+        import_fcpxml_to_timeline(&spd_xml, "spd2", 1920, 1080, &Default::default()).unwrap();
+    let imp_short = spd_imp.sequence.tracks[0]
+        .clips
+        .iter()
+        .find(|c| c.id == "cs1")
+        .unwrap();
+    assert!((imp_short.effective_speed() - 0.5).abs() < 1e-3);
+    let imp_ramp = spd_imp
+        .sequence
+        .speed_ramp_for_clip("cg1")
+        .expect("gapped ramp restored");
+    assert_eq!(imp_ramp.segments.len(), 2);
+    assert_eq!(imp_ramp.segments[0].start_ms, 0);
+    assert_eq!(imp_ramp.segments[0].end_ms, 1_000);
+    assert!((imp_ramp.segments[0].speed - 1.0).abs() < 1e-4);
+    assert_eq!(imp_ramp.segments[1].start_ms, 1_000);
+    assert_eq!(imp_ramp.segments[1].end_ms, 2_000);
+    assert!((imp_ramp.segments[1].speed - 2.0).abs() < 1e-4);
+
+    // M3: <asset format="r1"> declared BEFORE <format id="r1"> is accepted
+    let asset_first_xml = r#"<fcpxml version="1.11"><resources><asset id="r2" name="a" src="file:///a.mp4" hasVideo="1" format="r1"/><format id="r1" frameDuration="1/24s" width="1920" height="1080"/></resources><library><event name="e"><project name="p"><sequence format="r1"><spine><asset-clip ref="r2" offset="0s" start="0s" duration="1s"/></spine></sequence></project></event></library></fcpxml>"#;
+    assert!(
+        import_fcpxml_to_timeline(asset_first_xml, "p", 1920, 1080, &Default::default()).is_ok()
+    );
+
+    // M4: EDL speed_modified_count matches even when ramp mean speed == 1.0
+    let mut eq_ramp = TimelineSequence::default_studio_layout("eq".to_string(), 1920, 1080, 24);
+    eq_ramp.set_rational_fps(rate, false).unwrap();
+    eq_ramp.tracks.clear();
+    let mut ev1 = empty_track("v1", "Video 1", TrackKind::Video);
+    ev1.clips.push(build_frame_clip(
+        "er1",
+        "Eq",
+        "/media/e.mp4",
+        0,
+        48,
+        0,
+        rate,
+    ));
+    eq_ramp.tracks.push(ev1);
+    eq_ramp.speed_ramps.push(SpeedRampSpec::new(
+        "er1",
+        vec![
+            SpeedRampSegment {
+                start_ms: 0,
+                end_ms: 1_000,
+                speed: 1.5,
+            },
+            SpeedRampSegment {
+                start_ms: 1_000,
+                end_ms: 2_000,
+                speed: 0.5,
+            },
+        ],
+    ));
+    let eq_edl = export_timeline_to_edl(&eq_ramp, &InterchangeExportOptions::default()).unwrap();
+    assert_eq!(eq_edl.summary.speed_modified_count, 1);
+
+    // M2: merge_interchange_sequence is atomic when track kinds conflict
+    let mut tgt = nl.clone();
+    let before_tgt = tgt.clone();
+    let mut bad_inc = nl_edl_imp;
+    bad_inc.sequence.tracks[1].kind = TrackKind::AudioSfx; // conflicts with v_bg (Video)
+    assert!(merge_interchange_sequence(&mut tgt, bad_inc).is_err());
+    assert_eq!(tgt, before_tgt);
+
+    // M6 + security edges: <!-->, &#0;, duplicate resource id, undefined asset ref, >10000ms transition, FCM DF on 24fps, negative M2
+    for bad_xml in [
+        r#"<!--><fcpxml version="1.11"><resources><format id="r1" frameDuration="1/24s"/></resources><library><event name="e"><project name="p"><sequence format="r1"><spine/></sequence></project></event></library></fcpxml>"#,
+        r#"<fcpxml version="1.11"><resources><format id="r1" frameDuration="1/24s"/><asset id="r2" name="&#0;bad" src="file:///a.mp4" hasVideo="1"/></resources><library><event name="e"><project name="p"><sequence format="r1"><spine/></sequence></project></event></library></fcpxml>"#,
+        r#"<fcpxml version="1.11"><resources><format id="r1" frameDuration="1/24s"/><format id="r1" frameDuration="1/30s"/></resources><library><event name="e"><project name="p"><sequence format="r1"><spine/></sequence></project></event></library></fcpxml>"#,
+        r#"<fcpxml version="1.11"><resources><format id="r1" frameDuration="1/24s"/></resources><library><event name="e"><project name="p"><sequence format="r1"><spine><asset-clip ref="r99" offset="0s" start="0s" duration="1s"/></spine></sequence></project></event></library></fcpxml>"#,
+        r#"<fcpxml version="1.11"><resources><format id="r1" frameDuration="1/24s"/></resources><library><event name="e"><project name="p"><sequence format="r1"><spine><transition name="Cross Dissolve" offset="0s" duration="11s"/></spine></sequence></project></event></library></fcpxml>"#,
+    ] {
+        assert!(
+            import_fcpxml_to_timeline(bad_xml, "p", 1920, 1080, &Default::default()).is_err(),
+            "should reject bad XML: {bad_xml}"
+        );
+    }
+    let bad_fcm_24 = "TITLE: Bad\nFCM: DROP FRAME\n* SHITATEYA_FPS: 24/1\n";
+    assert!(import_edl_to_timeline(bad_fcm_24, "p", 1920, 1080, &Default::default()).is_err());
+    let neg_m2 = "TITLE: Bad\nFCM: NON-DROP FRAME\n001  AX  V  C  00:00:00:00 00:00:01:00 00:00:00:00 00:00:01:00\nM2  AX  -24.0  00:00:00:00\n";
+    assert!(import_edl_to_timeline(neg_m2, "p", 1920, 1080, &Default::default()).is_err());
+    let bad_marker = "TITLE: Bad\nFCM: NON-DROP FRAME\n* SHITATEYA_FPS: 24/1\n* SHITATEYA_MARKER: 100|beat|#38bdf8|m1|lbl|1|0\n";
+    assert!(import_edl_to_timeline(bad_marker, "p", 1920, 1080, &Default::default()).is_err());
+}

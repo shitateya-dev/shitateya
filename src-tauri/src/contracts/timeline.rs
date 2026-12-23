@@ -1607,6 +1607,10 @@ pub enum TimelineInterchangeFormatDto {
     Fcpxml,
 }
 
+fn default_interchange_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportTimelineInterchangeInput {
@@ -1615,9 +1619,9 @@ pub struct ExportTimelineInterchangeInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default = "default_interchange_true")]
     pub include_audio: bool,
-    #[serde(default)]
+    #[serde(default = "default_interchange_true")]
     pub include_markers: bool,
     #[serde(default)]
     pub start_timecode_frame: u32,
