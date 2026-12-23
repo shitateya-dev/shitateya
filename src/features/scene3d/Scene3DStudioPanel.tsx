@@ -91,6 +91,7 @@ import {
   resolvePrimaryScene3DObject,
   type Scene3DAssetLibraryHandoff,
 } from "./lookDevEngine";
+import { Scene3DCameraAovPanel } from "./Scene3DCameraAovPanel";
 import {
   getScene3DDofPreset,
   resolveScene3DDofFocusDistance,
@@ -680,6 +681,10 @@ export interface Scene3DStudioPanelProps {
   defaultSpecShareOpen?: boolean;
   /** カメラ構図・照明リグの永続化ストレージ上書き（テスト分離用） */
   rigStorage?: Storage | null;
+  /** 作品 ID（多点カメラ軌道・AOV 検品設定の永続化分離用・省略可） */
+  projectId?: string | null;
+  /** 多点カメラ軌道・AOV 検品設定の永続化ストレージ上書き（テスト分離用） */
+  cameraAovStorage?: Storage | null;
 }
 
 export type Scene3DInspectorTabId = "object" | "camera" | "lighting" | "inspect";
@@ -1163,6 +1168,8 @@ export function Scene3DStudioPanel({
   defaultVideoOutputPath = "",
   defaultSpecShareOpen = false,
   rigStorage,
+  projectId,
+  cameraAovStorage,
 }: Scene3DStudioPanelProps) {
   const instanceId = useId();
   const exportDrawerId = `${instanceId}-export-drawer`;
@@ -1192,6 +1199,16 @@ export function Scene3DStudioPanel({
   const ipcVideoPathErrId = `${instanceId}-ipc-video-err`;
 
   const scene = useScene3DState();
+  const aovObjectProxies = useMemo(
+    () =>
+      scene.objects.map((o) => ({
+        position: o.transform.position,
+        scale: o.transform.scale,
+        visible: o.visible,
+        colorHex: o.material.baseColorHex,
+      })),
+    [scene.objects],
+  );
   const gizmoMode = useScene3DGizmoMode();
   const historyStatus = useScene3DHistoryStatus();
   const [rigPresetState, setRigPresetState] = useState<Scene3DRigPresetState>(() =>
@@ -5193,6 +5210,17 @@ export function Scene3DStudioPanel({
                     </div>
                   )}
                 </div>
+
+                <Scene3DCameraAovPanel
+                  mode="camera"
+                  projectId={projectId}
+                  storage={cameraAovStorage}
+                  currentCamera={evaluatedFrame.camera}
+                  lighting={scene.lighting}
+                  objects={aovObjectProxies}
+                  onApplyCameraPose={(nextCam) => scene3dActions.updateCamera(nextCam)}
+                  onSelectViewportShading={(nextMode) => scene3dActions.setShadingMode(nextMode)}
+                />
               </div>
             )}
 
@@ -6199,6 +6227,20 @@ export function Scene3DStudioPanel({
                   </div>
                 )}
               </section>
+            )}
+            {inspectorTab === "inspect" && (
+              <div className="mt-2">
+                <Scene3DCameraAovPanel
+                  mode="inspect"
+                  projectId={projectId}
+                  storage={cameraAovStorage}
+                  currentCamera={evaluatedFrame.camera}
+                  lighting={scene.lighting}
+                  objects={aovObjectProxies}
+                  onApplyCameraPose={(nextCam) => scene3dActions.updateCamera(nextCam)}
+                  onSelectViewportShading={(nextMode) => scene3dActions.setShadingMode(nextMode)}
+                />
+              </div>
             )}
           </div>
         </aside>
