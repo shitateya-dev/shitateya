@@ -65,6 +65,10 @@ import {
   useKeyframeMotionClipboard,
   useKeyframeMotionPresetState,
 } from "./keyframeMotionPresetStore";
+import {
+  ProceduralExpressionsPanel,
+  type PropertyReplaceResult,
+} from "./ProceduralExpressionsPanel";
 
 export interface KeyframeInspectorTabProps {
   studio: StudioStateController;
@@ -127,6 +131,96 @@ function readClipPropertyValue(
       return tr.cropHeight ?? 1;
     case "blur_radius":
       return evaluateClipBlurRadiusAtPlayhead(clip, playheadMs);
+  }
+}
+
+/**
+ * Shared single-property diff-replace helper (exported for direct scenario/rollback testing).
+ * Uses `studio.replaceClipPropertyKeyframes` when available so backend failures are always
+ * detected and rolled back atomically before committing store state.
+ */
+export async function executeSinglePropertyKeyframeReplace(params: {
+  studio: Pick<
+    StudioStateController,
+    "selectedTrackId" | "removeClipKeyframe" | "upsertClipKeyframe" | "replaceClipPropertyKeyframes"
+  >;
+  clip: TimelineClipDto_Serialize;
+  targetProperty: KeyframePropertyDto;
+  nextKeyframesForProp: readonly KeyframeSpecDto[];
+  isClipStillActive?: () => boolean;
+}): Promise<PropertyReplaceResult> {
+  const { studio, clip, targetProperty, nextKeyframesForProp } = params;
+  const stillActive = params.isClipStillActive ?? (() => true);
+
+  if (!stillActive()) {
+    return { ok: false, error: "処理中に選択クリップが切り替わったため中断しました。" };
+  }
+
+  if (studio.replaceClipPropertyKeyframes && studio.selectedTrackId) {
+    return studio.replaceClipPropertyKeyframes(
+      studio.selectedTrackId,
+      clip.id,
+      targetProperty,
+      nextKeyframesForProp,
+    );
+  }
+
+  const currentForProp = clip.keyframes.filter((kf) => kf.property === targetProperty);
+  const currentPropIds = new Set(currentForProp.map((kf) => kf.id));
+  const nextPropIds = new Set(nextKeyframesForProp.map((kf) => kf.id));
+  const idsToRemove = [...currentPropIds].filter((id) => !nextPropIds.has(id));
+
+  const removedIds: string[] = [];
+  const upsertedIds: string[] = [];
+  try {
+    for (const oldId of idsToRemove) {
+      if (!stillActive()) {
+        throw new Error("処理中に選択クリップが切り替わったため中断しました。");
+      }
+      const res: unknown = await studio.removeClipKeyframe(oldId);
+      if (
+        res === false ||
+        (typeof res === "object" &&
+          res !== null &&
+          "ok" in res &&
+          (res as { ok: unknown }).ok === false)
+      ) {
+        throw new Error("既存キーフレームの削除に失敗しました。");
+      }
+      removedIds.push(oldId);
+    }
+    for (const kf of nextKeyframesForProp) {
+      if (!stillActive()) {
+        throw new Error("処理中に選択クリップが切り替わったため中断しました。");
+      }
+      const res: unknown = await studio.upsertClipKeyframe(kf);
+      if (
+        res === false ||
+        (typeof res === "object" &&
+          res !== null &&
+          "ok" in res &&
+          (res as { ok: unknown }).ok === false)
+      ) {
+        throw new Error("新しいキーフレームの書き込みに失敗しました。");
+      }
+      upsertedIds.push(kf.id);
+    }
+    return { ok: true };
+  } catch (err) {
+    for (const uid of upsertedIds) {
+      if (!currentPropIds.has(uid)) {
+        await studio.removeClipKeyframe(uid).catch(() => undefined);
+      }
+    }
+    for (const oldKf of currentForProp) {
+      if (removedIds.includes(oldKf.id) || upsertedIds.includes(oldKf.id)) {
+        await studio.upsertClipKeyframe(oldKf).catch(() => undefined);
+      }
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "キーフレームの差分更新に失敗しました。",
+    };
   }
 }
 
@@ -268,6 +362,40 @@ export function KeyframeInspectorTab({
       await studio.upsertClipKeyframe(kf);
     }
     setSelectedKeyframeId(nextKeyframes.length > 0 ? nextKeyframes[0].id : null);
+  };
+
+  /**
+   * Diff-replace ONLY keyframes belonging to `targetProperty`, leaving all other properties
+   * untouched. Updates handle store & tab-local Undo/Redo ONLY after confirmed success.
+   */
+  const replaceSinglePropertyKeyframes = async (
+    targetProperty: KeyframePropertyDto,
+    nextKeyframesForProp: readonly KeyframeSpecDto[],
+    restoreHandlesById: Readonly<Record<string, KeyframeBezierHandles | null>>,
+  ): Promise<PropertyReplaceResult> => {
+    const originClipId = selectedClip.id;
+    const otherProps = selectedClip.keyframes.filter((kf) => kf.property !== targetProperty);
+    const result = await executeSinglePropertyKeyframeReplace({
+      studio,
+      clip: selectedClip,
+      targetProperty,
+      nextKeyframesForProp,
+      isClipStillActive: () => prevClipIdRef.current === originClipId,
+    });
+    if (!result.ok) {
+      return result;
+    }
+
+    const mergedExpected = [...otherProps, ...nextKeyframesForProp];
+    lastEmittedSignatureRef.current = computeKeyframesSignature(mergedExpected);
+    keyframeCurveStoreActions.batchUpdateKeyframeHandles(originClipId, restoreHandlesById);
+    if (prevClipIdRef.current === originClipId) {
+      // Clear tab-local Undo/Redo so it cannot silently desync from expression store backups.
+      setUndoStack([]);
+      setRedoStack([]);
+      setSelectedKeyframeId(nextKeyframesForProp.length > 0 ? nextKeyframesForProp[0].id : null);
+    }
+    return { ok: true };
   };
 
   const handlePropertyChange = (nextProp: KeyframePropertyDto) => {
@@ -640,6 +768,18 @@ export function KeyframeInspectorTab({
         onSaveCustomPreset={handleSaveCustomPreset}
         onApplyCustomPreset={handleApplyCustomPreset}
         onDeleteCustomPreset={handleDeleteCustomPreset}
+      />
+
+      {/* Procedural Expressions & Audio-Reactive Studio Panel */}
+      <ProceduralExpressionsPanel
+        projectId={studio.project?.id ?? "default"}
+        clip={selectedClip}
+        property={property}
+        baseValue={fallbackValue}
+        playheadLocalMs={clipLocalMs}
+        customHandlesById={customHandlesById}
+        onSelectProperty={handlePropertyChange}
+        onReplacePropertyKeyframes={replaceSinglePropertyKeyframes}
       />
 
       {/* Full-Property Motion Operations & Tab-Local Undo / Redo */}
