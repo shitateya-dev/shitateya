@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Download,
   FileDiff,
   GitBranch,
   History,
@@ -12,15 +13,20 @@ import {
   Link2,
   Lock,
   Plus,
+  Redo2,
   RotateCcw,
+  Search,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
   Unlock,
+  Upload,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AssetLibraryEntryDto_Serialize,
   TimelineSnapshotDto_Serialize,
@@ -38,7 +44,27 @@ import {
   getEntryRevisions,
   type RevisionImpactScopeItem,
 } from "./bibleVersionEngine";
-import { bibleVersionActions, useBibleVersionState } from "./bibleVersionStore";
+import {
+  BIBLE_VERSION_HISTORY_LIMIT,
+  type BibleVersionDuplicatePolicy,
+  type BibleVersionFilterStatus,
+  type BibleVersionUndoStack,
+  createEmptyBibleVersionUndoStack,
+  exportBibleVersionCsv,
+  exportBibleVersionJson,
+  exportBibleVersionMarkdown,
+  filterBibleRevisions,
+  filterBibleVersionEntries,
+  importBibleVersionPack,
+  pushBibleVersionUndo,
+  redoBibleVersion,
+  undoBibleVersion,
+} from "./bibleVersionExport";
+import {
+  BIBLE_VERSIONS_STORAGE_KEY,
+  bibleVersionActions,
+  useBibleVersionState,
+} from "./bibleVersionStore";
 import { extractTimelineCuts, overrideField } from "./shotCastingEngine";
 import { shotCastingActions, useShotCastingState } from "./shotCastingStore";
 import { WorldBibleKindIcon } from "./WorldBibleSidebar";
@@ -108,7 +134,7 @@ function SampleSnapshotCard({
           </span>
         </div>
         <div className="mt-0.5 truncate text-[10.5px] font-semibold text-[var(--text-primary)]">
-          {asset?.title || sample.capturedTitle || sample.assetId}
+          {asset?.title || sample.capturedTitle || "見本素材"}
         </div>
         {sample.note && (
           <div className="truncate text-[10px] text-[var(--text-secondary)]">{sample.note}</div>
@@ -151,6 +177,73 @@ export function BibleVersionPanel({
   const [newScopePinned, setNewScopePinned] = useState(false);
   const [newScopeVersionId, setNewScopeVersionId] = useState("");
   const [newScopeReason, setNewScopeReason] = useState("");
+  const [undoStack, setUndoStack] = useState<BibleVersionUndoStack>(() =>
+    createEmptyBibleVersionUndoStack(),
+  );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterStatus, setFilterStatus] = useState<BibleVersionFilterStatus>("all");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareText, setShareText] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<BibleVersionDuplicatePolicy>("skip");
+  const [toolFeedback, setToolFeedback] = useState<{ tone: "ok" | "warn"; text: string } | null>(
+    null,
+  );
+  const selfMutationRef = useRef(false);
+  const prevDocRef = useRef(versionState.document);
+  const prevContextKeyRef = useRef(`${context.projectId ?? ""}:${context.seriesId ?? ""}`);
+
+  useEffect(() => {
+    const ctxKey = `${context.projectId ?? ""}:${context.seriesId ?? ""}`;
+    if (prevContextKeyRef.current !== ctxKey) {
+      prevContextKeyRef.current = ctxKey;
+      selfMutationRef.current = false;
+      prevDocRef.current = versionState.document;
+      setUndoStack(createEmptyBibleVersionUndoStack());
+      return;
+    }
+    if (selfMutationRef.current) {
+      selfMutationRef.current = false;
+      prevDocRef.current = versionState.document;
+      return;
+    }
+    if (prevDocRef.current !== versionState.document) {
+      prevDocRef.current = versionState.document;
+      setUndoStack(createEmptyBibleVersionUndoStack());
+    }
+  }, [context.projectId, context.seriesId, versionState.document]);
+
+  const recordUndoBefore = (label: string) => {
+    selfMutationRef.current = true;
+    setUndoStack((prev) =>
+      pushBibleVersionUndo(prev, versionState.document, label, BIBLE_VERSION_HISTORY_LIMIT),
+    );
+  };
+
+  const applyDocViaStorage = (nextDoc: typeof versionState.document) => {
+    try {
+      globalThis.localStorage?.setItem(BIBLE_VERSIONS_STORAGE_KEY, JSON.stringify(nextDoc));
+    } catch {
+      // Ignore storage errors cleanly
+    }
+    selfMutationRef.current = true;
+    bibleVersionActions.reloadFromStorage();
+  };
+
+  const handlePanelUndo = () => {
+    const res = undoBibleVersion(undoStack, versionState.document);
+    if (!res) return;
+    setUndoStack(res.nextStack);
+    applyDocViaStorage(res.nextDoc);
+    setToolFeedback({ tone: "ok", text: `「${res.label}」を取り消しました。` });
+  };
+
+  const handlePanelRedo = () => {
+    const res = redoBibleVersion(undoStack, versionState.document);
+    if (!res) return;
+    setUndoStack(res.nextStack);
+    applyDocViaStorage(res.nextDoc);
+    setToolFeedback({ tone: "ok", text: `「${res.label}」を進め直しました。` });
+  };
 
   const activeEntry = selectedEntry ?? entries[0] ?? null;
 
@@ -259,18 +352,21 @@ export function BibleVersionPanel({
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
-    const created = bibleVersionActions.createRevision(activeEntry, {
-      changeReason: draftReason.trim() || `v${revisions.length + 1} 改訂`,
-      snapshotPatch: {
-        kind: activeEntry.kind,
-        title: draftTitle.trim() || activeEntry.title,
-        disambiguationTag: draftDisambig.trim(),
-        summary: draftSummary.trim(),
-        rules,
-        details: draftDetails.trim(),
-        linkedSamples: draftSamples,
-      },
-    });
+    const created = (() => {
+      recordUndoBefore("新版改訂作成");
+      return bibleVersionActions.createRevision(activeEntry, {
+        changeReason: draftReason.trim() || `v${revisions.length + 1} 改訂`,
+        snapshotPatch: {
+          kind: activeEntry.kind,
+          title: draftTitle.trim() || activeEntry.title,
+          disambiguationTag: draftDisambig.trim(),
+          summary: draftSummary.trim(),
+          rules,
+          details: draftDetails.trim(),
+          linkedSamples: draftSamples,
+        },
+      });
+    })();
     setComposerOpen(false);
     if (prevLatest) {
       setCompareFromId(prevLatest.versionId);
@@ -299,6 +395,7 @@ export function BibleVersionPanel({
 
   const handleLoadPreset = (preset: BibleVersionPresetKind) => {
     if (!activeEntry) return;
+    recordUndoBefore("改訂検証プリセット読込");
     const res = bibleVersionActions.loadScenarioPreset(activeEntry, preset, context);
     setCompareFromId(res.v1.versionId);
     setCompareToId(res.v2.versionId);
@@ -347,6 +444,7 @@ export function BibleVersionPanel({
     const targetVersionId = newScopeVersionId || revisions[0]?.versionId || "";
     if (!targetVersionId) return;
     const slug = `scope_${Date.now().toString(36)}`;
+    recordUndoBefore(`範囲「${newScopeTitle.trim()}」登録`);
     bibleVersionActions.registerAdoption({
       entryId: activeEntry.entryId,
       scopeKind: newScopeKind,
@@ -382,6 +480,7 @@ export function BibleVersionPanel({
 
   const handleApplySelected = () => {
     if (!activeEntry || !impactPreview) return;
+    recordUndoBefore("選択範囲への版反映");
     bibleVersionActions.applyRevisionToSelected({
       entryId: activeEntry.entryId,
       targetVersionId: impactPreview.diff.toRevision.versionId,
@@ -390,6 +489,26 @@ export function BibleVersionPanel({
     });
     setApplyReason("");
   };
+
+  const filteredEntries = useMemo(
+    () =>
+      filterBibleVersionEntries(entries, versionState.document, {
+        query: searchQuery,
+        status: filterStatus,
+      }),
+    [entries, versionState.document, searchQuery, filterStatus],
+  );
+
+  const filteredRevisions = useMemo(
+    () =>
+      activeEntry
+        ? filterBibleRevisions(revisions, adoptions, versionState.document, activeEntry.entryId, {
+            query: searchQuery,
+            status: filterStatus,
+          })
+        : [],
+    [activeEntry, adoptions, filterStatus, revisions, searchQuery, versionState.document],
+  );
 
   if (!activeEntry) {
     return (
@@ -408,7 +527,47 @@ export function BibleVersionPanel({
     );
   }
 
-  const newestFirstRevisions = [...revisions].reverse();
+  const handleExportReport = (format: "md" | "csv" | "json") => {
+    if (!activeEntry) return;
+    const input = { entry: activeEntry, doc: versionState.document };
+    if (format === "md") {
+      setShareText(exportBibleVersionMarkdown(input));
+      setToolFeedback({
+        tone: "ok",
+        text: "版台帳（Markdown・内部識別子と絶対パスなし）を書き出しました。",
+      });
+      return;
+    }
+    if (format === "csv") {
+      setShareText(exportBibleVersionCsv(input));
+      setToolFeedback({
+        tone: "ok",
+        text: "版台帳（CSV・UTF-8 BOM および数式対策付き）を書き出しました。",
+      });
+      return;
+    }
+    setShareText(exportBibleVersionJson(input));
+    setToolFeedback({
+      tone: "ok",
+      text: "共有データ（JSON・内部識別子と絶対パスなし）を書き出しました。",
+    });
+  };
+
+  const handleImportPack = () => {
+    if (!activeEntry) return;
+    const res = importBibleVersionPack(
+      versionState.document,
+      activeEntry,
+      shareText,
+      duplicatePolicy,
+    );
+    setToolFeedback({ tone: res.ok ? "ok" : "warn", text: res.message });
+    if (!res.ok) return;
+    recordUndoBefore("共有版台帳取り込み");
+    applyDocViaStorage(res.nextDoc);
+  };
+
+  const newestFirstRevisions = [...filteredRevisions].reverse();
 
   return (
     <div
@@ -432,57 +591,132 @@ export function BibleVersionPanel({
             </span>
           </div>
 
-          <div className="max-h-[140px] space-y-1 overflow-y-auto pr-0.5">
-            {entries.map((entry) => {
-              const isSelected = entry.entryId === activeEntry.entryId;
-              const entryRevs = getEntryRevisions(versionState.document, entry.entryId);
-              const entryAdoptions = getAdoptionsForEntry(versionState.document, entry.entryId);
-              const latestLabel =
-                entryRevs.length > 0 ? entryRevs[entryRevs.length - 1].label : "v1";
-              const pinnedCount = entryAdoptions.filter((a) => a.pinned).length;
-              return (
+          <div data-testid="bible-version-filter-bar" className="space-y-1.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                data-testid="bible-version-search-input"
+                aria-label="資料・版を検索"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="資料名・改訂理由・見本名で検索"
+                className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { key: "all", label: "すべて" },
+                  { key: "adopted", label: "採用済" },
+                  { key: "unadopted", label: "未採用" },
+                  { key: "protected", label: "削除保護" },
+                ] as const
+              ).map((item) => {
+                const active = filterStatus === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid={`bible-version-filter-${item.key}`}
+                    aria-pressed={active}
+                    onClick={() => setFilterStatus(item.key)}
+                    className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                      active
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between gap-1 text-[10px]">
+              <span
+                data-testid="bible-version-filter-count"
+                className="truncate font-mono text-[var(--text-muted)] tabular-nums"
+              >
+                資料 {filteredEntries.length} / {entries.length}・版 {filteredRevisions.length} /{" "}
+                {revisions.length}
+              </span>
+              {(searchQuery.length > 0 || filterStatus !== "all") && (
                 <button
-                  key={entry.entryId}
                   type="button"
-                  data-testid={`bible-version-entry-btn-${entry.entryId}`}
+                  data-testid="bible-version-filter-clear-btn"
                   onClick={() => {
-                    onSelectEntry(entry.entryId);
-                    setCompareFromId("");
-                    setCompareToId("");
-                    setComposerOpen(false);
+                    setSearchQuery("");
+                    setFilterStatus("all");
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-[4px] border px-2 py-1.5 text-left transition-colors ${
-                    isSelected
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)]"
-                  }`}
+                  className="inline-flex h-[18px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <WorldBibleKindIcon
-                      kind={entry.kind}
-                      className="h-3 w-3 shrink-0 text-[var(--accent-focus)]"
-                    />
-                    <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
-                      {entry.title}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10px] font-bold text-[var(--text-primary)]">
-                      {latestLabel}
-                    </span>
-                    {pinnedCount > 0 && (
-                      <span
-                        title={`承認済み固定 ${pinnedCount} 件`}
-                        className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]"
-                      >
-                        <Lock className="h-2.5 w-2.5" />
-                        <span>{pinnedCount}</span>
-                      </span>
-                    )}
-                  </div>
+                  <X className="h-2.5 w-2.5 shrink-0" />
+                  <span>解除</span>
                 </button>
-              );
-            })}
+              )}
+            </div>
+          </div>
+
+          <div className="max-h-[140px] space-y-1 overflow-y-auto pr-0.5">
+            {filteredEntries.length === 0 ? (
+              <div
+                data-testid="bible-version-entries-empty"
+                className="rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+              >
+                一致する設定資料はありません。
+              </div>
+            ) : (
+              filteredEntries.map((entry) => {
+                const isSelected = entry.entryId === activeEntry.entryId;
+                const entryRevs = getEntryRevisions(versionState.document, entry.entryId);
+                const entryAdoptions = getAdoptionsForEntry(versionState.document, entry.entryId);
+                const latestLabel =
+                  entryRevs.length > 0 ? entryRevs[entryRevs.length - 1].label : "v1";
+                const pinnedCount = entryAdoptions.filter((a) => a.pinned).length;
+                return (
+                  <button
+                    key={entry.entryId}
+                    type="button"
+                    data-testid={`bible-version-entry-btn-${entry.entryId}`}
+                    onClick={() => {
+                      onSelectEntry(entry.entryId);
+                      setCompareFromId("");
+                      setCompareToId("");
+                      setComposerOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-[4px] border px-2 py-1.5 text-left transition-colors ${
+                      isSelected
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <WorldBibleKindIcon
+                        kind={entry.kind}
+                        className="h-3 w-3 shrink-0 text-[var(--accent-focus)]"
+                      />
+                      <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
+                        {entry.title}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10px] font-bold text-[var(--text-primary)]">
+                        {latestLabel}
+                      </span>
+                      {pinnedCount > 0 && (
+                        <span
+                          title={`承認済み固定 ${pinnedCount} 件`}
+                          className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]"
+                        >
+                          <Lock className="h-2.5 w-2.5" />
+                          <span>{pinnedCount}</span>
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
           </div>
         </div>
 
@@ -510,6 +744,14 @@ export function BibleVersionPanel({
             data-testid="bible-version-stack-list"
             className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5"
           >
+            {newestFirstRevisions.length === 0 ? (
+              <div
+                data-testid="bible-version-stack-empty"
+                className="rounded-[4px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-4 text-center text-[10px] text-[var(--text-muted)]"
+              >
+                条件に一致する版はありません。
+              </div>
+            ) : null}
             {newestFirstRevisions.map((rev) => {
               const adoptingScopes = adoptions.filter((a) => a.adoptedVersionId === rev.versionId);
               const pinnedScopes = adoptingScopes.filter((a) => a.pinned);
@@ -608,9 +850,12 @@ export function BibleVersionPanel({
                           ? `${rev.label} を削除`
                           : `${rev.label} は参照中または基準版のため削除保護中`
                       }
-                      onClick={() =>
-                        bibleVersionActions.deleteRevision(activeEntry.entryId, rev.versionId)
-                      }
+                      onClick={() => {
+                        if (deleteCheck.allowed) {
+                          recordUndoBefore(`${rev.label} の削除`);
+                        }
+                        bibleVersionActions.deleteRevision(activeEntry.entryId, rev.versionId);
+                      }}
                       className={`inline-flex h-[20px] items-center gap-1 rounded-[3px] border px-1.5 text-[10px] font-medium transition-colors ${
                         deleteCheck.allowed
                           ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
@@ -691,16 +936,152 @@ export function BibleVersionPanel({
               </p>
             </div>
 
-            <button
-              type="button"
-              data-testid="bible-version-header-new-rev-btn"
-              onClick={openRevisionComposer}
-              className="border border-transparent flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新版として改訂を作成</span>
-            </button>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="bible-version-undo-btn"
+                disabled={undoStack.past.length === 0}
+                onClick={handlePanelUndo}
+                title="版管理操作を1つ戻す"
+                className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Undo2 className="h-3 w-3 shrink-0" />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                data-testid="bible-version-redo-btn"
+                disabled={undoStack.future.length === 0}
+                onClick={handlePanelRedo}
+                title="取り消した操作を進め直す"
+                className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Redo2 className="h-3 w-3 shrink-0" />
+                <span>進む</span>
+              </button>
+              <button
+                type="button"
+                data-testid="bible-version-share-toggle-btn"
+                aria-expanded={shareOpen}
+                onClick={() => setShareOpen((prev) => !prev)}
+                className={`inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                  shareOpen
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Share2 className="h-3 w-3 shrink-0" />
+                <span>版台帳共有</span>
+              </button>
+              <button
+                type="button"
+                data-testid="bible-version-header-new-rev-btn"
+                onClick={openRevisionComposer}
+                className="border border-transparent flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新版として改訂を作成</span>
+              </button>
+            </div>
           </div>
+
+          {toolFeedback && (
+            <output
+              data-testid="bible-version-tool-feedback"
+              className={`block rounded-[4px] border px-3 py-1.5 text-[10.5px] ${
+                toolFeedback.tone === "warn"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--badge-main-fg)]"
+              }`}
+            >
+              {toolFeedback.text}
+            </output>
+          )}
+
+          {shareOpen && (
+            <div
+              data-testid="bible-version-share-drawer"
+              className="space-y-2 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="bible-version-export-md-btn"
+                    onClick={() => handleExportReport("md")}
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3 shrink-0" />
+                    <span>MD書出</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="bible-version-export-csv-btn"
+                    onClick={() => handleExportReport("csv")}
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3 shrink-0" />
+                    <span>CSV書出</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="bible-version-export-json-btn"
+                    onClick={() => handleExportReport("json")}
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3 shrink-0" />
+                    <span>JSON書出</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="bible-version-import-json-btn"
+                    onClick={handleImportPack}
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-3 w-3 shrink-0" />
+                    <span>JSON読込</span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                  <span className="shrink-0 text-[var(--text-muted)]">重複時:</span>
+                  {(
+                    [
+                      { key: "skip", label: "スキップ" },
+                      { key: "overwrite", label: "上書き" },
+                      { key: "rename", label: "別名追加" },
+                    ] as const
+                  ).map((item) => {
+                    const active = duplicatePolicy === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        data-testid={`bible-version-dup-${item.key}`}
+                        aria-pressed={active}
+                        onClick={() => setDuplicatePolicy(item.key)}
+                        className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors ${
+                          active
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--tone-blue-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <textarea
+                data-testid="bible-version-share-textarea"
+                aria-label="版台帳共有テキスト"
+                rows={4}
+                value={shareText}
+                onChange={(e) => setShareText(e.target.value)}
+                placeholder="書き出した版台帳（Markdown・CSV・JSON）、または受け取った共有JSONをここへ貼り付け"
+                className="w-full resize-y rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+          )}
 
           {/* Feedback / Guard Alert Banner */}
           {versionState.lastAlert && (
@@ -1439,9 +1820,15 @@ export function BibleVersionPanel({
                             <button
                               type="button"
                               data-testid={`bible-version-pin-toggle-${record.scopeId}`}
-                              onClick={() =>
-                                bibleVersionActions.setScopePinned(record.recordId, !protectedByPin)
-                              }
+                              onClick={() => {
+                                recordUndoBefore(
+                                  `「${record.scopeTitle}」の${protectedByPin ? "固定解除" : "承認固定"}`,
+                                );
+                                bibleVersionActions.setScopePinned(
+                                  record.recordId,
+                                  !protectedByPin,
+                                );
+                              }}
                               className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
                                 protectedByPin
                                   ? "border-[var(--tone-amber-border)] bg-[var(--bg-surface)] text-[var(--tone-amber-fg)] hover:bg-[var(--bg-hover)]"
@@ -1465,12 +1852,13 @@ export function BibleVersionPanel({
                               <button
                                 type="button"
                                 data-testid={`bible-version-rollback-${record.scopeId}`}
-                                onClick={() =>
+                                onClick={() => {
+                                  recordUndoBefore(`「${record.scopeTitle}」の巻き戻し`);
                                   bibleVersionActions.rollbackScope({
                                     entryId: activeEntry.entryId,
                                     recordId: record.recordId,
-                                  })
-                                }
+                                  });
+                                }}
                                 className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--bg-surface)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                               >
                                 <RotateCcw className="h-3 w-3 text-[var(--accent-focus)]" />
