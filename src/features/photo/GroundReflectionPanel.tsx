@@ -1,4 +1,6 @@
 import { Eye, EyeOff, Layers, RotateCcw, Sparkles, SplitSquareHorizontal } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   applyGroundReflectionPreset,
   GROUND_CONTACT_TIGHTNESS_MAX,
@@ -44,49 +46,74 @@ export interface GroundReflectionPanelProps {
 
 interface CompactSliderRowProps {
   testId: string;
+  draftKey: string;
   label: string;
   value: number;
   min: number;
   max: number;
   step: number;
   defaultValue: number;
-  displayValue: string;
+  formatDisplayValue: (value: number) => string;
   centeredZero?: boolean;
   disabled: boolean;
-  onChange: (value: number) => void;
+  sliderDrafts: ReturnType<typeof useStudioRangeSliderDrafts<undefined>>;
+  onCommit: (value: number) => void;
 }
 
 function CompactSliderRow({
   testId,
+  draftKey,
   label,
   value,
   min,
   max,
   step,
   defaultValue,
-  displayValue,
+  formatDisplayValue,
   centeredZero = false,
   disabled,
-  onChange,
+  sliderDrafts,
+  onCommit,
 }: CompactSliderRowProps) {
+  const displayValue = sliderDrafts.getValue(draftKey, value);
   const span = Math.max(1e-6, max - min);
-  const ratio = Math.max(0, Math.min(1, (value - min) / span));
+  const ratio = Math.max(0, Math.min(1, (displayValue - min) / span));
   const fillLeftPct = centeredZero ? Math.min(50, ratio * 100) : 0;
   const fillWidthPct = centeredZero ? Math.abs(ratio * 100 - 50) : ratio * 100;
+
+  const binding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(draftKey, value, undefined, (nextVal) => {
+        if (!Number.isFinite(nextVal)) return;
+        if (Math.abs(nextVal - value) < 1e-6) return;
+        onCommit(nextVal);
+      });
+
+  const handleResetDefault = () => {
+    if (disabled || Math.abs(value - defaultValue) < 1e-6) return;
+    sliderDrafts.cancelActive(undefined, false);
+    onCommit(defaultValue);
+  };
 
   return (
     <div className="space-y-0.5">
       <div className="flex items-center justify-between gap-2 text-[10px]">
-        <span className="truncate text-[var(--text-secondary)]">{label}</span>
+        <span
+          className={`truncate ${
+            disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-secondary)]"
+          }`}
+        >
+          {label}
+        </span>
         <button
           type="button"
           disabled={disabled}
           data-testid={`${testId}-value`}
-          onDoubleClick={() => onChange(defaultValue)}
+          onDoubleClick={handleResetDefault}
           title="ダブルクリックで初期値に戻す"
           className="min-w-[46px] shrink-0 cursor-pointer rounded-[2px] border border-transparent bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
-          {displayValue}
+          {formatDisplayValue(displayValue)}
         </button>
       </div>
       <div className="relative flex h-4 items-center">
@@ -111,10 +138,15 @@ function CompactSliderRow({
           min={min}
           max={max}
           step={step}
-          value={value}
+          value={displayValue}
           disabled={disabled}
-          onChange={(e) => onChange(Number.parseFloat(e.target.value))}
-          onDoubleClick={() => onChange(defaultValue)}
+          onPointerDown={binding?.onPointerDown}
+          onChange={binding?.onChange}
+          onPointerUp={binding?.onPointerUp}
+          onPointerCancel={binding?.onPointerCancel}
+          onLostPointerCapture={binding?.onLostPointerCapture}
+          onKeyDown={binding?.onKeyDown}
+          onDoubleClick={handleResetDefault}
           className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
@@ -146,11 +178,97 @@ export function GroundReflectionPanel({
   onChange,
   onReset,
 }: GroundReflectionPanelProps) {
+  const sliderDrafts = useStudioRangeSliderDrafts<undefined>();
   const isActive = hasActiveGroundReflection(config);
   const isDefault = isDefaultGroundReflectionConfig(config);
   const controlsDisabled = disabled || !config.enabled;
   const shadowControlsDisabled = controlsDisabled || !config.shadowEnabled;
   const reflectionControlsDisabled = controlsDisabled || !config.reflectionEnabled;
+
+  const prevRef = useRef({
+    layerName,
+    shadowControlsDisabled,
+    reflectionControlsDisabled,
+    controlsDisabled,
+    shadowOpacity: config.shadowOpacity,
+    shadowSkewDeg: config.shadowSkewDeg,
+    shadowScaleY: config.shadowScaleY,
+    shadowBlurPx: config.shadowBlurPx,
+    contactTightness: config.contactTightness,
+    groundOffsetPx: config.groundOffsetPx,
+    reflectionOpacity: config.reflectionOpacity,
+    reflectionHeightRatio: config.reflectionHeightRatio,
+    reflectionFadeCurve: config.reflectionFadeCurve,
+    reflectionBlurPx: config.reflectionBlurPx,
+    reflectionGapPx: config.reflectionGapPx,
+  });
+
+  useEffect(() => {
+    const prev = prevRef.current;
+    const disabledChanged =
+      (controlsDisabled && !prev.controlsDisabled) ||
+      (shadowControlsDisabled && !prev.shadowControlsDisabled) ||
+      (reflectionControlsDisabled && !prev.reflectionControlsDisabled);
+    const draggedChanged =
+      prev.layerName !== layerName ||
+      (sliderDrafts.isKeyDragging("shadowOpacity") &&
+        prev.shadowOpacity !== config.shadowOpacity) ||
+      (sliderDrafts.isKeyDragging("shadowSkewDeg") &&
+        prev.shadowSkewDeg !== config.shadowSkewDeg) ||
+      (sliderDrafts.isKeyDragging("shadowScaleY") && prev.shadowScaleY !== config.shadowScaleY) ||
+      (sliderDrafts.isKeyDragging("shadowBlurPx") && prev.shadowBlurPx !== config.shadowBlurPx) ||
+      (sliderDrafts.isKeyDragging("contactTightness") &&
+        prev.contactTightness !== config.contactTightness) ||
+      (sliderDrafts.isKeyDragging("groundOffsetPx") &&
+        prev.groundOffsetPx !== config.groundOffsetPx) ||
+      (sliderDrafts.isKeyDragging("reflectionOpacity") &&
+        prev.reflectionOpacity !== config.reflectionOpacity) ||
+      (sliderDrafts.isKeyDragging("reflectionHeightRatio") &&
+        prev.reflectionHeightRatio !== config.reflectionHeightRatio) ||
+      (sliderDrafts.isKeyDragging("reflectionFadeCurve") &&
+        prev.reflectionFadeCurve !== config.reflectionFadeCurve) ||
+      (sliderDrafts.isKeyDragging("reflectionBlurPx") &&
+        prev.reflectionBlurPx !== config.reflectionBlurPx) ||
+      (sliderDrafts.isKeyDragging("reflectionGapPx") &&
+        prev.reflectionGapPx !== config.reflectionGapPx);
+    if (disabledChanged || draggedChanged) {
+      sliderDrafts.cancelActive(undefined, false);
+    }
+    prevRef.current = {
+      layerName,
+      shadowControlsDisabled,
+      reflectionControlsDisabled,
+      controlsDisabled,
+      shadowOpacity: config.shadowOpacity,
+      shadowSkewDeg: config.shadowSkewDeg,
+      shadowScaleY: config.shadowScaleY,
+      shadowBlurPx: config.shadowBlurPx,
+      contactTightness: config.contactTightness,
+      groundOffsetPx: config.groundOffsetPx,
+      reflectionOpacity: config.reflectionOpacity,
+      reflectionHeightRatio: config.reflectionHeightRatio,
+      reflectionFadeCurve: config.reflectionFadeCurve,
+      reflectionBlurPx: config.reflectionBlurPx,
+      reflectionGapPx: config.reflectionGapPx,
+    };
+  }, [
+    layerName,
+    controlsDisabled,
+    shadowControlsDisabled,
+    reflectionControlsDisabled,
+    config.shadowOpacity,
+    config.shadowSkewDeg,
+    config.shadowScaleY,
+    config.shadowBlurPx,
+    config.contactTightness,
+    config.groundOffsetPx,
+    config.reflectionOpacity,
+    config.reflectionHeightRatio,
+    config.reflectionFadeCurve,
+    config.reflectionBlurPx,
+    config.reflectionGapPx,
+    sliderDrafts,
+  ]);
 
   const statusText = config.bypassed
     ? "比較中"
@@ -170,11 +288,14 @@ export function GroundReflectionPanel({
 
   const handleApplyPreset = (presetId: GroundReflectionPresetId) => {
     if (disabled) return;
+    if (config.presetId === presetId && config.enabled && !config.bypassed) return;
+    sliderDrafts.cancelActive(undefined, false);
     onChange(applyGroundReflectionPreset(presetId));
   };
 
   const handleReset = () => {
     if (disabled) return;
+    sliderDrafts.cancelActive(undefined, false);
     if (onReset) {
       onReset();
       return;
@@ -294,7 +415,13 @@ export function GroundReflectionPanel({
       {/* Ground Cast Shadow Section */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+          <span
+            className={`text-[10px] font-semibold ${
+              shadowControlsDisabled
+                ? "text-[var(--select-fg-disabled)]"
+                : "text-[var(--text-secondary)]"
+            }`}
+          >
             接地影（パースキャストシャドウ）
           </span>
           <button
@@ -302,11 +429,12 @@ export function GroundReflectionPanel({
             disabled={controlsDisabled}
             data-testid="ground-reflection-shadow-toggle"
             aria-pressed={config.shadowEnabled}
-            onClick={() =>
+            onClick={() => {
+              sliderDrafts.cancelActive(undefined, false);
               onChange(
                 updateGroundReflectionParams(config, { shadowEnabled: !config.shadowEnabled }),
-              )
-            }
+              );
+            }}
             className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.shadowEnabled && config.enabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -319,91 +447,103 @@ export function GroundReflectionPanel({
 
         <CompactSliderRow
           testId="ground-reflection-shadow-opacity"
+          draftKey="shadowOpacity"
           label="影の濃さ"
           value={config.shadowOpacity}
           min={GROUND_SHADOW_OPACITY_MIN}
           max={GROUND_SHADOW_OPACITY_MAX}
           step={0.01}
           defaultValue={0.45}
-          displayValue={formatPct(config.shadowOpacity)}
+          formatDisplayValue={formatPct}
           disabled={shadowControlsDisabled}
-          onChange={(shadowOpacity) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(shadowOpacity) =>
             onChange(updateGroundReflectionParams(config, { shadowOpacity }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-shadow-skew"
+          draftKey="shadowSkewDeg"
           label="影の傾き（角度）"
           value={config.shadowSkewDeg}
           min={GROUND_SHADOW_SKEW_MIN}
           max={GROUND_SHADOW_SKEW_MAX}
           step={1}
           defaultValue={22}
-          displayValue={formatSignedDeg(config.shadowSkewDeg)}
+          formatDisplayValue={formatSignedDeg}
           centeredZero
           disabled={shadowControlsDisabled}
-          onChange={(shadowSkewDeg) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(shadowSkewDeg) =>
             onChange(updateGroundReflectionParams(config, { shadowSkewDeg }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-shadow-scale-y"
+          draftKey="shadowScaleY"
           label="影の伸び・圧縮（縦）"
           value={config.shadowScaleY}
           min={GROUND_SHADOW_SCALE_Y_MIN}
           max={GROUND_SHADOW_SCALE_Y_MAX}
           step={0.02}
           defaultValue={0.38}
-          displayValue={`${Math.round(config.shadowScaleY * 100)}%`}
+          formatDisplayValue={(v) => `${Math.round(v * 100)}%`}
           disabled={shadowControlsDisabled}
-          onChange={(shadowScaleY) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(shadowScaleY) =>
             onChange(updateGroundReflectionParams(config, { shadowScaleY }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-shadow-blur"
+          draftKey="shadowBlurPx"
           label="影のぼかし"
           value={config.shadowBlurPx}
           min={GROUND_SHADOW_BLUR_MIN}
           max={GROUND_SHADOW_BLUR_MAX}
           step={1}
           defaultValue={10}
-          displayValue={`${Math.round(config.shadowBlurPx)}px`}
+          formatDisplayValue={(v) => `${Math.round(v)}px`}
           disabled={shadowControlsDisabled}
-          onChange={(shadowBlurPx) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(shadowBlurPx) =>
             onChange(updateGroundReflectionParams(config, { shadowBlurPx }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-contact-tightness"
+          draftKey="contactTightness"
           label="足元の密着影（AO）"
           value={config.contactTightness}
           min={GROUND_CONTACT_TIGHTNESS_MIN}
           max={GROUND_CONTACT_TIGHTNESS_MAX}
           step={0.01}
           defaultValue={0.65}
-          displayValue={formatPct(config.contactTightness)}
+          formatDisplayValue={formatPct}
           disabled={shadowControlsDisabled}
-          onChange={(contactTightness) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(contactTightness) =>
             onChange(updateGroundReflectionParams(config, { contactTightness }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-ground-offset"
+          draftKey="groundOffsetPx"
           label="接地面の高さ調整"
           value={config.groundOffsetPx}
           min={GROUND_OFFSET_PX_MIN}
           max={GROUND_OFFSET_PX_MAX}
           step={1}
           defaultValue={0}
-          displayValue={formatSignedPx(config.groundOffsetPx)}
+          formatDisplayValue={formatSignedPx}
           disabled={controlsDisabled}
-          onChange={(groundOffsetPx) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(groundOffsetPx) =>
             onChange(updateGroundReflectionParams(config, { groundOffsetPx }))
           }
         />
@@ -411,7 +551,11 @@ export function GroundReflectionPanel({
         <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px]">
           <label
             htmlFor="ground-reflection-shadow-color"
-            className="truncate text-[var(--text-secondary)]"
+            className={`truncate ${
+              shadowControlsDisabled
+                ? "text-[var(--select-fg-disabled)]"
+                : "text-[var(--text-secondary)]"
+            }`}
           >
             影の色
           </label>
@@ -422,12 +566,24 @@ export function GroundReflectionPanel({
               type="color"
               value={config.shadowColorHex}
               disabled={shadowControlsDisabled}
-              onChange={(e) =>
-                onChange(updateGroundReflectionParams(config, { shadowColorHex: e.target.value }))
-              }
+              onChange={(e) => {
+                if (
+                  shadowControlsDisabled ||
+                  e.target.value.toLowerCase() === config.shadowColorHex.toLowerCase()
+                ) {
+                  return;
+                }
+                onChange(updateGroundReflectionParams(config, { shadowColorHex: e.target.value }));
+              }}
               className="h-5 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
-            <span className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
+            <span
+              className={`font-mono text-[10px] uppercase ${
+                shadowControlsDisabled
+                  ? "text-[var(--select-fg-disabled)]"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
               {config.shadowColorHex}
             </span>
           </div>
@@ -437,7 +593,13 @@ export function GroundReflectionPanel({
       {/* Glossy Floor Mirror Reflection Section */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+          <span
+            className={`text-[10px] font-semibold ${
+              reflectionControlsDisabled
+                ? "text-[var(--select-fg-disabled)]"
+                : "text-[var(--text-secondary)]"
+            }`}
+          >
             床面リフレクション（鏡面反射）
           </span>
           <button
@@ -445,13 +607,14 @@ export function GroundReflectionPanel({
             disabled={controlsDisabled}
             data-testid="ground-reflection-mirror-toggle"
             aria-pressed={config.reflectionEnabled}
-            onClick={() =>
+            onClick={() => {
+              sliderDrafts.cancelActive(undefined, false);
               onChange(
                 updateGroundReflectionParams(config, {
                   reflectionEnabled: !config.reflectionEnabled,
                 }),
-              )
-            }
+              );
+            }}
             className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.reflectionEnabled && config.enabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -464,75 +627,85 @@ export function GroundReflectionPanel({
 
         <CompactSliderRow
           testId="ground-reflection-opacity"
+          draftKey="reflectionOpacity"
           label="反射の濃さ"
           value={config.reflectionOpacity}
           min={GROUND_REFLECTION_OPACITY_MIN}
           max={GROUND_REFLECTION_OPACITY_MAX}
           step={0.01}
           defaultValue={0.48}
-          displayValue={formatPct(config.reflectionOpacity)}
+          formatDisplayValue={formatPct}
           disabled={reflectionControlsDisabled}
-          onChange={(reflectionOpacity) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(reflectionOpacity) =>
             onChange(updateGroundReflectionParams(config, { reflectionOpacity }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-height-ratio"
+          draftKey="reflectionHeightRatio"
           label="反射フェード高さ"
           value={config.reflectionHeightRatio}
           min={GROUND_REFLECTION_HEIGHT_RATIO_MIN}
           max={GROUND_REFLECTION_HEIGHT_RATIO_MAX}
           step={0.01}
           defaultValue={0.55}
-          displayValue={formatPct(config.reflectionHeightRatio)}
+          formatDisplayValue={formatPct}
           disabled={reflectionControlsDisabled}
-          onChange={(reflectionHeightRatio) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(reflectionHeightRatio) =>
             onChange(updateGroundReflectionParams(config, { reflectionHeightRatio }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-fade-curve"
+          draftKey="reflectionFadeCurve"
           label="減衰カーブ"
           value={config.reflectionFadeCurve}
           min={GROUND_REFLECTION_FADE_CURVE_MIN}
           max={GROUND_REFLECTION_FADE_CURVE_MAX}
           step={0.05}
           defaultValue={1.6}
-          displayValue={config.reflectionFadeCurve.toFixed(2)}
+          formatDisplayValue={(v) => v.toFixed(2)}
           disabled={reflectionControlsDisabled}
-          onChange={(reflectionFadeCurve) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(reflectionFadeCurve) =>
             onChange(updateGroundReflectionParams(config, { reflectionFadeCurve }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-blur"
+          draftKey="reflectionBlurPx"
           label="反射のぼかし"
           value={config.reflectionBlurPx}
           min={GROUND_REFLECTION_BLUR_MIN}
           max={GROUND_REFLECTION_BLUR_MAX}
           step={1}
           defaultValue={2}
-          displayValue={`${Math.round(config.reflectionBlurPx)}px`}
+          formatDisplayValue={(v) => `${Math.round(v)}px`}
           disabled={reflectionControlsDisabled}
-          onChange={(reflectionBlurPx) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(reflectionBlurPx) =>
             onChange(updateGroundReflectionParams(config, { reflectionBlurPx }))
           }
         />
 
         <CompactSliderRow
           testId="ground-reflection-gap"
+          draftKey="reflectionGapPx"
           label="床面との隙間"
           value={config.reflectionGapPx}
           min={GROUND_REFLECTION_GAP_MIN}
           max={GROUND_REFLECTION_GAP_MAX}
           step={1}
           defaultValue={2}
-          displayValue={formatSignedPx(config.reflectionGapPx)}
+          formatDisplayValue={formatSignedPx}
           disabled={reflectionControlsDisabled}
-          onChange={(reflectionGapPx) =>
+          sliderDrafts={sliderDrafts}
+          onCommit={(reflectionGapPx) =>
             onChange(updateGroundReflectionParams(config, { reflectionGapPx }))
           }
         />
@@ -546,14 +719,14 @@ export function GroundReflectionPanel({
           data-testid="ground-reflection-bypass-toggle"
           aria-pressed={config.bypassed}
           onClick={() => onChange(toggleGroundReflectionBypass(config))}
-          className={`flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+          className={`flex h-[24px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.bypassed
               ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <SplitSquareHorizontal className="h-3 w-3 shrink-0" />
-          <span>{config.bypassed ? "比較解除" : "元画像と比較"}</span>
+          <span className="truncate">{config.bypassed ? "比較解除" : "元画像と比較"}</span>
         </button>
 
         <button
@@ -561,10 +734,10 @@ export function GroundReflectionPanel({
           disabled={disabled || isDefault}
           data-testid="ground-reflection-reset-btn"
           onClick={handleReset}
-          className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          className="flex h-[24px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-3 w-3 shrink-0" />
-          <span>リセット</span>
+          <span className="truncate">リセット</span>
         </button>
       </div>
     </section>

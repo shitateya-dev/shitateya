@@ -15,7 +15,9 @@ import {
   Undo2,
   Unlock,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   resolveEffectiveSwatchColorForLayer,
   SEMANTIC_EXPAND_PX_MAX,
@@ -90,6 +92,7 @@ export function SemanticPaintPanel({
   const layerMap = layerId ? resolvedProjectState.layers[layerId] : undefined;
   const activeSwatch = resolveActiveSwatch(resolvedProjectState);
 
+  const sliderDrafts = useStudioRangeSliderDrafts<undefined>();
   const [selectedGroup, setSelectedGroup] = useState<string>("すべて");
   const [newGroupDraft, setNewGroupDraft] = useState("");
   const [newPartDraft, setNewPartDraft] = useState("");
@@ -102,7 +105,13 @@ export function SemanticPaintPanel({
   );
   const [cutOverrideLabelDraft, setCutOverrideLabelDraft] = useState("回想用");
   const [cutOverrideHexDraft, setCutOverrideHexDraft] = useState("#9A7B56");
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    readonly text: string;
+    readonly tone: "status" | "alert";
+  } | null>(null);
+
+  const showStatus = (text: string) => setStatusNotice({ text, tone: "status" });
+  const showAlert = (text: string) => setStatusNotice({ text, tone: "alert" });
 
   const groups = useMemo(() => {
     const unique = new Set<string>();
@@ -146,7 +155,119 @@ export function SemanticPaintPanel({
   const layerRegionCount = layerMap?.regions.length ?? 0;
   const excludedRegions = layerMap?.excludedRegions ?? [];
 
+  const displayGapClosePx = Math.round(
+    sliderDrafts.getValue("gapClosePx", resolvedProjectState.gapClosePx),
+  );
+  const displayExpandPx = Math.round(
+    sliderDrafts.getValue("expandPx", resolvedProjectState.expandPx),
+  );
+
+  const gapCloseBinding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(
+        "gapClosePx",
+        resolvedProjectState.gapClosePx,
+        undefined,
+        (nextVal) => {
+          if (!Number.isFinite(nextVal)) return;
+          const rounded = Math.round(nextVal);
+          if (rounded === resolvedProjectState.gapClosePx) return;
+          semanticPaintActions.setFillParams({ gapClosePx: rounded }, projectId);
+        },
+      );
+
+  const expandBinding = disabled
+    ? undefined
+    : sliderDrafts.bindRange("expandPx", resolvedProjectState.expandPx, undefined, (nextVal) => {
+        if (!Number.isFinite(nextVal)) return;
+        const rounded = Math.round(nextVal);
+        if (rounded === resolvedProjectState.expandPx) return;
+        semanticPaintActions.setFillParams({ expandPx: rounded }, projectId);
+      });
+
+  const prevFillRef = useRef({
+    scopeKey,
+    layerId,
+    gapClosePx: resolvedProjectState.gapClosePx,
+    expandPx: resolvedProjectState.expandPx,
+  });
+
+  useEffect(() => {
+    if (disabled) {
+      sliderDrafts.cancelActive(undefined, false);
+    }
+  }, [disabled, sliderDrafts]);
+
+  useEffect(() => {
+    const prev = prevFillRef.current;
+    const contextChanged = prev.scopeKey !== scopeKey || prev.layerId !== layerId;
+    const draggedChanged =
+      (sliderDrafts.isKeyDragging("gapClosePx") &&
+        prev.gapClosePx !== resolvedProjectState.gapClosePx) ||
+      (sliderDrafts.isKeyDragging("expandPx") && prev.expandPx !== resolvedProjectState.expandPx);
+    if (contextChanged || draggedChanged) {
+      sliderDrafts.cancelActive(undefined, false);
+    }
+    if (contextChanged) {
+      setStatusNotice(null);
+    }
+    prevFillRef.current = {
+      scopeKey,
+      layerId,
+      gapClosePx: resolvedProjectState.gapClosePx,
+      expandPx: resolvedProjectState.expandPx,
+    };
+  }, [
+    scopeKey,
+    layerId,
+    resolvedProjectState.gapClosePx,
+    resolvedProjectState.expandPx,
+    sliderDrafts,
+  ]);
+
+  const settingSyncKey = `${scopeKey}::${resolvedProjectState.palette.settingDocTitle ?? ""}::${resolvedProjectState.palette.settingRevision ?? ""}`;
+  const prevSettingSyncKeyRef = useRef(settingSyncKey);
+  useEffect(() => {
+    if (prevSettingSyncKeyRef.current === settingSyncKey) return;
+    prevSettingSyncKeyRef.current = settingSyncKey;
+    setSettingDocDraft(resolvedProjectState.palette.settingDocTitle ?? "第1話 キャラクター色指定");
+    setSettingRevDraft(resolvedProjectState.palette.settingRevision ?? "採用版 v1");
+  }, [
+    settingSyncKey,
+    resolvedProjectState.palette.settingDocTitle,
+    resolvedProjectState.palette.settingRevision,
+  ]);
+
+  const activeColorId = activeSwatch?.colorId ?? null;
+  const activeCutOverrideHex = activeCutOverride?.hex ?? null;
+  const activeCutOverrideLabel = activeCutOverride?.label ?? null;
+  const cutOverrideSyncKey = `${scopeKey}::${layerId ?? ""}::${activeColorId ?? ""}::${activeCutOverrideHex ?? ""}::${activeCutOverrideLabel ?? ""}`;
+  const prevCutOverrideSyncKeyRef = useRef(cutOverrideSyncKey);
+
+  useEffect(() => {
+    if (prevCutOverrideSyncKeyRef.current === cutOverrideSyncKey) return;
+    prevCutOverrideSyncKeyRef.current = cutOverrideSyncKey;
+    setCutOverrideHexDraft(activeCutOverrideHex ?? "#9A7B56");
+    setCutOverrideLabelDraft(activeCutOverrideLabel ?? "回想用");
+    setStatusNotice((prev) => (prev?.tone === "alert" ? null : prev));
+  }, [cutOverrideSyncKey, activeCutOverrideHex, activeCutOverrideLabel]);
+
+  const handleTextInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingKeyEvent(e)) {
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
+    } else if (e.key === "Enter") {
+      e.stopPropagation();
+    }
+  };
+
   const handleAddSwatch = () => {
+    if (disabled) return;
     const group = newGroupDraft.trim() || "主人公";
     const part = newPartDraft.trim() || "小物";
     const created = semanticPaintActions.addSwatch(
@@ -165,17 +286,18 @@ export function SemanticPaintPanel({
       projectId,
     );
     setNewPartDraft("");
-    setStatusNotice(`「${created.group}・${created.part}」(${created.hex}) を追加しました`);
+    showStatus(`「${created.group}・${created.part}」(${created.hex}) を追加しました`);
   };
 
   const handleRunInspection = () => {
+    if (disabled) return;
     if (!layerId) {
-      setStatusNotice("検査するレイヤーを選択してください");
+      showAlert("検査するレイヤーを選択してください");
       return;
     }
     const sample = onCaptureLayerBaseRgba?.();
     if (!sample) {
-      setStatusNotice("キャンバス画像を取得できませんでした");
+      showAlert("キャンバス画像を取得できませんでした");
       return;
     }
     const found = semanticPaintActions.runUnpaintedInspection(
@@ -187,7 +309,7 @@ export function SemanticPaintPanel({
       },
       projectId,
     );
-    setStatusNotice(
+    showStatus(
       found.length > 0
         ? `未着色候補を ${found.length} 件検出しました（プレビューのみ表示）`
         : "閉領域の塗り残しはありません",
@@ -195,7 +317,7 @@ export function SemanticPaintPanel({
   };
 
   const handleFillActiveCandidate = () => {
-    if (!layerId || !activeCandidate || !activeSwatch) return;
+    if (disabled || !layerId || !activeCandidate || !activeSwatch) return;
     semanticPaintActions.fillUnpaintedCandidate(
       {
         layerId,
@@ -206,11 +328,11 @@ export function SemanticPaintPanel({
       },
       projectId,
     );
-    setStatusNotice(`未着色候補を「${activeSwatch.group}・${activeSwatch.part}」で着色しました`);
+    showStatus(`未着色候補を「${activeSwatch.group}・${activeSwatch.part}」で着色しました`);
   };
 
   const handleExcludeActiveCandidate = () => {
-    if (!layerId || !activeCandidate) return;
+    if (disabled || !layerId || !activeCandidate) return;
     semanticPaintActions.excludeUnpaintedCandidate(
       {
         layerId,
@@ -221,7 +343,7 @@ export function SemanticPaintPanel({
       },
       projectId,
     );
-    setStatusNotice("選択中の候補を「意図した透明」として除外しました");
+    showStatus("選択中の候補を「意図した透明」として除外しました");
   };
 
   return (
@@ -253,7 +375,7 @@ export function SemanticPaintPanel({
             disabled={disabled || history.past.length === 0}
             onClick={() => {
               semanticPaintActions.undo(projectId);
-              setStatusNotice("直前の色指定・塗り操作を元に戻しました");
+              showStatus("直前の色指定・塗り操作を元に戻しました");
             }}
             title="色指定・塗りを元に戻す"
             aria-label="色指定・塗りを元に戻す"
@@ -267,7 +389,7 @@ export function SemanticPaintPanel({
             disabled={disabled || history.future.length === 0}
             onClick={() => {
               semanticPaintActions.redo(projectId);
-              setStatusNotice("やり直しました");
+              showStatus("やり直しました");
             }}
             title="色指定・塗りをやり直す"
             aria-label="色指定・塗りをやり直す"
@@ -308,7 +430,7 @@ export function SemanticPaintPanel({
           className={`flex w-full items-center justify-center gap-1.5 rounded-[2px] border px-2 py-1 text-[10.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             storeState.bucketPaintActive
               ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
-              : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+              : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
           }`}
         >
           <PaintBucket className="h-3 w-3 shrink-0" />
@@ -320,14 +442,22 @@ export function SemanticPaintPanel({
         </button>
 
         <div className="grid grid-cols-2 gap-1.5">
-          <label className="space-y-0.5">
-            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+          <div className="space-y-0.5">
+            <div
+              className={`flex items-center justify-between text-[10px] ${
+                disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-secondary)]"
+              }`}
+            >
               <span className="truncate">線の隙間閉じ</span>
               <span
                 data-testid="semantic-paint-gap-value"
-                className="font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
+                className={`rounded-[2px] border px-1 font-mono text-[10px] tabular-nums ${
+                  disabled
+                    ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+                    : "border-transparent text-[var(--text-primary)]"
+                }`}
               >
-                {resolvedProjectState.gapClosePx}px
+                {displayGapClosePx}px
               </span>
             </div>
             <input
@@ -337,26 +467,34 @@ export function SemanticPaintPanel({
               min={SEMANTIC_GAP_CLOSE_MIN}
               max={SEMANTIC_GAP_CLOSE_MAX}
               step={1}
-              value={resolvedProjectState.gapClosePx}
+              value={displayGapClosePx}
               disabled={disabled}
-              onChange={(e) =>
-                semanticPaintActions.setFillParams(
-                  { gapClosePx: Number.parseInt(e.target.value, 10) },
-                  projectId,
-                )
-              }
+              onPointerDown={gapCloseBinding?.onPointerDown}
+              onChange={gapCloseBinding?.onChange}
+              onPointerUp={gapCloseBinding?.onPointerUp}
+              onPointerCancel={gapCloseBinding?.onPointerCancel}
+              onLostPointerCapture={gapCloseBinding?.onLostPointerCapture}
+              onKeyDown={gapCloseBinding?.onKeyDown}
               className="st-range h-3 w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
             />
-          </label>
+          </div>
 
-          <label className="space-y-0.5">
-            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+          <div className="space-y-0.5">
+            <div
+              className={`flex items-center justify-between text-[10px] ${
+                disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-secondary)]"
+              }`}
+            >
               <span className="truncate">縁の隙間拡張</span>
               <span
                 data-testid="semantic-paint-expand-value"
-                className="font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
+                className={`rounded-[2px] border px-1 font-mono text-[10px] tabular-nums ${
+                  disabled
+                    ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+                    : "border-transparent text-[var(--text-primary)]"
+                }`}
               >
-                {resolvedProjectState.expandPx}px
+                {displayExpandPx}px
               </span>
             </div>
             <input
@@ -366,28 +504,35 @@ export function SemanticPaintPanel({
               min={SEMANTIC_EXPAND_PX_MIN}
               max={SEMANTIC_EXPAND_PX_MAX}
               step={1}
-              value={resolvedProjectState.expandPx}
+              value={displayExpandPx}
               disabled={disabled}
-              onChange={(e) =>
-                semanticPaintActions.setFillParams(
-                  { expandPx: Number.parseInt(e.target.value, 10) },
-                  projectId,
-                )
-              }
+              onPointerDown={expandBinding?.onPointerDown}
+              onChange={expandBinding?.onChange}
+              onPointerUp={expandBinding?.onPointerUp}
+              onPointerCancel={expandBinding?.onPointerCancel}
+              onLostPointerCapture={expandBinding?.onLostPointerCapture}
+              onKeyDown={expandBinding?.onKeyDown}
               className="st-range h-3 w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
             />
-          </label>
+          </div>
         </div>
 
-        <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+        <label
+          className={`flex items-center gap-1.5 text-[10px] ${
+            disabled
+              ? "cursor-not-allowed text-[var(--select-fg-disabled)]"
+              : "cursor-pointer text-[var(--text-secondary)]"
+          }`}
+        >
           <input
             type="checkbox"
             data-testid="semantic-paint-preserve-lines"
             checked={resolvedProjectState.preserveLineArt}
             disabled={disabled}
-            onChange={(e) =>
-              semanticPaintActions.setFillParams({ preserveLineArt: e.target.checked }, projectId)
-            }
+            onChange={(e) => {
+              if (disabled || e.target.checked === resolvedProjectState.preserveLineArt) return;
+              semanticPaintActions.setFillParams({ preserveLineArt: e.target.checked }, projectId);
+            }}
             className="h-3 w-3 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
           <span className="truncate">主線を潰さずに塗る（線画保持）</span>
@@ -413,8 +558,12 @@ export function SemanticPaintPanel({
                 type="button"
                 data-testid={`semantic-group-filter-${group}`}
                 aria-pressed={active}
-                onClick={() => setSelectedGroup(group)}
-                className={`h-[19px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                disabled={disabled}
+                onClick={() => {
+                  if (disabled || active) return;
+                  setSelectedGroup(group);
+                }}
+                className={`h-[19px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -443,9 +592,11 @@ export function SemanticPaintPanel({
                 key={swatch.colorId}
                 data-testid={`semantic-swatch-row-${swatch.colorId}`}
                 className={`flex items-center gap-1.5 rounded-[2px] border px-1.5 py-1 transition-colors ${
-                  isSelected
-                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+                  disabled
+                    ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)]"
+                    : isSelected
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
                 <input
@@ -455,30 +606,51 @@ export function SemanticPaintPanel({
                   value={swatch.hex}
                   disabled={disabled}
                   onChange={(e) => {
+                    if (disabled || e.target.value.toUpperCase() === swatch.hex.toUpperCase()) {
+                      return;
+                    }
                     semanticPaintActions.updateSwatchColor(
                       swatch.colorId,
                       e.target.value,
                       projectId,
                     );
-                    setStatusNotice(
+                    showStatus(
                       `「${swatch.group}・${swatch.part}」を ${e.target.value.toUpperCase()} へ一括更新`,
                     );
                   }}
-                  className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
+                  className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                 />
                 <button
                   type="button"
                   data-testid={`semantic-swatch-select-${swatch.colorId}`}
-                  onClick={() => semanticPaintActions.setActiveColorId(swatch.colorId, projectId)}
-                  className="flex min-w-0 flex-1 flex-col text-left"
+                  disabled={disabled}
+                  onClick={() => {
+                    if (disabled || isSelected) return;
+                    semanticPaintActions.setActiveColorId(swatch.colorId, projectId);
+                  }}
+                  className="flex min-w-0 flex-1 flex-col text-left disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
-                  <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                  <span
+                    className={`truncate text-[10px] font-medium ${
+                      disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-primary)]"
+                    }`}
+                  >
                     {swatch.group}・{swatch.part}
                   </span>
-                  <span className="flex items-center gap-1 font-mono text-[10px] text-[var(--text-muted)]">
+                  <span
+                    className={`flex items-center gap-1 font-mono text-[10px] ${
+                      disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-muted)]"
+                    }`}
+                  >
                     <span>{swatch.hex}</span>
                     {usage && usage.regionCount > 0 && (
-                      <span className="truncate font-sans text-[10px] text-[var(--text-secondary)]">
+                      <span
+                        className={`truncate font-sans text-[10px] ${
+                          disabled
+                            ? "text-[var(--select-fg-disabled)]"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                      >
                         {usage.layerIds.length}枚/{usage.regionCount}箇所
                       </span>
                     )}
@@ -516,6 +688,7 @@ export function SemanticPaintPanel({
             value={newGroupDraft}
             disabled={disabled}
             onChange={(e) => setNewGroupDraft(e.target.value)}
+            onKeyDown={handleTextInputKeyDown}
             className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
           <input
@@ -526,6 +699,7 @@ export function SemanticPaintPanel({
             value={newPartDraft}
             disabled={disabled}
             onChange={(e) => setNewPartDraft(e.target.value)}
+            onKeyDown={handleTextInputKeyDown}
             className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
           <input
@@ -534,8 +708,11 @@ export function SemanticPaintPanel({
             aria-label="追加する色"
             value={newHexDraft}
             disabled={disabled}
-            onChange={(e) => setNewHexDraft(e.target.value.toUpperCase())}
-            className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
+            onChange={(e) => {
+              if (disabled) return;
+              setNewHexDraft(e.target.value.toUpperCase());
+            }}
+            className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
           />
           <button
             type="button"
@@ -575,8 +752,12 @@ export function SemanticPaintPanel({
             <button
               type="button"
               data-testid="semantic-inspect-close-btn"
-              onClick={() => semanticPaintActions.clearInspection()}
-              className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              disabled={disabled}
+              onClick={() => {
+                if (disabled) return;
+                semanticPaintActions.clearInspection();
+              }}
+              className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               枠を消す
             </button>
@@ -600,8 +781,12 @@ export function SemanticPaintPanel({
                     type="button"
                     data-testid="semantic-inspect-prev-btn"
                     aria-label="前の塗り残しへ"
-                    onClick={() => semanticPaintActions.stepUnpaintedCandidate(-1)}
-                    className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)]"
+                    disabled={disabled}
+                    onClick={() => {
+                      if (disabled) return;
+                      semanticPaintActions.stepUnpaintedCandidate(-1);
+                    }}
+                    className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <ChevronLeft className="h-3 w-3" />
                   </button>
@@ -609,8 +794,12 @@ export function SemanticPaintPanel({
                     type="button"
                     data-testid="semantic-inspect-next-btn"
                     aria-label="次の塗り残しへ"
-                    onClick={() => semanticPaintActions.stepUnpaintedCandidate(1)}
-                    className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)]"
+                    disabled={disabled}
+                    onClick={() => {
+                      if (disabled) return;
+                      semanticPaintActions.stepUnpaintedCandidate(1);
+                    }}
+                    className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <ChevronRight className="h-3 w-3" />
                   </button>
@@ -675,7 +864,7 @@ export function SemanticPaintPanel({
                         item.candidateId,
                         projectId,
                       );
-                      setStatusNotice("除外を解除しました");
+                      showStatus("除外を解除しました");
                     }}
                     className="shrink-0 rounded-[2px] border border-transparent px-1 text-[10px] text-[var(--tone-blue-fg)] hover:underline disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 disabled:no-underline"
                   >
@@ -723,7 +912,7 @@ export function SemanticPaintPanel({
                   isApproved ? "editing" : "approved",
                   projectId,
                 );
-                setStatusNotice(
+                showStatus(
                   isApproved
                     ? "承認固定を解除しました（パレット改訂に追従）"
                     : "この絵を承認済みとして固定しました（以後の色改訂から保護）",
@@ -754,6 +943,7 @@ export function SemanticPaintPanel({
                   disabled={disabled}
                   value={cutOverrideLabelDraft}
                   onChange={(e) => setCutOverrideLabelDraft(e.target.value)}
+                  onKeyDown={handleTextInputKeyDown}
                   className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
                 <input
@@ -761,22 +951,35 @@ export function SemanticPaintPanel({
                   data-testid="semantic-cut-override-hex"
                   aria-label="カット個別色"
                   disabled={disabled}
-                  value={activeCutOverride?.hex ?? cutOverrideHexDraft}
-                  onChange={(e) => setCutOverrideHexDraft(e.target.value.toUpperCase())}
-                  className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
+                  value={cutOverrideHexDraft}
+                  onChange={(e) => {
+                    if (disabled) return;
+                    setCutOverrideHexDraft(e.target.value.toUpperCase());
+                  }}
+                  className="h-5 w-5 shrink-0 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                 />
                 <button
                   type="button"
                   data-testid="semantic-cut-override-apply-btn"
                   disabled={disabled}
                   onClick={() => {
+                    if (disabled) return;
+                    const nextLabel = cutOverrideLabelDraft.trim() || "回想用";
+                    const nextHex = cutOverrideHexDraft.toUpperCase();
+                    if (
+                      activeCutOverride &&
+                      activeCutOverride.hex.toUpperCase() === nextHex &&
+                      activeCutOverride.label === nextLabel
+                    ) {
+                      return;
+                    }
                     semanticPaintActions.setLayerCutColorOverride(
                       layerId,
                       activeSwatch.colorId,
-                      { hex: cutOverrideHexDraft, label: cutOverrideLabelDraft || "回想用" },
+                      { hex: nextHex, label: nextLabel },
                       projectId,
                     );
-                    setStatusNotice(
+                    showStatus(
                       `この絵の「${activeSwatch.group}・${activeSwatch.part}」へ個別色を設定しました`,
                     );
                   }}
@@ -789,16 +992,18 @@ export function SemanticPaintPanel({
                 <button
                   type="button"
                   data-testid="semantic-cut-override-clear-btn"
+                  disabled={disabled}
                   onClick={() => {
+                    if (disabled) return;
                     semanticPaintActions.setLayerCutColorOverride(
                       layerId,
                       activeSwatch.colorId,
                       null,
                       projectId,
                     );
-                    setStatusNotice("この絵の個別色を解除しました");
+                    showStatus("この絵の個別色を解除しました");
                   }}
-                  className="text-[10px] text-[var(--accent-focus)] hover:underline"
+                  className="rounded-[2px] border border-transparent text-[10px] text-[var(--tone-blue-fg)] hover:underline disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 disabled:no-underline"
                 >
                   個別色「{activeCutOverride.label}」({activeCutOverride.hex}) を解除
                 </button>
@@ -819,6 +1024,7 @@ export function SemanticPaintPanel({
                 disabled={disabled}
                 value={settingDocDraft}
                 onChange={(e) => setSettingDocDraft(e.target.value)}
+                onKeyDown={handleTextInputKeyDown}
                 className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
               <input
@@ -828,6 +1034,7 @@ export function SemanticPaintPanel({
                 disabled={disabled}
                 value={settingRevDraft}
                 onChange={(e) => setSettingRevDraft(e.target.value)}
+                onKeyDown={handleTextInputKeyDown}
                 className="min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </div>
@@ -837,14 +1044,21 @@ export function SemanticPaintPanel({
                 data-testid="semantic-setting-link-btn"
                 disabled={disabled}
                 onClick={() => {
-                  semanticPaintActions.linkSettingDocument(
-                    settingDocDraft,
-                    settingRevDraft,
-                    projectId,
-                  );
-                  setStatusNotice(
-                    `設定資料「${settingDocDraft} (${settingRevDraft})」へ関連付けました`,
-                  );
+                  if (disabled) return;
+                  const nextDoc = settingDocDraft.trim();
+                  if (nextDoc.length === 0) {
+                    showAlert("設定資料名を入力してください");
+                    return;
+                  }
+                  const nextRev = settingRevDraft.trim() || "採用版 v1";
+                  if (
+                    nextDoc === resolvedProjectState.palette.settingDocTitle &&
+                    nextRev === (resolvedProjectState.palette.settingRevision ?? "採用版 v1")
+                  ) {
+                    return;
+                  }
+                  semanticPaintActions.linkSettingDocument(nextDoc, nextRev, projectId);
+                  showStatus(`設定資料「${nextDoc} (${nextRev})」へ関連付けました`);
                 }}
                 className="flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
@@ -856,8 +1070,9 @@ export function SemanticPaintPanel({
                   data-testid="semantic-setting-unlink-btn"
                   disabled={disabled}
                   onClick={() => {
+                    if (disabled) return;
                     semanticPaintActions.linkSettingDocument(null, null, projectId);
-                    setStatusNotice("設定資料との連携を解除しました（単独パレットとして継続）");
+                    showStatus("設定資料との連携を解除しました（単独パレットとして継続）");
                   }}
                   className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
@@ -870,9 +1085,17 @@ export function SemanticPaintPanel({
       </details>
 
       {/* レイヤー塗りリセット・状態通知 */}
-      <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
-        <span data-testid="semantic-paint-status-notice" className="truncate">
-          {statusNotice ??
+      <div className="flex items-center justify-between gap-1 text-[10px]">
+        <span
+          data-testid="semantic-paint-status-notice"
+          role={statusNotice?.tone ?? "status"}
+          className={`truncate ${
+            statusNotice?.tone === "alert"
+              ? "font-medium text-[var(--btn-danger-fg)]"
+              : "text-[var(--text-muted)]"
+          }`}
+        >
+          {statusNotice?.text ??
             (activeSwatch
               ? `選択中: ${activeSwatch.group}・${activeSwatch.part} (${activeSwatch.hex})`
               : "色見本を選択してください")}
@@ -884,7 +1107,7 @@ export function SemanticPaintPanel({
             disabled={disabled}
             onClick={() => {
               semanticPaintActions.clearLayerPaint(layerId, projectId);
-              setStatusNotice("この絵の部位塗りをクリアしました");
+              showStatus("この絵の部位塗りをクリアしました");
             }}
             className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-transparent px-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
