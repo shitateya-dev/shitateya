@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Map, Value};
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
@@ -566,6 +567,62 @@ fn capture_batch_project_snapshots(
     Ok(snapshots)
 }
 
+static ROLLBACK_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_ROLLBACK_TMP_ATTEMPTS: usize = 32;
+
+struct RollbackTempGuard {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for RollbackTempGuard {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_unique_rollback_temp(
+    target: &Path,
+    path: &str,
+) -> Result<(fs::File, RollbackTempGuard), AgentBridgeError> {
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project.sht");
+    let pid = std::process::id();
+    for _ in 0..MAX_ROLLBACK_TMP_ATTEMPTS {
+        let seq = ROLLBACK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path =
+            target.with_file_name(format!(".{file_name}.shitateya-rollback-{pid}-{seq}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                return Ok((
+                    file,
+                    RollbackTempGuard {
+                        path: tmp_path,
+                        published: false,
+                    },
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(AgentBridgeError::SyncFailure(format!(
+                    "Failed to create rollback temp file for '{path}': {err}"
+                )));
+            }
+        }
+    }
+    Err(AgentBridgeError::SyncFailure(format!(
+        "Failed to allocate a unique rollback temp file for '{path}'"
+    )))
+}
+
 fn atomic_write_bytes(path: &str, bytes: &[u8]) -> Result<(), AgentBridgeError> {
     let target = Path::new(path);
     if let Some(parent) = target.parent() {
@@ -577,25 +634,24 @@ fn atomic_write_bytes(path: &str, bytes: &[u8]) -> Result<(), AgentBridgeError> 
             })?;
         }
     }
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("project.sht");
-    let tmp_path = target.with_file_name(format!(
-        ".{file_name}.shitateya-rollback-{}",
-        std::process::id()
-    ));
-    fs::write(&tmp_path, bytes).map_err(|err| {
+    let (mut file, mut guard) = create_unique_rollback_temp(target, path)?;
+    file.write_all(bytes).map_err(|err| {
         AgentBridgeError::SyncFailure(format!(
             "Failed to write rollback temp file for '{path}': {err}"
         ))
     })?;
-    if let Err(err) = fs::rename(&tmp_path, target) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AgentBridgeError::SyncFailure(format!(
+    file.flush().map_err(|err| {
+        AgentBridgeError::SyncFailure(format!(
+            "Failed to flush rollback temp file for '{path}': {err}"
+        ))
+    })?;
+    drop(file);
+    fs::rename(&guard.path, target).map_err(|err| {
+        AgentBridgeError::SyncFailure(format!(
             "Failed to restore '{path}' during batch rollback: {err}"
-        )));
-    }
+        ))
+    })?;
+    guard.published = true;
     Ok(())
 }
 
@@ -656,5 +712,36 @@ fn infer_image_format(output_path: &str) -> ImageExportFormat {
         Some("jpg" | "jpeg") => ImageExportFormat::Jpeg,
         Some("webp") => ImageExportFormat::Webp,
         _ => ImageExportFormat::Png,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollback_atomic_write_cleans_up_temp_file_on_rename_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "shitateya_headless_rollback_rename_fail_909_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let blocking_target = dir.join("demo.sht");
+        fs::create_dir_all(&blocking_target).expect("create blocking target dir");
+
+        let res = atomic_write_bytes(&blocking_target.to_string_lossy(), b"restored");
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .expect("read test dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".shitateya-rollback-"))
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(res.is_err(), "rename onto directory must fail");
+        assert!(
+            leftovers.is_empty(),
+            "rollback temp files must be deleted on rename failure: {leftovers:?}"
+        );
     }
 }
