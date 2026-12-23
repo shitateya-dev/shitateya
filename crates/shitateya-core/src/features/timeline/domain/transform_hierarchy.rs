@@ -22,6 +22,98 @@ pub const MAX_ANCHOR_COORD: f64 = 2.0;
 
 /// 親子チェーン探索時の安全上限（破損データでの無限ループ防止）。
 const MAX_HIERARCHY_DEPTH: usize = 64;
+/// クリップ ID の許容最大文字数（Unicode スカラー値数）。
+const MAX_CLIP_ID_CHARS: usize = 256;
+/// エラー案内文に埋め込む生 ID の最大出力文字数。
+const MAX_DIAGNOSTIC_ID_CHARS: usize = 64;
+/// 循環経路表示（`chain.join(" → ")`）の最大出力文字数。
+const MAX_DIAGNOSTIC_CHAIN_CHARS: usize = 240;
+/// 平行移動（pan）の許容範囲。
+const MIN_PAN_COORD: f64 = -4.0;
+const MAX_PAN_COORD: f64 = 4.0;
+/// 回転角（度）の許容範囲。
+const MIN_ROTATION_DEG: f64 = -3600.0;
+const MAX_ROTATION_DEG: f64 = 3600.0;
+
+#[inline]
+fn is_unsafe_id_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{FEFF}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn sanitize_id_for_diagnostic(raw: &str) -> String {
+    let mut out = String::new();
+    let mut out_len = 0usize;
+    for ch in raw.chars() {
+        let piece = if is_unsafe_id_char(ch) {
+            format!("\\u{{{:04X}}}", ch as u32)
+        } else {
+            ch.to_string()
+        };
+        let piece_len = piece.chars().count();
+        if out_len + piece_len > MAX_DIAGNOSTIC_ID_CHARS {
+            out.push('…');
+            break;
+        }
+        out.push_str(&piece);
+        out_len += piece_len;
+    }
+    out
+}
+
+/// ID の前後空白・タブを除去し、空・過長・制御/不可視/区切り/双方向文字混入を拒否する。
+fn validate_clip_id<'a>(raw: &'a str, label: &str) -> Result<&'a str, TimelineError> {
+    let trimmed = raw.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\u{3000}' | '\u{00A0}'));
+    if trimmed.is_empty() {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} を空には指定できません"
+        )));
+    }
+    if trimmed.chars().count() > MAX_CLIP_ID_CHARS {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} が長すぎます（最大 {MAX_CLIP_ID_CHARS} 文字）"
+        )));
+    }
+    if trimmed.chars().any(is_unsafe_id_char) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label}「{}」に使用できない制御文字または不可視文字が含まれています",
+            sanitize_id_for_diagnostic(trimmed)
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn sanitize_transform_fields(tr: &mut ClipTransform) {
+    tr.crop_x = finite_or(tr.crop_x, 0.0);
+    tr.crop_y = finite_or(tr.crop_y, 0.0);
+    tr.crop_width = finite_or(tr.crop_width, 1.0);
+    tr.crop_height = finite_or(tr.crop_height, 1.0);
+    tr.zoom = finite_or(tr.zoom, 1.0);
+    tr.pan_x = finite_or(tr.pan_x, 0.0);
+    tr.pan_y = finite_or(tr.pan_y, 0.0);
+    tr.rotation_deg = finite_or(tr.rotation_deg, 0.0);
+    tr.opacity = finite_or(tr.opacity, 1.0);
+}
 
 /// クリップごとの支点（Anchor Point）と親クリップ参照。
 ///
@@ -55,11 +147,7 @@ impl ClipTransformHierarchySpec {
     pub fn validate(&self) -> Result<(), TimelineError> {
         validate_anchor_coords(self.anchor_x, self.anchor_y)?;
         if let Some(ref pid) = self.parent_clip_id {
-            if pid.trim().is_empty() {
-                return Err(TimelineError::InvalidSpec(
-                    "親クリップ ID を空には指定できません".to_string(),
-                ));
-            }
+            validate_clip_id(pid, "親クリップ ID")?;
         }
         Ok(())
     }
@@ -130,10 +218,11 @@ pub struct Affine2D {
 
 #[inline]
 fn finite_or(v: f64, fallback: f64) -> f64 {
-    if v.is_finite() {
-        v
+    let out = if v.is_finite() { v } else { fallback };
+    if out == 0.0 {
+        0.0
     } else {
-        fallback
+        out
     }
 }
 
@@ -158,16 +247,22 @@ impl Affine2D {
         let cw = f64::from(canvas_w.max(1));
         let ch = f64::from(canvas_h.max(1));
         let zoom = finite_or(transform.zoom, 1.0).clamp(0.01, 20.0);
-        let rad = finite_or(transform.rotation_deg, 0.0).to_radians();
+        let rad = finite_or(transform.rotation_deg, 0.0)
+            .clamp(MIN_ROTATION_DEG, MAX_ROTATION_DEG)
+            .to_radians();
         let (raw_sin, raw_cos) = rad.sin_cos();
         let sin_r = finite_or(raw_sin, 0.0);
         let cos_r = finite_or(raw_cos, 1.0);
-        let a = zoom * cos_r;
-        let b = zoom * sin_r;
-        let pan_x_px = finite_or(finite_or(transform.pan_x, 0.0) * cw, 0.0);
-        let pan_y_px = finite_or(finite_or(transform.pan_y, 0.0) * ch, 0.0);
-        let anchor_x_px = finite_or(finite_or(anchor_x, 0.0) * cw, 0.0);
-        let anchor_y_px = finite_or(finite_or(anchor_y, 0.0) * ch, 0.0);
+        let a = finite_or(zoom * cos_r, 1.0);
+        let b = finite_or(zoom * sin_r, 0.0);
+        let pan_x = finite_or(transform.pan_x, 0.0).clamp(MIN_PAN_COORD, MAX_PAN_COORD);
+        let pan_y = finite_or(transform.pan_y, 0.0).clamp(MIN_PAN_COORD, MAX_PAN_COORD);
+        let safe_ax = finite_or(anchor_x, 0.0).clamp(MIN_ANCHOR_COORD, MAX_ANCHOR_COORD);
+        let safe_ay = finite_or(anchor_y, 0.0).clamp(MIN_ANCHOR_COORD, MAX_ANCHOR_COORD);
+        let pan_x_px = finite_or(pan_x * cw, 0.0);
+        let pan_y_px = finite_or(pan_y * ch, 0.0);
+        let anchor_x_px = finite_or(safe_ax * cw, 0.0);
+        let anchor_y_px = finite_or(safe_ay * ch, 0.0);
         // T(pan) * R(r) * S(z) * T(-anchor):
         // tx = pan_x_px + a * (-anchor_x_px) - b * (-anchor_y_px)
         // ty = pan_y_px + b * (-anchor_x_px) + a * (-anchor_y_px)
@@ -183,7 +278,12 @@ impl Affine2D {
         let tx = self.a * child.tx - self.b * child.ty + self.tx;
         let ty = self.b * child.tx + self.a * child.ty + self.ty;
         if a.is_finite() && b.is_finite() && tx.is_finite() && ty.is_finite() {
-            Self { a, b, tx, ty }
+            Self {
+                a: finite_or(a, 1.0),
+                b: finite_or(b, 0.0),
+                tx: finite_or(tx, 0.0),
+                ty: finite_or(ty, 0.0),
+            }
         } else {
             Self::identity()
         }
@@ -203,10 +303,10 @@ impl Affine2D {
             return None;
         }
         Some(Self {
-            a: ia,
-            b: ib,
-            tx: itx,
-            ty: ity,
+            a: finite_or(ia, 1.0),
+            b: finite_or(ib, 0.0),
+            tx: finite_or(itx, 0.0),
+            ty: finite_or(ity, 0.0),
         })
     }
 
@@ -214,19 +314,19 @@ impl Affine2D {
     #[inline]
     pub fn transform_point(&self, x: f64, y: f64) -> (f64, f64) {
         (
-            self.a * x - self.b * y + self.tx,
-            self.b * x + self.a * y + self.ty,
+            finite_or(self.a * x - self.b * y + self.tx, 0.0),
+            finite_or(self.b * x + self.a * y + self.ty, 0.0),
         )
     }
 
     #[inline]
     pub fn uniform_scale(&self) -> f64 {
-        self.a.hypot(self.b)
+        finite_or(self.a.hypot(self.b), 0.0)
     }
 
     #[inline]
     pub fn rotation_deg(&self) -> f64 {
-        self.b.atan2(self.a).to_degrees()
+        finite_or(self.b.atan2(self.a).to_degrees(), 0.0)
     }
 }
 
@@ -255,9 +355,15 @@ pub fn evaluate_ancestors_world_matrix_at_ms(
     fps: u32,
 ) -> (Affine2D, f64) {
     let safe_time_ms = finite_or(timeline_time_ms, 0.0);
+    // 超過段数がある場合は先頭側を走査せず、対象に最も近い末尾 MAX_HIERARCHY_DEPTH 段のみ評価する。
+    let active_ancestors = if ancestors.len() > MAX_HIERARCHY_DEPTH {
+        &ancestors[ancestors.len() - MAX_HIERARCHY_DEPTH..]
+    } else {
+        ancestors
+    };
     let mut world = Affine2D::identity();
     let mut continuous_rot = 0.0_f64;
-    for anc in ancestors {
+    for anc in active_ancestors {
         let anc_local_ms = finite_or(safe_time_ms - f64::from(anc.start_ms), 0.0)
             .clamp(0.0, f64::from(anc.duration_ms));
         let anc_tr = resolve_smooth_zoom_transform_with_fps(
@@ -269,12 +375,10 @@ pub fn evaluate_ancestors_world_matrix_at_ms(
         let anc_mat =
             Affine2D::from_local_transform(&anc_tr, anc.anchor_x, anc.anchor_y, canvas_w, canvas_h);
         world = world.compose(&anc_mat);
-        continuous_rot = finite_or(
-            continuous_rot + finite_or(anc_tr.rotation_deg, 0.0),
-            continuous_rot,
-        );
+        let anc_rot = finite_or(anc_tr.rotation_deg, 0.0).clamp(MIN_ROTATION_DEG, MAX_ROTATION_DEG);
+        continuous_rot = finite_or(continuous_rot + anc_rot, continuous_rot);
     }
-    (world, continuous_rot)
+    (world, finite_or(continuous_rot, 0.0))
 }
 
 /// 単一のワールド変形評価関数。
@@ -292,8 +396,10 @@ pub fn evaluate_world_transform_at_ms(
 ) -> WorldTransformEvaluation {
     let cw = f64::from(canvas_w.max(1));
     let ch = f64::from(canvas_h.max(1));
-    let safe_anchor_x = finite_or(hierarchy.anchor_x, 0.0);
-    let safe_anchor_y = finite_or(hierarchy.anchor_y, 0.0);
+    let safe_anchor_x =
+        finite_or(hierarchy.anchor_x, 0.0).clamp(MIN_ANCHOR_COORD, MAX_ANCHOR_COORD);
+    let safe_anchor_y =
+        finite_or(hierarchy.anchor_y, 0.0).clamp(MIN_ANCHOR_COORD, MAX_ANCHOR_COORD);
 
     let (parent_world, parent_rot) = evaluate_ancestors_world_matrix_at_ms(
         &hierarchy.ancestors,
@@ -310,10 +416,9 @@ pub fn evaluate_world_transform_at_ms(
         canvas_h,
     );
     let world_matrix = parent_world.compose(&local_mat);
-    let continuous_rotation_deg = finite_or(
-        parent_rot + finite_or(local_transform.rotation_deg, 0.0),
-        parent_rot,
-    );
+    let safe_local_rot =
+        finite_or(local_transform.rotation_deg, 0.0).clamp(MIN_ROTATION_DEG, MAX_ROTATION_DEG);
+    let continuous_rotation_deg = finite_or(parent_rot + safe_local_rot, parent_rot);
 
     let (anchor_rel_x, anchor_rel_y) =
         world_matrix.transform_point(safe_anchor_x * cw, safe_anchor_y * ch);
@@ -327,6 +432,7 @@ pub fn evaluate_world_transform_at_ms(
     );
 
     let mut world_transform = local_transform.clone();
+    sanitize_transform_fields(&mut world_transform);
     world_transform.pan_x = finite_or(world_matrix.tx / cw, 0.0);
     world_transform.pan_y = finite_or(world_matrix.ty / ch, 0.0);
     world_transform.zoom = finite_or(world_matrix.uniform_scale(), 1.0).clamp(0.01, 20.0);
@@ -366,12 +472,12 @@ pub fn world_to_local(
     let cw = f64::from(canvas_w.max(1));
     let ch = f64::from(canvas_h.max(1));
 
-    let safe_ax = finite_or(child_anchor_x, 0.0);
-    let safe_ay = finite_or(child_anchor_y, 0.0);
+    let safe_ax = finite_or(child_anchor_x, 0.0).clamp(MIN_ANCHOR_COORD, MAX_ANCHOR_COORD);
+    let safe_ay = finite_or(child_anchor_y, 0.0).clamp(MIN_ANCHOR_COORD, MAX_ANCHOR_COORD);
     // Local * anchor_px = (pan_x_px, pan_y_px)
     let (pan_x_px, pan_y_px) = local_mat.transform_point(safe_ax * cw, safe_ay * ch);
-    let pan_x = finite_or(pan_x_px / cw, 0.0).clamp(-4.0, 4.0);
-    let pan_y = finite_or(pan_y_px / ch, 0.0).clamp(-4.0, 4.0);
+    let pan_x = finite_or(pan_x_px / cw, 0.0).clamp(MIN_PAN_COORD, MAX_PAN_COORD);
+    let pan_y = finite_or(pan_y_px / ch, 0.0).clamp(MIN_PAN_COORD, MAX_PAN_COORD);
     let zoom = finite_or(local_mat.uniform_scale(), 1.0).clamp(0.1, 10.0);
 
     let candidate_rot = finite_or(target_continuous_rot_deg - parent_continuous_rot_deg, 0.0);
@@ -380,13 +486,16 @@ pub fn world_to_local(
         ((candidate_rot - matrix_rot + 180.0).rem_euclid(360.0)) - 180.0,
         180.0,
     );
-    let rotation_deg = if angle_diff.abs() < 1e-3 && (-3600.0..=3600.0).contains(&candidate_rot) {
-        candidate_rot
+    let rotation_deg = if angle_diff.abs() < 1e-3
+        && (MIN_ROTATION_DEG..=MAX_ROTATION_DEG).contains(&candidate_rot)
+    {
+        finite_or(candidate_rot, 0.0)
     } else {
-        matrix_rot.clamp(-3600.0, 3600.0)
+        finite_or(matrix_rot, 0.0).clamp(MIN_ROTATION_DEG, MAX_ROTATION_DEG)
     };
 
     let mut out = base_transform.clone();
+    sanitize_transform_fields(&mut out);
     out.pan_x = pan_x;
     out.pan_y = pan_y;
     out.zoom = zoom;
@@ -571,6 +680,7 @@ fn retarget_transform_and_keyframes(
     );
 
     let mut next_transform = base_transform.clone();
+    sanitize_transform_fields(&mut next_transform);
     next_transform.pan_x = finite_or(target_local_at_t.pan_x, 0.0);
     next_transform.pan_y = finite_or(target_local_at_t.pan_y, 0.0);
     next_transform.zoom = finite_or(target_local_at_t.zoom, 1.0);
@@ -582,18 +692,23 @@ fn retarget_transform_and_keyframes(
             let mut updated = kf.clone();
             match kf.property {
                 KeyframeProperty::PanX => {
-                    updated.value = finite_or(kf.value + delta_pan_x, 0.0).clamp(-4.0, 4.0);
+                    updated.value =
+                        finite_or(kf.value + delta_pan_x, 0.0).clamp(MIN_PAN_COORD, MAX_PAN_COORD);
                 }
                 KeyframeProperty::PanY => {
-                    updated.value = finite_or(kf.value + delta_pan_y, 0.0).clamp(-4.0, 4.0);
+                    updated.value =
+                        finite_or(kf.value + delta_pan_y, 0.0).clamp(MIN_PAN_COORD, MAX_PAN_COORD);
                 }
                 KeyframeProperty::Zoom => {
                     updated.value = finite_or(kf.value * zoom_ratio, 1.0).clamp(0.1, 10.0);
                 }
                 KeyframeProperty::Rotation => {
-                    updated.value = finite_or(kf.value + delta_rot, 0.0).clamp(-3600.0, 3600.0);
+                    updated.value = finite_or(kf.value + delta_rot, 0.0)
+                        .clamp(MIN_ROTATION_DEG, MAX_ROTATION_DEG);
                 }
-                _ => {}
+                _ => {
+                    updated.value = finite_or(updated.value, 0.0);
+                }
             }
             updated
         })
@@ -615,11 +730,12 @@ pub fn detect_parent_cycle<'a, F>(
 where
     F: FnMut(&str) -> Option<&'a str>,
 {
-    let child_id = child_clip_id.trim();
-    let parent_id = candidate_parent_id.trim();
+    let child_id = validate_clip_id(child_clip_id, "子クリップ ID")?;
+    let parent_id = validate_clip_id(candidate_parent_id, "親クリップ ID")?;
     if child_id == parent_id {
         return Err(TimelineError::InvalidSpec(format!(
-            "クリップ「{child_id}」自身を親には指定できません（自己循環になるため反映しませんでした）。"
+            "クリップ「{}」自身を親には指定できません（自己循環になるため反映しませんでした）。",
+            sanitize_id_for_diagnostic(child_id)
         )));
     }
 
@@ -630,14 +746,15 @@ where
 
     let mut cursor = parent_id;
     for _ in 0..MAX_HIERARCHY_DEPTH {
-        let Some(next_parent) = resolve_parent(cursor).map(str::trim) else {
+        let Some(raw_next) = resolve_parent(cursor) else {
             return Ok(());
         };
+        let next_parent = validate_clip_id(raw_next, "親クリップ ID")?;
         chain.push(next_parent.to_string());
         if next_parent == child_id || !visited.insert(next_parent.to_string()) {
+            let summary = truncate_chars(&chain.join(" → "), MAX_DIAGNOSTIC_CHAIN_CHARS);
             return Err(TimelineError::InvalidSpec(format!(
-                "親子関係が循環するため指定できません（循環経路: {}）。既存の状態は変更されていません。",
-                chain.join(" → ")
+                "親子関係が循環するため指定できません（循環経路: {summary}）。既存の状態は変更されていません。"
             )));
         }
         cursor = next_parent;
