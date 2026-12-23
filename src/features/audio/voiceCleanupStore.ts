@@ -302,6 +302,45 @@ export const voiceCleanupActions = {
     return voiceCleanupActions.setBypassCompare(projectId, trackId, !current.bypassCompare);
   },
 
+  replaceSpecPreservingBypass(
+    projectId: string | null | undefined,
+    trackId: string | null | undefined,
+    nextSpec: VoiceCleanupSpec,
+  ): VoiceCleanupTrackState {
+    const key = makeVoiceCleanupStorageKey(projectId, trackId);
+    const current = resolveVoiceCleanupTrackState(voiceCleanupState, projectId, trackId);
+    const nextEntry: VoiceCleanupTrackState = {
+      spec: normalizeVoiceCleanupSpec(nextSpec),
+      bypassCompare: current.bypassCompare,
+    };
+    commitVoiceCleanupState((prev) => ({
+      entries: {
+        ...prev.entries,
+        [key]: nextEntry,
+      },
+    }));
+    return nextEntry;
+  },
+
+  restoreTrackState(
+    projectId: string | null | undefined,
+    trackId: string | null | undefined,
+    nextState: VoiceCleanupTrackState,
+  ): VoiceCleanupTrackState {
+    const key = makeVoiceCleanupStorageKey(projectId, trackId);
+    const nextEntry: VoiceCleanupTrackState = {
+      spec: normalizeVoiceCleanupSpec(nextState.spec),
+      bypassCompare: Boolean(nextState.bypassCompare),
+    };
+    commitVoiceCleanupState((prev) => ({
+      entries: {
+        ...prev.entries,
+        [key]: nextEntry,
+      },
+    }));
+    return nextEntry;
+  },
+
   resetTrack(
     projectId: string | null | undefined,
     trackId: string | null | undefined,
