@@ -9,8 +9,10 @@
 //!   subtitle track's default style with optional batch updates across existing cues.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -793,21 +795,74 @@ fn write_generated_overlay_png(
     let safe_id = sanitize_file_token(preset_id);
     let file_name = format!("{safe_id}_{width}x{height}_{hash:016x}.png");
     let target = base_dir.join(file_name);
-    let tmp = base_dir.join(format!(".overlay_{hash:016x}_{}.tmp", std::process::id()));
 
-    fs::write(&tmp, png_bytes).map_err(|err| {
+    static OVERLAY_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    const MAX_ATTEMPTS: usize = 1024;
+
+    struct TempOverlayGuard {
+        path: PathBuf,
+        armed: bool,
+    }
+
+    impl Drop for TempOverlayGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    let pid = std::process::id();
+    let (mut tmp_guard, mut file) = (|| {
+        for _ in 0..MAX_ATTEMPTS {
+            let seq = OVERLAY_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = base_dir.join(format!(".overlay_{hash:016x}_{pid}_{seq}.tmp"));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    return Ok((
+                        TempOverlayGuard {
+                            path: candidate,
+                            armed: true,
+                        },
+                        file,
+                    ));
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(CoreError::Preset(PresetError::Storage(format!(
+                        "Failed to reserve temp overlay PNG '{}': {err}",
+                        candidate.display()
+                    ))));
+                }
+            }
+        }
+        Err(CoreError::Preset(PresetError::Storage(format!(
+            "Exhausted attempts to reserve temp overlay PNG for '{}'",
+            target.display()
+        ))))
+    })()?;
+
+    file.write_all(png_bytes)
+        .and_then(|()| file.flush())
+        .map_err(|err| {
+            CoreError::Preset(PresetError::Storage(format!(
+                "Failed to write generated overlay PNG '{}': {err}",
+                tmp_guard.path.display()
+            )))
+        })?;
+    drop(file);
+
+    fs::rename(&tmp_guard.path, &target).map_err(|err| {
         CoreError::Preset(PresetError::Storage(format!(
-            "Failed to write generated overlay PNG '{}': {err}",
-            tmp.display()
-        )))
-    })?;
-    if let Err(err) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(CoreError::Preset(PresetError::Storage(format!(
             "Failed to finalize generated overlay PNG '{}': {err}",
             target.display()
-        ))));
-    }
+        )))
+    })?;
+    tmp_guard.armed = false;
     Ok(target.to_string_lossy().into_owned())
 }
 
