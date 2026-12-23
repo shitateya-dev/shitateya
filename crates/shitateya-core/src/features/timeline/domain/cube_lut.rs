@@ -272,8 +272,16 @@ pub fn parse_cube_lut(text: &str, id: &str, fallback_title: &str) -> Result<Pars
     }
 
     for ch in 0..3 {
-        if domain_min[ch] >= domain_max[ch] {
-            return Err("DOMAIN_MIN は DOMAIN_MAX より小さい値である必要があります。".to_string());
+        let span = domain_max[ch] - domain_min[ch];
+        let inv_span = ((size - 1) as f32) / span;
+        if domain_min[ch] >= domain_max[ch]
+            || !span.is_finite()
+            || span <= 0.0
+            || !inv_span.is_finite()
+        {
+            return Err(
+                "DOMAIN_MIN / DOMAIN_MAX の範囲が不正（非有限または極小）です。".to_string(),
+            );
         }
     }
 
@@ -506,12 +514,46 @@ pub fn resolve_cube_lut(
     builtin_studio_lut_by_id(selected_lut_id).map(Cow::Borrowed)
 }
 
+fn has_valid_cube_domain(lut: &ParsedCubeLut) -> bool {
+    if lut.size < 2 {
+        return false;
+    }
+    let expected_entries = match lut.kind {
+        CubeLutKind::Lut3d => lut
+            .size
+            .checked_mul(lut.size)
+            .and_then(|v| v.checked_mul(lut.size)),
+        CubeLutKind::Lut1d => Some(lut.size),
+    };
+    let Some(entries) = expected_entries.and_then(|e| e.checked_mul(3)) else {
+        return false;
+    };
+    if lut.data.len() < entries {
+        return false;
+    }
+    let max_idx = (lut.size - 1) as f32;
+    for ch in 0..3 {
+        let min_v = lut.domain_min[ch];
+        let max_v = lut.domain_max[ch];
+        let span = max_v - min_v;
+        if !min_v.is_finite()
+            || !max_v.is_finite()
+            || !span.is_finite()
+            || span <= 0.0
+            || !(max_idx / span).is_finite()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn sample_lut_1d(lut: &ParsedCubeLut, r: f32, g: f32, b: f32) -> [f32; 3] {
     let max_idx = (lut.size - 1) as f32;
     let max_idx_usize = lut.size - 1;
     let sample_ch = |val: f32, ch: usize| -> f32 {
         let span = lut.domain_max[ch] - lut.domain_min[ch];
-        let u = if span > 0.0 {
+        let u = if span.is_finite() && span > 0.0 {
             clamp01_f32((val - lut.domain_min[ch]) / span)
         } else {
             0.0
@@ -530,7 +572,7 @@ fn sample_lut_1d(lut: &ParsedCubeLut, r: f32, g: f32, b: f32) -> [f32; 3] {
 /// Applies a 3D or 1D `.cube` LUT in-place to an RGBA buffer, blending by `intensity` in `[0, 1]`.
 pub fn apply_cube_lut_rgba(rgba: &mut [u8], lut: &ParsedCubeLut, intensity: f64) {
     let mix = clamp01(intensity) as f32;
-    if mix <= 1e-6 {
+    if mix <= 1e-6 || !has_valid_cube_domain(lut) {
         return;
     }
 
