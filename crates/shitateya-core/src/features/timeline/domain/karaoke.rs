@@ -13,10 +13,24 @@ use super::subtitles::{
 };
 
 fn sanitize_f64(value: f64, fallback: f64, min: f64, max: f64) -> f64 {
-    if value.is_finite() {
+    let out = if value.is_finite() {
         value.clamp(min, max)
     } else {
         fallback
+    };
+    if out == 0.0 {
+        0.0
+    } else {
+        out
+    }
+}
+
+#[inline]
+fn normalize_zero_f64(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
     }
 }
 
@@ -133,7 +147,7 @@ impl KaraokeSubtitleSpec {
                 .box_border_color
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty())
-            || self.letter_spacing_em.abs() > 1e-4
+            || (self.letter_spacing_em.is_finite() && self.letter_spacing_em.abs() > 1e-4)
     }
 
     pub fn is_animated(&self) -> bool {
@@ -326,7 +340,11 @@ fn tokenize_line_word_mode(line: &str, line_index: usize) -> Vec<RawTokenDraft> 
         }
         if cls == CharScriptClass::Punctuation {
             if is_opening_bracket(ch) {
-                flush(&mut out, &mut buffer, &mut prev_class, &mut pending_space);
+                let only_open_brackets =
+                    !buffer.is_empty() && buffer.chars().all(is_opening_bracket);
+                if !only_open_brackets {
+                    flush(&mut out, &mut buffer, &mut prev_class, &mut pending_space);
+                }
                 buffer.push(ch);
                 prev_class = Some(CharScriptClass::Punctuation);
             } else {
@@ -479,8 +497,11 @@ pub fn evaluate_karaoke_cue_state(
     let safe_start = cue.start_ms;
     let safe_end = cue.end_ms.max(safe_start.saturating_add(1));
     let duration = f64::from((safe_end - safe_start).max(1));
-    let cue_progress =
-        ((f64::from(playhead_ms) - f64::from(safe_start)) / duration).clamp(0.0, 1.0);
+    let cue_progress = if playhead_ms >= safe_end {
+        1.0
+    } else {
+        ((f64::from(playhead_ms) - f64::from(safe_start)) / duration).clamp(0.0, 1.0)
+    };
     let is_within_cue = playhead_ms >= safe_start && playhead_ms < safe_end;
     let display_text = strip_karaoke_delimiters(&cue.text);
 
@@ -553,8 +574,11 @@ pub fn evaluate_karaoke_cue_state(
             let line_start = line_tokens.first().map_or(safe_start, |t| t.token.start_ms);
             let line_end = line_tokens.last().map_or(safe_end, |t| t.token.end_ms);
             let line_dur = f64::from(line_end.saturating_sub(line_start).max(1));
-            let sweep_progress =
-                ((f64::from(playhead_ms) - f64::from(line_start)) / line_dur).clamp(0.0, 1.0);
+            let sweep_progress = if playhead_ms >= line_end {
+                1.0
+            } else {
+                ((f64::from(playhead_ms) - f64::from(line_start)) / line_dur).clamp(0.0, 1.0)
+            };
             let mut text = String::new();
             for item in &line_tokens {
                 if item.token.leading_space {
@@ -635,12 +659,27 @@ fn is_dark_hex_color(hex: &str) -> bool {
     0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b) < 70.0
 }
 
+fn is_xml10_valid_char(ch: char) -> bool {
+    let cp = ch as u32;
+    !matches!(cp, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F)
+}
+
 fn escape_xml(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if !is_xml10_valid_char(ch) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn measure_token_width_px(text: &str, font_size_px: f64, letter_spacing_px: f64) -> f64 {
@@ -662,7 +701,7 @@ pub(crate) fn effective_karaoke_letter_spacing_px(
     font_size_f: f64,
     scale: f64,
 ) -> f64 {
-    if spec.letter_spacing_em.is_finite() && spec.letter_spacing_em.abs() > 1e-4 {
+    let raw = if spec.letter_spacing_em.is_finite() && spec.letter_spacing_em.abs() > 1e-4 {
         spec.letter_spacing_em.clamp(-0.02, 0.3) * font_size_f
     } else if style.letter_spacing.is_finite() {
         style
@@ -671,7 +710,8 @@ pub(crate) fn effective_karaoke_letter_spacing_px(
             * scale
     } else {
         0.0
-    }
+    };
+    normalize_zero_f64(raw)
 }
 
 fn karaoke_pill_pad_x(spec: &KaraokeSubtitleSpec, font_size_f: f64, scale: f64) -> f64 {
@@ -1059,7 +1099,7 @@ fn plan_wrapped_karaoke_paragraphs(
     dst_sub_scale: f64,
     safe_width_ratio: f64,
 ) -> WrappedParagraphPlan {
-    let font_size_f = f64::from(style.font_size) * dst_sub_scale;
+    let font_size_f = f64::from(style.font_size.clamp(8, 240)) * dst_sub_scale;
     let letter_spacing_px =
         effective_karaoke_letter_spacing_px(style, spec, font_size_f, dst_sub_scale);
     let safe_text_width = compute_karaoke_safe_text_width(
@@ -1148,6 +1188,7 @@ pub(crate) fn reflow_karaoke_cue_for_safe_margin(
     let safe_width_ratio = sanitize_f64(safe_width_ratio, 0.86, 0.1, 1.0);
 
     if spec.karaoke_mode == KaraokeMode::Off {
+        cue.style.font_size = cue.style.font_size.clamp(8, 240);
         let rendered_font_px = f64::from(cue.style.font_size) * dst_sub_scale;
         let rendered_spacing_px =
             effective_karaoke_letter_spacing_px(&cue.style, &spec, rendered_font_px, dst_sub_scale);
@@ -1187,8 +1228,10 @@ pub(crate) fn reflow_karaoke_cue_for_safe_margin(
         return;
     }
 
-    let base_style = cue.style.clone();
-    let initial_font = base_style.font_size.max(8);
+    let mut base_style = cue.style.clone();
+    let initial_font = base_style.font_size.clamp(8, 240);
+    base_style.font_size = initial_font;
+    cue.style.font_size = initial_font;
     let min_font = min_readable_font.clamp(8, initial_font);
 
     let mut plan = plan_wrapped_karaoke_paragraphs(
@@ -1247,7 +1290,7 @@ pub(crate) fn reflow_karaoke_cue_for_safe_margin(
     // Step 3: Ultimate fallback — only if a single indivisible Word/Sweep token still overflows
     // even at `min_font`, split that oversized token and subdivide its custom weight proportionally.
     if plan.max_line_width > plan.safe_text_width && spec.karaoke_mode != KaraokeMode::Char {
-        let font_size_f = f64::from(cue.style.font_size) * dst_sub_scale;
+        let font_size_f = f64::from(cue.style.font_size.clamp(8, 240)) * dst_sub_scale;
         let letter_spacing_px =
             effective_karaoke_letter_spacing_px(&cue.style, &spec, font_size_f, dst_sub_scale);
         let active_scale = if spec.karaoke_mode == KaraokeMode::Word {
@@ -1293,9 +1336,17 @@ pub(crate) fn reflow_karaoke_cue_for_safe_margin(
                         for (p_idx, part) in parts.into_iter().enumerate() {
                             if let Some(ref mut nw) = new_weights {
                                 if let Some(w) = orig_w {
-                                    nw.push((w * (part_weights[p_idx] / sum_part_w)).max(0.1));
+                                    let sanitized_w = if w.is_finite() && w > 0.0 {
+                                        w.clamp(0.1, 20.0)
+                                    } else {
+                                        token_default_weight(&tok.text).clamp(0.1, 20.0)
+                                    };
+                                    nw.push(
+                                        (sanitized_w * (part_weights[p_idx] / sum_part_w))
+                                            .clamp(0.1, 20.0),
+                                    );
                                 } else {
-                                    nw.push(part_weights[p_idx]);
+                                    nw.push(part_weights[p_idx].clamp(0.1, 20.0));
                                 }
                             }
                             rebuilt.push(RawTokenDraft {
@@ -1309,7 +1360,12 @@ pub(crate) fn reflow_karaoke_cue_for_safe_margin(
                 }
                 if let Some(ref mut nw) = new_weights {
                     if let Some(w) = orig_w {
-                        nw.push(w);
+                        let sanitized_w = if w.is_finite() && w > 0.0 {
+                            w.clamp(0.1, 20.0)
+                        } else {
+                            token_default_weight(&tok.text).clamp(0.1, 20.0)
+                        };
+                        nw.push(sanitized_w);
                     }
                 }
                 rebuilt.push(tok);
@@ -1366,7 +1422,7 @@ fn wrap_evaluated_karaoke_lines_for_width(
     let w = out_width.max(16);
     let h = out_height.max(16);
     let scale = subtitle_scale(w, h);
-    let font_size_f = f64::from(cue.style.font_size) * scale;
+    let font_size_f = f64::from(cue.style.font_size.clamp(8, 240)) * scale;
     let letter_spacing_px =
         effective_karaoke_letter_spacing_px(&cue.style, spec, font_size_f, scale);
     let safe_text_width =
@@ -1421,8 +1477,11 @@ fn wrap_evaluated_karaoke_lines_for_width(
             let line_start = sub_tokens.first().map_or(safe_start, |t| t.token.start_ms);
             let line_end = sub_tokens.last().map_or(safe_end, |t| t.token.end_ms);
             let line_dur = f64::from(line_end.saturating_sub(line_start).max(1));
-            let sweep_progress =
-                ((f64::from(playhead_ms) - f64::from(line_start)) / line_dur).clamp(0.0, 1.0);
+            let sweep_progress = if playhead_ms >= line_end {
+                1.0
+            } else {
+                ((f64::from(playhead_ms) - f64::from(line_start)) / line_dur).clamp(0.0, 1.0)
+            };
             wrapped_lines.push(KaraokeLineEvaluation {
                 line_index: next_line_idx,
                 text,
@@ -1494,7 +1553,7 @@ fn compute_karaoke_layout(
     let h = out_height.max(16);
     let style = &cue.style;
     let scale = subtitle_scale(w, h);
-    let font_size_f = f64::from(style.font_size) * scale;
+    let font_size_f = f64::from(style.font_size.clamp(8, 240)) * scale;
     let letter_spacing_px = effective_karaoke_letter_spacing_px(style, spec, font_size_f, scale);
     let line_height = font_size_f * 1.32;
     let extra_pill_pad = if matches!(spec.karaoke_mode, KaraokeMode::Word | KaraokeMode::Char)
@@ -1622,8 +1681,9 @@ fn push_styled_text_element(
 ) {
     let fill_opacity = sanitize_f64(fill_opacity, 1.0, 0.0, 1.0);
     let stroke_width = sanitize_f64(stroke_width, 0.0, 0.0, 48.0);
+    let faux_bold_px = sanitize_f64(faux_bold_px, 0.0, 0.0, 48.0);
     let font_size = if font_size.is_finite() {
-        font_size.max(0.0)
+        normalize_zero_f64(font_size.max(0.0))
     } else {
         0.0
     };
@@ -1828,18 +1888,29 @@ pub fn composite_karaoke_sweep_frame_rgba(
             || !line.right_x.is_finite()
             || !line.top_y.is_finite()
             || !line.bottom_y.is_finite()
+            || line.left_x >= line.right_x
+            || line.top_y >= line.bottom_y
         {
             continue;
         }
         let dur = f64::from(line.end_ms.saturating_sub(line.start_ms).max(1));
-        let progress = ((f64::from(time_ms) - f64::from(line.start_ms)) / dur).clamp(0.0, 1.0);
+        let progress = if line.start_ms > line.end_ms {
+            0.0
+        } else if time_ms >= line.end_ms {
+            1.0
+        } else {
+            ((f64::from(time_ms) - f64::from(line.start_ms)) / dur).clamp(0.0, 1.0)
+        };
         if progress <= 0.0001 {
             continue;
         }
         let y0 = (line.top_y.floor().max(0.0) as usize).min(h);
         let y1 = (line.bottom_y.ceil().max(0.0) as usize).min(h);
         let x0 = (line.left_x.floor().max(0.0) as usize).min(w);
-        let sweep_x = line.left_x + (line.right_x - line.left_x) * progress;
+        let sweep_x = line.left_x * (1.0 - progress) + line.right_x * progress;
+        if !sweep_x.is_finite() {
+            continue;
+        }
         let x1 = (sweep_x.ceil().max(0.0) as usize).min(w);
         if x1 <= x0 || y1 <= y0 {
             continue;
@@ -1884,7 +1955,7 @@ pub fn build_karaoke_subtitle_svg_with_font(
     // Off mode: broadcast box styling (border, radius, font weight, letter spacing) without karaoke animation
     if spec.karaoke_mode == KaraokeMode::Off {
         let scale = subtitle_scale(out_width.max(16), out_height.max(16));
-        let font_size_f = f64::from(style.font_size) * scale;
+        let font_size_f = f64::from(style.font_size.clamp(8, 240)) * scale;
         let ls_px = effective_karaoke_letter_spacing_px(style, spec, font_size_f, scale);
         let max_text_width = (f64::from(out_width.max(16)) * 0.86).max(font_size_f * 2.0);
         let wrapped = wrap_subtitle_lines(
@@ -2172,4 +2243,66 @@ pub fn build_karaoke_subtitle_svg_with_font(
 
     svg.push_str("</svg>");
     svg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_f64_letter_spacing_and_reflow_off_clamp_direct() {
+        let s1 = sanitize_f64(-0.0, 0.5, 0.0, 1.0);
+        let s2 = sanitize_f64(f64::NAN, -0.0, 0.0, 1.0);
+        assert!(s1 == 0.0 && s1.is_sign_positive());
+        assert!(s2 == 0.0 && s2.is_sign_positive());
+
+        let mut style = SubtitleStyle {
+            letter_spacing: -0.0,
+            ..SubtitleStyle::default()
+        };
+        let spec_nz = KaraokeSubtitleSpec {
+            letter_spacing_em: -0.0,
+            ..KaraokeSubtitleSpec::default()
+        };
+        let ls = effective_karaoke_letter_spacing_px(&style, &spec_nz, 42.0, 1.0);
+        assert!(ls == 0.0 && ls.is_sign_positive());
+
+        style.letter_spacing = 0.0;
+        let ls_em = effective_karaoke_letter_spacing_px(&style, &spec_nz, 42.0, 1.0);
+        assert!(ls_em == 0.0 && ls_em.is_sign_positive());
+
+        for (mode, raw_fs) in [
+            (KaraokeMode::Off, 0_u32),
+            (KaraokeMode::Off, u32::MAX),
+            (KaraokeMode::Word, 0_u32),
+            (KaraokeMode::Word, u32::MAX),
+        ] {
+            let mut cue = SubtitleCue {
+                id: "direct_clamp".to_string(),
+                start_ms: 0,
+                end_ms: 2_000,
+                text: "今日|も|晴れた".to_string(),
+                style: SubtitleStyle {
+                    font_size: raw_fs,
+                    ..SubtitleStyle::default()
+                },
+                karaoke: Some(KaraokeSubtitleSpec {
+                    karaoke_mode: mode,
+                    box_border_color: Some("#ffffff".to_string()),
+                    ..KaraokeSubtitleSpec::default()
+                }),
+            };
+            reflow_karaoke_cue_for_safe_margin(&mut cue, 8, 1080, 1.0, 0.86);
+            if mode == KaraokeMode::Off {
+                let expected = if raw_fs == 0 { 8 } else { 240 };
+                assert_eq!(cue.style.font_size, expected);
+            } else {
+                assert!(
+                    (8..=240).contains(&cue.style.font_size),
+                    "Word reflow font_size must be clamped within [8, 240], got {}",
+                    cue.style.font_size
+                );
+            }
+        }
+    }
 }

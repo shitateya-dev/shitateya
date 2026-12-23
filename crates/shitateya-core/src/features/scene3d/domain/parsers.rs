@@ -82,6 +82,81 @@ fn strip_utf8_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
+#[inline]
+fn normalize_zero_f32(v: f32) -> f32 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// Validates that an external companion asset path (`.mtl`, texture, `.bin`, image URI)
+/// stays strictly within the parent directory and contains no control chars, drive prefixes,
+/// URI schemes, or `..` traversal segments.
+fn is_safe_relative_asset_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || raw.chars().any(char::is_control) {
+        return false;
+    }
+    if trimmed.starts_with(['/', '\\']) || raw.contains(':') {
+        return false;
+    }
+    raw.split(['/', '\\']).all(|seg| seg.trim() != "..")
+}
+
+fn is_valid_display_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && !trimmed.chars().any(char::is_control)
+}
+
+/// Computes a unit face normal in `f64` with max-component scaling so extreme coordinates
+/// (e.g. `1e20`) never overflow `f32` cross products into `Inf`/`NaN`.
+fn face_normal_f64(p0: Vec3, p1: Vec3, p2: Vec3, fallback: Vec3) -> Vec3 {
+    let ux = f64::from(p1.x) - f64::from(p0.x);
+    let uy = f64::from(p1.y) - f64::from(p0.y);
+    let uz = f64::from(p1.z) - f64::from(p0.z);
+    let vx = f64::from(p2.x) - f64::from(p0.x);
+    let vy = f64::from(p2.y) - f64::from(p0.y);
+    let vz = f64::from(p2.z) - f64::from(p0.z);
+    let u_max = ux.abs().max(uy.abs()).max(uz.abs());
+    let v_max = vx.abs().max(vy.abs()).max(vz.abs());
+    if !u_max.is_finite() || !v_max.is_finite() || u_max == 0.0 || v_max == 0.0 {
+        return fallback;
+    }
+    let sux = ux / u_max;
+    let suy = uy / u_max;
+    let suz = uz / u_max;
+    let svx = vx / v_max;
+    let svy = vy / v_max;
+    let svz = vz / v_max;
+    let cx = suy * svz - suz * svy;
+    let cy = suz * svx - sux * svz;
+    let cz = sux * svy - suy * svx;
+    let c_max = cx.abs().max(cy.abs()).max(cz.abs());
+    if !c_max.is_finite() || c_max <= 1e-30 {
+        return fallback;
+    }
+    let ncx = cx / c_max;
+    let ncy = cy / c_max;
+    let ncz = cz / c_max;
+    let len = (ncx * ncx + ncy * ncy + ncz * ncz).sqrt();
+    if len.is_finite() && len > 0.0 {
+        Vec3::new(
+            normalize_zero_f32((ncx / len) as f32),
+            normalize_zero_f32((ncy / len) as f32),
+            normalize_zero_f32((ncz / len) as f32),
+        )
+    } else {
+        fallback
+    }
+}
+
+fn checked_vertex_index_u32(len: usize, label: &str) -> Result<u32, Scene3DError> {
+    u32::try_from(len)
+        .map_err(|_| Scene3DError::ParseError(format!("{label} vertex count exceeds u32::MAX")))
+}
+
 /// Extracts referenced `.mtl` library paths declared via `mtllib` lines in an OBJ source.
 pub fn extract_obj_mtllibs(source: &str) -> Vec<String> {
     let mut libs = Vec::new();
@@ -93,7 +168,7 @@ pub fn extract_obj_mtllibs(source: &str) -> Vec<String> {
         if let Some(rest) = line.strip_prefix("mtllib") {
             if rest.chars().next().is_some_and(char::is_whitespace) {
                 let candidate = strip_wavefront_inline_comment(rest, OBJ_MTL_EXTENSIONS);
-                if !candidate.is_empty() {
+                if is_safe_relative_asset_path(candidate) {
                     libs.push(candidate.to_string());
                 }
             }
@@ -139,9 +214,9 @@ pub fn parse_mtl_str(source: &str) -> BTreeMap<String, MeshMaterial3D> {
                     parse_opt_f32(tokens.next()),
                     parse_opt_f32(tokens.next()),
                 ) {
-                    current_mat.base_color.r = r.clamp(0.0, 1.0);
-                    current_mat.base_color.g = g.clamp(0.0, 1.0);
-                    current_mat.base_color.b = b.clamp(0.0, 1.0);
+                    current_mat.base_color.r = normalize_zero_f32(r.clamp(0.0, 1.0));
+                    current_mat.base_color.g = normalize_zero_f32(g.clamp(0.0, 1.0));
+                    current_mat.base_color.b = normalize_zero_f32(b.clamp(0.0, 1.0));
                 }
             }
             "Ke" if current_name.is_some() => {
@@ -150,17 +225,20 @@ pub fn parse_mtl_str(source: &str) -> BTreeMap<String, MeshMaterial3D> {
                     parse_opt_f32(tokens.next()),
                     parse_opt_f32(tokens.next()),
                 ) {
-                    let rc = r.clamp(0.0, 1.0);
-                    let gc = g.clamp(0.0, 1.0);
-                    let bc = b.clamp(0.0, 1.0);
+                    let rc = normalize_zero_f32(r.clamp(0.0, 1.0));
+                    let gc = normalize_zero_f32(g.clamp(0.0, 1.0));
+                    let bc = normalize_zero_f32(b.clamp(0.0, 1.0));
                     current_mat.emissive = ColorRgb::new(rc, gc, bc);
-                    current_mat.emissive_factor =
-                        [srgb_to_linear(rc), srgb_to_linear(gc), srgb_to_linear(bc)];
+                    current_mat.emissive_factor = [
+                        normalize_zero_f32(srgb_to_linear(rc)),
+                        normalize_zero_f32(srgb_to_linear(gc)),
+                        normalize_zero_f32(srgb_to_linear(bc)),
+                    ];
                 }
             }
             "d" if current_name.is_some() => {
                 if let Some(alpha) = parse_opt_f32(tokens.next()) {
-                    let a = alpha.clamp(0.0, 1.0);
+                    let a = normalize_zero_f32(alpha.clamp(0.0, 1.0));
                     current_mat.base_color.a = a;
                     current_mat.alpha_mode = if a < 0.99 {
                         AlphaMode3D::Blend
@@ -171,7 +249,7 @@ pub fn parse_mtl_str(source: &str) -> BTreeMap<String, MeshMaterial3D> {
             }
             "Tr" if current_name.is_some() => {
                 if let Some(tr) = parse_opt_f32(tokens.next()) {
-                    let a = (1.0 - tr).clamp(0.0, 1.0);
+                    let a = normalize_zero_f32((1.0 - tr).clamp(0.0, 1.0));
                     current_mat.base_color.a = a;
                     current_mat.alpha_mode = if a < 0.99 {
                         AlphaMode3D::Blend
@@ -182,19 +260,20 @@ pub fn parse_mtl_str(source: &str) -> BTreeMap<String, MeshMaterial3D> {
             }
             "Pm" if current_name.is_some() => {
                 if let Some(pm) = parse_opt_f32(tokens.next()) {
-                    current_mat.metallic = pm.clamp(0.0, 1.0);
+                    current_mat.metallic = normalize_zero_f32(pm.clamp(0.0, 1.0));
                 }
             }
             "Pr" if current_name.is_some() => {
                 if let Some(pr) = parse_opt_f32(tokens.next()) {
-                    current_mat.roughness = pr.clamp(0.04, 1.0);
+                    current_mat.roughness = normalize_zero_f32(pr.clamp(0.04, 1.0));
                     has_explicit_roughness = true;
                 }
             }
             "Ns" if current_name.is_some() && !has_explicit_roughness => {
                 if let Some(ns) = parse_opt_f32(tokens.next()) {
-                    let clamped_ns = ns.max(0.0);
-                    current_mat.roughness = (2.0 / (clamped_ns + 2.0)).powf(0.25).clamp(0.08, 0.95);
+                    let clamped_ns = normalize_zero_f32(ns.max(0.0));
+                    current_mat.roughness =
+                        normalize_zero_f32((2.0 / (clamped_ns + 2.0)).powf(0.25).clamp(0.08, 0.95));
                 }
             }
             _ => {}
@@ -284,7 +363,7 @@ fn parse_mtl_texture_path(rest: &str) -> Option<String> {
         }
     }
     let path = strip_wavefront_inline_comment(cursor, MTL_TEXTURE_EXTENSIONS);
-    (!path.is_empty()).then(|| path.to_string())
+    is_safe_relative_asset_path(path).then(|| path.to_string())
 }
 
 /// Parses an `.mtl` library and decodes any referenced `map_Kd` diffuse textures via `load_texture`.
@@ -310,7 +389,9 @@ where
         }
         if let Some(tex) = load_texture(&rel_path) {
             if tex.validate().is_ok() {
-                let idx = textures.len() as u32;
+                let Ok(idx) = u32::try_from(textures.len()) else {
+                    break;
+                };
                 textures.push(tex);
                 loaded_by_path.insert(rel_path, idx);
                 mat.base_color_texture = Some(idx);
@@ -381,6 +462,7 @@ pub fn parse_obj_str_with_materials_and_textures(
     let mut triangle_materials: Vec<Option<u32>> = Vec::new();
     let mut active_material: Option<u32> = None;
     let mut mesh_name = default_name.to_string();
+    let mut has_explicit_name = false;
 
     for (line_idx, raw_line) in strip_utf8_bom(source).lines().enumerate() {
         let line_no = line_idx + 1;
@@ -397,8 +479,12 @@ pub fn parse_obj_str_with_materials_and_textures(
         match tag {
             "o" | "g" => {
                 let label: Vec<&str> = tokens.collect();
-                if !label.is_empty() && mesh_name == default_name {
-                    mesh_name = label.join(" ");
+                if !label.is_empty() && !has_explicit_name {
+                    let candidate = label.join(" ");
+                    if is_valid_display_name(&candidate) {
+                        mesh_name = candidate;
+                        has_explicit_name = true;
+                    }
                 }
             }
             "usemtl" => {
@@ -412,16 +498,25 @@ pub fn parse_obj_str_with_materials_and_textures(
                             if let Some(&mapped) = remapped_tex.get(&src_tex_idx) {
                                 *tex_slot = Some(mapped);
                             } else if let Some(tex) = mtl_textures.get(src_tex_idx as usize) {
-                                let new_idx = out_textures.len() as u32;
-                                out_textures.push(tex.clone());
-                                remapped_tex.insert(src_tex_idx, new_idx);
-                                *tex_slot = Some(new_idx);
+                                if tex.validate().is_ok() {
+                                    if let Ok(new_idx) = u32::try_from(out_textures.len()) {
+                                        out_textures.push(tex.clone());
+                                        remapped_tex.insert(src_tex_idx, new_idx);
+                                        *tex_slot = Some(new_idx);
+                                    } else {
+                                        *tex_slot = None;
+                                    }
+                                } else {
+                                    *tex_slot = None;
+                                }
                             } else {
                                 *tex_slot = None;
                             }
                         }
                     }
-                    let idx = out_materials.len() as u32;
+                    let idx = u32::try_from(out_materials.len()).map_err(|_| {
+                        Scene3DError::ParseError("OBJ material count exceeds u32::MAX".to_string())
+                    })?;
                     out_materials.push(mat);
                     mat_name_to_idx.insert(mat_name, idx);
                     active_material = Some(idx);
@@ -478,14 +573,20 @@ pub fn parse_obj_str_with_materials_and_textures(
                     let c0 = corners[0];
                     let c1 = corners[k];
                     let c2 = corners[k + 1];
-                    let face_normal = (c1.0 - c0.0).cross(c2.0 - c0.0).normalize_or(Vec3::UNIT_Z);
+                    let face_normal = face_normal_f64(c0.0, c1.0, c2.0, Vec3::UNIT_Z);
 
-                    let base = vertices.len() as u32;
+                    let base = checked_vertex_index_u32(vertices.len(), "OBJ")?;
+                    let base_1 = base.checked_add(1).ok_or_else(|| {
+                        Scene3DError::ParseError("OBJ vertex index overflow".to_string())
+                    })?;
+                    let base_2 = base.checked_add(2).ok_or_else(|| {
+                        Scene3DError::ParseError("OBJ vertex index overflow".to_string())
+                    })?;
                     for (pos, norm_opt, uv) in [c0, c1, c2] {
                         explicit_normal_flags.push(norm_opt.is_some());
                         vertices.push(Vertex3D::new(pos, norm_opt.unwrap_or(face_normal), uv));
                     }
-                    indices.extend_from_slice(&[base, base + 1, base + 2]);
+                    indices.extend_from_slice(&[base, base_1, base_2]);
                     triangle_materials.push(active_material);
                 }
             }
@@ -675,13 +776,19 @@ pub fn parse_binary_stl_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D
         } else {
             Vec3::UNIT_Z
         };
-        let face_normal = (v1 - v0).cross(v2 - v0).normalize_or(declared);
+        let face_normal = face_normal_f64(v0, v1, v2, declared);
 
-        let v_base = vertices.len() as u32;
+        let v_base = checked_vertex_index_u32(vertices.len(), "Binary STL")?;
+        let v_base_1 = v_base.checked_add(1).ok_or_else(|| {
+            Scene3DError::ParseError("Binary STL vertex index overflow".to_string())
+        })?;
+        let v_base_2 = v_base.checked_add(2).ok_or_else(|| {
+            Scene3DError::ParseError("Binary STL vertex index overflow".to_string())
+        })?;
         vertices.push(Vertex3D::new(v0, face_normal, Vec2::ZERO));
         vertices.push(Vertex3D::new(v1, face_normal, Vec2::ZERO));
         vertices.push(Vertex3D::new(v2, face_normal, Vec2::ZERO));
-        indices.extend_from_slice(&[v_base, v_base + 1, v_base + 2]);
+        indices.extend_from_slice(&[v_base, v_base_1, v_base_2]);
     }
 
     compute_crease_smooth_normals(
@@ -792,12 +899,18 @@ pub fn parse_ascii_stl_str(source: &str, default_name: &str) -> Result<Mesh3D, S
                 let v1 = facet_verts[k];
                 let v2 = facet_verts[k + 1];
                 let fallback = current_normal.unwrap_or(Vec3::UNIT_Z);
-                let face_normal = (v1 - v0).cross(v2 - v0).normalize_or(fallback);
-                let v_base = vertices.len() as u32;
+                let face_normal = face_normal_f64(v0, v1, v2, fallback);
+                let v_base = checked_vertex_index_u32(vertices.len(), "ASCII STL")?;
+                let v_base_1 = v_base.checked_add(1).ok_or_else(|| {
+                    Scene3DError::ParseError("ASCII STL vertex index overflow".to_string())
+                })?;
+                let v_base_2 = v_base.checked_add(2).ok_or_else(|| {
+                    Scene3DError::ParseError("ASCII STL vertex index overflow".to_string())
+                })?;
                 vertices.push(Vertex3D::new(v0, face_normal, Vec2::ZERO));
                 vertices.push(Vertex3D::new(v1, face_normal, Vec2::ZERO));
                 vertices.push(Vertex3D::new(v2, face_normal, Vec2::ZERO));
-                indices.extend_from_slice(&[v_base, v_base + 1, v_base + 2]);
+                indices.extend_from_slice(&[v_base, v_base_1, v_base_2]);
             }
             facet_verts.clear();
             current_normal = None;
@@ -902,7 +1015,7 @@ fn compute_crease_smooth_normals(
         let p1 = vertices[i1].position;
         let p2 = vertices[i2].position;
         let fallback = vertices[i0].normal.normalize_or(Vec3::UNIT_Z);
-        let face_unit = (p1 - p0).cross(p2 - p0).normalize_or(fallback);
+        let face_unit = face_normal_f64(p0, p1, p2, fallback);
         tri_face_units.push(face_unit);
 
         let a0 = corner_interior_angle(p0, p1, p2);
@@ -965,14 +1078,39 @@ fn compute_crease_smooth_normals(
     }
 }
 
+fn normalize_vec_f64(dx: f64, dy: f64, dz: f64) -> Option<[f64; 3]> {
+    let max_abs = dx.abs().max(dy.abs()).max(dz.abs());
+    if !max_abs.is_finite() || max_abs == 0.0 {
+        return None;
+    }
+    let sx = dx / max_abs;
+    let sy = dy / max_abs;
+    let sz = dz / max_abs;
+    let len = (sx * sx + sy * sy + sz * sz).sqrt();
+    if len.is_finite() && len > 0.0 {
+        Some([sx / len, sy / len, sz / len])
+    } else {
+        None
+    }
+}
+
 fn corner_interior_angle(origin: Vec3, a: Vec3, b: Vec3) -> f32 {
-    let Some(u) = (a - origin).normalize() else {
+    let Some(u) = normalize_vec_f64(
+        f64::from(a.x) - f64::from(origin.x),
+        f64::from(a.y) - f64::from(origin.y),
+        f64::from(a.z) - f64::from(origin.z),
+    ) else {
         return 1.0;
     };
-    let Some(v) = (b - origin).normalize() else {
+    let Some(v) = normalize_vec_f64(
+        f64::from(b.x) - f64::from(origin.x),
+        f64::from(b.y) - f64::from(origin.y),
+        f64::from(b.z) - f64::from(origin.z),
+    ) else {
         return 1.0;
     };
-    u.dot(v).clamp(-1.0, 1.0).acos().max(1e-4)
+    let dot = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]).clamp(-1.0, 1.0);
+    (dot.acos() as f32).max(1e-4)
 }
 
 // ---------------------------------------------------------------------------
@@ -1312,15 +1450,9 @@ where
                 extra_buffers.push(decoded);
                 buffer_slices.push(&[]);
             } else {
-                if let Some(declared) = buf.byte_length {
-                    if bin.len() < declared {
-                        return Err(Scene3DError::ParseError(format!(
-                            "GLB buffer #{idx} BIN chunk is shorter than declared byteLength ({} < {declared})",
-                            bin.len()
-                        )));
-                    }
-                }
-                buffer_slices.push(bin);
+                return Err(Scene3DError::ParseError(format!(
+                    "GLB buffer #{idx} is missing 'uri' (only buffer #0 may reference the BIN chunk)"
+                )));
             }
         }
         let mut extra_iter = extra_buffers.iter();
@@ -1365,11 +1497,23 @@ where
         ));
     }
 
+    if let Some(scene_idx) = doc.scene {
+        if scene_idx >= doc.scenes.len() {
+            return Err(Scene3DError::ParseError(format!(
+                "glTF active scene index {scene_idx} out of bounds"
+            )));
+        }
+    }
+
     // Collect (mesh_index, world_matrix, optional_node_name) placements from active scene graph.
     let mut placements: Vec<(usize, Mat4, Option<&str>)> = Vec::new();
     if !doc.nodes.is_empty() {
-        let root_nodes: Vec<usize> = if let Some(scene) = doc.scene.and_then(|i| doc.scenes.get(i))
-        {
+        let root_nodes: Vec<usize> = if let Some(scene_idx) = doc.scene {
+            let scene = doc.scenes.get(scene_idx).ok_or_else(|| {
+                Scene3DError::ParseError(format!(
+                    "glTF active scene index {scene_idx} out of bounds"
+                ))
+            })?;
             scene.nodes.clone()
         } else if let Some(first_scene) = doc.scenes.first() {
             first_scene.nodes.clone()
@@ -1413,58 +1557,60 @@ where
         let pbr = gltf_mat.pbr_metallic_roughness.as_ref();
         let base_color = match pbr.and_then(|p| p.base_color_factor) {
             Some([r, g, b, a]) => ColorRgba::new(
-                linear_to_srgb(if r.is_finite() {
+                normalize_zero_f32(linear_to_srgb(if r.is_finite() {
                     r.clamp(0.0, 1.0)
                 } else {
                     1.0
-                }),
-                linear_to_srgb(if g.is_finite() {
+                })),
+                normalize_zero_f32(linear_to_srgb(if g.is_finite() {
                     g.clamp(0.0, 1.0)
                 } else {
                     1.0
-                }),
-                linear_to_srgb(if b.is_finite() {
+                })),
+                normalize_zero_f32(linear_to_srgb(if b.is_finite() {
                     b.clamp(0.0, 1.0)
                 } else {
                     1.0
-                }),
-                if a.is_finite() {
+                })),
+                normalize_zero_f32(if a.is_finite() {
                     a.clamp(0.0, 1.0)
                 } else {
                     1.0
-                },
+                }),
             ),
             None => ColorRgba::WHITE,
         };
-        let metallic = pbr
-            .and_then(|p| p.metallic_factor)
-            .filter(|v| v.is_finite())
-            .map_or(0.20, |v| v.clamp(0.0, 1.0));
-        let roughness = pbr
-            .and_then(|p| p.roughness_factor)
-            .filter(|v| v.is_finite())
-            .map_or(0.45, |v| v.clamp(0.04, 1.0));
+        let metallic = normalize_zero_f32(
+            pbr.and_then(|p| p.metallic_factor)
+                .filter(|v| v.is_finite())
+                .map_or(0.20, |v| v.clamp(0.0, 1.0)),
+        );
+        let roughness = normalize_zero_f32(
+            pbr.and_then(|p| p.roughness_factor)
+                .filter(|v| v.is_finite())
+                .map_or(0.45, |v| v.clamp(0.04, 1.0)),
+        );
         let emissive_factor = match gltf_mat.emissive_factor {
             Some([r, g, b]) => [
-                if r.is_finite() { r.max(0.0) } else { 0.0 },
-                if g.is_finite() { g.max(0.0) } else { 0.0 },
-                if b.is_finite() { b.max(0.0) } else { 0.0 },
+                normalize_zero_f32(if r.is_finite() { r.max(0.0) } else { 0.0 }),
+                normalize_zero_f32(if g.is_finite() { g.max(0.0) } else { 0.0 }),
+                normalize_zero_f32(if b.is_finite() { b.max(0.0) } else { 0.0 }),
             ],
             None => [0.0, 0.0, 0.0],
         };
         let emissive = ColorRgb::new(
-            linear_to_srgb(emissive_factor[0].clamp(0.0, 1.0)),
-            linear_to_srgb(emissive_factor[1].clamp(0.0, 1.0)),
-            linear_to_srgb(emissive_factor[2].clamp(0.0, 1.0)),
+            normalize_zero_f32(linear_to_srgb(emissive_factor[0].clamp(0.0, 1.0))),
+            normalize_zero_f32(linear_to_srgb(emissive_factor[1].clamp(0.0, 1.0))),
+            normalize_zero_f32(linear_to_srgb(emissive_factor[2].clamp(0.0, 1.0))),
         );
         let alpha_mode = match gltf_mat.alpha_mode.as_deref() {
-            Some("MASK") => AlphaMode3D::Mask(
+            Some("MASK") => AlphaMode3D::Mask(normalize_zero_f32(
                 gltf_mat
                     .alpha_cutoff
                     .filter(|v| v.is_finite())
                     .unwrap_or(0.5)
                     .clamp(0.0, 1.0),
-            ),
+            )),
             Some("BLEND") => AlphaMode3D::Blend,
             _ => AlphaMode3D::Opaque,
         };
@@ -1492,7 +1638,7 @@ where
             if decoded.validate().is_err() {
                 return None;
             }
-            let tex_idx = out_textures.len() as u32;
+            let tex_idx = u32::try_from(out_textures.len()).ok()?;
             out_textures.push(decoded);
             decoded_image_to_tex.insert(img_idx, tex_idx);
             Some(tex_idx)
@@ -1529,32 +1675,41 @@ where
         })?;
         if chosen_name.is_none() {
             if let Some(ref name) = gltf_mesh.name {
-                if !name.trim().is_empty() {
+                if is_valid_display_name(name) {
                     chosen_name = Some(name.clone());
                 }
-            } else if let Some(name) = node_name {
-                if !name.trim().is_empty() {
-                    chosen_name = Some(name.to_string());
+            }
+            if chosen_name.is_none() {
+                if let Some(name) = node_name {
+                    if is_valid_display_name(name) {
+                        chosen_name = Some(name.to_string());
+                    }
                 }
             }
         }
         let normal_mat = world_mat.normal_matrix_3x3();
-        let c0 = Vec3::new(
-            world_mat.cols[0][0],
-            world_mat.cols[0][1],
-            world_mat.cols[0][2],
-        );
-        let c1 = Vec3::new(
-            world_mat.cols[1][0],
-            world_mat.cols[1][1],
-            world_mat.cols[1][2],
-        );
-        let c2 = Vec3::new(
-            world_mat.cols[2][0],
-            world_mat.cols[2][1],
-            world_mat.cols[2][2],
-        );
-        let flip_winding = c0.dot(c1.cross(c2)) < 0.0;
+        let c0 = [
+            f64::from(world_mat.cols[0][0]),
+            f64::from(world_mat.cols[0][1]),
+            f64::from(world_mat.cols[0][2]),
+        ];
+        let c1 = [
+            f64::from(world_mat.cols[1][0]),
+            f64::from(world_mat.cols[1][1]),
+            f64::from(world_mat.cols[1][2]),
+        ];
+        let c2 = [
+            f64::from(world_mat.cols[2][0]),
+            f64::from(world_mat.cols[2][1]),
+            f64::from(world_mat.cols[2][2]),
+        ];
+        let cross_12 = [
+            c1[1] * c2[2] - c1[2] * c2[1],
+            c1[2] * c2[0] - c1[0] * c2[2],
+            c1[0] * c2[1] - c1[1] * c2[0],
+        ];
+        let det_f64 = c0[0] * cross_12[0] + c0[1] * cross_12[1] + c0[2] * cross_12[2];
+        let flip_winding = det_f64.is_finite() && det_f64 < 0.0;
 
         for prim in &gltf_mesh.primitives {
             let mode = prim.mode.unwrap_or(GLTF_MODE_TRIANGLES);
@@ -1572,21 +1727,54 @@ where
             })?;
             let raw_positions = read_gltf_vec3_accessor(doc, buffers, pos_acc_idx, "POSITION")?;
             let raw_normals = match prim.attributes.normal {
-                Some(idx) => Some(read_gltf_vec3_accessor(doc, buffers, idx, "NORMAL")?),
+                Some(idx) => {
+                    let norms = read_gltf_vec3_accessor(doc, buffers, idx, "NORMAL")?;
+                    if norms.len() != raw_positions.len() {
+                        return Err(Scene3DError::ParseError(format!(
+                            "glTF NORMAL count ({}) does not match POSITION count ({})",
+                            norms.len(),
+                            raw_positions.len()
+                        )));
+                    }
+                    Some(norms)
+                }
                 None => None,
             };
             let raw_uvs = match prim.attributes.texcoord_0 {
-                Some(idx) => Some(read_gltf_vec2_accessor(doc, buffers, idx, "TEXCOORD_0")?),
+                Some(idx) => {
+                    let uvs = read_gltf_vec2_accessor(doc, buffers, idx, "TEXCOORD_0")?;
+                    if uvs.len() != raw_positions.len() {
+                        return Err(Scene3DError::ParseError(format!(
+                            "glTF TEXCOORD_0 count ({}) does not match POSITION count ({})",
+                            uvs.len(),
+                            raw_positions.len()
+                        )));
+                    }
+                    Some(uvs)
+                }
                 None => None,
             };
             let raw_colors = match prim.attributes.color_0 {
-                Some(idx) => Some(read_gltf_color_accessor(doc, buffers, idx)?),
+                Some(idx) => {
+                    let cols = read_gltf_color_accessor(doc, buffers, idx)?;
+                    if cols.len() != raw_positions.len() {
+                        return Err(Scene3DError::ParseError(format!(
+                            "glTF COLOR_0 count ({}) does not match POSITION count ({})",
+                            cols.len(),
+                            raw_positions.len()
+                        )));
+                    }
+                    Some(cols)
+                }
                 None => None,
             };
 
             let raw_indices = match prim.indices {
                 Some(idx) => read_gltf_indices_accessor(doc, buffers, idx)?,
-                None => (0..raw_positions.len() as u32).collect(),
+                None => {
+                    let count_u32 = checked_vertex_index_u32(raw_positions.len(), "glTF")?;
+                    (0..count_u32).collect()
+                }
             };
             let tri_indices = expand_gltf_primitive_indices(mode, &raw_indices)?;
             if tri_indices.is_empty() {
@@ -1596,12 +1784,20 @@ where
                 has_any_vertex_colors = true;
             }
 
-            let prim_mat_idx = prim
-                .material
-                .filter(|&m| m < out_materials.len())
-                .map(|m| m as u32);
+            let prim_mat_idx = match prim.material {
+                Some(m) if m < out_materials.len() => Some(u32::try_from(m).map_err(|_| {
+                    Scene3DError::ParseError("glTF material index exceeds u32::MAX".to_string())
+                })?),
+                Some(m) => {
+                    return Err(Scene3DError::ParseError(format!(
+                        "glTF primitive material index {m} out of bounds (materials={})",
+                        out_materials.len()
+                    )));
+                }
+                None => None,
+            };
 
-            let base_vertex = out_vertices.len() as u32;
+            let base_vertex = checked_vertex_index_u32(out_vertices.len(), "glTF")?;
             let base_index = out_indices.len();
             let local_vcount = raw_positions.len();
             for (v_i, &pos) in raw_positions.iter().enumerate() {
@@ -1631,25 +1827,21 @@ where
 
             let tri_count = tri_indices.len() / 3;
             for tri in tri_indices.as_chunks::<3>().0 {
-                for &idx in tri {
+                let mut abs_tri = [0_u32; 3];
+                for (slot, &idx) in abs_tri.iter_mut().zip(tri.iter()) {
                     if (idx as usize) >= local_vcount {
                         return Err(Scene3DError::ParseError(format!(
                             "glTF primitive index {idx} out of bounds (vertices={local_vcount})"
                         )));
                     }
+                    *slot = base_vertex.checked_add(idx).ok_or_else(|| {
+                        Scene3DError::ParseError("glTF vertex index overflow".to_string())
+                    })?;
                 }
                 if flip_winding {
-                    out_indices.extend_from_slice(&[
-                        base_vertex + tri[0],
-                        base_vertex + tri[2],
-                        base_vertex + tri[1],
-                    ]);
+                    out_indices.extend_from_slice(&[abs_tri[0], abs_tri[2], abs_tri[1]]);
                 } else {
-                    out_indices.extend_from_slice(&[
-                        base_vertex + tri[0],
-                        base_vertex + tri[1],
-                        base_vertex + tri[2],
-                    ]);
+                    out_indices.extend_from_slice(&[abs_tri[0], abs_tri[1], abs_tri[2]]);
                 }
             }
             out_triangle_materials.extend(std::iter::repeat_n(prim_mat_idx, tri_count));
@@ -1706,7 +1898,12 @@ where
             "unsupported remote glTF resource URI '{trimmed}'"
         )));
     }
-    let decoded_path = percent_decode_uri(trimmed);
+    let decoded_path = percent_decode_uri_strict(trimmed)?;
+    if !is_safe_relative_asset_path(&decoded_path) {
+        return Err(Scene3DError::ParseError(format!(
+            "unsafe glTF resource URI '{trimmed}'"
+        )));
+    }
     resolve_uri(&decoded_path)
 }
 
@@ -1805,9 +2002,13 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, Scene3DError> {
     Ok(out)
 }
 
-fn percent_decode_uri(uri: &str) -> String {
+fn percent_decode_uri_strict(uri: &str) -> Result<String, Scene3DError> {
     let bytes = percent_decode_bytes(uri);
-    String::from_utf8(bytes).unwrap_or_else(|_| uri.to_string())
+    String::from_utf8(bytes).map_err(|_| {
+        Scene3DError::ParseError(format!(
+            "glTF resource URI '{uri}' is not valid UTF-8 after percent decoding"
+        ))
+    })
 }
 
 fn percent_decode_bytes(input: &str) -> Vec<u8> {
@@ -2147,10 +2348,10 @@ fn read_gltf_color_accessor(
         let b_lin = read_ch(2)?;
         let a = if comps == 4 { read_ch(3)? } else { 1.0 };
         out.push(ColorRgba::new(
-            linear_to_srgb(r_lin),
-            linear_to_srgb(g_lin),
-            linear_to_srgb(b_lin),
-            a,
+            normalize_zero_f32(linear_to_srgb(r_lin)),
+            normalize_zero_f32(linear_to_srgb(g_lin)),
+            normalize_zero_f32(linear_to_srgb(b_lin)),
+            normalize_zero_f32(a),
         ));
     }
     Ok(out)
@@ -2202,11 +2403,19 @@ fn expand_gltf_primitive_indices(mode: u32, raw: &[u32]) -> Result<Vec<u32>, Sce
     }
     match mode {
         GLTF_MODE_TRIANGLES => {
-            let tri_count = raw.len() / 3;
-            Ok(raw[..tri_count * 3].to_vec())
+            if !raw.len().is_multiple_of(3) {
+                return Err(Scene3DError::ParseError(format!(
+                    "glTF TRIANGLES primitive index count ({}) must be a multiple of 3",
+                    raw.len()
+                )));
+            }
+            Ok(raw.to_vec())
         }
         GLTF_MODE_TRIANGLE_STRIP => {
-            let mut out = Vec::with_capacity((raw.len() - 2) * 3);
+            let cap = (raw.len() - 2).checked_mul(3).ok_or_else(|| {
+                Scene3DError::ParseError("glTF TRIANGLE_STRIP index expansion overflow".to_string())
+            })?;
+            let mut out = Vec::with_capacity(cap);
             for i in 0..(raw.len() - 2) {
                 if i % 2 == 0 {
                     out.extend_from_slice(&[raw[i], raw[i + 1], raw[i + 2]]);
@@ -2217,7 +2426,10 @@ fn expand_gltf_primitive_indices(mode: u32, raw: &[u32]) -> Result<Vec<u32>, Sce
             Ok(out)
         }
         GLTF_MODE_TRIANGLE_FAN => {
-            let mut out = Vec::with_capacity((raw.len() - 2) * 3);
+            let cap = (raw.len() - 2).checked_mul(3).ok_or_else(|| {
+                Scene3DError::ParseError("glTF TRIANGLE_FAN index expansion overflow".to_string())
+            })?;
+            let mut out = Vec::with_capacity(cap);
             for i in 1..(raw.len() - 1) {
                 out.extend_from_slice(&[raw[0], raw[i], raw[i + 1]]);
             }
@@ -2228,6 +2440,9 @@ fn expand_gltf_primitive_indices(mode: u32, raw: &[u32]) -> Result<Vec<u32>, Sce
 }
 
 fn recompute_normals_for_range(vertices: &mut [Vertex3D], indices: &[u32], start_vertex: usize) {
+    if start_vertex > vertices.len() {
+        return;
+    }
     let mut accum = vec![Vec3::ZERO; vertices.len() - start_vertex];
     let mut use_counts = vec![0_u32; vertices.len() - start_vertex];
     for tri in indices.as_chunks::<3>().0 {
@@ -2238,7 +2453,7 @@ fn recompute_normals_for_range(vertices: &mut [Vertex3D], indices: &[u32], start
         let p0 = vertices[i0].position;
         let p1 = vertices[i1].position;
         let p2 = vertices[i2].position;
-        let face_unit = (p1 - p0).cross(p2 - p0).normalize_or(Vec3::UNIT_Z);
+        let face_unit = face_normal_f64(p0, p1, p2, Vec3::UNIT_Z);
         let a0 = corner_interior_angle(p0, p1, p2);
         let a1 = corner_interior_angle(p1, p2, p0);
         let a2 = corner_interior_angle(p2, p0, p1);
