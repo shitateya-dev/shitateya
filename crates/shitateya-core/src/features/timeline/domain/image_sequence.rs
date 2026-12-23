@@ -304,7 +304,7 @@ impl ImageSequenceClipSpec {
             }
         }
         if self.gap_policy == GapPolicy::SubstitutePath
-            && !self.missing_indices.is_empty()
+            && (self.frames.len() as u64) < slots
             && self
                 .substitute_path
                 .as_deref()
@@ -416,7 +416,15 @@ impl ImageSequenceClipSpec {
         let advance = if (speed - 1.0).abs() <= 1e-6 || !speed.is_finite() {
             local_frame_offset
         } else {
-            ((local_frame_offset as f64) * speed.max(0.01)).floor() as u64
+            let product = (local_frame_offset as f64) * speed.max(0.01);
+            let nearest = product.round();
+            let tol = 1e-12 * product.abs().max(1.0);
+            let raw = if (nearest - product).abs() <= tol {
+                nearest
+            } else {
+                product.floor()
+            };
+            raw.max(0.0) as u64
         };
         self.resolve_slot(in_slots.saturating_add(advance))
     }
