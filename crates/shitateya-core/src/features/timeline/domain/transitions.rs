@@ -12,9 +12,17 @@ use super::{StyledTransitionSpec, TransitionKind, TransitionSpec, TransitionStyl
 pub const ANGLED_WIPE_FEATHER: f64 = 0.08;
 pub const WHITE_FLASH_HOLD_RATIO: f64 = 0.45;
 
+fn normalize_zero(raw: f64) -> f64 {
+    if raw == 0.0 {
+        0.0
+    } else {
+        raw
+    }
+}
+
 fn sanitize_unit_progress(raw: f64) -> f64 {
     if raw.is_finite() {
-        raw.clamp(0.0, 1.0)
+        normalize_zero(raw.clamp(0.0, 1.0))
     } else {
         0.0
     }
@@ -22,7 +30,7 @@ fn sanitize_unit_progress(raw: f64) -> f64 {
 
 fn sanitize_angle_deg(raw: f64, fallback: f64) -> f64 {
     if raw.is_finite() {
-        raw
+        normalize_zero(raw)
     } else {
         fallback
     }
@@ -34,10 +42,24 @@ fn sanitize_angle_deg(raw: f64, fallback: f64) -> f64 {
 /// `progress` は遷移進行度 `[0.0, 1.0]`。
 /// `progress = 0.0` でキャンバス右端 `canvas_w`、`progress = 1.0` で `base_x` に一致する。
 pub fn slide_in_x_px(canvas_w: f64, base_x: f64, progress: f64) -> f64 {
-    let w = if canvas_w.is_finite() { canvas_w } else { 0.0 };
-    let bx = if base_x.is_finite() { base_x } else { 0.0 };
+    let w = if canvas_w.is_finite() {
+        normalize_zero(canvas_w)
+    } else {
+        0.0
+    };
+    let bx = if base_x.is_finite() {
+        normalize_zero(base_x)
+    } else {
+        0.0
+    };
     let p = sanitize_unit_progress(progress);
-    w - (w - bx) * p
+    let diff = w - bx;
+    let x = if diff.is_finite() {
+        w - diff * p
+    } else {
+        w * (1.0 - p) + bx * p
+    };
+    normalize_zero(x)
 }
 
 /// FFmpeg `overlay` の `x` 式として [`slide_in_x_px`] と同一の線形スライド式を返す。
@@ -45,14 +67,20 @@ pub fn slide_in_x_px(canvas_w: f64, base_x: f64, progress: f64) -> f64 {
 /// 浮動小数点誤差（例: `159.99999999999994`）が `overlay` の切り捨て＋YUV420 偶数丸めで
 /// 2px ズレるのを防ぐため `round(...)` で最近接整数へ丸める。
 pub fn ffmpeg_slide_in_x_expr(base_x_expr: &str, start_sec: f64, duration_ms: u32) -> String {
-    let safe_start = if start_sec.is_finite() {
+    let trimmed_base_x = base_x_expr.trim();
+    let safe_base_x = if trimmed_base_x.is_empty() {
+        "0"
+    } else {
+        trimmed_base_x
+    };
+    let safe_start = if start_sec.is_finite() && start_sec.abs() >= 0.0005 {
         start_sec
     } else {
         0.0
     };
     let tr_sec = f64::from(duration_ms.max(1)) / 1_000.0;
     format!(
-        "if(lt(t-{safe_start:.3},{tr_sec:.3}),round(W-(W-({base_x_expr}))*(t-{safe_start:.3})/{tr_sec:.3}),{base_x_expr})"
+        "if(lt(t-{safe_start:.3},{tr_sec:.3}),round(W-(W-({safe_base_x}))*(t-{safe_start:.3})/{tr_sec:.3}),{safe_base_x})"
     )
 }
 
@@ -97,7 +125,17 @@ pub fn angled_wipe_mask_alpha(
     let sin_a = rad.sin();
     let span = (cos_a.abs() + sin_a.abs()).max(0.001);
     let proj = ((x / w - 0.5) * cos_a + (y / h - 0.5) * sin_a) / span + 0.5;
-    sanitize_unit_progress((p * (1.0 + ANGLED_WIPE_FEATHER) - proj) / ANGLED_WIPE_FEATHER)
+    if !proj.is_finite() {
+        return if proj == f64::NEG_INFINITY { 1.0 } else { 0.0 };
+    }
+    let edge = p * (1.0 + ANGLED_WIPE_FEATHER);
+    if proj <= edge - ANGLED_WIPE_FEATHER {
+        return 1.0;
+    }
+    if proj >= edge {
+        return 0.0;
+    }
+    sanitize_unit_progress((edge - proj) / ANGLED_WIPE_FEATHER)
 }
 
 /// FFmpeg `alphaextract,geq` 用の角度付きワイプ透過式を返す（[`angled_wipe_mask_alpha`] と同一式）。
@@ -117,9 +155,10 @@ pub fn ffmpeg_angled_wipe_alpha_expr(tr_sec: f64, angle_deg: f64) -> String {
 }
 
 fn normalize_dip_hex(raw: Option<&str>, fallback: &str) -> String {
-    let trimmed = raw.unwrap_or(fallback).trim().trim_start_matches('#');
-    if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        format!("#{trimmed}")
+    let trimmed = raw.unwrap_or(fallback).trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{hex}")
     } else {
         fallback.to_string()
     }
@@ -135,9 +174,9 @@ pub fn hex_to_colorbalance_deltas(raw_hex: &str, strength: f64) -> (f64, f64, f6
     let r = f64::from(u8::from_str_radix(&hex[0..2], 16).unwrap_or(255)) / 255.0;
     let g = f64::from(u8::from_str_radix(&hex[2..4], 16).unwrap_or(179)) / 255.0;
     let b = f64::from(u8::from_str_radix(&hex[4..6], 16).unwrap_or(71)) / 255.0;
-    let rs = ((r - 0.5) * 2.0 * strength).clamp(-0.9, 0.9);
-    let gs = ((g - 0.5) * 2.0 * strength).clamp(-0.9, 0.9);
-    let bs = ((b - 0.5) * 2.0 * strength).clamp(-0.9, 0.9);
+    let rs = normalize_zero(((r - 0.5) * 2.0 * strength).clamp(-0.9, 0.9));
+    let gs = normalize_zero(((g - 0.5) * 2.0 * strength).clamp(-0.9, 0.9));
+    let bs = normalize_zero(((b - 0.5) * 2.0 * strength).clamp(-0.9, 0.9));
     (rs, gs, bs)
 }
 
@@ -168,17 +207,17 @@ pub fn whip_zoom_amount(intensity: f64) -> f64 {
 pub fn whip_zoom_in_factor(local_time_ms: u32, duration_ms: u32, fps: u32, intensity: f64) -> f64 {
     let tr_sec = styled_transition_duration_sec(duration_ms);
     let fps_f = f64::from(fps.max(1));
-    let tr_frames = (tr_sec * fps_f).round().max(2.0) as u32;
+    let tr_frames = (tr_sec * fps_f).round().max(2.0) as u64;
     let half_frames = (tr_frames / 2).max(1);
     let on = ((f64::from(local_time_ms) / 1_000.0) * fps_f)
         .round()
-        .max(0.0) as u32;
+        .max(0.0) as u64;
     let amt = whip_zoom_amount(intensity);
     if on < half_frames {
-        let u = f64::from(on) / f64::from(half_frames);
+        let u = on as f64 / half_frames as f64;
         1.0 + amt * u * u
     } else if on < tr_frames {
-        let u = 1.0 - f64::from(on - half_frames) / f64::from(half_frames);
+        let u = 1.0 - (on - half_frames) as f64 / half_frames as f64;
         1.0 + amt * u * u
     } else {
         1.0
@@ -189,13 +228,13 @@ pub fn whip_zoom_in_factor(local_time_ms: u32, duration_ms: u32, fps: u32, inten
 pub fn whip_zoom_out_factor(local_time_ms: u32, duration_ms: u32, fps: u32, intensity: f64) -> f64 {
     let tr_sec = styled_transition_duration_sec(duration_ms);
     let fps_f = f64::from(fps.max(1));
-    let tr_frames = (tr_sec * fps_f).round().max(2.0) as u32;
+    let tr_frames = (tr_sec * fps_f).round().max(2.0) as u64;
     let on = ((f64::from(local_time_ms) / 1_000.0) * fps_f)
         .round()
-        .max(0.0) as u32;
+        .max(0.0) as u64;
     let amt = whip_zoom_amount(intensity);
     if on < tr_frames {
-        let u = 1.0 - f64::from(on) / f64::from(tr_frames);
+        let u = 1.0 - on as f64 / tr_frames as f64;
         1.0 + amt * u * u
     } else {
         1.0
@@ -839,6 +878,9 @@ pub fn plan_same_track_transitions(
 ) -> Vec<SameTrackTransitionPair> {
     let mut by_track: BTreeMap<&str, Vec<TrackClipTransitionInput<'_>>> = BTreeMap::new();
     for clip in clips {
+        if clip.track_id.trim().is_empty() || clip.clip_id.trim().is_empty() {
+            continue;
+        }
         by_track.entry(clip.track_id).or_default().push(*clip);
     }
 
@@ -860,7 +902,9 @@ pub fn plan_same_track_transitions(
             }
 
             let Some(outgoing) = track_clips[..idx].iter().rev().find(|prev| {
-                prev.start_ms < incoming.start_ms && prev.end_ms() >= incoming.start_ms
+                prev.clip_id.trim() != incoming.clip_id.trim()
+                    && prev.start_ms < incoming.start_ms
+                    && prev.end_ms() >= incoming.start_ms
             }) else {
                 continue;
             };
