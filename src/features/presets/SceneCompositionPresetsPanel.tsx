@@ -1079,7 +1079,7 @@ export function SceneCompositionPresetsPanel({
               setBuilderDraft(createEmptyBuilderDraft());
               setSelectedBuilderSlotIdx(0);
             }}
-            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110"
+            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110"
           >
             <Plus className="h-3 w-3 shrink-0" />
             <span>新規作成</span>
@@ -1127,7 +1127,7 @@ export function SceneCompositionPresetsPanel({
             </button>
           </div>
           <div className="flex flex-wrap items-end gap-2">
-            <label className="min-w-[160px] flex-1 space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+            <label className="min-w-[160px] flex-1 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
               <span>プリセット名</span>
               <input
                 type="text"
@@ -1138,7 +1138,7 @@ export function SceneCompositionPresetsPanel({
                 className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
             </label>
-            <label className="w-[74px] shrink-0 space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+            <label className="w-[74px] shrink-0 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
               <span>開始 (秒)</span>
               <input
                 type="number"
@@ -1150,7 +1150,7 @@ export function SceneCompositionPresetsPanel({
                 className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none"
               />
             </label>
-            <label className="w-[74px] shrink-0 space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+            <label className="w-[74px] shrink-0 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
               <span>終了 (秒)</span>
               <input
                 type="number"
@@ -1167,7 +1167,7 @@ export function SceneCompositionPresetsPanel({
               data-testid="scene-preset-capture-submit-btn"
               disabled={store.busyAction === "capture"}
               onClick={() => void handleCaptureTimelineRange()}
-              className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110 disabled:opacity-45"
+              className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Check className="h-3 w-3 shrink-0" />
               <span>区間を保存</span>
@@ -1273,7 +1273,7 @@ export function SceneCompositionPresetsPanel({
                               {preset.name}
                             </span>
                             <span
-                              className={`shrink-0 rounded-[2px] border px-1 py-0 text-[9px] font-semibold ${
+                              className={`shrink-0 rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${
                                 preset.isBuiltin
                                   ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                                   : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -1282,10 +1282,10 @@ export function SceneCompositionPresetsPanel({
                               {preset.isBuiltin ? "標準" : "独自"}
                             </span>
                           </div>
-                          <p className="mt-0.5 line-clamp-2 text-[9px] leading-snug text-[var(--text-secondary)]">
+                          <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-[var(--text-secondary)]">
                             {preset.description}
                           </p>
-                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[9px] text-[var(--text-muted)] tabular-nums">
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-muted)] tabular-nums">
                             <span className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[var(--text-secondary)]">
                               {preset.slots.length}スロット
                             </span>
@@ -1345,7 +1345,7 @@ export function SceneCompositionPresetsPanel({
                       data-testid="scene-builder-save-btn"
                       disabled={store.busyAction === "save"}
                       onClick={() => void handleSaveBuilder()}
-                      className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110 disabled:opacity-45"
+                      className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Check className="h-3 w-3 shrink-0" />
                       <span>プリセットを保存</span>
@@ -1364,7 +1364,7 @@ export function SceneCompositionPresetsPanel({
 
                 {/* Metadata */}
                 <div className="grid grid-cols-3 gap-2">
-                  <label className="col-span-2 space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                  <label className="col-span-2 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                     <span>プリセット名</span>
                     <input
                       type="text"
@@ -1376,7 +1376,7 @@ export function SceneCompositionPresetsPanel({
                       className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                     />
                   </label>
-                  <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                  <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                     <span>全体の尺 (秒)</span>
                     <input
                       type="number"
@@ -1428,7 +1428,7 @@ export function SceneCompositionPresetsPanel({
                         });
                         setSelectedBuilderSlotIdx(builderDraft.slots.length);
                       }}
-                      className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110"
+                      className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110"
                     >
                       <Plus className="h-3 w-3 shrink-0" />
                       <span>スロット追加</span>
@@ -1452,7 +1452,7 @@ export function SceneCompositionPresetsPanel({
                           }`}
                         >
                           <span>{`#${idx + 1} ${slot.label}`}</span>
-                          <span className="text-[9px] text-[var(--text-muted)]">
+                          <span className="text-[10px] text-[var(--text-muted)]">
                             Z{slot.zOrder}
                           </span>
                         </button>
@@ -1484,7 +1484,7 @@ export function SceneCompositionPresetsPanel({
                             });
                             setSelectedBuilderSlotIdx((i) => Math.max(0, i - 1));
                           }}
-                          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[9px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:opacity-35"
+                          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <Trash2 className="h-2.5 w-2.5 shrink-0" />
                           <span>削除</span>
@@ -1492,7 +1492,7 @@ export function SceneCompositionPresetsPanel({
                       </div>
 
                       <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                        <label className="col-span-2 space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="col-span-2 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>ラベル</span>
                           <input
                             type="text"
@@ -1507,7 +1507,7 @@ export function SceneCompositionPresetsPanel({
                             className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
                           />
                         </label>
-                        <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>重ね順 (Z)</span>
                           <input
                             type="number"
@@ -1523,7 +1523,7 @@ export function SceneCompositionPresetsPanel({
                             className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                           />
                         </label>
-                        <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>開始時間差 (ms)</span>
                           <input
                             type="number"
@@ -1540,7 +1540,7 @@ export function SceneCompositionPresetsPanel({
                           />
                         </label>
 
-                        <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>X位置</span>
                           <input
                             type="number"
@@ -1570,7 +1570,7 @@ export function SceneCompositionPresetsPanel({
                             className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                           />
                         </label>
-                        <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>Y位置</span>
                           <input
                             type="number"
@@ -1600,7 +1600,7 @@ export function SceneCompositionPresetsPanel({
                             className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                           />
                         </label>
-                        <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>拡大率</span>
                           <input
                             type="number"
@@ -1617,7 +1617,7 @@ export function SceneCompositionPresetsPanel({
                             className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                           />
                         </label>
-                        <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>素材種別</span>
                           <select
                             value={activeBuilderSlot.acceptedKinds.join(",")}
@@ -1637,7 +1637,7 @@ export function SceneCompositionPresetsPanel({
                           </select>
                         </label>
 
-                        <label className="col-span-2 space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="col-span-2 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>登場アニメ</span>
                           <select
                             data-testid="scene-builder-slot-entrance"
@@ -1673,7 +1673,7 @@ export function SceneCompositionPresetsPanel({
                           </select>
                         </label>
 
-                        <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>クロップ幅</span>
                           <input
                             type="number"
@@ -1705,7 +1705,7 @@ export function SceneCompositionPresetsPanel({
                             className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                           />
                         </label>
-                        <label className="space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>クロップ高</span>
                           <input
                             type="number"
@@ -1817,7 +1817,7 @@ export function SceneCompositionPresetsPanel({
                     </label>
                     {builderDraft.enableColorGrade && (
                       <>
-                        <label className="flex items-center gap-1 text-[9px] text-[var(--text-secondary)]">
+                        <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                           <span>コントラスト</span>
                           <input
                             type="number"
@@ -1833,7 +1833,7 @@ export function SceneCompositionPresetsPanel({
                             className="h-[20px] w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] tabular-nums"
                           />
                         </label>
-                        <label className="flex items-center gap-1 text-[9px] text-[var(--text-secondary)]">
+                        <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                           <span>暖色</span>
                           <input
                             type="number"
@@ -1886,7 +1886,7 @@ export function SceneCompositionPresetsPanel({
                         {selectedPreset.name}
                       </h3>
                       <span
-                        className={`shrink-0 rounded-[2px] border px-1 text-[9px] font-semibold ${
+                        className={`shrink-0 rounded-[2px] border px-1 text-[10px] font-semibold ${
                           selectedPreset.isBuiltin
                             ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                             : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -1947,7 +1947,7 @@ export function SceneCompositionPresetsPanel({
                 {/* Live Large SVG Composition Stage */}
                 <div className="flex flex-col items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] p-2">
                   <SceneLayoutSvgPreview preset={selectedPreset} className="h-[158px] w-[280px]" />
-                  <div className="flex flex-wrap items-center justify-center gap-1.5 text-[9px] text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
                     <span className="rounded-[2px] bg-[var(--bg-surface)] px-1.5 py-0.5">
                       スロット {selectedPreset.slots.length}個
                     </span>
@@ -1987,7 +1987,7 @@ export function SceneCompositionPresetsPanel({
                           type="button"
                           data-testid="scene-preset-seed-demo-media-btn"
                           onClick={() => void handleSeedDemoMedia()}
-                          className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[9px] font-semibold text-[var(--text-primary)] hover:brightness-110"
+                          className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110"
                         >
                           サンプル素材をプールへ追加
                         </button>
@@ -1997,7 +1997,7 @@ export function SceneCompositionPresetsPanel({
                         data-testid="scene-preset-autofill-btn"
                         disabled={visualMediaPool.length === 0}
                         onClick={handleAutoFillSlots}
-                        className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         自動割り当て
                       </button>
@@ -2021,7 +2021,7 @@ export function SceneCompositionPresetsPanel({
                               <div className="truncate text-[10px] font-medium text-[var(--text-primary)]">
                                 {`${idx + 1}. ${slot.label}`}
                               </div>
-                              <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)] tabular-nums">
+                              <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)] tabular-nums">
                                 <span>Z{slot.zOrder}</span>
                                 {slot.startOffsetMs > 0 && <span>+{slot.startOffsetMs}ms</span>}
                                 {arrow && <span>{arrow}</span>}
@@ -2055,7 +2055,7 @@ export function SceneCompositionPresetsPanel({
                   {/* Placement Controls + Apply CTA */}
                   <div className="flex flex-wrap items-end justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
                     <div className="flex flex-wrap items-end gap-2">
-                      <label className="w-[78px] shrink-0 space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                      <label className="w-[78px] shrink-0 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                         <span>開始位置 (秒)</span>
                         <input
                           type="number"
@@ -2075,12 +2075,12 @@ export function SceneCompositionPresetsPanel({
                               Number((playheadMsOverride / 1000).toFixed(2)).toString(),
                             )
                           }
-                          className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                         >
                           再生位置
                         </button>
                       )}
-                      <label className="w-[72px] shrink-0 space-y-0.5 text-[9px] text-[var(--text-secondary)]">
+                      <label className="w-[72px] shrink-0 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                         <span>尺 (秒)</span>
                         <input
                           type="number"
@@ -2109,7 +2109,7 @@ export function SceneCompositionPresetsPanel({
                       data-testid="scene-preset-apply-btn"
                       disabled={visualMediaPool.length === 0 || store.busyAction === "apply"}
                       onClick={() => void handleApplyScene()}
-                      className="flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                      className="flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Play className="h-3 w-3 shrink-0" />
                       <span>タイムラインへ一括展開</span>
@@ -2157,7 +2157,7 @@ export function SceneCompositionPresetsPanel({
                 data-testid="scene-subtitle-default-apply-btn"
                 disabled={store.busyAction === "subtitle"}
                 onClick={() => void handleApplySubtitleDefault()}
-                className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:opacity-45"
+                className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Check className="h-3 w-3 shrink-0" />
                 <span>既定に設定</span>

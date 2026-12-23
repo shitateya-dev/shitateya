@@ -87,10 +87,10 @@ function SampleSnapshotCard({
         <img
           src={thumbSrc}
           alt={asset?.title || sample.capturedTitle}
-          className="h-9 w-11 shrink-0 rounded-[3px] border border-[var(--border-subtle)] bg-[#111318] object-cover"
+          className="h-9 w-11 shrink-0 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] object-cover"
         />
       ) : (
-        <div className="flex h-9 w-11 shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[9px] text-[var(--text-muted)]">
+        <div className="flex h-9 w-11 shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--text-muted)]">
           見本
         </div>
       )}
@@ -98,12 +98,12 @@ function SampleSnapshotCard({
         <div className="flex flex-wrap items-center gap-1">
           {badgeLabel && (
             <span
-              className={`rounded-[2px] border px-1 py-0.5 text-[9px] font-semibold leading-none ${badgeClass ?? ""}`}
+              className={`rounded-[2px] border px-1 py-0.5 text-[10px] font-semibold leading-none ${badgeClass ?? ""}`}
             >
               {badgeLabel}
             </span>
           )}
-          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] text-[var(--text-secondary)]">
+          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
             {sample.roleLabel}
           </span>
         </div>
@@ -111,7 +111,7 @@ function SampleSnapshotCard({
           {asset?.title || sample.capturedTitle || sample.assetId}
         </div>
         {sample.note && (
-          <div className="truncate text-[9.5px] text-[var(--text-secondary)]">{sample.note}</div>
+          <div className="truncate text-[10px] text-[var(--text-secondary)]">{sample.note}</div>
         )}
       </div>
     </div>
@@ -427,7 +427,7 @@ export function BibleVersionPanel({
             <span className="text-[10.5px] font-semibold text-[var(--text-secondary)]">
               対象の設定資料（{entries.length} 件）
             </span>
-            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] font-semibold tabular-nums text-[var(--accent-focus)]">
+            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--accent-focus)]">
               全 {revisions.length} 版
             </span>
           </div>
@@ -467,13 +467,13 @@ export function BibleVersionPanel({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[9.5px] font-bold text-[var(--text-primary)]">
+                    <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10px] font-bold text-[var(--text-primary)]">
                       {latestLabel}
                     </span>
                     {pinnedCount > 0 && (
                       <span
                         title={`承認済み固定 ${pinnedCount} 件`}
-                        className="inline-flex items-center gap-0.5 rounded-[2px] border border-emerald-500/45 bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold text-[var(--badge-main-fg)]"
+                        className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]"
                       >
                         <Lock className="h-2.5 w-2.5" />
                         <span>{pinnedCount}</span>
@@ -499,7 +499,7 @@ export function BibleVersionPanel({
               type="button"
               data-testid="bible-version-open-composer-btn"
               onClick={openRevisionComposer}
-              className="inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-white hover:opacity-90"
+              className="border border-transparent inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
             >
               <Plus className="h-3 w-3" />
               <span>新版を作成</span>
@@ -537,17 +537,17 @@ export function BibleVersionPanel({
                         {rev.label}
                       </span>
                       {isCompareTo && (
-                        <span className="rounded-[2px] border border-sky-500/45 bg-sky-500/15 px-1 py-0.5 text-[9px] font-semibold text-[var(--badge-folder-def-fg)]">
+                        <span className="rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1 py-0.5 text-[10px] font-semibold text-[var(--badge-folder-def-fg)]">
                           比較先
                         </span>
                       )}
                       {isCompareFrom && !isCompareTo && (
-                        <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] font-medium text-[var(--text-secondary)]">
+                        <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                           比較元
                         </span>
                       )}
                     </div>
-                    <span className="inline-flex items-center gap-1 text-[9.5px] tabular-nums text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-1 text-[10px] tabular-nums text-[var(--text-muted)]">
                       <Clock className="h-2.5 w-2.5" />
                       {formatShortIso(rev.createdAtIso)}
                     </span>
@@ -557,11 +557,11 @@ export function BibleVersionPanel({
                     {rev.changeReason || "変更理由なし"}
                   </p>
 
-                  <div className="mt-2 flex flex-wrap items-center gap-1 text-[9.5px]">
+                  <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
                     {adoptingScopes.length > 0 ? (
                       <span
                         data-testid={`bible-version-usage-${rev.label}`}
-                        className="inline-flex items-center gap-1 rounded-[3px] border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-[var(--badge-main-fg)]"
+                        className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 font-semibold text-[var(--badge-main-fg)]"
                       >
                         <CheckCircle2 className="h-2.5 w-2.5" />
                         <span>採用中 {adoptingScopes.length} 件</span>
@@ -572,7 +572,7 @@ export function BibleVersionPanel({
                       </span>
                     )}
                     {pinnedScopes.length > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-[3px] border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 font-semibold text-[var(--badge-warn-fg)]">
+                      <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 font-semibold text-[var(--tone-amber-fg)]">
                         <Lock className="h-2.5 w-2.5" />
                         <span>承認固定 {pinnedScopes.length}</span>
                       </span>
@@ -587,14 +587,14 @@ export function BibleVersionPanel({
                       <button
                         type="button"
                         onClick={() => setCompareFromId(rev.versionId)}
-                        className="h-[20px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="h-[20px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         比較元へ
                       </button>
                       <button
                         type="button"
                         onClick={() => setCompareToId(rev.versionId)}
-                        className="h-[20px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="h-[20px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         比較先へ
                       </button>
@@ -611,10 +611,10 @@ export function BibleVersionPanel({
                       onClick={() =>
                         bibleVersionActions.deleteRevision(activeEntry.entryId, rev.versionId)
                       }
-                      className={`inline-flex h-[20px] items-center gap-1 rounded-[3px] border px-1.5 text-[9.5px] font-medium transition-colors ${
+                      className={`inline-flex h-[20px] items-center gap-1 rounded-[3px] border px-1.5 text-[10px] font-medium transition-colors ${
                         deleteCheck.allowed
-                          ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
-                          : "border-amber-500/45 bg-amber-500/10 text-[var(--badge-warn-fg)] hover:bg-amber-500/20"
+                          ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
+                          : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
                       }`}
                     >
                       {deleteCheck.allowed ? (
@@ -674,7 +674,7 @@ export function BibleVersionPanel({
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span
-                  className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${WORLD_BIBLE_KIND_META[activeEntry.kind].badgeClass}`}
+                  className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${WORLD_BIBLE_KIND_META[activeEntry.kind].badgeClass}`}
                 >
                   <WorldBibleKindIcon kind={activeEntry.kind} className="h-2.5 w-2.5" />
                   <span>{WORLD_BIBLE_KIND_META[activeEntry.kind].shortLabelJa}</span>
@@ -695,7 +695,7 @@ export function BibleVersionPanel({
               type="button"
               data-testid="bible-version-header-new-rev-btn"
               onClick={openRevisionComposer}
-              className="flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-white hover:opacity-90"
+              className="border border-transparent flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新版として改訂を作成</span>
@@ -709,12 +709,12 @@ export function BibleVersionPanel({
               role="status"
               className={`flex items-start justify-between gap-2 rounded-[5px] border px-3 py-2 text-[11px] ${
                 versionState.lastAlert.tone === "danger"
-                  ? "border-rose-500/55 bg-rose-500/12 text-[var(--badge-bonus-fg)]"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--badge-bonus-fg)]"
                   : versionState.lastAlert.tone === "warning"
-                    ? "border-amber-500/55 bg-amber-500/12 text-[var(--badge-warn-fg)]"
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                     : versionState.lastAlert.tone === "success"
-                      ? "border-emerald-500/50 bg-emerald-500/12 text-[var(--badge-main-fg)]"
-                      : "border-sky-500/45 bg-sky-500/12 text-[var(--badge-folder-def-fg)]"
+                      ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--badge-main-fg)]"
+                      : "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--badge-folder-def-fg)]"
               }`}
             >
               <div className="flex items-start gap-2">
@@ -760,7 +760,7 @@ export function BibleVersionPanel({
                 </button>
               </div>
 
-              <div className="rounded-[4px] border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[10.5px] text-[var(--badge-folder-def-fg)]">
+              <div className="rounded-[4px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2.5 py-1.5 text-[10.5px] text-[var(--badge-folder-def-fg)]">
                 ここで作成する新版は版スタックへ保存されるだけです。すでに旧版を採用・固定している話や場面は変更されません。
               </div>
 
@@ -885,7 +885,7 @@ export function BibleVersionPanel({
                   type="button"
                   data-testid="bible-version-create-submit-btn"
                   onClick={handleCreateRevision}
-                  className="h-[28px] rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[11px] font-semibold text-white hover:opacity-90"
+                  className="border border-transparent h-[28px] rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                 >
                   新版 {formatVersionLabel(revisions.length + 1)} を保存（反映はまだ行わない）
                 </button>
@@ -953,7 +953,7 @@ export function BibleVersionPanel({
                   impactPreview.diff.changeSummaryItems.map((pill) => (
                     <span
                       key={pill}
-                      className="rounded-[3px] border border-sky-500/45 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--badge-folder-def-fg)]"
+                      className="rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--badge-folder-def-fg)]"
                     >
                       {pill}
                     </span>
@@ -990,7 +990,7 @@ export function BibleVersionPanel({
                     <div
                       className={`rounded-[3px] px-2 py-1 font-semibold ${
                         impactPreview.diff.titleDiff.changed
-                          ? "border border-rose-500/40 bg-rose-500/10 text-[var(--text-primary)]"
+                          ? "border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--text-primary)]"
                           : "bg-[var(--bg-canvas)] text-[var(--text-primary)]"
                       }`}
                     >
@@ -999,7 +999,7 @@ export function BibleVersionPanel({
                     <p
                       className={`rounded-[3px] p-2 text-[10.5px] leading-relaxed ${
                         impactPreview.diff.summaryDiff.changed
-                          ? "border border-rose-500/40 bg-rose-500/10 text-[var(--text-primary)]"
+                          ? "border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--text-primary)]"
                           : "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                       }`}
                     >
@@ -1020,7 +1020,7 @@ export function BibleVersionPanel({
                               key={rule}
                               className={`rounded-[3px] px-2 py-1 ${
                                 removed
-                                  ? "border border-rose-500/45 bg-rose-500/12 text-[var(--badge-bonus-fg)] line-through"
+                                  ? "border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--badge-bonus-fg)] line-through"
                                   : "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                               }`}
                             >
@@ -1054,7 +1054,7 @@ export function BibleVersionPanel({
                               libraryById={libraryById}
                               resolveAssetThumbUrl={resolveAssetThumbUrl}
                               badgeLabel={isRemoved ? "新では削除" : undefined}
-                              badgeClass="border-rose-500/45 bg-rose-500/15 text-[var(--badge-bonus-fg)]"
+                              badgeClass="border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--badge-bonus-fg)]"
                             />
                           );
                         })}
@@ -1084,7 +1084,7 @@ export function BibleVersionPanel({
                     <div
                       className={`rounded-[3px] px-2 py-1 font-semibold ${
                         impactPreview.diff.titleDiff.changed
-                          ? "border border-emerald-500/45 bg-emerald-500/12 text-[var(--text-primary)]"
+                          ? "border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--text-primary)]"
                           : "bg-[var(--bg-canvas)] text-[var(--text-primary)]"
                       }`}
                     >
@@ -1093,7 +1093,7 @@ export function BibleVersionPanel({
                     <p
                       className={`rounded-[3px] p-2 text-[10.5px] leading-relaxed ${
                         impactPreview.diff.summaryDiff.changed
-                          ? "border border-emerald-500/45 bg-emerald-500/12 text-[var(--text-primary)]"
+                          ? "border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--text-primary)]"
                           : "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                       }`}
                     >
@@ -1114,7 +1114,7 @@ export function BibleVersionPanel({
                               key={rule}
                               className={`rounded-[3px] px-2 py-1 ${
                                 added
-                                  ? "border border-emerald-500/45 bg-emerald-500/15 font-medium text-[var(--badge-main-fg)]"
+                                  ? "border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] font-medium text-[var(--badge-main-fg)]"
                                   : "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                               }`}
                             >
@@ -1153,9 +1153,9 @@ export function BibleVersionPanel({
                               badgeLabel={isAdded ? "追加見本" : isModified ? "メモ更新" : "継続"}
                               badgeClass={
                                 isAdded
-                                  ? "border-emerald-500/45 bg-emerald-500/15 text-[var(--badge-main-fg)]"
+                                  ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--badge-main-fg)]"
                                   : isModified
-                                    ? "border-sky-500/45 bg-sky-500/15 text-[var(--badge-folder-def-fg)]"
+                                    ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--badge-folder-def-fg)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                               }
                             />
@@ -1187,14 +1187,14 @@ export function BibleVersionPanel({
                     <span className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 tabular-nums text-[var(--text-primary)]">
                       全 {impactPreview.totalScopes} 件
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-[3px] border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 font-semibold tabular-nums text-[var(--badge-warn-fg)]">
+                    <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 font-semibold tabular-nums text-[var(--tone-amber-fg)]">
                       <Lock className="h-2.5 w-2.5" />
                       承認固定保護 {impactPreview.pinnedScopeCount} 件
                     </span>
                     {impactPreview.totalCutExceptionsPreserved > 0 && (
                       <span
                         data-testid="bible-version-cut-exceptions-badge"
-                        className="inline-flex items-center gap-1 rounded-[3px] border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 font-semibold tabular-nums text-[var(--badge-main-fg)]"
+                        className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 font-semibold tabular-nums text-[var(--badge-main-fg)]"
                       >
                         <ShieldCheck className="h-2.5 w-2.5" />
                         カット固有例外 {impactPreview.totalCutExceptionsPreserved}{" "}
@@ -1274,7 +1274,7 @@ export function BibleVersionPanel({
                       type="button"
                       data-testid="bible-version-new-scope-submit"
                       onClick={handleRegisterScope}
-                      className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-white hover:opacity-90"
+                      className="border border-transparent h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                     >
                       追加
                     </button>
@@ -1312,7 +1312,7 @@ export function BibleVersionPanel({
                         data-testid={`bible-version-scope-row-${record.scopeId}`}
                         className={`rounded-[5px] border p-3 transition-colors ${
                           protectedByPin
-                            ? "border-amber-500/45 bg-amber-500/8"
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]"
                             : checked
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]/60"
                               : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
@@ -1339,13 +1339,13 @@ export function BibleVersionPanel({
                                       ? "すでにこの版を採用済みです"
                                       : `${impactPreview.diff.toRevision.label} を反映する対象に選択`
                                 }
-                                className="h-4 w-4 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-45"
+                                className="border border-transparent h-4 w-4 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                               />
                             </label>
 
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--text-secondary)]">
+                                <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
                                   {ADOPTION_SCOPE_KIND_LABELS[record.scopeKind]}
                                 </span>
                                 <span className="text-[12px] font-bold text-[var(--text-primary)]">
@@ -1362,18 +1362,18 @@ export function BibleVersionPanel({
                                 {protectedByPin ? (
                                   <span
                                     data-testid={`bible-version-scope-pinned-${record.scopeId}`}
-                                    className="inline-flex items-center gap-1 rounded-[3px] border border-amber-500/55 bg-amber-500/18 px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--badge-warn-fg)]"
+                                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-amber-fg)]"
                                   >
                                     <Lock className="h-2.5 w-2.5" />
                                     <span>承認済み固定（変更保護）</span>
                                   </span>
                                 ) : (
-                                  <span className="rounded-[3px] border border-sky-500/40 bg-sky-500/12 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-folder-def-fg)]">
+                                  <span className="rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-folder-def-fg)]">
                                     {record.statusLabel}
                                   </span>
                                 )}
                                 {isAlreadyOnTarget && (
-                                  <span className="rounded-[3px] border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-main-fg)]">
+                                  <span className="rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
                                     反映済（{impactPreview.diff.toRevision.label}）
                                   </span>
                                 )}
@@ -1384,7 +1384,7 @@ export function BibleVersionPanel({
                                   採用理由:
                                 </span>{" "}
                                 {record.adoptedReason || "記録なし"}
-                                <span className="ml-2 text-[9.5px] text-[var(--text-muted)]">
+                                <span className="ml-2 text-[10px] text-[var(--text-muted)]">
                                   ({formatShortIso(record.adoptedAtIso)})
                                 </span>
                               </div>
@@ -1397,7 +1397,7 @@ export function BibleVersionPanel({
                                     {item.relatedScenes.map((sc) => (
                                       <span
                                         key={sc.sceneId}
-                                        className="rounded-[2px] border border-violet-500/40 bg-violet-500/12 px-1.5 py-0.5 text-[9.5px] text-[var(--badge-teaser-fg)]"
+                                        className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[10px] text-[var(--badge-teaser-fg)]"
                                       >
                                         場面: {sc.title}
                                       </span>
@@ -1414,7 +1414,7 @@ export function BibleVersionPanel({
                                           ・{cut.clipName}
                                         </span>
                                         {cut.hasCutOverride ? (
-                                          <span className="inline-flex items-center gap-1 rounded-[2px] border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-main-fg)]">
+                                          <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
                                             <ShieldCheck className="h-2.5 w-2.5" />
                                             <span>
                                               カット固有例外保持（
@@ -1422,7 +1422,7 @@ export function BibleVersionPanel({
                                             </span>
                                           </span>
                                         ) : (
-                                          <span className="text-[9.5px] text-[var(--text-muted)]">
+                                          <span className="text-[10px] text-[var(--text-muted)]">
                                             （標準継承）
                                           </span>
                                         )}
@@ -1444,7 +1444,7 @@ export function BibleVersionPanel({
                               }
                               className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
                                 protectedByPin
-                                  ? "border-amber-500/55 bg-[var(--bg-surface)] text-[var(--badge-warn-fg)] hover:bg-[var(--bg-hover)]"
+                                  ? "border-[var(--tone-amber-border)] bg-[var(--bg-surface)] text-[var(--tone-amber-fg)] hover:bg-[var(--bg-hover)]"
                                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                               }`}
                             >
@@ -1513,7 +1513,7 @@ export function BibleVersionPanel({
                                 key={h.id}
                                 className="flex flex-wrap items-center gap-1.5 rounded-[3px] bg-[var(--bg-canvas)] px-2 py-1 text-[var(--text-secondary)]"
                               >
-                                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">
+                                <span className="font-mono text-[10px] text-[var(--text-muted)]">
                                   {formatShortIso(h.timestampIso)}
                                 </span>
                                 <span className="font-mono font-semibold text-[var(--text-primary)]">
@@ -1557,7 +1557,7 @@ export function BibleVersionPanel({
                       data-testid="bible-version-apply-selected-btn"
                       disabled={checkedRecordIds.length === 0}
                       onClick={handleApplySelected}
-                      className="inline-flex h-[28px] items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="border border-transparent inline-flex h-[28px] items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       <span>

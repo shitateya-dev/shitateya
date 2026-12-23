@@ -225,7 +225,7 @@ function FieldOverrideRow({
             onClick={() => handleSelectMode("override")}
             className={`rounded-[2px] px-2 py-0.5 font-medium transition-colors ${
               currentMode === "override"
-                ? "bg-amber-500/20 text-[var(--badge-trailer-fg)]"
+                ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -237,7 +237,7 @@ function FieldOverrideRow({
             onClick={() => handleSelectMode("exclude")}
             className={`rounded-[2px] px-2 py-0.5 font-medium transition-colors ${
               currentMode === "exclude"
-                ? "bg-rose-500/20 text-[var(--badge-bonus-fg)]"
+                ? "bg-[var(--btn-danger-bg)] text-[var(--badge-bonus-fg)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -321,7 +321,7 @@ function FieldOverrideRow({
               value={currentReason}
               onChange={(e) => onSetOverride(excludeField(e.target.value))}
               placeholder="意図的に除外する理由（例: 子供時代はこの小物を持っていない）"
-              className="h-[26px] min-w-[200px] flex-1 rounded-[2px] border border-rose-500/40 bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-rose-400 focus:outline-none"
+              className="h-[26px] min-w-[200px] flex-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--btn-danger-border)] focus:outline-none"
             />
             <button
               type="button"
@@ -619,7 +619,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
               onClick={() => handleApplyPreset("commercial_color")}
               className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
-              <Tag className="h-3 w-3 text-amber-400" />
+              <Tag className="h-3 w-3 text-[var(--tone-amber-fg)]" />
               <span>広告・カラー切替例</span>
             </button>
           </div>
@@ -641,7 +641,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                 effectiveLevel === "series"
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
-              } disabled:cursor-not-allowed disabled:opacity-45`}
+              } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
             >
               <div className="flex min-w-0 items-center gap-1.5">
                 <ScopeBadge level="series" />
@@ -739,7 +739,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                     type="button"
                     data-testid="casting-new-scene-submit"
                     onClick={handleCreateScene}
-                    className="h-[24px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white hover:opacity-90"
+                    className="border border-transparent h-[24px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                   >
                     作成
                   </button>
@@ -784,7 +784,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                         </div>
                         <div className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                           {scene.kindTag && (
-                            <span className="rounded-[2px] border border-violet-500/35 bg-violet-500/10 px-1 py-0 text-[9px] text-[var(--badge-teaser-fg)]">
+                            <span className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1 py-0 text-[10px] text-[var(--badge-teaser-fg)]">
                               {scene.kindTag}
                             </span>
                           )}
@@ -805,7 +805,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                         type="button"
                         aria-label={`場面「${scene.title}」を削除`}
                         onClick={() => shotCastingActions.removeScene(scene.sceneId)}
-                        className="shrink-0 rounded-[2px] p-1 text-[var(--text-secondary)] opacity-60 hover:bg-[var(--bg-panel)] hover:text-[var(--badge-bonus-fg)] hover:opacity-100"
+                        className="shrink-0 rounded-[2px] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--badge-bonus-fg)]"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -847,7 +847,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                   type="button"
                   data-testid="casting-new-cut-submit"
                   onClick={handleCreateManualCut}
-                  className="h-[24px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white hover:opacity-90"
+                  className="border border-transparent h-[24px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                 >
                   追加
                 </button>
@@ -915,13 +915,13 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                           {formatTimecodeShort(cut.startMs)} · {(cut.durationMs / 1000).toFixed(1)}s
                         </span>
                         {assignedScene ? (
-                          <span className="rounded-[2px] border border-violet-500/35 bg-violet-500/10 px-1 py-0 text-[9px] text-[var(--badge-teaser-fg)]">
+                          <span className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1 py-0 text-[10px] text-[var(--badge-teaser-fg)]">
                             {assignedScene.kindTag
                               ? `${assignedScene.kindTag}: ${assignedScene.title}`
                               : assignedScene.title}
                           </span>
                         ) : (
-                          <span className="rounded-[2px] border border-[var(--border-default)] px-1 py-0 text-[9px]">
+                          <span className="rounded-[2px] border border-[var(--border-default)] px-1 py-0 text-[10px]">
                             場面未割当
                           </span>
                         )}
@@ -931,20 +931,20 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                         {activeCastNames.slice(0, 2).map((name) => (
                           <span
                             key={name}
-                            className="max-w-[130px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-primary)]"
+                            className="max-w-[130px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
                           >
                             {name}
                           </span>
                         ))}
                         {activeCastNames.length > 2 && (
-                          <span className="text-[9px] text-[var(--text-secondary)]">
+                          <span className="text-[10px] text-[var(--text-secondary)]">
                             +{activeCastNames.length - 2}
                           </span>
                         )}
                         {cutCounts.overrideCount > 0 && (
                           <span
                             data-testid={`casting-cut-override-badge-${cut.clipId}`}
-                            className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${CASTING_SCOPE_META.cut.badgeClass}`}
+                            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${CASTING_SCOPE_META.cut.badgeClass}`}
                           >
                             例外 {cutCounts.overrideCount}
                           </span>
@@ -952,7 +952,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                         {cutCounts.excludeCount > 0 && (
                           <span
                             data-testid={`casting-cut-exclude-badge-${cut.clipId}`}
-                            className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${CASTING_EXCLUDED_BADGE_CLASS}`}
+                            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${CASTING_EXCLUDED_BADGE_CLASS}`}
                           >
                             除外 {cutCounts.excludeCount}
                           </span>
@@ -1015,7 +1015,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                       setCopiedCutAdminId(true);
                       window.setTimeout(() => setCopiedCutAdminId(false), 1500);
                     }}
-                    className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     <Copy className="h-3 w-3" />
                     <span>{copiedCutAdminId ? "コピー済み" : "コピー"}</span>
@@ -1077,7 +1077,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                         ? CASTING_SCOPE_META[lvl].badgeClass
                         : isIncluded && hasLayerKey
                           ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                          : "border-transparent bg-transparent text-[var(--text-secondary)] opacity-45"
+                          : "border-transparent bg-transparent text-[var(--text-muted)]"
                     }`}
                   >
                     {CASTING_SCOPE_META[lvl].shortLabelJa}
@@ -1100,11 +1100,11 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1">
-                <Check className="h-3 w-3 text-emerald-400" />
+                <Check className="h-3 w-3 text-[var(--tone-emerald-fg)]" />
                 <span>採用（出典付き）</span>
               </span>
               <span className="inline-flex items-center gap-1">
-                <Ban className="h-3 w-3 text-rose-400" />
+                <Ban className="h-3 w-3 text-[var(--btn-danger-fg)]" />
                 <span>意図的に除外</span>
               </span>
               <span>未指定 = 上位継承</span>
@@ -1191,9 +1191,9 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5">
                       {member.subjectKind === "product" ? (
-                        <Package className="h-3.5 w-3.5 text-amber-400" />
+                        <Package className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
                       ) : (
-                        <User className="h-3.5 w-3.5 text-sky-400" />
+                        <User className="h-3.5 w-3.5 text-[var(--tone-cyan-fg)]" />
                       )}
                       <span className="text-[11px] font-semibold text-[var(--text-primary)]">
                         {member.displayTitle}
@@ -1213,7 +1213,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                           <span>この場面・カットでは除外</span>
                         </span>
                       ) : (
-                        <span className="rounded-[2px] border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
+                        <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
                           登場
                         </span>
                       )}
@@ -1310,7 +1310,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                   data-testid="casting-add-from-bible-btn"
                   disabled={!selectedBibleCastId || !activeTargetId}
                   onClick={handleAddBibleCast}
-                  className="h-[26px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  className="h-[26px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   紐づけて追加
                 </button>
@@ -1348,7 +1348,7 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                 data-testid="casting-custom-add-btn"
                 disabled={!newCastTitle.trim() || !activeTargetId}
                 onClick={handleAddCustomCast}
-                className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
                 <span>直接追加</span>
@@ -1490,14 +1490,14 @@ function CastMemberEditorCard({
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {isProduct ? (
-            <Package className="h-4 w-4 shrink-0 text-amber-400" />
+            <Package className="h-4 w-4 shrink-0 text-[var(--tone-amber-fg)]" />
           ) : (
-            <User className="h-4 w-4 shrink-0 text-sky-400" />
+            <User className="h-4 w-4 shrink-0 text-[var(--tone-cyan-fg)]" />
           )}
           <span className="text-[12px] font-semibold text-[var(--text-primary)]">
             {member.displayTitle}
           </span>
-          <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+          <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
             {isProduct ? "商品" : "人物"}
           </span>
           {member.presence.status === "excluded" ? (
@@ -1509,7 +1509,7 @@ function CastMemberEditorCard({
               <span>意図的に除外</span>
             </span>
           ) : member.presence.status === "value" && member.presence.effectiveValue ? (
-            <span className="rounded-[2px] border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
+            <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
               登場
             </span>
           ) : (
@@ -1547,7 +1547,7 @@ function CastMemberEditorCard({
             onClick={() => setField("presence", overrideField(true, presenceReason))}
             className={`rounded-[2px] px-2 py-0.5 font-medium ${
               presenceMode === "override"
-                ? "bg-emerald-500/20 text-[var(--badge-main-fg)]"
+                ? "bg-[var(--tone-emerald-bg)] text-[var(--badge-main-fg)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -1559,7 +1559,7 @@ function CastMemberEditorCard({
             onClick={() => setField("presence", excludeField(presenceReason))}
             className={`rounded-[2px] px-2 py-0.5 font-medium ${
               presenceMode === "exclude"
-                ? "bg-rose-500/20 text-[var(--badge-bonus-fg)]"
+                ? "bg-[var(--btn-danger-bg)] text-[var(--badge-bonus-fg)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -1569,14 +1569,14 @@ function CastMemberEditorCard({
       </div>
 
       {presenceMode === "exclude" && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-[3px] border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[10px]">
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1.5 text-[10px]">
           <input
             type="text"
             data-testid={`casting-member-${member.entryId}-presence-exclude-reason`}
             value={presenceReason}
             onChange={(e) => setField("presence", excludeField(e.target.value))}
             placeholder="この場面・カットで出さない理由（例: 商品単体カットのため人物を意図的に除外）"
-            className="h-[24px] min-w-[200px] flex-1 rounded-[2px] border border-rose-500/40 bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] focus:outline-none"
+            className="h-[24px] min-w-[200px] flex-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] focus:outline-none"
           />
           <button
             type="button"

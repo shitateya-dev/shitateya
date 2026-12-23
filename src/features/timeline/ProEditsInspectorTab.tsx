@@ -331,7 +331,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                 <button
                   type="button"
                   onClick={() => handleSelectTransitionStyle(null)}
-                  className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <RotateCcw className="h-2.5 w-2.5" />
                   <span>解除</span>
@@ -382,12 +382,12 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     }}
                     className={`cursor-grab truncate rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors active:cursor-grabbing ${
                       isDraggingThis
-                        ? "border-cyan-400 bg-cyan-500/20 text-cyan-100"
+                        ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                         : selected
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : selectedClip
                             ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            : "border-[var(--border-default)] bg-[var(--bg-surface)]/75 text-[var(--text-secondary)] hover:border-cyan-400/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)]/75 text-[var(--text-secondary)] hover:border-[var(--tone-cyan-border)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {item.label}
@@ -449,7 +449,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                       "#ffffff"
                     }
                     onChange={(e) => handleUpdateTransitionParams({ colorHex: e.target.value })}
-                    className="h-5 w-14 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+                    className="h-5 w-14 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
                   />
                 </label>
               )}
@@ -534,7 +534,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                           <div className="truncate text-[10px] font-medium text-[var(--text-primary)]">
                             {adj.name}
                           </div>
-                          <div className="truncate text-[9px] text-[var(--text-secondary)] tabular-nums">
+                          <div className="truncate text-[10px] text-[var(--text-secondary)] tabular-nums">
                             {formatRulerLabel(adj.startMs)} –{" "}
                             {formatRulerLabel(adj.startMs + adj.durationMs)}
                             {tags.length > 0 ? ` · ${tags.join(" / ")}` : ""}
@@ -544,7 +544,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                           type="button"
                           aria-label={`${adj.name} を削除`}
                           onClick={() => proEditsStoreActions.removeAdjustmentClip(adj.id)}
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--status-danger)]"
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--btn-danger-fg)]"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -813,7 +813,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                               {targetIds.length === 0 && (
                                 <p
                                   data-testid="adjustment-target-scope-empty-hint"
-                                  className="rounded-[2px] border border-amber-500/40 bg-amber-500/10 px-1.5 py-1 text-[10px] text-amber-200"
+                                  className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-1 text-[10px] text-[var(--tone-amber-fg)]"
                                 >
                                   適用する映像トラックを1つ以上選んでください
                                 </p>
@@ -870,9 +870,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
               <ChevronRight className="h-3.5 w-3.5" />
             )}
             {effectiveSplitEdit.detached ? (
-              <Link2Off className="h-3 w-3 text-[#4db6ac]" />
+              <Link2Off className="h-3 w-3 text-[var(--tone-emerald-fg)]" />
             ) : (
-              <Link2 className="h-3 w-3 text-[#4db6ac]" />
+              <Link2 className="h-3 w-3 text-[var(--tone-emerald-fg)]" />
             )}
             <span>J/L カット（音声独立）</span>
           </span>
@@ -896,7 +896,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                 {resolvedAudioWindow && (
                   <div className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums">
                     <span className="text-[var(--text-muted)]">音声範囲</span>
-                    <span className="text-[#4db6ac]">
+                    <span className="text-[var(--tone-emerald-fg)]">
                       {formatRulerLabel(resolvedAudioWindow.startMs)} –{" "}
                       {formatRulerLabel(resolvedAudioWindow.endMs)}
                     </span>
@@ -953,7 +953,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     <button
                       type="button"
                       onClick={() => proEditsStoreActions.removeAudioSplitEdit(selectedClip.id)}
-                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     >
                       リセット
                     </button>
@@ -1007,7 +1007,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
             ) : (
               <ChevronRight className="h-3.5 w-3.5" />
             )}
-            <Gauge className="h-3 w-3 text-[#38bdf8]" />
+            <Gauge className="h-3 w-3 text-[var(--tone-cyan-fg)]" />
             <span>スピードランプ</span>
           </span>
           <span className="text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
@@ -1043,7 +1043,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                         }
                         className={`truncate rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
                           active
-                            ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[var(--text-primary)]"
+                            ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--text-primary)]"
                             : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -1071,14 +1071,14 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                               selectedClip.durationMs,
                             )
                           }
-                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           + 区間
                         </button>
                         <button
                           type="button"
                           onClick={() => proEditsStoreActions.removeSpeedRamp(selectedClip.id)}
-                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)]"
                         >
                           解除
                         </button>
@@ -1106,7 +1106,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                                     seg.id,
                                   )
                                 }
-                                className="text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                                className="text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)]"
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
@@ -1197,7 +1197,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                 data-testid="inspector-detect-beats-btn"
                 disabled={proEdits.detectingBeats}
                 onClick={handleDetectBeats}
-                className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#f59e0b]/25 disabled:opacity-50"
+                className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Activity className="h-3 w-3 text-[var(--tone-amber-fg)]" />
                 <span>{proEdits.detectingBeats ? "解析中..." : "BGM ビート検出"}</span>
@@ -1216,7 +1216,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                   type="button"
                   title="ビートマーカーのみ消去"
                   onClick={() => proEditsStoreActions.clearBeatMarkers()}
-                  className="flex h-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                  className="flex h-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -1224,14 +1224,14 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
             </div>
 
             {beatCount > 0 && (
-              <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-1.5 py-1 text-[9px]">
+              <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-1.5 py-1 text-[10px]">
                 <div className="flex items-center gap-2 text-[var(--text-secondary)]">
                   <span className="flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-[1px] bg-[#f59e0b]" />
+                    <span className="h-2 w-2 rounded-[1px] bg-[var(--tone-amber-border)]" />
                     <span>小節の頭 ({downbeatCount})</span>
                   </span>
                   <span className="flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-[1px] bg-[#38bdf8]" />
+                    <span className="h-2 w-2 rounded-[1px] bg-[var(--tone-cyan-border)]" />
                     <span>表拍 ({Math.max(0, beatCount - downbeatCount)})</span>
                   </span>
                 </div>
@@ -1241,9 +1241,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     data-testid="beat-filter-all"
                     aria-pressed={proEdits.beatMarkerDisplayMode === "all_beats"}
                     onClick={() => proEditsStoreActions.setBeatMarkerDisplayMode("all_beats")}
-                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] transition-colors ${
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors ${
                       proEdits.beatMarkerDisplayMode === "all_beats"
-                        ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[var(--text-primary)]"
+                        ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -1254,7 +1254,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     data-testid="beat-filter-downbeats"
                     aria-pressed={proEdits.beatMarkerDisplayMode === "downbeats_only"}
                     onClick={() => proEditsStoreActions.setBeatMarkerDisplayMode("downbeats_only")}
-                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] transition-colors ${
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors ${
                       proEdits.beatMarkerDisplayMode === "downbeats_only"
                         ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1278,7 +1278,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     data-marker-downbeat={marker.isDownbeat ? "true" : "false"}
                     className={`flex items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-[10px] ${
                       marker.isDownbeat
-                        ? "border-[#f59e0b]/50 bg-[#f59e0b]/10"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                     }`}
                   >
@@ -1296,11 +1296,11 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                         {marker.label}
                       </span>
                       {marker.isDownbeat && (
-                        <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[8px] font-semibold text-[var(--tone-amber-fg)]">
+                        <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
                           1拍目
                         </span>
                       )}
-                      <span className="ml-auto shrink-0 text-[9px] text-[var(--text-muted)] tabular-nums">
+                      <span className="ml-auto shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">
                         {formatRulerLabel(marker.timeMs)}
                       </span>
                     </button>
@@ -1308,7 +1308,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                       type="button"
                       aria-label={`マーカー ${marker.label} を削除`}
                       onClick={() => proEditsStoreActions.removeMarker(marker.id)}
-                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)]"
                     >
                       <Trash2 className="h-2.5 w-2.5" />
                     </button>

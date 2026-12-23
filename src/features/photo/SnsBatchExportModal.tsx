@@ -302,7 +302,7 @@ function SnsVariantPreviewCard({
             aspectRatio: `${variant.width} / ${variant.height}`,
           }}
         />
-        <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white/95 tabular-nums">
+        <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--canvas-hud-fg)] tabular-nums">
           {fitMeta.shortLabelJa}
           {variant.fitMode === "cover_crop" && layoutInfo.isCropped
             ? ` · 表示 ${layoutInfo.visibleAreaPct}%`
@@ -466,6 +466,7 @@ export function SnsBatchExportModal({
     sourceBufferOverride ?? null,
   );
   const [exporting, setExporting] = useState<boolean>(false);
+  const backdropMouseDownRef = useRef(false);
   const [exportProgressLabel, setExportProgressLabel] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<SnsBatchExportResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -697,7 +698,18 @@ export function SnsBatchExportModal({
       aria-label="SNS マルチサイズ一括展開・書き出しスタジオ"
       data-testid="sns-batch-export-modal"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !exporting) {
+        backdropMouseDownRef.current =
+          event.button === 0 && event.target === event.currentTarget && !exporting;
+      }}
+      onMouseUp={(event) => {
+        const startedOnBackdrop = backdropMouseDownRef.current;
+        backdropMouseDownRef.current = false;
+        if (
+          startedOnBackdrop &&
+          event.button === 0 &&
+          event.target === event.currentTarget &&
+          !exporting
+        ) {
           onClose();
         }
       }}
@@ -732,7 +744,7 @@ export function SnsBatchExportModal({
               onClick={() => {
                 if (!exporting) onClose();
               }}
-              className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex h-6 w-6 items-center justify-center rounded-[3px] border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-4 w-4" />
             </button>
@@ -947,7 +959,7 @@ export function SnsBatchExportModal({
                           aria-label={`${variant.labelJa} を削除`}
                           data-testid={`sns-variant-remove-${variant.id}`}
                           onClick={() => handleRemoveCustomVariant(variant.id)}
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1044,7 +1056,7 @@ export function SnsBatchExportModal({
                         type="button"
                         data-testid="sns-add-custom-submit"
                         onClick={handleAddCustomVariant}
-                        className="rounded-[2px] bg-[var(--accent-focus)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                        className="rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                       >
                         追加
                       </button>
@@ -1118,7 +1130,7 @@ export function SnsBatchExportModal({
             {exportProgressLabel ? (
               <span className="font-medium text-[var(--accent-focus)]">{exportProgressLabel}</span>
             ) : errorMessage ? (
-              <span role="alert" className="font-medium text-[var(--status-danger)]">
+              <span role="alert" className="font-medium text-[var(--btn-danger-fg)]">
                 {errorMessage}
               </span>
             ) : lastResult ? (
@@ -1156,7 +1168,7 @@ export function SnsBatchExportModal({
               data-testid="sns-batch-export-btn"
               disabled={exporting || enabledVariants.length === 0}
               onClick={() => void handleRunBatchExport()}
-              className="inline-flex items-center gap-1.5 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="inline-flex items-center gap-1.5 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Download className="h-3.5 w-3.5" />
               <span className="tabular-nums">

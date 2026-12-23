@@ -112,13 +112,13 @@ export function SmartFiltersPanel({
               <span className="truncate">スマートフィルター</span>
               <span
                 data-testid="smart-filters-count"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-[9px] font-mono text-[var(--text-secondary)] tabular-nums"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-[10px] font-mono text-[var(--text-secondary)] tabular-nums"
               >
                 {activeCount}/{stack.filters.length}
               </span>
             </div>
             {layerName && (
-              <div className="truncate text-[9px] text-[var(--text-muted)]">{layerName}</div>
+              <div className="truncate text-[10px] text-[var(--text-muted)]">{layerName}</div>
             )}
           </div>
         </div>
@@ -133,9 +133,9 @@ export function SmartFiltersPanel({
             stack.bypass ? "バイパス解除（フィルター適用を再開）" : "全フィルターを一時バイパス"
           }
           onClick={handleToggleBypass}
-          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             stack.bypass
-              ? "border-[var(--status-warn)] bg-[rgba(224,168,58,0.16)] text-[var(--status-warn)]"
+              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -153,7 +153,7 @@ export function SmartFiltersPanel({
           aria-expanded={addMenuOpen}
           aria-haspopup="menu"
           onClick={() => setAddMenuOpen((open) => !open)}
-          className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+          className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <Plus className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
           <span>＋フィルター追加</span>
@@ -174,15 +174,15 @@ export function SmartFiltersPanel({
                 disabled={disabled}
                 data-add-smart-filter={item.kind}
                 onClick={() => handleAddFilter(item.kind)}
-                className="flex w-full flex-col rounded-[2px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                className="border border-transparent flex w-full flex-col rounded-[2px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-primary)]">
                   <span>{item.label}</span>
-                  <span className="text-[9px] font-mono text-[var(--text-muted)]">
+                  <span className="text-[10px] font-mono text-[var(--text-muted)]">
                     {item.englishLabel}
                   </span>
                 </div>
-                <span className="text-[9px] text-[var(--text-muted)]">{item.summary}</span>
+                <span className="text-[10px] text-[var(--text-muted)]">{item.summary}</span>
               </button>
             ))}
           </div>
@@ -193,7 +193,7 @@ export function SmartFiltersPanel({
       {stack.bypass && stack.filters.length > 0 && (
         <div
           data-testid="smart-filters-bypass-banner"
-          className="rounded-[2px] border border-[var(--status-warn)] bg-[rgba(224,168,58,0.1)] px-2 py-1 text-[10px] text-[var(--status-warn)]"
+          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           全体バイパス中：全スマートフィルターを一時的に無効化しています
         </div>
@@ -208,10 +208,7 @@ export function SmartFiltersPanel({
           非破壊スマートフィルターが未追加です。上の「＋フィルター追加」から重ねて調整できます。
         </div>
       ) : (
-        <div
-          data-testid="smart-filters-list"
-          className={`space-y-1.5 transition-opacity ${stack.bypass ? "opacity-55" : ""}`}
-        >
+        <div data-testid="smart-filters-list" className="space-y-1.5">
           {stack.filters.map((entry, index) => {
             const meta = getSmartFilterMeta(entry.kind);
             const isCollapsed = collapsedIds.has(entry.id);
@@ -238,7 +235,7 @@ export function SmartFiltersPanel({
                       aria-pressed={entry.enabled}
                       data-smart-filter-toggle={entry.id}
                       onClick={() => onChange(toggleSmartFilterEnabled(stack, entry.id))}
-                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                      className="border border-transparent flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       {entry.enabled ? (
                         <Eye className="h-3 w-3 text-[var(--accent-focus)]" />
@@ -280,7 +277,7 @@ export function SmartFiltersPanel({
                       title="上へ移動"
                       data-smart-filter-move-up={entry.id}
                       onClick={() => onChange(moveSmartFilter(stack, entry.id, "up"))}
-                      className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <ArrowUp className="h-2.5 w-2.5" />
                     </button>
@@ -291,7 +288,7 @@ export function SmartFiltersPanel({
                       title="下へ移動"
                       data-smart-filter-move-down={entry.id}
                       onClick={() => onChange(moveSmartFilter(stack, entry.id, "down"))}
-                      className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <ArrowDown className="h-2.5 w-2.5" />
                     </button>
@@ -302,7 +299,7 @@ export function SmartFiltersPanel({
                       title="フィルターを複製"
                       data-smart-filter-duplicate={entry.id}
                       onClick={() => onChange(duplicateSmartFilter(stack, entry.id))}
-                      className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Copy className="h-2.5 w-2.5" />
                     </button>
@@ -313,7 +310,7 @@ export function SmartFiltersPanel({
                       title="パラメータを初期値へ戻す"
                       data-smart-filter-reset={entry.id}
                       onClick={() => onChange(resetSmartFilterEntry(stack, entry.id))}
-                      className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <RotateCcw className="h-2.5 w-2.5" />
                     </button>
@@ -324,7 +321,7 @@ export function SmartFiltersPanel({
                       title="削除"
                       data-smart-filter-delete={entry.id}
                       onClick={() => onChange(removeSmartFilter(stack, entry.id))}
-                      className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:opacity-30"
+                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Trash2 className="h-2.5 w-2.5" />
                     </button>
@@ -470,7 +467,7 @@ function SmartFilterParameters({ entry, disabled, onChange }: SmartFilterParamet
                   params: { ...entry.params, monochrome: !entry.params.monochrome },
                 })
               }
-              className={`flex h-[22px] items-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium disabled:opacity-45 ${
+              className={`flex h-[22px] items-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 entry.params.monochrome
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -493,7 +490,7 @@ function SmartFilterParameters({ entry, disabled, onChange }: SmartFilterParamet
                       onChange({ ...entry, params: { ...entry.params, seed: parsed } });
                     }
                   }}
-                  className="w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+                  className="border border-transparent w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </label>
               <button
@@ -507,7 +504,7 @@ function SmartFilterParameters({ entry, disabled, onChange }: SmartFilterParamet
                     params: { ...entry.params, seed: ((entry.params.seed + 7919) % 99991) + 1 },
                   })
                 }
-                className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Shuffle className="h-3 w-3" />
               </button>
@@ -722,7 +719,7 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
                 aria-pressed={selected}
                 data-gradient-preset={preset.id}
                 onClick={() => applyPreset(preset.id)}
-                className={`flex flex-col gap-1 rounded-[2px] border p-1 text-left transition-colors disabled:opacity-45 ${
+                className={`flex flex-col gap-1 rounded-[2px] border p-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -732,7 +729,7 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
                   className="block h-2 w-full rounded-[1px]"
                   style={{ background: buildGradientCss(preset.stops) }}
                 />
-                <span className="truncate text-[9px] font-medium leading-tight">
+                <span className="truncate text-[10px] font-medium leading-tight">
                   {preset.label}
                 </span>
               </button>
@@ -751,7 +748,7 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
             type="button"
             disabled={disabled}
             onClick={toggleMidStop}
-            className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             {hasMidStop ? "2色にする" : "中間色を追加"}
           </button>
@@ -762,7 +759,7 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
             stop ? (
               <label
                 key={`${entry.id}_stop_${slotKey}`}
-                className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[9px]"
+                className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[10px]"
               >
                 <span className="flex items-center justify-between text-[var(--text-muted)]">
                   <span>{label}</span>
@@ -774,7 +771,7 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
                   disabled={disabled}
                   value={stop.colorHex}
                   onChange={(e) => updateStop(index, { colorHex: e.target.value })}
-                  className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+                  className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </label>
             ) : null,
@@ -835,7 +832,7 @@ function TiltShiftControls({ entry, disabled, onChange }: TiltShiftControlsProps
                 title={preset.label}
                 data-tilt-shift-preset={preset.id}
                 onClick={() => applyPreset(preset.id)}
-                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -965,7 +962,7 @@ function HalftoneControls({ entry, disabled, onChange }: HalftoneControlsProps) 
                 aria-pressed={selected}
                 data-halftone-mode={opt.id}
                 onClick={() => onChange({ ...entry, params: { ...params, mode: opt.id } })}
-                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -995,7 +992,7 @@ function HalftoneControls({ entry, disabled, onChange }: HalftoneControlsProps) 
                 title={preset.label}
                 data-halftone-preset={preset.id}
                 onClick={() => applyPreset(preset.id)}
-                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1010,7 +1007,7 @@ function HalftoneControls({ entry, disabled, onChange }: HalftoneControlsProps) 
 
       {params.mode === "duotone" && (
         <div className="grid grid-cols-2 gap-1">
-          <label className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[9px]">
+          <label className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[10px]">
             <span className="text-[var(--text-muted)]">インク色</span>
             <input
               type="color"
@@ -1020,10 +1017,10 @@ function HalftoneControls({ entry, disabled, onChange }: HalftoneControlsProps) 
               onChange={(e) =>
                 onChange({ ...entry, params: { ...params, darkColorHex: e.target.value } })
               }
-              className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+              className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
-          <label className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[9px]">
+          <label className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[10px]">
             <span className="text-[var(--text-muted)]">用紙色</span>
             <input
               type="color"
@@ -1033,7 +1030,7 @@ function HalftoneControls({ entry, disabled, onChange }: HalftoneControlsProps) 
               onChange={(e) =>
                 onChange({ ...entry, params: { ...params, lightColorHex: e.target.value } })
               }
-              className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+              className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -1134,7 +1131,7 @@ function ChromaticAberrationControls({
                 aria-pressed={selected}
                 data-chromatic-aberration-mode={opt.id}
                 onClick={() => onChange({ ...entry, params: { ...params, mode: opt.id } })}
-                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1164,7 +1161,7 @@ function ChromaticAberrationControls({
                 title={preset.label}
                 data-chromatic-aberration-preset={preset.id}
                 onClick={() => applyPreset(preset.id)}
-                className={`flex-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                className={`flex-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-center text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"

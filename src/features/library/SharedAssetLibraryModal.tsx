@@ -231,6 +231,7 @@ export function SharedAssetLibraryModal({
   const bibleVersionState = useBibleVersionState();
   const shotCastingState = useShotCastingState();
   const [editing, setEditing] = useState(false);
+  const backdropMouseDownRef = useRef(false);
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedMode, setCopiedMode] = useState<"handoff" | "script" | "bible" | null>(null);
@@ -622,7 +623,18 @@ export function SharedAssetLibraryModal({
       aria-label="共有素材ライブラリー"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-3 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !state.mutating) {
+        backdropMouseDownRef.current =
+          event.button === 0 && event.target === event.currentTarget && !state.mutating;
+      }}
+      onMouseUp={(event) => {
+        const startedOnBackdrop = backdropMouseDownRef.current;
+        backdropMouseDownRef.current = false;
+        if (
+          startedOnBackdrop &&
+          event.button === 0 &&
+          event.target === event.currentTarget &&
+          !state.mutating
+        ) {
           onClose();
         }
       }}
@@ -634,7 +646,7 @@ export function SharedAssetLibraryModal({
         {/* Top Modal Header */}
         <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] text-[var(--accent-focus)]">
+            <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]">
               <Library className="h-3.5 w-3.5" strokeWidth={1.8} />
             </div>
             <h2 className="shrink-0 whitespace-nowrap text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -712,7 +724,7 @@ export function SharedAssetLibraryModal({
               type="button"
               onClick={() => assetLibraryActions.clearStatusBanner()}
               aria-label="通知を閉じる"
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] opacity-80 hover:opacity-100"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3 w-3" />
             </button>
@@ -1074,7 +1086,7 @@ export function SharedAssetLibraryModal({
                       data-testid="asset-library-batch-import-btn"
                       disabled={state.mutating}
                       onClick={() => void handleBatchImportToCurrentProject(pickedEntries)}
-                      className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Download className="h-3 w-3 shrink-0" strokeWidth={2.1} />
                       <span>選択した {pickedEntries.length} 件をまとめて取り込む</span>
@@ -1500,7 +1512,7 @@ export function SharedAssetLibraryModal({
                       !registerDraft.sourcePath.trim()
                     }
                     onClick={() => void handleRegisterSubmit()}
-                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 text-[11.5px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-transparent bg-[var(--accent-focus)] px-3.5 text-[11.5px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Plus className="h-3.5 w-3.5" strokeWidth={2} />
                     <span>共有ライブラリーへ保存</span>
@@ -1705,7 +1717,7 @@ export function SharedAssetLibraryModal({
                                         : ""}
                                     </div>
                                   </div>
-                                  <span className="flex shrink-0 items-center gap-1 text-[10px] font-semibold text-[var(--accent-focus)]">
+                                  <span className="flex shrink-0 items-center gap-1 text-[10px] font-semibold text-[var(--tone-blue-fg)]">
                                     <span>設定を開く</span>
                                     <ExternalLink className="h-3 w-3" />
                                   </span>
@@ -1804,7 +1816,7 @@ export function SharedAssetLibraryModal({
                             data-testid="asset-library-edit-save-btn"
                             disabled={state.mutating}
                             onClick={() => void handleSaveEdit()}
-                            className="h-[22px] whitespace-nowrap rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                            className="h-[22px] whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             保存
                           </button>
@@ -1924,7 +1936,7 @@ export function SharedAssetLibraryModal({
                           type="button"
                           data-testid="asset-library-copy-handoff-btn"
                           onClick={() => void handleCopyHandoff(selectedEntry)}
-                          className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                          className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                         >
                           {copiedMode === "handoff" ? (
                             <Check className="h-3 w-3" />
@@ -2018,7 +2030,7 @@ export function SharedAssetLibraryModal({
                           type="button"
                           data-testid="asset-library-delete-confirm-btn"
                           onClick={() => void handleConfirmDelete(selectedEntry.id)}
-                          className="rounded-[3px] bg-[var(--status-danger)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-danger-on-solid)] hover:opacity-90"
+                          className="rounded-[3px] border border-transparent bg-[var(--status-danger)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-danger-on-solid)] enabled:hover:brightness-110"
                         >
                           削除を確定
                         </button>
@@ -2053,7 +2065,7 @@ export function SharedAssetLibraryModal({
                     data-testid="asset-library-import-btn"
                     disabled={state.mutating}
                     onClick={() => void handleImportToCurrentProject(selectedEntry)}
-                    className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-transparent bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
                     <span>この作品へ取り込む</span>

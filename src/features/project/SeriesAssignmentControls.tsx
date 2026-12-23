@@ -135,10 +135,10 @@ export function SeriesAssignmentControls({
             data-testid="series-assignment-mode-standalone"
             disabled={disabled || inlineBusy}
             onClick={() => handleModeSwitch("standalone")}
-            className={`rounded-[2px] px-2 py-0.5 font-medium transition-colors ${
+            className={`rounded-[2px] border px-2 py-0.5 font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               value.mode === "standalone"
-                ? "bg-[var(--accent-focus)] text-white"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                ? "border-transparent bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
             単発作品（未登録）
@@ -148,10 +148,10 @@ export function SeriesAssignmentControls({
             data-testid="series-assignment-mode-series"
             disabled={disabled || inlineBusy}
             onClick={() => handleModeSwitch("series")}
-            className={`rounded-[2px] px-2 py-0.5 font-medium transition-colors ${
+            className={`rounded-[2px] border px-2 py-0.5 font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               value.mode === "series"
-                ? "bg-[var(--accent-focus)] text-white"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                ? "border-transparent bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
             シリーズに紐づける
@@ -196,7 +196,7 @@ export function SeriesAssignmentControls({
                 data-testid="series-assignment-new-series-btn"
                 disabled={disabled || inlineBusy}
                 onClick={() => setCreatingSeries((prev) => !prev)}
-                className="flex h-[28px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                className="flex h-[28px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Plus className="h-3 w-3" />
                 <span>新規シリーズ</span>
@@ -225,7 +225,7 @@ export function SeriesAssignmentControls({
                 data-testid="series-assignment-new-series-confirm"
                 disabled={inlineBusy || !newSeriesTitle.trim()}
                 onClick={() => void handleCreateSeriesConfirm()}
-                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white disabled:opacity-45"
+                className="h-[26px] rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 作成
               </button>
@@ -262,7 +262,7 @@ export function SeriesAssignmentControls({
                   disabled={disabled || inlineBusy}
                   onClick={() => setCreatingEpisode((prev) => !prev)}
                   title="このシリーズに新しい話を追加"
-                  className="flex h-[28px] shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                  className="flex h-[28px] shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Plus className="h-3 w-3" />
                   <span>話追加</span>
@@ -312,7 +312,7 @@ export function SeriesAssignmentControls({
                 data-testid="series-assignment-new-episode-confirm"
                 disabled={inlineBusy || !newEpisodeTitle.trim()}
                 onClick={() => void handleCreateEpisodeConfirm()}
-                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white disabled:opacity-45"
+                className="h-[26px] rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 追加
               </button>
@@ -334,7 +334,7 @@ export function SeriesAssignmentControls({
               }
               className="h-3.5 w-3.5 accent-[var(--accent-focus)]"
             />
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--badge-main-fg)]" />
             <span>
               このシリーズの共有範囲に含める（別シリーズ・単発案件には設定が混ざりません）
             </span>

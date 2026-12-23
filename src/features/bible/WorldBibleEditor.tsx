@@ -326,7 +326,7 @@ export function WorldBibleEditor({
                         : "シリーズ所属作品を開くと選択できます"
                     }
                     onClick={() => handleScopeSwitch("series")}
-                    className={`h-[22px] whitespace-nowrap rounded-[3px] px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    className={`h-[22px] whitespace-nowrap rounded-[3px] border border-transparent px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       entry.scope === "series"
                         ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -339,7 +339,7 @@ export function WorldBibleEditor({
                     data-testid="world-bible-entry-scope-project"
                     aria-pressed={entry.scope === "project"}
                     onClick={() => handleScopeSwitch("project")}
-                    className={`h-[22px] whitespace-nowrap rounded-[3px] px-2 text-[10px] font-medium transition-colors ${
+                    className={`h-[22px] whitespace-nowrap rounded-[3px] border border-transparent px-2 text-[10px] font-medium transition-colors ${
                       entry.scope === "project"
                         ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -365,7 +365,7 @@ export function WorldBibleEditor({
                         setConfirmDelete(false);
                         onRemoveEntry(entry.entryId);
                       }}
-                      className="h-[24px] rounded-[3px] bg-[var(--status-danger)] px-2 text-[10px] font-semibold text-white hover:opacity-90"
+                      className="border border-transparent h-[24px] rounded-[3px] bg-[var(--status-danger)] px-2 text-[10px] font-semibold text-[var(--status-danger-on-solid)] enabled:hover:brightness-110"
                     >
                       本当に削除
                     </button>
@@ -377,7 +377,7 @@ export function WorldBibleEditor({
                     onClick={() => setConfirmDelete(true)}
                     title="この設定記事を削除"
                     aria-label="この設定記事を削除"
-                    className="flex h-[24px] w-[24px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                    className="flex h-[24px] w-[24px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -400,7 +400,7 @@ export function WorldBibleEditor({
                     setCopiedAdminId(true);
                     window.setTimeout(() => setCopiedAdminId(false), 1500);
                   }}
-                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   <Copy className="h-3 w-3" />
                   <span>{copiedAdminId ? "コピー済み" : "コピー"}</span>
@@ -412,7 +412,7 @@ export function WorldBibleEditor({
             {isDuplicateTitle && (
               <div
                 data-testid="world-bible-duplicate-warning"
-                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-amber-500/45 bg-amber-500/10 px-2.5 py-2 text-[10.5px] text-[var(--badge-warn-fg)]"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2.5 py-2 text-[10.5px] text-[var(--tone-amber-fg)]"
               >
                 <div className="flex items-center gap-1.5">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -429,7 +429,7 @@ export function WorldBibleEditor({
                         key={other.entryId}
                         type="button"
                         onClick={() => onSelectEntry(other.entryId)}
-                        className="rounded-[3px] border border-amber-500/45 bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className="rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       >
                         別の「{other.title}」
                         {other.disambiguationTag ? `（${other.disambiguationTag}）` : ""}
@@ -494,7 +494,7 @@ export function WorldBibleEditor({
                   </span>
                   <span>採用記録 {versionSummary.adoptionCount} 件</span>
                   {versionSummary.pinnedCount > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-warn-fg)]">
+                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
                       <Lock className="h-2.5 w-2.5" />
                       <span>承認固定 {versionSummary.pinnedCount} 件</span>
                     </span>
@@ -527,7 +527,7 @@ export function WorldBibleEditor({
                     </span>
                   </span>
                   {graphMapSummary.isPinnedOnMap && (
-                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-main-fg)]">
+                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
                       <MapPin className="h-2.5 w-2.5" />
                       <span>舞台地図に配置済み</span>
                     </span>
@@ -706,16 +706,16 @@ export function WorldBibleEditor({
                           <img
                             src={resolveAssetThumbUrl(asset)}
                             alt={asset.title}
-                            className="h-9 w-11 shrink-0 rounded-[3px] border border-[var(--border-subtle)] bg-[#111318] object-cover"
+                            className="h-9 w-11 shrink-0 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] object-cover"
                           />
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
                               {asset.title}
                             </div>
-                            <div className="mt-0.5 flex items-center gap-1.5 text-[9.5px] text-[var(--text-secondary)]">
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
                               <span>{assetKindMeta.labelJa}</span>
                               {alreadyLinked && (
-                                <span className="rounded bg-emerald-500/15 px-1 text-[var(--badge-main-fg)]">
+                                <span className="rounded bg-[var(--tone-emerald-bg)] px-1 text-[var(--badge-main-fg)]">
                                   紐づけ済
                                 </span>
                               )}
@@ -749,14 +749,14 @@ export function WorldBibleEditor({
                       <div
                         key={ref.assetId}
                         data-testid={`world-bible-sample-missing-${ref.assetId}`}
-                        className="rounded-[5px] border border-amber-500/55 bg-amber-500/10 p-3"
+                        className="rounded-[5px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] p-3"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="flex min-w-0 items-start gap-2">
-                            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--badge-warn-fg)]" />
+                            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-amber-fg)]" />
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="rounded-[3px] border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-[var(--badge-warn-fg)]">
+                                <span className="rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-amber-fg)]">
                                   見本が見つかりません（元の対応を保持）
                                 </span>
                                 <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
@@ -782,7 +782,7 @@ export function WorldBibleEditor({
                               {sameTitleDifferentIdCandidates.length > 0 && (
                                 <p
                                   data-testid={`world-bible-no-auto-replace-notice-${ref.assetId}`}
-                                  className="rounded-[4px] border border-amber-500/40 bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-primary)]"
+                                  className="rounded-[4px] border border-[var(--tone-amber-border)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-primary)]"
                                 >
                                   同名の別素材（{sameTitleDifferentIdCandidates.length}{" "}
                                   件）が見つかりましたが、識別子が異なるため
@@ -809,7 +809,7 @@ export function WorldBibleEditor({
                               type="button"
                               data-testid={`world-bible-unlink-sample-${ref.assetId}`}
                               onClick={() => onUnlinkSample(entry.entryId, ref.assetId)}
-                              className="flex h-[26px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                              className="flex h-[26px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
                             >
                               <Unlink className="h-3 w-3" />
                               <span>解除</span>
@@ -840,13 +840,13 @@ export function WorldBibleEditor({
                                   <img
                                     src={resolveAssetThumbUrl(candidate)}
                                     alt={candidate.title}
-                                    className="h-8 w-10 shrink-0 rounded-[3px] bg-[#111318] object-cover"
+                                    className="h-8 w-10 shrink-0 rounded-[3px] bg-[var(--meter-well-bg)] object-cover"
                                   />
                                   <div className="min-w-0 flex-1">
                                     <div className="truncate text-[10.5px] font-semibold text-[var(--text-primary)]">
                                       {candidate.title}
                                     </div>
-                                    <div className="truncate text-[9.5px] text-[var(--text-secondary)]">
+                                    <div className="truncate text-[10px] text-[var(--text-secondary)]">
                                       {ASSET_KIND_META[candidate.kind].labelJa}
                                     </div>
                                   </div>
@@ -867,7 +867,7 @@ export function WorldBibleEditor({
                       data-testid={`world-bible-sample-card-${asset.id}`}
                       className="flex flex-col gap-2.5 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 sm:flex-row sm:items-center"
                     >
-                      <div className="h-[60px] w-[76px] shrink-0 overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[#111318]">
+                      <div className="h-[60px] w-[76px] shrink-0 overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)]">
                         <img
                           src={thumbSrc}
                           alt={asset.title}
@@ -877,17 +877,17 @@ export function WorldBibleEditor({
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 rounded-[3px] border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-main-fg)]">
+                          <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
                             <CheckCircle2 className="h-2.5 w-2.5" />
                             <span>参照一致</span>
                           </span>
-                          <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--text-secondary)]">
+                          <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
                             {assetKindMeta.labelJa}
                           </span>
                           {renamedSinceLink && (
                             <span
                               data-testid={`world-bible-sample-renamed-badge-${asset.id}`}
-                              className="rounded-[3px] border border-sky-500/45 bg-sky-500/15 px-1.5 py-0.5 text-[9.5px] text-[var(--badge-folder-def-fg)]"
+                              className="rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 py-0.5 text-[10px] text-[var(--badge-folder-def-fg)]"
                             >
                               改名追従（旧名: {ref.capturedTitle}）
                             </span>
@@ -940,7 +940,7 @@ export function WorldBibleEditor({
                           type="button"
                           data-testid={`world-bible-unlink-sample-${asset.id}`}
                           onClick={() => onUnlinkSample(entry.entryId, ref.assetId)}
-                          className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                          className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
                         >
                           <Unlink className="h-3 w-3" />
                           <span>紐づけ解除</span>
@@ -999,7 +999,7 @@ export function WorldBibleEditor({
                           type="button"
                           aria-label={`決まり ${idx + 1} を削除`}
                           onClick={() => handleRemoveRule(idx)}
-                          className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                          className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -1029,7 +1029,7 @@ export function WorldBibleEditor({
                   data-testid="world-bible-add-rule-btn"
                   disabled={!newRuleText.trim()}
                   onClick={handleAddRule}
-                  className="flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[10.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  className="flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[10.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Plus className="h-3 w-3" />
                   <span>決まりを追加</span>

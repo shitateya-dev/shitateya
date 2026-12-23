@@ -3374,7 +3374,7 @@ export function App({
                     type="button"
                     data-testid="scene3d-open-captured-in-timeline"
                     onClick={() => handleSelectStudioMode("timeline")}
-                    className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-2 text-[10px] font-medium text-[#f2c96c] hover:bg-[#473a22]"
+                    className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
                   >
                     <Film className="h-3 w-3" />
                     <span>Timeline で編集</span>
@@ -3422,7 +3422,7 @@ export function App({
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0 text-[9px] text-[var(--text-muted)] sm:inline">
+                <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0 text-[10px] text-[var(--text-muted)] sm:inline">
                   Shift+P / Esc
                 </span>
                 <button
@@ -3602,7 +3602,7 @@ export function App({
         <div className="flex shrink-0 items-center gap-2 truncate">
           <span
             className={`truncate ${
-              studio.lastError ? "text-[var(--status-danger)]" : "text-[var(--text-muted)]"
+              studio.lastError ? "text-[var(--btn-danger-fg)]" : "text-[var(--text-muted)]"
             }`}
           >
             {studio.statusMessage}
