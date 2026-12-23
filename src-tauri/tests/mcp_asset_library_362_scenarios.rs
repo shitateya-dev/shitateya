@@ -184,12 +184,12 @@ fn scenario_mcp_four_asset_library_tools_end_to_end() {
     let app = ShitateyaApp::with_in_memory_presets().with_asset_library_dir(&lib_dir);
     let mcp = McpClient::new(&app);
 
-    // 1. tools/list advertises all 127 tools including the 4 Shared Asset Library tools
+    // 1. tools/list advertises all 132 tools including the 4 Shared Asset Library tools
     let tools_resp = mcp.raw("tools/list", json!({}));
     let tools = tools_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 127);
+    assert_eq!(tools.len(), 132);
     for expected_name in [
         "save_to_asset_library",
         "search_asset_library",

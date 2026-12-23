@@ -360,10 +360,10 @@ fn scenario_1_parent_anchor_hierarchy_parity_and_idempotency() {
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = McpClient::new(&app);
 
-    // 1. tools/list count check (119 -> 127 after #647 studio parity)
+    // 1. tools/list count check (127 -> 132 after #658 keyer/tracking parity)
     let listed = mcp.raw("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 127, "expected exact 127 MCP tools");
+    assert_eq!(tools.len(), 132, "expected exact 132 MCP tools");
 
     create_base_project(&mcp, &project_path, "ParentAnchorR2");
 

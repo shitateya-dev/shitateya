@@ -2433,6 +2433,100 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "get_clip_keyer_tracking_state",
+            "Read-only inspection of Chroma/Luma keyer, motion tracking, tracked mosaic/blur, pin attachments, manual overrides, and camera stabilization for a single video clip (or the entire sequence when clip_id is omitted). Includes resolve_track_pin_for_clip (explicit and reverse target_clip_id).",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Optional top-level video clip ID to inspect" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_keyer",
+            "Set, partially update, or clear Chroma/Luma keyer settings (#445) on a top-level video clip (strict #RRGGBB key_color_hex, spill suppression, edge choke/feather, invert, bypass). Idempotent when unchanged or clearing an already-unset keyer.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Target top-level video clip ID" },
+                    "clear": { "type": "boolean", "description": "Set true to remove the keyer (mutually exclusive with other settings)" },
+                    "enabled": { "type": "boolean" },
+                    "mode": { "type": "string", "enum": ["chroma", "luma"] },
+                    "key_color_hex": { "type": "string", "description": "Strict #RRGGBB chroma key color (case-insensitive)" },
+                    "similarity": { "type": "number", "description": "Chroma distance radius (0.0..=1.0)" },
+                    "smoothness": { "type": "number", "description": "Chroma transition width (0.0..=1.0)" },
+                    "spill_suppression": { "type": "number", "description": "Key-color despill strength (0.0..=1.0)" },
+                    "luma_mode": { "type": "string", "enum": ["black", "white", "band"] },
+                    "luma_min": { "type": "number", "description": "Lower Rec.709 luminance threshold (0.0..=1.0)" },
+                    "luma_max": { "type": "number", "description": "Upper Rec.709 luminance threshold (0.0..=1.0; >= luma_min in band mode)" },
+                    "luma_softness": { "type": "number", "description": "Luma edge softness (0.0..=1.0)" },
+                    "invert": { "type": "boolean" },
+                    "edge_choke": { "type": "number", "description": "Matte shrink (>0) or expand (<0) within [-1.0, 1.0]" },
+                    "edge_feather": { "type": "number", "description": "Alpha matte blur radius (0.0..=1.0)" },
+                    "bypassed": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_motion_tracking",
+            "Set, partially update, or clear motion tracking, tracked mosaic/blur, pin attachments, partial-interval manual overrides (#487), and stabilization settings on a top-level video clip. Top-level manual_overrides replaces motion_track.manual_overrides while preserving automatic points ([] clears all overrides). Idempotent when unchanged.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Target top-level video clip ID" },
+                    "clear": { "type": "boolean", "description": "Remove all motion tracking, pin, and stabilization data (mutually exclusive)" },
+                    "clear_motion_track": { "type": "boolean", "description": "Remove motion_track only, preserving stabilization and pin" },
+                    "clear_stabilization": { "type": "boolean", "description": "Remove stabilization only, preserving motion_track and pin" },
+                    "clear_pin": { "type": "boolean", "description": "Remove pin only, preserving motion_track and stabilization" },
+                    "motion_track": { "type": "object", "description": "Partial ClipMotionTrackSpec patch (enabled, bypassed, region, ref_width, ref_height, points, attachment, manual_overrides)" },
+                    "manual_overrides": { "type": "array", "items": { "type": "object" }, "description": "Replaces motion_track.manual_overrides while preserving points; pass [] to clear all overrides" },
+                    "stabilization": { "type": "object", "description": "Partial ClipStabilizationSpec patch (enabled, bypassed, mode, smoothing_kernel, strength, camera_lock, auto_crop, max_zoom, ref_width, ref_height, samples)" },
+                    "pin": { "type": "object", "description": "MotionTrackPinSpec linking this clip to another top-level video clip's motion track" }
+                }
+            }),
+        ),
+        tool(
+            "analyze_clip_motion_track",
+            "Run real FFmpeg frame-decoded 2D motion tracking analysis on a top-level video clip and persist tracked points into .sht (#450). Preserves existing stabilization and pin; replaces motion_track with the new analysis.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Target top-level video clip ID" },
+                    "region": { "type": "object", "description": "Initial tracking box { x, y, width, height } (width/height >= 2)" },
+                    "ref_width": { "type": "integer", "description": "Reference coordinate width (16..=16384, default timeline width)" },
+                    "ref_height": { "type": "integer", "description": "Reference coordinate height (16..=16384, default timeline height)" },
+                    "search_radius": { "type": "integer", "description": "Template search radius in reference pixels (8..=128, default 32)" },
+                    "attachment": { "type": "object", "description": "Optional MotionTrackAttachmentSpec applied to the analyzed track" }
+                }
+            }),
+        ),
+        tool(
+            "analyze_clip_stabilization",
+            "Run real FFmpeg frame-decoded camera shake analysis on a top-level video clip and persist stabilization samples and zoom metrics into .sht. Preserves existing motion_track and pin.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Target top-level video clip ID" },
+                    "mode": { "type": "string", "enum": ["perspective", "translation", "camera_lock"] },
+                    "smoothing_kernel": { "type": "string", "enum": ["gaussian", "moving_average"] },
+                    "strength": { "type": "number", "description": "Stabilization strength (0.0..=100.0, default 65.0)" },
+                    "camera_lock": { "type": "boolean" },
+                    "auto_crop": { "type": "boolean" },
+                    "max_zoom": { "type": "number", "description": "Maximum auto-crop zoom (1.0..=2.5, default 1.25)" }
+                }
+            }),
+        ),
     ]
 }
 
