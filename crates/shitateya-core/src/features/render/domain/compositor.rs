@@ -1298,6 +1298,28 @@ mod tests {
     fn negative_zero_normalizes_to_positive_zero() {
         assert_eq!(clamp_unit(-0.0).to_bits(), 0.0_f32.to_bits());
         assert_eq!(sanitize_channel(-0.0).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(sanitize_channel_f64(-0.0).to_bits(), 0.0_f32.to_bits());
         assert_eq!(sanitize_param(-0.0, -5.0, 5.0).to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn blend_adjustment_over_normalizes_out_of_range_and_negative_zero_alpha() {
+        let adjusted =
+            LinearCanvas::solid(2, 2, LinearRgba::new(0.8, 0.2, 0.2, 1.0)).expect("adjusted");
+
+        let mut high_a =
+            LinearCanvas::solid(2, 2, LinearRgba::new(0.2, 0.4, 0.6, 5.0)).expect("high_a");
+        high_a.blend_adjustment_over(&adjusted, None, 0.5, RenderBlendMode::Normal);
+        assert_eq!(high_a.pixels()[0].a, 1.0);
+
+        let mut neg_a =
+            LinearCanvas::solid(2, 2, LinearRgba::new(0.2, 0.4, 0.6, -0.5)).expect("neg_a");
+        neg_a.blend_adjustment_over(&adjusted, None, 0.5, RenderBlendMode::Normal);
+        assert_eq!(neg_a.pixels()[0].a.to_bits(), 0.0_f32.to_bits());
+
+        let mut neg_zero_a =
+            LinearCanvas::solid(2, 2, LinearRgba::new(0.2, 0.4, 0.6, -0.0)).expect("neg_zero_a");
+        neg_zero_a.blend_adjustment_over(&adjusted, None, 0.5, RenderBlendMode::Normal);
+        assert_eq!(neg_zero_a.pixels()[0].a.to_bits(), 0.0_f32.to_bits());
     }
 }

@@ -785,7 +785,11 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
             } else {
                 let ux = vx / len;
                 let uy = vy / len;
-                let t_raw = ((nx64 - *start_x) / len) * ux + ((ny64 - *start_y) / len) * uy;
+                let t_raw = if len > 1.0 {
+                    ((nx64 - *start_x) / len) * ux + ((ny64 - *start_y) / len) * uy
+                } else {
+                    ((nx64 - *start_x) * ux + (ny64 - *start_y) * uy) / len
+                };
                 let t = if t_raw.is_nan() {
                     0.0
                 } else {

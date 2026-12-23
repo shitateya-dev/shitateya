@@ -68,11 +68,6 @@ fn s1_hdr_unsharp_mask_and_blend_over_do_not_overflow_to_black_or_one() {
     // 2. 中心だけ極大 f32::MAX・周囲 0.0 でも真っ黒化や 1.0 崩落を起こさない
     let mut peak_canvas =
         LinearCanvas::solid(5, 5, LinearRgba::new(0.0, 0.0, 0.0, 1.0)).expect("peak bg");
-    let mut center_hdr =
-        LinearCanvas::solid(1, 1, LinearRgba::new(f32::MAX, f32::MAX, f32::MAX, 1.0))
-            .expect("center hdr");
-    // 1x1 ではなく 5x5 のみ構成（fit_to_canvas は中心に拡大されるので 1x1 -> 5x5 をそのまま使う代わりに
-    // 中央のみ極大のテストは composite_retouch_layers 経由で Mask/Rect または中心 1px だけ上書き）
     let center_rect = AlphaMaskSpec::Rect {
         x: 0.4,
         y: 0.4,
@@ -86,11 +81,6 @@ fn s1_hdr_unsharp_mask_and_blend_over_do_not_overflow_to_black_or_one() {
             .expect("center mask");
     apply_alpha_mask(&mut center_mask, &center_rect).expect("center rect mask");
     peak_canvas.blend_over(&center_mask, 1.0, RenderBlendMode::Normal);
-    center_hdr.apply_adjustment(&RenderAdjustment {
-        sharpness: 0.8,
-        ..Default::default()
-    });
-    assert!(center_hdr.all_pixels_finite());
     peak_canvas.apply_adjustment(&RenderAdjustment {
         sharpness: 0.8,
         ..Default::default()
@@ -102,7 +92,8 @@ fn s1_hdr_unsharp_mask_and_blend_over_do_not_overflow_to_black_or_one() {
     });
     let peak_after = peak_canvas.sample_srgb_pixel(2, 2).expect("peak after");
     assert_eq!(
-        peak_after[0], 255,
+        peak_after,
+        [255, 255, 255, 255],
         "center f32::MAX HDR collapsed during sharpness: after -5 EV sRGB={peak_after:?}"
     );
 
@@ -307,12 +298,36 @@ fn s2_compositor_rejects_out_of_range_opacity_and_huge_dims_and_normalizes_adjus
         );
     }
 
-    // 有限 > 1.0 の dst.a を含む場合も、後続の crop / blur / blend を経て 1.0 超の透過値が残らない
+    // 有限 > 1.0 の dst.a を 1.0 へクランプすることを半透明グラデーションマスクでプローブ
+    // （dst.a == 5.0 が未クランプなら 5.0 * 0.5 = 2.5 -> sRGB 255 になる偽グリーンを防止）
     let mut over_alpha =
         LinearCanvas::solid(4, 4, LinearRgba::new(0.2, 0.4, 0.6, 5.0)).expect("ov");
     over_alpha.blend_adjustment_over(&adjusted, None, 0.5, RenderBlendMode::Normal);
     assert!(over_alpha.all_pixels_finite());
-    assert_eq!(over_alpha.sample_srgb_pixel(0, 0).expect("px")[3], 255);
+    apply_alpha_mask(
+        &mut over_alpha,
+        &AlphaMaskSpec::LinearGradient {
+            start_x: 0.0,
+            start_y: 0.0,
+            end_x: 1.0,
+            end_y: 0.0,
+            invert: false,
+        },
+    )
+    .expect("probe over_alpha");
+    let probed_a = over_alpha.sample_srgb_pixel(2, 2).expect("px")[3];
+    assert!(
+        (60..=120).contains(&probed_a),
+        "blend_adjustment_over must clamp dst.a=5.0 to 1.0 (probed={probed_a})"
+    );
+
+    // 有限負値 dst.a < 0.0 は 0.0 へ正規化され、色も維持される
+    let mut neg_alpha =
+        LinearCanvas::solid(4, 4, LinearRgba::new(0.2, 0.4, 0.6, -0.5)).expect("neg");
+    let before_neg = neg_alpha.to_rgba8();
+    neg_alpha.blend_adjustment_over(&adjusted, None, 0.5, RenderBlendMode::Normal);
+    assert!(neg_alpha.all_pixels_finite());
+    assert_eq!(neg_alpha.to_rgba8(), before_neg);
 
     // 5. 対照群: 有効範囲の不透明度・有効寸法で通常合成が正常動作する
     let fg = make_solid_decoded(16, 16, [255, 0, 0, 255]);
@@ -602,26 +617,50 @@ fn s4_alpha_masks_reject_overflow_spans_and_handle_huge_finite_coords() {
 
     // 有効な極大スパン（dx*dx だけ溢れる 1e200 や -1e307..1e307）は有限かつ正常評価
     let wide_gradients = [
-        AlphaMaskSpec::LinearGradient {
-            start_x: 0.0,
-            start_y: 0.0,
-            end_x: 1e200,
-            end_y: 0.0,
-            invert: false,
-        },
-        AlphaMaskSpec::LinearGradient {
-            start_x: -1e307,
-            start_y: 0.0,
-            end_x: 1e307,
-            end_y: 0.0,
-            invert: false,
-        },
+        (
+            AlphaMaskSpec::LinearGradient {
+                start_x: 0.0,
+                start_y: 0.0,
+                end_x: 1e200,
+                end_y: 0.0,
+                invert: false,
+            },
+            255_u8,
+            255_u8,
+        ),
+        (
+            AlphaMaskSpec::LinearGradient {
+                start_x: -1e307,
+                start_y: 0.0,
+                end_x: 1e307,
+                end_y: 0.0,
+                invert: false,
+            },
+            100_u8,
+            155_u8,
+        ),
+        // 極大座標 × 短スパン (len < 1.0) で (-Inf) * 0.0 = NaN による 1.0 反転が起きないことを検証
+        (
+            AlphaMaskSpec::LinearGradient {
+                start_x: 1e308,
+                start_y: 0.0,
+                end_x: 1e308,
+                end_y: 1e-5,
+                invert: false,
+            },
+            0_u8,
+            0_u8,
+        ),
     ];
-    for mask in &wide_gradients {
+    for (mask, min_a, max_a) in &wide_gradients {
         let mut c = LinearCanvas::solid(4, 4, LinearRgba::new(1.0, 1.0, 1.0, 1.0)).expect("c");
         apply_alpha_mask(&mut c, mask).expect("wide finite gradient must succeed");
         assert!(c.all_pixels_finite());
-        assert!(c.sample_srgb_pixel(2, 2).expect("px")[3] > 0);
+        let got_a = c.sample_srgb_pixel(2, 2).expect("px")[3];
+        assert!(
+            (*min_a..=*max_a).contains(&got_a),
+            "LinearGradient {mask:?}: expected alpha in [{min_a}, {max_a}], got {got_a}"
+        );
     }
 
     // 2. Rect: 極大有限座標・フェザーの確定期待値
