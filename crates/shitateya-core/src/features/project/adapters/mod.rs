@@ -4,9 +4,10 @@ mod media_probe;
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,16 +26,68 @@ use crate::features::project::domain::{
     ProjectHistory,
 };
 
+static GLOBAL_PROJECT_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_PROJECT_TMP_ATTEMPTS: usize = 32;
+
+struct ProjectTempFileGuard {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for ProjectTempFileGuard {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_unique_project_temp(
+    target: &Path,
+) -> Result<(fs::File, ProjectTempFileGuard), ProjectError> {
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("project.sht");
+    let pid = std::process::id();
+    for _ in 0..MAX_PROJECT_TMP_ATTEMPTS {
+        let seq = GLOBAL_PROJECT_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = target.with_file_name(format!(".{file_name}.shitateya-tmp-{pid}-{seq}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                return Ok((
+                    file,
+                    ProjectTempFileGuard {
+                        path: tmp_path,
+                        published: false,
+                    },
+                ));
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(ProjectError::Storage(format!(
+                    "Create temp file failed: {err}"
+                )));
+            }
+        }
+    }
+    Err(ProjectError::Storage(
+        "Failed to allocate a unique temporary project file path".to_string(),
+    ))
+}
+
 pub struct InMemoryProjectRepository {
     store: RwLock<HashMap<String, ProjectHistory>>,
-    write_seq: AtomicU32,
 }
 
 impl Default for InMemoryProjectRepository {
     fn default() -> Self {
         Self {
             store: RwLock::new(HashMap::new()),
-            write_seq: AtomicU32::new(1),
         }
     }
 }
@@ -86,28 +139,15 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
             }
         }
 
-        let seq = self.write_seq.fetch_add(1, Ordering::Relaxed);
-        let file_name = target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("project.sht");
-        let tmp_path = target.with_file_name(format!(
-            ".{file_name}.shitateya-tmp-{}-{seq}",
-            std::process::id()
-        ));
-
-        if let Err(err) = fs::write(&tmp_path, content) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(ProjectError::Storage(format!(
-                "Write temp file failed: {err}"
-            )));
-        }
-        if let Err(err) = fs::rename(&tmp_path, target) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(ProjectError::Storage(format!(
-                "Atomic save rename failed: {err}"
-            )));
-        }
+        let (mut file, mut guard) = create_unique_project_temp(target)?;
+        file.write_all(content.as_bytes())
+            .map_err(|err| ProjectError::Storage(format!("Write temp file failed: {err}")))?;
+        file.flush()
+            .map_err(|err| ProjectError::Storage(format!("Flush temp file failed: {err}")))?;
+        drop(file);
+        fs::rename(&guard.path, target)
+            .map_err(|err| ProjectError::Storage(format!("Atomic save rename failed: {err}")))?;
+        guard.published = true;
         Ok(())
     }
 
