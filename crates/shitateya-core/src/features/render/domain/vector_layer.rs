@@ -19,6 +19,44 @@ const TEXT_ANCHOR_RIGHT: f32 = 0.90;
 const SHAPE_BOX_RATIO: f32 = 0.36;
 /// Line shapes without an explicit stroke width are drawn with this width.
 const DEFAULT_LINE_WIDTH: f32 = 2.0;
+const MAX_VECTOR_DIMENSION_PX: u32 = 16_384;
+const MAX_EFFECTIVE_STROKE_WIDTH: f64 = 500.0;
+
+#[inline]
+fn normalize_zero_f32(value: f32) -> f32 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+fn contains_disallowed_control_or_format(raw: &str, allow_multiline_ws: bool) -> bool {
+    raw.chars().any(|ch| {
+        if matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}') {
+            return true;
+        }
+        if allow_multiline_ws && matches!(ch, '\n' | '\r' | '\t') {
+            return false;
+        }
+        ch.is_control()
+    })
+}
+
+fn is_blank_or_bom_only(raw: &str) -> bool {
+    raw.chars().all(|ch| ch.is_whitespace() || ch == '\u{feff}')
+}
+
+fn is_valid_vector_hex_color(raw: &str) -> bool {
+    if contains_disallowed_control_or_format(raw, false) {
+        return false;
+    }
+    let trimmed = raw.trim_matches(' ');
+    let Some(hex) = trimmed.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|ch| ch.is_ascii_hexdigit())
+}
 
 /// Text or shape content of a layer together with the layout canvas it is positioned in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,18 +127,55 @@ pub struct ShapeRenderSpec {
 
 impl VectorLayerSpec {
     pub fn validate(&self) -> Result<(), RenderError> {
-        if self.layout_width == 0 || self.layout_height == 0 {
-            return Err(RenderError::InvalidRequest(
-                "Vector layer layout dimensions must be positive".to_string(),
-            ));
+        if self.layout_width == 0
+            || self.layout_height == 0
+            || self.layout_width > MAX_VECTOR_DIMENSION_PX
+            || self.layout_height > MAX_VECTOR_DIMENSION_PX
+        {
+            return Err(RenderError::InvalidRequest(format!(
+                "Vector layer layout dimensions must be within [1, {MAX_VECTOR_DIMENSION_PX}]"
+            )));
         }
         match &self.content {
             VectorContentSpec::Text(text) => {
+                if is_blank_or_bom_only(&text.text)
+                    || contains_disallowed_control_or_format(&text.text, true)
+                {
+                    return Err(RenderError::InvalidRequest(
+                        "Text content must be non-empty and free of disallowed control or invisible format characters"
+                            .to_string(),
+                    ));
+                }
+                if is_blank_or_bom_only(&text.font_family)
+                    || contains_disallowed_control_or_format(&text.font_family, false)
+                {
+                    return Err(RenderError::InvalidRequest(
+                        "Text font_family must be non-empty and free of control or invisible format characters"
+                            .to_string(),
+                    ));
+                }
+                if !is_valid_vector_hex_color(&text.color_hex) {
+                    return Err(RenderError::InvalidRequest(
+                        "Text color_hex must be #RGB, #RRGGBB, or #RRGGBBAA without control characters"
+                            .to_string(),
+                    ));
+                }
+                if let Some(ref outline_hex) = text.outline_color_hex {
+                    if !is_valid_vector_hex_color(outline_hex) {
+                        return Err(RenderError::InvalidRequest(
+                            "Text outline_color_hex must be #RGB, #RRGGBB, or #RRGGBBAA without control characters"
+                                .to_string(),
+                        ));
+                    }
+                }
                 let sizes_valid = text.font_size.is_finite()
+                    && (text.font_size as f32).is_finite()
                     && text.font_size > 0.0
                     && text.line_height.is_finite()
+                    && (text.line_height as f32).is_finite()
                     && text.line_height > 0.0
                     && text.outline_width.is_finite()
+                    && (text.outline_width as f32).is_finite()
                     && text.outline_width >= 0.0;
                 if !sizes_valid {
                     return Err(RenderError::InvalidRequest(
@@ -110,9 +185,32 @@ impl VectorLayerSpec {
                 }
             }
             VectorContentSpec::Shape(shape) => {
+                if shape.fill_hex.is_none() && shape.stroke_hex.is_none() {
+                    return Err(RenderError::InvalidRequest(
+                        "Shape must specify at least fill_hex or stroke_hex".to_string(),
+                    ));
+                }
+                if let Some(ref fill_hex) = shape.fill_hex {
+                    if !is_valid_vector_hex_color(fill_hex) {
+                        return Err(RenderError::InvalidRequest(
+                            "Shape fill_hex must be #RGB, #RRGGBB, or #RRGGBBAA without control characters"
+                                .to_string(),
+                        ));
+                    }
+                }
+                if let Some(ref stroke_hex) = shape.stroke_hex {
+                    if !is_valid_vector_hex_color(stroke_hex) {
+                        return Err(RenderError::InvalidRequest(
+                            "Shape stroke_hex must be #RGB, #RRGGBB, or #RRGGBBAA without control characters"
+                                .to_string(),
+                        ));
+                    }
+                }
                 let sizes_valid = shape.stroke_width.is_finite()
+                    && (shape.stroke_width as f32).is_finite()
                     && shape.stroke_width >= 0.0
                     && shape.corner_radius.is_finite()
+                    && (shape.corner_radius as f32).is_finite()
                     && shape.corner_radius >= 0.0;
                 if !sizes_valid {
                     return Err(RenderError::InvalidRequest(
@@ -120,8 +218,12 @@ impl VectorLayerSpec {
                             .to_string(),
                     ));
                 }
-                let dims_valid = shape.width_px.is_none_or(|w| (1..=16_384).contains(&w))
-                    && shape.height_px.is_none_or(|h| (1..=16_384).contains(&h));
+                let dims_valid = shape
+                    .width_px
+                    .is_none_or(|w| (1..=MAX_VECTOR_DIMENSION_PX).contains(&w))
+                    && shape
+                        .height_px
+                        .is_none_or(|h| (1..=MAX_VECTOR_DIMENSION_PX).contains(&h));
                 if !dims_valid {
                     return Err(RenderError::InvalidRequest(
                         "Shape width_px and height_px must be within [1, 16384]".to_string(),
@@ -175,12 +277,12 @@ impl VectorPlacement {
             layout_height,
             canvas_width,
             canvas_height,
-            a: cos_t * sx,
-            b: -sin_t * sy,
-            c: sin_t * sx,
-            d: cos_t * sy,
-            dst_cx: canvas_width as f32 * 0.5 + transform.offset_x as f32,
-            dst_cy: canvas_height as f32 * 0.5 + transform.offset_y as f32,
+            a: normalize_zero_f32(cos_t * sx),
+            b: normalize_zero_f32(-sin_t * sy),
+            c: normalize_zero_f32(sin_t * sx),
+            d: normalize_zero_f32(cos_t * sy),
+            dst_cx: normalize_zero_f32(canvas_width as f32 * 0.5 + transform.offset_x as f32),
+            dst_cy: normalize_zero_f32(canvas_height as f32 * 0.5 + transform.offset_y as f32),
         }
     }
 
@@ -197,9 +299,14 @@ impl VectorPlacement {
         let u = x - self.layout_width as f32 * 0.5;
         let v = y - self.layout_height as f32 * 0.5;
         (
-            self.a * u + self.b * v + self.dst_cx,
-            self.c * u + self.d * v + self.dst_cy,
+            normalize_zero_f32(self.a * u + self.b * v + self.dst_cx),
+            normalize_zero_f32(self.c * u + self.d * v + self.dst_cy),
         )
+    }
+
+    #[inline]
+    fn det_f64(&self) -> f64 {
+        f64::from(self.a) * f64::from(self.d) - f64::from(self.b) * f64::from(self.c)
     }
 
     /// Returns `true` when the placement transform has finite entries and a non-degenerate determinant.
@@ -214,31 +321,39 @@ impl VectorPlacement {
         {
             return false;
         }
-        let det = self.a * self.d - self.b * self.c;
+        let det = self.det_f64();
         det.is_finite() && det.abs() > 1e-12
     }
 
     /// Maps a continuous canvas point back into continuous layout coordinates.
     fn unmap(&self, x: f32, y: f32) -> (f32, f32) {
-        let det = self.a * self.d - self.b * self.c;
+        let det = self.det_f64();
         if !det.is_finite() || det.abs() <= 1e-12 {
             return (f32::INFINITY, f32::INFINITY);
         }
-        let dx = x - self.dst_cx;
-        let dy = y - self.dst_cy;
-        let u = (self.d * dx - self.b * dy) / det;
-        let v = (-self.c * dx + self.a * dy) / det;
-        (
-            u + self.layout_width as f32 * 0.5,
-            v + self.layout_height as f32 * 0.5,
-        )
+        let dx = f64::from(x) - f64::from(self.dst_cx);
+        let dy = f64::from(y) - f64::from(self.dst_cy);
+        let u = (f64::from(self.d) * dx - f64::from(self.b) * dy) / det;
+        let v = (-f64::from(self.c) * dx + f64::from(self.a) * dy) / det;
+        let lx = (u + f64::from(self.layout_width) * 0.5) as f32;
+        let ly = (v + f64::from(self.layout_height) * 0.5) as f32;
+        if lx.is_finite() && ly.is_finite() {
+            (normalize_zero_f32(lx), normalize_zero_f32(ly))
+        } else {
+            (f32::INFINITY, f32::INFINITY)
+        }
     }
 
     /// Geometric mean scale of the placement, used for isotropic widths such as text outlines.
     pub fn mean_scale(&self) -> f32 {
-        let det = self.a * self.d - self.b * self.c;
+        let det = self.det_f64();
         if det.is_finite() {
-            det.abs().sqrt()
+            let scale = det.abs().sqrt() as f32;
+            if scale.is_finite() {
+                normalize_zero_f32(scale)
+            } else {
+                0.0
+            }
         } else {
             0.0
         }
@@ -250,17 +365,19 @@ impl VectorPlacement {
             return layout_distance;
         }
         // For dst = A * src, a level-set distance scales by 1 / |A^-T n|.
-        let det = self.a * self.d - self.b * self.c;
+        let det = self.det_f64();
         if !det.is_finite() || det.abs() <= 1e-12 {
-            return layout_distance * self.mean_scale();
+            return normalize_zero_f32(layout_distance * self.mean_scale());
         }
-        let tx = (self.d * nx - self.c * ny) / det;
-        let ty = (-self.b * nx + self.a * ny) / det;
+        let nxf = f64::from(nx);
+        let nyf = f64::from(ny);
+        let tx = (f64::from(self.d) * nxf - f64::from(self.c) * nyf) / det;
+        let ty = (-f64::from(self.b) * nxf + f64::from(self.a) * nyf) / det;
         let norm = tx.hypot(ty);
         if !norm.is_finite() || norm <= 1e-9 {
-            layout_distance * self.mean_scale()
+            normalize_zero_f32(layout_distance * self.mean_scale())
         } else {
-            layout_distance / norm
+            normalize_zero_f32((f64::from(layout_distance) / norm) as f32)
         }
     }
 
@@ -377,17 +494,22 @@ pub fn plan_text_lines(
                 0.0
             };
             let baseline = first_center_y + advance * index as f32 + middle_to_baseline;
+            let raw_origin_x = match spec.align {
+                TextAlignSpec::Left => anchor_x,
+                TextAlignSpec::Center => anchor_x - width * 0.5,
+                TextAlignSpec::Right => anchor_x - width,
+            };
             TextLinePlacement {
-                origin_x: match spec.align {
-                    TextAlignSpec::Left => anchor_x,
-                    TextAlignSpec::Center => anchor_x - width * 0.5,
-                    TextAlignSpec::Right => anchor_x - width,
-                },
-                baseline_y: if baseline.is_finite() {
+                origin_x: normalize_zero_f32(if raw_origin_x.is_finite() {
+                    raw_origin_x
+                } else {
+                    0.0
+                }),
+                baseline_y: normalize_zero_f32(if baseline.is_finite() {
                     baseline
                 } else {
                     layout_height as f32 * 0.5
-                },
+                }),
             }
         })
         .collect()
@@ -447,6 +569,9 @@ pub fn render_shape_layer(
 ) -> Result<LinearCanvas, RenderError> {
     let (canvas_w, canvas_h) = placement.canvas_size();
     let mut canvas = LinearCanvas::solid(canvas_w, canvas_h, LinearRgba::TRANSPARENT)?;
+    if spec.width_px == Some(0) || spec.height_px == Some(0) {
+        return Ok(canvas);
+    }
     if !placement.is_invertible() {
         return Ok(canvas);
     }
@@ -520,8 +645,10 @@ impl ShapePaint {
             };
         }
         let stroke_width = spec.stroke_width as f32;
-        let has_valid_stroke =
-            spec.stroke_width.is_finite() && spec.stroke_width > 0.0 && stroke_width.is_finite();
+        let has_valid_stroke = spec.stroke_width.is_finite()
+            && spec.stroke_width > 0.0
+            && spec.stroke_width <= MAX_EFFECTIVE_STROKE_WIDTH
+            && stroke_width.is_finite();
         Self {
             fill: spec.fill_hex.as_deref().map(parse_hex_rgba),
             stroke: spec
@@ -566,7 +693,11 @@ impl ShapeGeometry {
         );
         let safe_stroke_width = || {
             let sw = spec.stroke_width as f32;
-            if spec.stroke_width.is_finite() && spec.stroke_width > 0.0 && sw.is_finite() {
+            if spec.stroke_width.is_finite()
+                && spec.stroke_width > 0.0
+                && spec.stroke_width <= MAX_EFFECTIVE_STROKE_WIDTH
+                && sw.is_finite()
+            {
                 sw
             } else {
                 DEFAULT_LINE_WIDTH
@@ -586,8 +717,8 @@ impl ShapeGeometry {
             (safe_stroke_width() * 0.5, false, false)
         };
         let max_corner = half.0.min(half.1);
-        let corner_radius = if spec.corner_radius.is_finite() {
-            (spec.corner_radius as f32).clamp(0.0, max_corner)
+        let corner_radius = if spec.corner_radius.is_finite() && spec.corner_radius > 0.0 {
+            normalize_zero_f32((spec.corner_radius as f32).clamp(0.0, max_corner))
         } else {
             0.0
         };
@@ -630,7 +761,7 @@ impl ShapeGeometry {
                 if self.line_vertical {
                     let span = (hh - self.line_half_width).max(0.0);
                     let along = py.clamp(-span, span);
-                    (px * px + (py - along).powi(2)).sqrt() - self.line_half_width
+                    px.hypot(py - along) - self.line_half_width
                 } else {
                     let span = if self.exact_line_bounds {
                         (hw - self.line_half_width).max(0.0)
@@ -638,7 +769,7 @@ impl ShapeGeometry {
                         hw
                     };
                     let along = px.clamp(-span, span);
-                    ((px - along).powi(2) + py * py).sqrt() - self.line_half_width
+                    (px - along).hypot(py) - self.line_half_width
                 }
             }
         }
@@ -661,7 +792,7 @@ impl ShapeGeometry {
 fn rounded_box_distance(px: f32, py: f32, hw: f32, hh: f32, radius: f32) -> f32 {
     let qx = px.abs() - hw + radius;
     let qy = py.abs() - hh + radius;
-    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let outside = qx.max(0.0).hypot(qy.max(0.0));
     outside + qx.max(qy).min(0.0) - radius
 }
 
@@ -729,7 +860,7 @@ fn dilate_coverage(mask: &TextCoverageMask, radius: f32) -> Vec<f32> {
     let squared = squared_distance_to_mask(&inside, region_w, region_h);
     for y in 0..region_h {
         for x in 0..region_w {
-            let distance = squared[y * region_w + x].sqrt() as f32;
+            let distance = squared[y * region_w + x].max(0.0).sqrt() as f32;
             out[(y0 + y) * width + x0 + x] = clamp_unit(radius + 1.0 - distance);
         }
     }
@@ -757,19 +888,28 @@ fn coverage_bounds(mask: &TextCoverageMask) -> Option<(usize, usize, usize, usiz
 
 #[inline]
 fn clamp_unit(v: f32) -> f32 {
-    if v.is_nan() {
+    if v.is_nan() || v <= 0.0 {
         0.0
+    } else if v >= 1.0 {
+        1.0
     } else {
-        v.clamp(0.0, 1.0)
+        v
     }
 }
 
 #[inline]
 fn with_alpha(color: LinearRgba, coverage: f32) -> LinearRgba {
+    let safe_ch = |c: f32| {
+        if c.is_finite() && c > 0.0 {
+            c
+        } else {
+            0.0
+        }
+    };
     LinearRgba::new(
-        color.r,
-        color.g,
-        color.b,
+        safe_ch(color.r),
+        safe_ch(color.g),
+        safe_ch(color.b),
         clamp_unit(clamp_unit(color.a) * clamp_unit(coverage)),
     )
 }
@@ -785,8 +925,8 @@ fn over(top: LinearRgba, bottom: LinearRgba) -> LinearRgba {
     }
     let mix = |t: f32, b: f32| {
         let v = (t * ta + b * ba * (1.0 - ta)) / out_a;
-        if v.is_finite() {
-            v.max(0.0)
+        if v.is_finite() && v > 0.0 {
+            v
         } else {
             0.0
         }
@@ -795,6 +935,6 @@ fn over(top: LinearRgba, bottom: LinearRgba) -> LinearRgba {
         mix(top.r, bottom.r),
         mix(top.g, bottom.g),
         mix(top.b, bottom.b),
-        out_a,
+        clamp_unit(out_a),
     )
 }
