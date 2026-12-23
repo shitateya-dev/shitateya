@@ -12,14 +12,32 @@ use super::{StyledTransitionSpec, TransitionKind, TransitionSpec, TransitionStyl
 pub const ANGLED_WIPE_FEATHER: f64 = 0.08;
 pub const WHITE_FLASH_HOLD_RATIO: f64 = 0.45;
 
+fn sanitize_unit_progress(raw: f64) -> f64 {
+    if raw.is_finite() {
+        raw.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn sanitize_angle_deg(raw: f64, fallback: f64) -> f64 {
+    if raw.is_finite() {
+        raw
+    } else {
+        fallback
+    }
+}
+
 /// スライドイン切り替え（右端から定位置へ滑り込む）の水平座標（px）。
 ///
 /// `canvas_w` は出力キャンバス幅、`base_x` は遷移完了後の通常配置 X 座標（px）、
 /// `progress` は遷移進行度 `[0.0, 1.0]`。
 /// `progress = 0.0` でキャンバス右端 `canvas_w`、`progress = 1.0` で `base_x` に一致する。
 pub fn slide_in_x_px(canvas_w: f64, base_x: f64, progress: f64) -> f64 {
-    let p = progress.clamp(0.0, 1.0);
-    canvas_w - (canvas_w - base_x) * p
+    let w = if canvas_w.is_finite() { canvas_w } else { 0.0 };
+    let bx = if base_x.is_finite() { base_x } else { 0.0 };
+    let p = sanitize_unit_progress(progress);
+    w - (w - bx) * p
 }
 
 /// FFmpeg `overlay` の `x` 式として [`slide_in_x_px`] と同一の線形スライド式を返す。
@@ -27,9 +45,14 @@ pub fn slide_in_x_px(canvas_w: f64, base_x: f64, progress: f64) -> f64 {
 /// 浮動小数点誤差（例: `159.99999999999994`）が `overlay` の切り捨て＋YUV420 偶数丸めで
 /// 2px ズレるのを防ぐため `round(...)` で最近接整数へ丸める。
 pub fn ffmpeg_slide_in_x_expr(base_x_expr: &str, start_sec: f64, duration_ms: u32) -> String {
+    let safe_start = if start_sec.is_finite() {
+        start_sec
+    } else {
+        0.0
+    };
     let tr_sec = f64::from(duration_ms.max(1)) / 1_000.0;
     format!(
-        "if(lt(t-{start_sec:.3},{tr_sec:.3}),round(W-(W-({base_x_expr}))*(t-{start_sec:.3})/{tr_sec:.3}),{base_x_expr})"
+        "if(lt(t-{safe_start:.3},{tr_sec:.3}),round(W-(W-({base_x_expr}))*(t-{safe_start:.3})/{tr_sec:.3}),{base_x_expr})"
     )
 }
 
@@ -37,7 +60,7 @@ pub fn ffmpeg_slide_in_x_expr(base_x_expr: &str, start_sec: f64, duration_ms: u3
 ///
 /// `progress = 0.0` で基準色 `dip`、`progress = 1.0` で元画素 `src` に一致する。
 pub fn dip_to_color_channel(dip: u8, src: u8, progress: f64) -> u8 {
-    let p = progress.clamp(0.0, 1.0);
+    let p = sanitize_unit_progress(progress);
     (f64::from(dip) * (1.0 - p) + f64::from(src) * p)
         .round()
         .clamp(0.0, 255.0) as u8
@@ -52,27 +75,44 @@ pub fn angled_wipe_mask_alpha(
     angle_deg: f64,
     progress: f64,
 ) -> f64 {
-    let p = progress.clamp(0.0, 1.0);
+    let p = sanitize_unit_progress(progress);
     if p >= 1.0 {
         return 1.0;
     }
-    let rad = angle_deg.to_radians();
+    if !x.is_finite() || !y.is_finite() {
+        return 0.0;
+    }
+    let w = if width.is_finite() {
+        width.max(1.0)
+    } else {
+        1.0
+    };
+    let h = if height.is_finite() {
+        height.max(1.0)
+    } else {
+        1.0
+    };
+    let rad = sanitize_angle_deg(angle_deg, 45.0).to_radians();
     let cos_a = rad.cos();
     let sin_a = rad.sin();
     let span = (cos_a.abs() + sin_a.abs()).max(0.001);
-    let proj =
-        ((x / width.max(1.0) - 0.5) * cos_a + (y / height.max(1.0) - 0.5) * sin_a) / span + 0.5;
-    ((p * (1.0 + ANGLED_WIPE_FEATHER) - proj) / ANGLED_WIPE_FEATHER).clamp(0.0, 1.0)
+    let proj = ((x / w - 0.5) * cos_a + (y / h - 0.5) * sin_a) / span + 0.5;
+    sanitize_unit_progress((p * (1.0 + ANGLED_WIPE_FEATHER) - proj) / ANGLED_WIPE_FEATHER)
 }
 
 /// FFmpeg `alphaextract,geq` 用の角度付きワイプ透過式を返す（[`angled_wipe_mask_alpha`] と同一式）。
 pub fn ffmpeg_angled_wipe_alpha_expr(tr_sec: f64, angle_deg: f64) -> String {
-    let rad = angle_deg.to_radians();
+    let safe_tr_sec = if tr_sec.is_finite() {
+        tr_sec.max(0.001)
+    } else {
+        0.04
+    };
+    let rad = sanitize_angle_deg(angle_deg, 45.0).to_radians();
     let cos_a = rad.cos();
     let sin_a = rad.sin();
     let span = (cos_a.abs() + sin_a.abs()).max(0.001);
     format!(
-        "if(gte(T,{tr_sec:.3}),lum(X,Y),lum(X,Y)*min(1,max(0,(T/{tr_sec:.3}*(1+{ANGLED_WIPE_FEATHER:.3})-(((X/W-0.5)*({cos_a:.5})+(Y/H-0.5)*({sin_a:.5}))/{span:.5}+0.5))/{ANGLED_WIPE_FEATHER:.3})))"
+        "if(gte(T,{safe_tr_sec:.3}),lum(X,Y),lum(X,Y)*min(1,max(0,(T/{safe_tr_sec:.3}*(1+{ANGLED_WIPE_FEATHER:.3})-(((X/W-0.5)*({cos_a:.5})+(Y/H-0.5)*({sin_a:.5}))/{span:.5}+0.5))/{ANGLED_WIPE_FEATHER:.3})))"
     )
 }
 
@@ -87,6 +127,9 @@ fn normalize_dip_hex(raw: Option<&str>, fallback: &str) -> String {
 
 /// Converts a `#RRGGBB` tint color into normalized FFmpeg `colorbalance` RGB offsets.
 pub fn hex_to_colorbalance_deltas(raw_hex: &str, strength: f64) -> (f64, f64, f64) {
+    if !strength.is_finite() {
+        return (0.0, 0.0, 0.0);
+    }
     let norm = normalize_dip_hex(Some(raw_hex), "#ffb347");
     let hex = norm.trim_start_matches('#');
     let r = f64::from(u8::from_str_radix(&hex[0..2], 16).unwrap_or(255)) / 255.0;
@@ -105,17 +148,20 @@ pub fn styled_transition_duration_sec(duration_ms: u32) -> f64 {
 
 /// FFmpeg とプレビューで共有するスタイル遷移の入りフェード時間（秒）。
 pub fn styled_transition_fade_duration_sec(tr_sec: f64) -> f64 {
+    if !tr_sec.is_finite() {
+        return 0.04;
+    }
     (tr_sec * 0.45).max(0.04)
 }
 
 /// `WhipZoomIn` / `WhipZoomOut` / `Spin` のブラー強度（`gblur` の `sigma`）。
 pub fn styled_motion_blur_sigma(intensity: f64) -> f64 {
-    (2.0 + 10.0 * intensity.clamp(0.0, 1.0)).clamp(1.0, 20.0)
+    (2.0 + 10.0 * sanitize_unit_progress(intensity)).clamp(1.0, 20.0)
 }
 
 /// `WhipZoomIn` / `WhipZoomOut` の最大ズーム増分。
 pub fn whip_zoom_amount(intensity: f64) -> f64 {
-    (0.35 + 1.05 * intensity.clamp(0.0, 1.0)).clamp(0.2, 2.5)
+    (0.35 + 1.05 * sanitize_unit_progress(intensity)).clamp(0.2, 2.5)
 }
 
 /// `WhipZoomIn` の指定局所時刻における倍率（FFmpeg `zoompan` 式と同一）。
@@ -162,7 +208,7 @@ pub fn spin_angle_rad_at(local_time_ms: u32, duration_ms: u32, angle_deg: f64) -
     let t_sec = f64::from(local_time_ms) / 1_000.0;
     if t_sec < tr_sec {
         let u = 1.0 - t_sec / tr_sec;
-        angle_deg.to_radians() * u * u
+        sanitize_angle_deg(angle_deg, 0.0).to_radians() * u * u
     } else {
         0.0
     }
@@ -170,14 +216,14 @@ pub fn spin_angle_rad_at(local_time_ms: u32, duration_ms: u32, angle_deg: f64) -
 
 /// `GlitchRgb` の水平・垂直チャンネルシフト量（px、FFmpeg `rgbashift` と同一）。
 pub fn glitch_rgb_shifts(intensity: f64) -> (i32, i32) {
-    let shift = ((4.0 + 14.0 * intensity.clamp(0.0, 1.0)).round() as i32).clamp(2, 48);
+    let shift = ((4.0 + 14.0 * sanitize_unit_progress(intensity)).round() as i32).clamp(2, 48);
     let vshift = (shift / 3).max(1);
     (shift, vshift)
 }
 
 /// `FilmBurn` のフィルム粒子強度（FFmpeg `noise=alls=...` とプレビュー決定的粒子の共通基準）。
 pub fn film_burn_grain_strength(intensity: f64) -> u32 {
-    ((2.0 + 4.0 * intensity.clamp(0.0, 1.0)).round() as u32).clamp(2, 6)
+    ((2.0 + 4.0 * sanitize_unit_progress(intensity)).round() as u32).clamp(2, 6)
 }
 
 /// プレビュー 1 フレーム合成時のトランジション方式。
@@ -248,7 +294,7 @@ impl StyledPreviewTransitionEffect {
             | Self::Spin { fade_alpha, .. }
             | Self::LightLeak { fade_alpha, .. }
             | Self::GlitchRgb { fade_alpha, .. }
-            | Self::FilmBurn { fade_alpha, .. } => fade_alpha.clamp(0.0, 1.0),
+            | Self::FilmBurn { fade_alpha, .. } => sanitize_unit_progress(fade_alpha),
         }
     }
 }
@@ -360,9 +406,9 @@ impl IncomingTransition {
         progress: f64,
         blend_with_previous: bool,
     ) -> ActiveLayerTransition {
-        let local_time_ms =
-            (progress.clamp(0.0, 1.0) * f64::from(self.duration_ms())).round() as u32;
-        self.to_preview_transition_at(progress, local_time_ms, 30, blend_with_previous)
+        let safe_progress = sanitize_unit_progress(progress);
+        let local_time_ms = (safe_progress * f64::from(self.duration_ms())).round() as u32;
+        self.to_preview_transition_at(safe_progress, local_time_ms, 30, blend_with_previous)
     }
 
     /// クリップ局所時刻 `local_time_ms` とシーケンス `fps` を用いて、
@@ -374,7 +420,7 @@ impl IncomingTransition {
         fps: u32,
         blend_with_previous: bool,
     ) -> ActiveLayerTransition {
-        let clamped_progress = progress.clamp(0.0, 1.0);
+        let clamped_progress = sanitize_unit_progress(progress);
         match self {
             Self::CrossDissolve { .. } => ActiveLayerTransition {
                 blend_with_previous,
@@ -390,7 +436,11 @@ impl IncomingTransition {
                 mode: PreviewTransitionMode::CrossDissolve,
                 progress: clamped_progress,
                 dip_color_hex: None,
-                blur_sigma: *blur_sigma,
+                blur_sigma: if blur_sigma.is_finite() {
+                    blur_sigma.max(0.0)
+                } else {
+                    0.0
+                },
                 wipe_angle_deg: 0.0,
                 styled_effect: None,
             },
@@ -399,10 +449,21 @@ impl IncomingTransition {
                 hold_ratio,
                 ..
             } => {
-                let effective_progress = if *hold_ratio <= 0.0 {
-                    clamped_progress
+                let safe_hold = if hold_ratio.is_finite() {
+                    *hold_ratio
                 } else {
-                    ((clamped_progress - hold_ratio) / (1.0 - hold_ratio)).clamp(0.0, 1.0)
+                    0.0
+                };
+                let effective_progress = if safe_hold <= 0.0 {
+                    clamped_progress
+                } else if safe_hold >= 1.0 {
+                    if clamped_progress >= 1.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    sanitize_unit_progress((clamped_progress - safe_hold) / (1.0 - safe_hold))
                 };
                 ActiveLayerTransition {
                     blend_with_previous: false,
@@ -429,7 +490,7 @@ impl IncomingTransition {
                 progress: clamped_progress,
                 dip_color_hex: None,
                 blur_sigma: 0.0,
-                wipe_angle_deg: *angle_deg,
+                wipe_angle_deg: sanitize_angle_deg(*angle_deg, 45.0),
                 styled_effect: None,
             },
             Self::WhipZoomIn {
@@ -514,7 +575,7 @@ impl IncomingTransition {
                 let fade_d = styled_transition_fade_duration_sec(tr_sec);
                 let t_sec = f64::from(local_time_ms) / 1_000.0;
                 let fade_alpha = (t_sec / fade_d).clamp(0.0, 1.0);
-                let clamped_i = intensity.clamp(0.0, 1.0);
+                let clamped_i = sanitize_unit_progress(*intensity);
                 let (rs, gs, bs) =
                     hex_to_colorbalance_deltas(color_hex, (0.45 * clamped_i).clamp(0.1, 0.7));
                 let brightness = (0.22 * clamped_i).clamp(0.05, 0.45);
@@ -573,7 +634,7 @@ impl IncomingTransition {
                 let fade_d = styled_transition_fade_duration_sec(tr_sec);
                 let t_sec = f64::from(local_time_ms) / 1_000.0;
                 let fade_alpha = (t_sec / fade_d).clamp(0.0, 1.0);
-                let clamped_i = intensity.clamp(0.0, 1.0);
+                let clamped_i = sanitize_unit_progress(*intensity);
                 let (rs, gs, bs) =
                     hex_to_colorbalance_deltas(color_hex, (0.55 * clamped_i).clamp(0.15, 0.8));
                 let brightness = (0.28 * clamped_i).clamp(0.06, 0.55);
@@ -691,13 +752,13 @@ pub fn resolve_incoming_transition(
         if dur_ms == 0 {
             return None;
         }
+        let safe_intensity = sanitize_unit_progress(styled.intensity);
         return Some(match styled.style {
             TransitionStyle::CrossDissolve => IncomingTransition::CrossDissolve {
                 duration_ms: dur_ms,
             },
             TransitionStyle::BlurDissolve => {
-                let intensity = styled.intensity.clamp(0.0, 1.0);
-                let blur_sigma = (3.0 + 18.0 * intensity).clamp(1.0, 35.0);
+                let blur_sigma = (3.0 + 18.0 * safe_intensity).clamp(1.0, 35.0);
                 IncomingTransition::BlurDissolve {
                     duration_ms: dur_ms,
                     blur_sigma,
@@ -715,33 +776,33 @@ pub fn resolve_incoming_transition(
             },
             TransitionStyle::AngledWipe => IncomingTransition::AngledWipe {
                 duration_ms: dur_ms,
-                angle_deg: styled.angle_deg.unwrap_or(45.0),
+                angle_deg: styled.angle_deg.filter(|a| a.is_finite()).unwrap_or(45.0),
             },
             TransitionStyle::WhipZoomIn => IncomingTransition::WhipZoomIn {
                 duration_ms: dur_ms,
-                intensity: styled.intensity.clamp(0.0, 1.0),
+                intensity: safe_intensity,
             },
             TransitionStyle::WhipZoomOut => IncomingTransition::WhipZoomOut {
                 duration_ms: dur_ms,
-                intensity: styled.intensity.clamp(0.0, 1.0),
+                intensity: safe_intensity,
             },
             TransitionStyle::Spin => IncomingTransition::Spin {
                 duration_ms: dur_ms,
-                intensity: styled.intensity.clamp(0.0, 1.0),
-                angle_deg: styled.angle_deg.unwrap_or(180.0),
+                intensity: safe_intensity,
+                angle_deg: styled.angle_deg.filter(|a| a.is_finite()).unwrap_or(180.0),
             },
             TransitionStyle::LightLeak => IncomingTransition::LightLeak {
                 duration_ms: dur_ms,
-                intensity: styled.intensity.clamp(0.0, 1.0),
+                intensity: safe_intensity,
                 color_hex: normalize_dip_hex(styled.color_hex.as_deref(), "#ffb347"),
             },
             TransitionStyle::GlitchRgb => IncomingTransition::GlitchRgb {
                 duration_ms: dur_ms,
-                intensity: styled.intensity.clamp(0.0, 1.0),
+                intensity: safe_intensity,
             },
             TransitionStyle::FilmBurn => IncomingTransition::FilmBurn {
                 duration_ms: dur_ms,
-                intensity: styled.intensity.clamp(0.0, 1.0),
+                intensity: safe_intensity,
                 color_hex: normalize_dip_hex(styled.color_hex.as_deref(), "#ff5e1a"),
             },
         });
