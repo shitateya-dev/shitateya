@@ -174,6 +174,8 @@ import {
   retouchHealActions,
   useRetouchHealState,
 } from "./retouchHealStore";
+import { ScreentoneOverlay } from "./ScreentoneOverlay";
+import { screentoneActions, useScreentoneProjectState } from "./screentoneStore";
 import {
   type BrushStrokeRecord,
   computeSelectionFromDrag,
@@ -589,6 +591,7 @@ export function PhotoViewport({
   const projectId = project?.id ?? null;
   const photoGuidesState = usePhotoGuidesState(projectId);
   const perspectiveRulerSnapshot = usePerspectiveRulerProjectState(projectId);
+  const screentoneSnapshot = useScreentoneProjectState(projectId);
   const projectRevision = project?.revision ?? 0;
   const projectPreviewUri = project?.previewUri ?? null;
   const effectivePreviewUri = useMemo(() => {
@@ -5704,6 +5707,22 @@ export function PhotoViewport({
             visible={isSafeZoneVisible}
             showLabels={safeZoneState.showLabels}
             className="z-[15]"
+          />
+
+          {/* Non-Destructive Screentone Halftone & Speedline Overlay (z-17, beneath perspective ruler) */}
+          <ScreentoneOverlay
+            key={`screentone-${projectId ?? "none"}`}
+            projectId={projectId}
+            data={screentoneSnapshot.data}
+            canvasWidth={project.canvas.width}
+            canvasHeight={project.canvas.height}
+            disabled={!project}
+            onCommitCenter={(layerId, center) => {
+              screentoneActions.updateLayer(projectId, layerId, (prev) => ({
+                ...prev,
+                speedline: { ...prev.speedline, center },
+              }));
+            }}
           />
 
           {/* Non-Destructive 1/2/3-Point Perspective, Symmetry & Manga Frame Ruler Overlay */}
