@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
 import type { BlendModeDto, LayerDto_Serialize, LayerTransformDto } from "../../generated/bindings";
 import {
   applyLayerCompPlan,
@@ -76,6 +77,7 @@ export function LayerCompsPanel({
   const [renameDraft, setRenameDraft] = useState("");
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const suppressCompBlurRef = useRef(false);
 
   const activeComp = useMemo(
     () => comps.find((item) => item.id === activeCompId) ?? null,
@@ -143,11 +145,13 @@ export function LayerCompsPanel({
   };
 
   const beginInlineRename = (comp: LayerComp) => {
+    suppressCompBlurRef.current = false;
     setEditingCompId(comp.id);
     setRenameDraft(comp.name);
   };
 
   const commitInlineRename = (comp: LayerComp) => {
+    suppressCompBlurRef.current = true;
     const trimmed = renameDraft.trim();
     setEditingCompId(null);
     if (!trimmed || trimmed === comp.name) return;
@@ -196,6 +200,7 @@ export function LayerCompsPanel({
             onChange={(e) => setDraftName(e.target.value)}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (isImeComposingKeyEvent(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 handleSaveComp();
@@ -373,14 +378,23 @@ export function LayerCompsPanel({
                         type="text"
                         value={renameDraft}
                         onChange={(e) => setRenameDraft(e.target.value)}
-                        onBlur={() => commitInlineRename(comp)}
+                        onBlur={() => {
+                          if (suppressCompBlurRef.current) {
+                            suppressCompBlurRef.current = false;
+                            return;
+                          }
+                          commitInlineRename(comp);
+                        }}
                         onKeyDown={(e) => {
                           e.stopPropagation();
+                          if (isImeComposingKeyEvent(e)) return;
                           if (e.key === "Enter") {
                             e.preventDefault();
+                            suppressCompBlurRef.current = true;
                             commitInlineRename(comp);
                           } else if (e.key === "Escape") {
                             e.preventDefault();
+                            suppressCompBlurRef.current = true;
                             setEditingCompId(null);
                           }
                         }}

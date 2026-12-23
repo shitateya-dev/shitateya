@@ -34,6 +34,7 @@ import {
   type MediaPoolItem,
 } from "../../app/studioTypes";
 import { formatRulerLabel } from "../../app/timecode";
+import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import { mediaAssetMetaActions, parseTagsInput, useMediaAssetMetaMap } from "./mediaAssetMetaStore";
 import {
@@ -1004,6 +1005,7 @@ export function MediaPool({
                           )
                         }
                         onKeyDown={(e) => {
+                          if (isImeComposingKeyEvent(e)) return;
                           if (e.key === "Enter") {
                             mediaAssetMetaActions.setAssetTags(
                               item.id,

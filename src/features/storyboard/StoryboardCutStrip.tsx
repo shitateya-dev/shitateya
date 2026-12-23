@@ -12,6 +12,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { useState } from "react";
+import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
 import {
   type CutReviewAnnotation,
   resolveActiveCutVersion,
@@ -39,6 +40,14 @@ export interface StoryboardCutStripProps {
   onDuplicateCut: (cutId: string) => void;
   onRemoveCut: (cutId: string) => void;
   onAddPictureFirstCut: () => void;
+}
+
+export function parseStrictStoryboardDropIndex(raw: string, cutCount: number): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (parsed < 0 || parsed >= cutCount) return null;
+  return parsed;
 }
 
 export function StoryboardCutStrip({
@@ -106,9 +115,16 @@ export function StoryboardCutStrip({
               data-cut-id={cut.cutId}
               draggable
               onKeyDown={(e) => {
+                if (e.target !== e.currentTarget || isImeComposingKeyEvent(e)) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   onSelectCut(cut.cutId);
+                } else if (e.key === "ArrowLeft" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                  e.preventDefault();
+                  if (index > 0) onMoveCut(cut.cutId, -1);
+                } else if (e.key === "ArrowRight" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                  e.preventDefault();
+                  if (index < layout.entries.length - 1) onMoveCut(cut.cutId, 1);
                 }
               }}
               onDragStart={(e) => {
@@ -121,14 +137,24 @@ export function StoryboardCutStrip({
                 e.dataTransfer.dropEffect = "move";
                 if (dragOverIndex !== index) setDragOverIndex(index);
               }}
-              onDragLeave={() => {
-                if (dragOverIndex === index) setDragOverIndex(null);
+              onDragLeave={(e) => {
+                if (
+                  !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                  dragOverIndex === index
+                ) {
+                  setDragOverIndex(null);
+                }
               }}
               onDrop={(e) => {
                 e.preventDefault();
                 const rawFrom =
-                  draggingIndex ?? Number.parseInt(e.dataTransfer.getData("text/plain"), 10);
-                if (Number.isFinite(rawFrom) && rawFrom !== index) {
+                  draggingIndex !== null && draggingIndex >= 0 && draggingIndex < cuts.length
+                    ? draggingIndex
+                    : parseStrictStoryboardDropIndex(
+                        e.dataTransfer.getData("text/plain"),
+                        cuts.length,
+                      );
+                if (rawFrom !== null && rawFrom !== index) {
                   onReorderCut(rawFrom, index);
                 }
                 setDraggingIndex(null);

@@ -36,6 +36,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   BlendModeDto,
@@ -563,6 +564,8 @@ export function LayersPanel({
   const psdInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const groupRenameInputRef = useRef<HTMLInputElement>(null);
+  const suppressLayerBlurRef = useRef(false);
+  const suppressGroupBlurRef = useRef(false);
 
   const [activePanelTab, setActivePanelTab] = useState<LayersPanelTab>(initialPanelTab);
   const [filterBarOpen, setFilterBarOpen] = useState(
@@ -783,6 +786,7 @@ export function LayersPanel({
 
   const beginInlineRename = (layer: LayerDto_Serialize) => {
     if (layer.locked) return;
+    suppressLayerBlurRef.current = false;
     setEditingLayerId(layer.id);
     setDraftName(layer.name);
   };
@@ -806,6 +810,9 @@ export function LayersPanel({
   };
 
   const handleDragOverRow = (e: DragEvent<HTMLLIElement>, targetId: string) => {
+    if (dropTargetGroupId !== null) {
+      setDropTargetGroupId(null);
+    }
     if (!draggingLayerId || draggingLayerId === targetId) {
       setDropIndicator(null);
       return;
@@ -832,6 +839,7 @@ export function LayersPanel({
 
     setDraggingLayerId(null);
     setDropIndicator(null);
+    setDropTargetGroupId(null);
 
     if (!draggedId || !project) return;
     const currentIds = project.layers.map((item) => item.id);
@@ -870,6 +878,7 @@ export function LayersPanel({
   };
 
   const beginInlineGroupRename = (group: LayerGroupRecord) => {
+    suppressGroupBlurRef.current = false;
     setEditingGroupId(group.id);
     setDraftGroupName(group.name);
   };
@@ -1339,6 +1348,14 @@ export function LayersPanel({
                           setDropTargetGroupId(group.id);
                         }
                       }}
+                      onDragLeave={(e) => {
+                        if (
+                          !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                          dropTargetGroupId === group.id
+                        ) {
+                          setDropTargetGroupId(null);
+                        }
+                      }}
                       onDrop={(e) => handleDropOnGroupRow(e, group.id)}
                       className={`flex h-[30px] items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-1.5 text-[11px] transition-colors ${
                         isDropTarget
@@ -1389,15 +1406,24 @@ export function LayersPanel({
                             aria-label="グループ名を編集"
                             value={draftGroupName}
                             onChange={(e) => setDraftGroupName(e.target.value)}
-                            onBlur={() => commitInlineGroupRename(group)}
+                            onBlur={() => {
+                              if (suppressGroupBlurRef.current) {
+                                suppressGroupBlurRef.current = false;
+                                return;
+                              }
+                              commitInlineGroupRename(group);
+                            }}
                             onClick={(e) => e.stopPropagation()}
                             onKeyDown={(e) => {
                               e.stopPropagation();
+                              if (isImeComposingKeyEvent(e)) return;
                               if (e.key === "Enter") {
                                 e.preventDefault();
+                                suppressGroupBlurRef.current = true;
                                 commitInlineGroupRename(group);
                               } else if (e.key === "Escape") {
                                 e.preventDefault();
+                                suppressGroupBlurRef.current = true;
                                 setEditingGroupId(null);
                               }
                             }}
@@ -1598,15 +1624,24 @@ export function LayersPanel({
                           aria-label="レイヤー名を編集"
                           value={draftName}
                           onChange={(e) => setDraftName(e.target.value)}
-                          onBlur={() => commitInlineRename(layer)}
+                          onBlur={() => {
+                            if (suppressLayerBlurRef.current) {
+                              suppressLayerBlurRef.current = false;
+                              return;
+                            }
+                            commitInlineRename(layer);
+                          }}
                           onClick={(e) => e.stopPropagation()}
                           onKeyDown={(e) => {
                             e.stopPropagation();
+                            if (isImeComposingKeyEvent(e)) return;
                             if (e.key === "Enter") {
                               e.preventDefault();
+                              suppressLayerBlurRef.current = true;
                               commitInlineRename(layer);
                             } else if (e.key === "Escape") {
                               e.preventDefault();
+                              suppressLayerBlurRef.current = true;
                               setEditingLayerId(null);
                             }
                           }}
