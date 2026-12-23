@@ -1188,6 +1188,7 @@ pub(crate) fn reflow_karaoke_cue_for_safe_margin(
     let safe_width_ratio = sanitize_f64(safe_width_ratio, 0.86, 0.1, 1.0);
 
     if spec.karaoke_mode == KaraokeMode::Off {
+        cue.style.font_size = cue.style.font_size.clamp(8, 240);
         let rendered_font_px = f64::from(cue.style.font_size) * dst_sub_scale;
         let rendered_spacing_px =
             effective_karaoke_letter_spacing_px(&cue.style, &spec, rendered_font_px, dst_sub_scale);
@@ -1893,7 +1894,13 @@ pub fn composite_karaoke_sweep_frame_rgba(
             continue;
         }
         let dur = f64::from(line.end_ms.saturating_sub(line.start_ms).max(1));
-        let progress = ((f64::from(time_ms) - f64::from(line.start_ms)) / dur).clamp(0.0, 1.0);
+        let progress = if line.start_ms > line.end_ms {
+            0.0
+        } else if time_ms >= line.end_ms {
+            1.0
+        } else {
+            ((f64::from(time_ms) - f64::from(line.start_ms)) / dur).clamp(0.0, 1.0)
+        };
         if progress <= 0.0001 {
             continue;
         }
@@ -2236,4 +2243,66 @@ pub fn build_karaoke_subtitle_svg_with_font(
 
     svg.push_str("</svg>");
     svg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_f64_letter_spacing_and_reflow_off_clamp_direct() {
+        let s1 = sanitize_f64(-0.0, 0.5, 0.0, 1.0);
+        let s2 = sanitize_f64(f64::NAN, -0.0, 0.0, 1.0);
+        assert!(s1 == 0.0 && s1.is_sign_positive());
+        assert!(s2 == 0.0 && s2.is_sign_positive());
+
+        let mut style = SubtitleStyle {
+            letter_spacing: -0.0,
+            ..SubtitleStyle::default()
+        };
+        let spec_nz = KaraokeSubtitleSpec {
+            letter_spacing_em: -0.0,
+            ..KaraokeSubtitleSpec::default()
+        };
+        let ls = effective_karaoke_letter_spacing_px(&style, &spec_nz, 42.0, 1.0);
+        assert!(ls == 0.0 && ls.is_sign_positive());
+
+        style.letter_spacing = 0.0;
+        let ls_em = effective_karaoke_letter_spacing_px(&style, &spec_nz, 42.0, 1.0);
+        assert!(ls_em == 0.0 && ls_em.is_sign_positive());
+
+        for (mode, raw_fs) in [
+            (KaraokeMode::Off, 0_u32),
+            (KaraokeMode::Off, u32::MAX),
+            (KaraokeMode::Word, 0_u32),
+            (KaraokeMode::Word, u32::MAX),
+        ] {
+            let mut cue = SubtitleCue {
+                id: "direct_clamp".to_string(),
+                start_ms: 0,
+                end_ms: 2_000,
+                text: "今日|も|晴れた".to_string(),
+                style: SubtitleStyle {
+                    font_size: raw_fs,
+                    ..SubtitleStyle::default()
+                },
+                karaoke: Some(KaraokeSubtitleSpec {
+                    karaoke_mode: mode,
+                    box_border_color: Some("#ffffff".to_string()),
+                    ..KaraokeSubtitleSpec::default()
+                }),
+            };
+            reflow_karaoke_cue_for_safe_margin(&mut cue, 8, 1080, 1.0, 0.86);
+            if mode == KaraokeMode::Off {
+                let expected = if raw_fs == 0 { 8 } else { 240 };
+                assert_eq!(cue.style.font_size, expected);
+            } else {
+                assert!(
+                    (8..=240).contains(&cue.style.font_size),
+                    "Word reflow font_size must be clamped within [8, 240], got {}",
+                    cue.style.font_size
+                );
+            }
+        }
+    }
 }
