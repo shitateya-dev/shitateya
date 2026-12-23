@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Film,
   Layers,
+  Palette,
   Pause,
   Play,
   Plus,
@@ -44,6 +45,13 @@ import {
 } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import { saveXdtsSession, XDTS_SESSION_STORAGE_KEY } from "../timesheet/xdtsSession";
+import { CelPaletteStudioPanel } from "./CelPaletteStudioPanel";
+import { buildCellColorMap, resolvePaletteVariation } from "./celPaletteEngine";
+import {
+  celPaletteActions,
+  normalizePaletteProjectId,
+  useCelPaletteState,
+} from "./celPaletteStore";
 import {
   CEL_RECIPE_STORAGE_KEY,
   type CelExportFormat,
@@ -79,6 +87,7 @@ import { celTimesheetToXdts } from "./celXdtsBridge";
 export interface CelTimesheetStudioModalProps {
   open: boolean;
   onClose: () => void;
+  projectId?: string | null;
 }
 
 type DrawerId = "recipes" | "share";
@@ -368,7 +377,14 @@ function formatErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioModalProps) {
+export function CelTimesheetStudioModal({
+  open,
+  onClose,
+  projectId,
+}: CelTimesheetStudioModalProps) {
+  const normProjectId = normalizePaletteProjectId(projectId);
+  const [activeTab, setActiveTab] = useState<"timesheet" | "palette">("timesheet");
+  const paletteState = useCelPaletteState(normProjectId);
   const uid = useId();
   const editStartId = `${uid}-edit-start`;
   const editStartErrId = `${uid}-edit-start-err`;
@@ -777,7 +793,16 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   }, [open]);
 
   const handleUndo = useCallback(() => {
-    runLockedSync("undo", "sheet", () => {
+    runLockedSync("undo", activeTab === "palette" ? "palette" : "sheet", () => {
+      if (activeTab === "palette") {
+        const res = celPaletteActions.undo(normProjectId);
+        setFeedback(
+          res.ok
+            ? { tone: "ok", message: "パレット操作を元に戻しました" }
+            : { tone: "error", message: res.error ?? "これ以上元に戻せません" },
+        );
+        return;
+      }
       const res = celTimesheetActions.undo();
       if (res.ok) clearEditorDrafts();
       setFeedback(
@@ -786,10 +811,19 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
           : { tone: "error", message: res.error ?? "これ以上元に戻せません" },
       );
     });
-  }, [clearEditorDrafts, runLockedSync]);
+  }, [activeTab, clearEditorDrafts, normProjectId, runLockedSync]);
 
   const handleRedo = useCallback(() => {
-    runLockedSync("redo", "sheet", () => {
+    runLockedSync("redo", activeTab === "palette" ? "palette" : "sheet", () => {
+      if (activeTab === "palette") {
+        const res = celPaletteActions.redo(normProjectId);
+        setFeedback(
+          res.ok
+            ? { tone: "ok", message: "パレット操作をやり直しました" }
+            : { tone: "error", message: res.error ?? "やり直す操作がありません" },
+        );
+        return;
+      }
       const res = celTimesheetActions.redo();
       if (res.ok) clearEditorDrafts();
       setFeedback(
@@ -798,7 +832,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
           : { tone: "error", message: res.error ?? "やり直す操作がありません" },
       );
     });
-  }, [clearEditorDrafts, runLockedSync]);
+  }, [activeTab, clearEditorDrafts, normProjectId, runLockedSync]);
 
   // Capture-phase Undo/Redo shortcut handler (repeat 保護＋二重発火防止)
   useEffect(() => {
@@ -837,6 +871,42 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   const filteredRecipes = useMemo(
     () => filterCelRecipes(allRecipes, recipeSearchQuery.replace(/\u3000/g, " ")),
     [allRecipes, recipeSearchQuery],
+  );
+  const { existingCellKeys, cellDisplayLabels } = useMemo(() => {
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    const labels: Record<string, string> = {};
+    for (const layer of sheet.layers) {
+      for (const [k, label] of Object.entries(layer.cellLabels)) {
+        if (!seen.has(k)) {
+          seen.add(k);
+          keys.push(k);
+        }
+        labels[k] = `${layer.name}: ${label}`;
+      }
+      for (const run of layer.exposures) {
+        if (run.cellKey && !seen.has(run.cellKey)) {
+          seen.add(run.cellKey);
+          keys.push(run.cellKey);
+          labels[run.cellKey] = `${layer.name}: ${layer.cellLabels[run.cellKey] ?? "登録セル"}`;
+        }
+      }
+    }
+    return { existingCellKeys: keys, cellDisplayLabels: labels };
+  }, [sheet.layers]);
+  const activePalette = useMemo(
+    () =>
+      paletteState.palettes.find((p) => p.paletteId === paletteState.activePaletteId) ??
+      paletteState.palettes[0],
+    [paletteState.palettes, paletteState.activePaletteId],
+  );
+  const resolvedActivePalette = useMemo(
+    () => resolvePaletteVariation(activePalette, activePalette.activeVariationId),
+    [activePalette],
+  );
+  const liveCellColors = useMemo(
+    () => buildCellColorMap(resolvedActivePalette, existingCellKeys).cellColors,
+    [resolvedActivePalette, existingCellKeys],
   );
 
   if (!open) return null;
@@ -1571,6 +1641,17 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   };
 
   const handleReset = () => {
+    if (activeTab === "palette") {
+      runLockedSync("reset", "palette", () => {
+        const res = celPaletteActions.resetProjectPalette(normProjectId);
+        setFeedback(
+          res.ok
+            ? { tone: "ok", message: "現在の作品の連動パレットを初期状態に戻しました" }
+            : { tone: "error", message: res.error ?? "初期化できませんでした" },
+        );
+      });
+      return;
+    }
     runLockedSync("reset", "sheet", () => {
       setIsPlaying(false);
       celTimesheetActions.resetToDefault();
@@ -1819,7 +1900,9 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
             <button
               type="button"
               data-testid="cel-undo-btn"
-              disabled={sheet.undoCount === 0}
+              disabled={
+                activeTab === "palette" ? paletteState.undoCount === 0 : sheet.undoCount === 0
+              }
               onKeyDown={guardButtonKeyDown}
               onClick={handleUndo}
               title="元に戻す (Ctrl/Cmd+Z)"
@@ -1831,7 +1914,9 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
             <button
               type="button"
               data-testid="cel-redo-btn"
-              disabled={sheet.redoCount === 0}
+              disabled={
+                activeTab === "palette" ? paletteState.redoCount === 0 : sheet.redoCount === 0
+              }
               onKeyDown={guardButtonKeyDown}
               onClick={handleRedo}
               title="やり直す (Ctrl/Cmd+Shift+Z)"
@@ -1942,120 +2027,594 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
           <div className="flex flex-wrap items-center gap-1">
             {withStableDupKeys(sheet.layers, (l) => l.id).map(({ item: layer, key: lKey }) => {
               const info = resolveVisibleCellAtFrame(layer, resolvedSource);
+              const liveHex = info.cellKey ? liveCellColors[info.cellKey] : undefined;
               return (
                 <span
                   key={lKey}
                   data-testid={`cel-live-${layer.id}`}
-                  className="min-w-0 break-words rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
+                  className="inline-flex min-w-0 flex-wrap items-center gap-1 break-words rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
                 >
-                  <span className="font-semibold text-[var(--text-secondary)]">{layer.name}:</span>{" "}
-                  {info.label}
+                  {liveHex && (
+                    <span
+                      data-testid={`cel-live-color-${layer.id}`}
+                      aria-hidden="true"
+                      className="inline-block h-2 w-2 shrink-0 rounded-[2px] border border-[var(--border-default)]"
+                      style={{ backgroundColor: liveHex }}
+                    />
+                  )}
+                  <span className="font-semibold text-[var(--text-secondary)]">{layer.name}:</span>
+                  <span>{info.label}</span>
                 </span>
               );
             })}
           </div>
         </div>
 
+        {/* Studio Mode Tabs */}
+        <div
+          role="tablist"
+          aria-label="セル・タイムシート表示切替"
+          className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 sm:px-4"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="cel-tab-timesheet"
+            aria-selected={activeTab === "timesheet"}
+            onKeyDown={guardButtonKeyDown}
+            onClick={() => {
+              setActiveTab("timesheet");
+              setFeedback(null);
+            }}
+            className={`inline-flex items-center gap-1 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium ${
+              activeTab === "timesheet"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Layers className="h-3 w-3 shrink-0" />
+            <span>タイムシート</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="cel-tab-palette"
+            aria-selected={activeTab === "palette"}
+            onKeyDown={guardButtonKeyDown}
+            onClick={() => {
+              setActiveTab("palette");
+              setFeedback(null);
+            }}
+            className={`inline-flex items-center gap-1 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium ${
+              activeTab === "palette"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Palette className="h-3 w-3 shrink-0" />
+            <span>連動パレット</span>
+            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+              {resolvedActivePalette.variation.name}
+            </span>
+          </button>
+        </div>
+
         {/* Body */}
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 text-[11px] lg:flex-row">
-          {/* Left: Layer sheet grid */}
-          <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-            <div className="min-w-0 break-words rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-secondary)]">
-              {sheet.statusMessage}
-            </div>
-
-            {feedback && (
-              <div
-                role={feedback.tone === "error" ? "alert" : "status"}
-                data-testid="cel-feedback"
-                className={`min-w-0 break-words rounded-[3px] border px-3 py-1.5 ${
-                  feedback.tone === "error"
-                    ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
-                    : "border-[var(--status-ok)] bg-[var(--bg-surface)] text-[var(--status-ok)]"
-                }`}
-              >
-                {feedback.message}
+        {activeTab === "palette" ? (
+          <CelPaletteStudioPanel
+            projectId={normProjectId}
+            existingCellKeys={existingCellKeys}
+            cellDisplayLabels={cellDisplayLabels}
+          />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 text-[11px] lg:flex-row">
+            {/* Left: Layer sheet grid */}
+            <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+              <div className="min-w-0 break-words rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-secondary)]">
+                {sheet.statusMessage}
               </div>
-            )}
 
-            {/* Search, Status Filter, Timing Recipes & 3-Format Progress Share Bar */}
-            <div
-              data-testid="cel-filter-bar"
-              className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
-            >
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="relative min-w-[140px] flex-1">
-                  <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-secondary)]" />
-                  <input
-                    id={filterSearchId}
-                    type="text"
-                    data-testid="cel-filter-search-input"
-                    aria-label="列名・絵名・コマ番号で検索"
-                    aria-invalid={Boolean(fieldErrors["filter-search"]) || undefined}
-                    aria-describedby={fieldErrors["filter-search"] ? filterSearchErrId : undefined}
-                    placeholder="列名・絵名・コマ番号で検索"
-                    value={filterQuery}
-                    onFocus={() => handleFieldFocus("filter-search", filterQuery)}
-                    onBlur={() => handleFieldBlur("filter-search")}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      dirtyFieldsRef.current.add("filter-search");
-                      setFilterQuery(next);
-                      if (hasSingleLineControlChars(next)) {
-                        setFieldError("filter-search", "検索語に制御文字は使用できません。");
-                      } else if (next.length > MAX_SEARCH_LEN) {
-                        setFieldError(
-                          "filter-search",
-                          `検索語は ${MAX_SEARCH_LEN} 文字以内で入力してください。`,
-                        );
-                      } else {
-                        setFieldError("filter-search", null);
-                      }
-                    }}
-                    onKeyDown={(e) =>
-                      guardInputKeyDown(e, undefined, () => {
-                        revertField("filter-search");
-                      })
-                    }
-                    className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pr-2 pl-6 text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
-                  />
-                </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  {(
-                    [
-                      ["all", "すべて"],
-                      ["active", "作画区間"],
-                      ["hold", "止め"],
-                      ["blank", "空セル"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      data-testid={`cel-filter-status-${id}`}
-                      aria-pressed={filterStatus === id}
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={() => setFilterStatus(id)}
-                      className={`h-[24px] rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
-                        filterStatus === id
-                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <span
-                  data-testid="cel-filter-count"
-                  className="shrink-0 font-timecode text-[10px] tabular-nums text-[var(--text-secondary)]"
+              {feedback && (
+                <div
+                  role={feedback.tone === "error" ? "alert" : "status"}
+                  data-testid="cel-feedback"
+                  className={`min-w-0 break-words rounded-[3px] border px-3 py-1.5 ${
+                    feedback.tone === "error"
+                      ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                      : "border-[var(--status-ok)] bg-[var(--bg-surface)] text-[var(--status-ok)]"
+                  }`}
                 >
-                  表示 {filteredSheet.matchedCount} / {filteredSheet.totalCount} 区間
-                </span>
-                {(filterQuery || filterStatus !== "all") && (
+                  {feedback.message}
+                </div>
+              )}
+
+              {/* Search, Status Filter, Timing Recipes & 3-Format Progress Share Bar */}
+              <div
+                data-testid="cel-filter-bar"
+                className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="relative min-w-[140px] flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-secondary)]" />
+                    <input
+                      id={filterSearchId}
+                      type="text"
+                      data-testid="cel-filter-search-input"
+                      aria-label="列名・絵名・コマ番号で検索"
+                      aria-invalid={Boolean(fieldErrors["filter-search"]) || undefined}
+                      aria-describedby={
+                        fieldErrors["filter-search"] ? filterSearchErrId : undefined
+                      }
+                      placeholder="列名・絵名・コマ番号で検索"
+                      value={filterQuery}
+                      onFocus={() => handleFieldFocus("filter-search", filterQuery)}
+                      onBlur={() => handleFieldBlur("filter-search")}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        dirtyFieldsRef.current.add("filter-search");
+                        setFilterQuery(next);
+                        if (hasSingleLineControlChars(next)) {
+                          setFieldError("filter-search", "検索語に制御文字は使用できません。");
+                        } else if (next.length > MAX_SEARCH_LEN) {
+                          setFieldError(
+                            "filter-search",
+                            `検索語は ${MAX_SEARCH_LEN} 文字以内で入力してください。`,
+                          );
+                        } else {
+                          setFieldError("filter-search", null);
+                        }
+                      }}
+                      onKeyDown={(e) =>
+                        guardInputKeyDown(e, undefined, () => {
+                          revertField("filter-search");
+                        })
+                      }
+                      className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pr-2 pl-6 text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        ["all", "すべて"],
+                        ["active", "作画区間"],
+                        ["hold", "止め"],
+                        ["blank", "空セル"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        data-testid={`cel-filter-status-${id}`}
+                        aria-pressed={filterStatus === id}
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={() => setFilterStatus(id)}
+                        className={`h-[24px] rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                          filterStatus === id
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <span
+                    data-testid="cel-filter-count"
+                    className="shrink-0 font-timecode text-[10px] tabular-nums text-[var(--text-secondary)]"
+                  >
+                    表示 {filteredSheet.matchedCount} / {filteredSheet.totalCount} 区間
+                  </span>
+                  {(filterQuery || filterStatus !== "all") && (
+                    <button
+                      type="button"
+                      data-testid="cel-filter-clear-btn"
+                      onKeyDown={guardButtonKeyDown}
+                      onClick={() => {
+                        dirtyFieldsRef.current.delete("filter-search");
+                        delete lastValidRef.current["filter-search"];
+                        setFieldError("filter-search", null);
+                        setFilterQuery("");
+                        setFilterStatus("all");
+                      }}
+                      className="inline-flex h-[24px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                      解除
+                    </button>
+                  )}
+                </div>
+                {fieldErrors["filter-search"] && (
+                  <div
+                    id={filterSearchErrId}
+                    role="alert"
+                    className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    {fieldErrors["filter-search"]}
+                  </div>
+                )}
+
+                <div
+                  data-testid="cel-tools-bar"
+                  className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+                >
                   <button
                     type="button"
-                    data-testid="cel-filter-clear-btn"
+                    data-testid="cel-recipes-toggle"
+                    aria-expanded={recipesOpen}
+                    onKeyDown={guardButtonKeyDown}
+                    onClick={() => {
+                      const nextOpen = !recipesOpen;
+                      syncDrawerStack("recipes", nextOpen);
+                      setRecipesOpen(nextOpen);
+                    }}
+                    className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+                      recipesOpen
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <Bookmark className="h-3 w-3" />
+                    定番レシピ ({allRecipes.length})
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cel-share-toggle"
+                    aria-expanded={shareOpen}
+                    onKeyDown={guardButtonKeyDown}
+                    onClick={() => {
+                      const nextOpen = !shareOpen;
+                      syncDrawerStack("share", nextOpen);
+                      setShareOpen(nextOpen);
+                      if (nextOpen && !shareText.trim()) {
+                        const res = buildProgressExport(exportFormat);
+                        if (res.ok) setShareText(res.text);
+                      }
+                    }}
+                    className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+                      shareOpen
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <Share2 className="h-3 w-3" />
+                    進行表書出・共有
+                  </button>
+                </div>
+
+                {recipesOpen ? (
+                  <div
+                    data-testid="cel-recipes-drawer"
+                    className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        id={recipeNameId}
+                        type="text"
+                        data-testid="cel-recipe-name-input"
+                        aria-label="レシピ名"
+                        aria-invalid={Boolean(fieldErrors["recipe-name"]) || undefined}
+                        aria-describedby={fieldErrors["recipe-name"] ? recipeNameErrId : undefined}
+                        placeholder="レシピ名（例：会話まばたき）"
+                        value={recipeNameDraft}
+                        onFocus={() => handleFieldFocus("recipe-name", recipeNameDraft)}
+                        onBlur={() => handleFieldBlur("recipe-name")}
+                        onChange={(e) => {
+                          dirtyFieldsRef.current.add("recipe-name");
+                          setRecipeNameDraft(e.target.value);
+                          if (fieldErrors["recipe-name"]) setFieldError("recipe-name", null);
+                        }}
+                        onKeyDown={(e) =>
+                          guardInputKeyDown(e, handleSaveRecipe, () => {
+                            revertField("recipe-name");
+                          })
+                        }
+                        className="h-[24px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+                      />
+                      <input
+                        id={recipeNoteId}
+                        type="text"
+                        data-testid="cel-recipe-note-input"
+                        aria-label="用途メモ"
+                        aria-invalid={Boolean(fieldErrors["recipe-note"]) || undefined}
+                        aria-describedby={fieldErrors["recipe-note"] ? recipeNoteErrId : undefined}
+                        placeholder="用途メモ（任意）"
+                        value={recipeNoteDraft}
+                        onFocus={() => handleFieldFocus("recipe-note", recipeNoteDraft)}
+                        onBlur={() => handleFieldBlur("recipe-note")}
+                        onChange={(e) => {
+                          dirtyFieldsRef.current.add("recipe-note");
+                          setRecipeNoteDraft(e.target.value);
+                          if (fieldErrors["recipe-note"]) setFieldError("recipe-note", null);
+                        }}
+                        onKeyDown={(e) =>
+                          guardInputKeyDown(e, handleSaveRecipe, () => {
+                            revertField("recipe-note");
+                          })
+                        }
+                        className="h-[24px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+                      />
+                      <button
+                        type="button"
+                        data-testid="cel-recipe-save-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={handleSaveRecipe}
+                        className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                      >
+                        <Save className="h-3 w-3" />
+                        保存
+                      </button>
+                    </div>
+                    {fieldErrors["recipe-name"] && (
+                      <div
+                        id={recipeNameErrId}
+                        role="alert"
+                        className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {fieldErrors["recipe-name"]}
+                      </div>
+                    )}
+                    {fieldErrors["recipe-note"] && (
+                      <div
+                        id={recipeNoteErrId}
+                        role="alert"
+                        className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {fieldErrors["recipe-note"]}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="relative min-w-[120px] flex-1">
+                        <Search className="pointer-events-none absolute top-1/2 left-2 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-secondary)]" />
+                        <input
+                          id={recipeSearchId}
+                          type="text"
+                          data-testid="cel-recipe-search-input"
+                          aria-label="レシピ名・メモで検索"
+                          aria-invalid={Boolean(fieldErrors["recipe-search"]) || undefined}
+                          aria-describedby={
+                            fieldErrors["recipe-search"] ? recipeSearchErrId : undefined
+                          }
+                          placeholder="レシピ名・メモで検索"
+                          value={recipeSearchQuery}
+                          onFocus={() => handleFieldFocus("recipe-search", recipeSearchQuery)}
+                          onBlur={() => handleFieldBlur("recipe-search")}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            dirtyFieldsRef.current.add("recipe-search");
+                            setRecipeSearchQuery(next);
+                            if (hasSingleLineControlChars(next)) {
+                              setFieldError("recipe-search", "検索語に制御文字は使用できません。");
+                            } else if (next.length > MAX_SEARCH_LEN) {
+                              setFieldError(
+                                "recipe-search",
+                                `検索語は ${MAX_SEARCH_LEN} 文字以内で入力してください。`,
+                              );
+                            } else {
+                              setFieldError("recipe-search", null);
+                            }
+                          }}
+                          onKeyDown={(e) =>
+                            guardInputKeyDown(e, undefined, () => {
+                              revertField("recipe-search");
+                            })
+                          }
+                          className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+                        />
+                      </div>
+                      <span className="shrink-0 font-timecode text-[10px] tabular-nums text-[var(--text-secondary)]">
+                        {filteredRecipes.length}/{allRecipes.length}件
+                      </span>
+                    </div>
+                    {fieldErrors["recipe-search"] && (
+                      <div
+                        id={recipeSearchErrId}
+                        role="alert"
+                        className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {fieldErrors["recipe-search"]}
+                      </div>
+                    )}
+                    <div className="grid max-h-[140px] grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
+                      {filteredRecipes.length === 0 ? (
+                        <p className="col-span-full m-0 py-1.5 text-center text-[10px] text-[var(--text-secondary)]">
+                          一致するレシピはありません
+                        </p>
+                      ) : (
+                        withStableDupKeys(
+                          filteredRecipes,
+                          (r) => `${r.builtIn ? "bi" : "cu"}:${r.name}`,
+                        ).map(({ item: recipe, key: rKey }) => (
+                          <div
+                            key={rKey}
+                            data-testid={`cel-recipe-item-${recipe.name}`}
+                            className="flex items-start justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+                          >
+                            <button
+                              type="button"
+                              onKeyDown={guardButtonKeyDown}
+                              onClick={() => handleApplyRecipe(recipe)}
+                              className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left"
+                            >
+                              <span className="flex w-full min-w-0 flex-wrap items-center gap-1">
+                                <span className="min-w-0 break-words text-[10px] font-semibold text-[var(--text-primary)]">
+                                  {recipe.name}
+                                </span>
+                                {recipe.builtIn ? (
+                                  <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)]">
+                                    既定
+                                  </span>
+                                ) : null}
+                              </span>
+                              {recipe.note ? (
+                                <span className="w-full min-w-0 break-words text-[10px] text-[var(--text-secondary)]">
+                                  {recipe.note}
+                                </span>
+                              ) : null}
+                            </button>
+                            {!recipe.builtIn ? (
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  aria-label={`${recipe.name} をお気に入り切替`}
+                                  aria-pressed={recipe.favorite}
+                                  onKeyDown={guardButtonKeyDown}
+                                  onClick={() => handleToggleFavoriteRecipe(recipe.name)}
+                                  className={`inline-flex h-5 w-5 items-center justify-center rounded-[2px] border ${
+                                    recipe.favorite
+                                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                                      : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                  }`}
+                                >
+                                  <Star
+                                    className="h-2.5 w-2.5"
+                                    fill={recipe.favorite ? "currentColor" : "none"}
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`${recipe.name} を削除`}
+                                  onKeyDown={guardButtonKeyDown}
+                                  onClick={() => handleDeleteRecipe(recipe.name)}
+                                  className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
+                {shareOpen ? (
+                  <div
+                    data-testid="cel-share-drawer"
+                    className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(["markdown", "csv", "json"] as const).map((fmt) => (
+                          <button
+                            key={fmt}
+                            type="button"
+                            data-testid={`cel-export-format-${fmt}`}
+                            aria-pressed={exportFormat === fmt}
+                            onKeyDown={guardButtonKeyDown}
+                            onClick={() => {
+                              setExportFormat(fmt);
+                              const res = buildProgressExport(fmt);
+                              if (res.ok) setShareText(res.text);
+                            }}
+                            className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
+                              exportFormat === fmt
+                                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            {fmt === "markdown" ? "Markdown" : fmt.toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                        <span>重複時の扱い</span>
+                        <select
+                          data-testid="cel-import-policy-select"
+                          value={importPolicy}
+                          onChange={(e) => setImportPolicy(e.target.value as CelImportPolicy)}
+                          className="h-[22px] min-w-0 max-w-full rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none"
+                        >
+                          <option value="rename">別名追加</option>
+                          <option value="overwrite">上書き</option>
+                          <option value="skip">スキップ</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="cel-export-progress-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={() => handleExportProgress(exportFormat)}
+                        className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Download className="h-3 w-3" />
+                        書き出し
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="cel-share-copy-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={handleCopyShareText}
+                        className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Copy className="h-3 w-3" />
+                        コピー
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="cel-share-import-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={handleImportPack}
+                        className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
+                      >
+                        <Upload className="h-3 w-3" />
+                        JSON取り込み
+                      </button>
+                    </div>
+                    <textarea
+                      id={shareTextId}
+                      data-testid="cel-share-textarea"
+                      aria-label="進行表・共有データ"
+                      aria-invalid={Boolean(fieldErrors["share-text"]) || undefined}
+                      aria-describedby={toolsFeedback?.tone === "error" ? toolsFbId : undefined}
+                      rows={4}
+                      placeholder="書き出した進行表、または受け取った共有 JSON を貼り付け"
+                      value={shareText}
+                      onFocus={() => handleFieldFocus("share-text", shareText)}
+                      onBlur={() => handleFieldBlur("share-text")}
+                      onChange={(e) => {
+                        dirtyFieldsRef.current.add("share-text");
+                        setShareText(e.target.value);
+                        if (fieldErrors["share-text"]) setFieldError("share-text", null);
+                      }}
+                      onKeyDown={(e) =>
+                        guardInputKeyDown(e, undefined, () => {
+                          revertField("share-text");
+                        })
+                      }
+                      className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+                    />
+                  </div>
+                ) : null}
+
+                {toolsFeedback ? (
+                  <div
+                    id={toolsFbId}
+                    role={toolsFeedback.tone === "error" ? "alert" : "status"}
+                    data-testid="cel-tools-feedback"
+                    className={`min-w-0 break-words rounded-[2px] border px-2 py-1 text-[10px] ${
+                      toolsFeedback.tone === "error"
+                        ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                        : toolsFeedback.tone === "warn"
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          : "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    }`}
+                  >
+                    {toolsFeedback.message}
+                  </div>
+                ) : null}
+              </div>
+
+              {filteredSheet.matchedCount === 0 ? (
+                <div
+                  data-testid="cel-filter-empty"
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-4 text-center text-[11px] text-[var(--text-secondary)]"
+                >
+                  <span>条件に一致するセル区間が見つかりませんでした。</span>
+                  <button
+                    type="button"
                     onKeyDown={guardButtonKeyDown}
                     onClick={() => {
                       dirtyFieldsRef.current.delete("filter-search");
@@ -2064,1014 +2623,610 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                       setFilterQuery("");
                       setFilterStatus("all");
                     }}
-                    className="inline-flex h-[24px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
-                    <X className="h-2.5 w-2.5" />
-                    解除
+                    絞り込みを解除
                   </button>
-                )}
-              </div>
-              {fieldErrors["filter-search"] && (
+                </div>
+              ) : (
                 <div
-                  id={filterSearchErrId}
-                  role="alert"
-                  className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                  data-testid="cel-timesheet-grid"
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"
                 >
-                  {fieldErrors["filter-search"]}
+                  {withStableDupKeys(filteredSheet.layers, (l) => l.id).map(
+                    ({ item: layer, key: lKey }) => (
+                      <section
+                        key={lKey}
+                        data-testid={`cel-layer-${layer.id}`}
+                        className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] pb-1">
+                          <span className="inline-flex min-w-0 items-center gap-1 font-semibold text-[var(--text-primary)]">
+                            <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+                            <span className="min-w-0 break-words">{layer.name}</span>
+                          </span>
+                          <span className="text-[10px] tabular-nums text-[var(--text-secondary)]">
+                            {layer.exposures.length} 区間
+                          </span>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          {withStableDupKeys(layer.exposures, (r) => r.id).map(
+                            ({ item: run, key: rKey }) => {
+                              const label = run.cellKey
+                                ? (layer.cellLabels[run.cellKey] ?? "未登録")
+                                : "空セル（透過）";
+                              const isSelected =
+                                selectedLayer?.id === layer.id && selectedRun?.id === run.id;
+                              const isCurrent =
+                                resolvedSource >= run.startFrame &&
+                                resolvedSource < run.startFrame + run.durationFrames;
+                              return (
+                                <button
+                                  key={rKey}
+                                  type="button"
+                                  data-testid={`cel-run-${run.id}`}
+                                  onKeyDown={guardButtonKeyDown}
+                                  onClick={() => syncEditorFromRun(layer.id, run.id)}
+                                  className={`flex w-full min-w-0 flex-col gap-0.5 rounded-[2px] border px-2 py-1 text-left text-[11px] transition-colors ${
+                                    isSelected
+                                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                                      : run.cellKey === null
+                                        ? "border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)]"
+                                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1 tabular-nums">
+                                    <span className="font-semibold">
+                                      {isCurrent ? "▸ " : ""}
+                                      {run.startFrame + 1}〜{run.startFrame + run.durationFrames}{" "}
+                                      コマ
+                                    </span>
+                                    <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                                      {run.hold ? "止め" : `${run.durationFrames}コマ打ち`}
+                                    </span>
+                                  </div>
+                                  <div className="min-w-0 break-words text-[10px] text-[var(--text-secondary)]">
+                                    {label}
+                                  </div>
+                                </button>
+                              );
+                            },
+                          )}
+                        </div>
+                      </section>
+                    ),
+                  )}
                 </div>
               )}
 
-              <div
-                data-testid="cel-tools-bar"
-                className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
-              >
-                <button
-                  type="button"
-                  data-testid="cel-recipes-toggle"
-                  aria-expanded={recipesOpen}
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={() => {
-                    const nextOpen = !recipesOpen;
-                    syncDrawerStack("recipes", nextOpen);
-                    setRecipesOpen(nextOpen);
-                  }}
-                  className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
-                    recipesOpen
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  <Bookmark className="h-3 w-3" />
-                  定番レシピ ({allRecipes.length})
-                </button>
-                <button
-                  type="button"
-                  data-testid="cel-share-toggle"
-                  aria-expanded={shareOpen}
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={() => {
-                    const nextOpen = !shareOpen;
-                    syncDrawerStack("share", nextOpen);
-                    setShareOpen(nextOpen);
-                    if (nextOpen && !shareText.trim()) {
-                      const res = buildProgressExport(exportFormat);
-                      if (res.ok) setShareText(res.text);
-                    }
-                  }}
-                  className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
-                    shareOpen
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  <Share2 className="h-3 w-3" />
-                  進行表書出・共有
-                </button>
-              </div>
-
-              {recipesOpen ? (
-                <div
-                  data-testid="cel-recipes-drawer"
-                  className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
-                >
+              {/* Quick Operations (preserved from #490) */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
+                  <div className="min-w-0 break-words font-semibold text-[var(--text-primary)]">
+                    同じ口の絵を一括で更新（{mouthAUsages} 箇所に反映）
+                  </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <input
-                      id={recipeNameId}
+                      id={mouthInputId}
                       type="text"
-                      data-testid="cel-recipe-name-input"
-                      aria-label="レシピ名"
-                      aria-invalid={Boolean(fieldErrors["recipe-name"]) || undefined}
-                      aria-describedby={fieldErrors["recipe-name"] ? recipeNameErrId : undefined}
-                      placeholder="レシピ名（例：会話まばたき）"
-                      value={recipeNameDraft}
-                      onFocus={() => handleFieldFocus("recipe-name", recipeNameDraft)}
-                      onBlur={() => handleFieldBlur("recipe-name")}
+                      value={mouthDraft}
+                      aria-label="口Aの新しい絵名"
+                      aria-invalid={Boolean(fieldErrors["mouth-draft"]) || undefined}
+                      aria-describedby={fieldErrors["mouth-draft"] ? mouthErrId : undefined}
+                      onFocus={() => handleFieldFocus("mouth-draft", mouthDraft)}
+                      onBlur={() => handleFieldBlur("mouth-draft")}
                       onChange={(e) => {
-                        dirtyFieldsRef.current.add("recipe-name");
-                        setRecipeNameDraft(e.target.value);
-                        if (fieldErrors["recipe-name"]) setFieldError("recipe-name", null);
+                        dirtyFieldsRef.current.add("mouth-draft");
+                        setMouthDraft(e.target.value);
+                        if (fieldErrors["mouth-draft"]) setFieldError("mouth-draft", null);
                       }}
                       onKeyDown={(e) =>
-                        guardInputKeyDown(e, handleSaveRecipe, () => {
-                          revertField("recipe-name");
+                        guardInputKeyDown(e, handleUpdateMouth, () => {
+                          revertField("mouth-draft");
                         })
                       }
-                      className="h-[24px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
-                    />
-                    <input
-                      id={recipeNoteId}
-                      type="text"
-                      data-testid="cel-recipe-note-input"
-                      aria-label="用途メモ"
-                      aria-invalid={Boolean(fieldErrors["recipe-note"]) || undefined}
-                      aria-describedby={fieldErrors["recipe-note"] ? recipeNoteErrId : undefined}
-                      placeholder="用途メモ（任意）"
-                      value={recipeNoteDraft}
-                      onFocus={() => handleFieldFocus("recipe-note", recipeNoteDraft)}
-                      onBlur={() => handleFieldBlur("recipe-note")}
-                      onChange={(e) => {
-                        dirtyFieldsRef.current.add("recipe-note");
-                        setRecipeNoteDraft(e.target.value);
-                        if (fieldErrors["recipe-note"]) setFieldError("recipe-note", null);
-                      }}
-                      onKeyDown={(e) =>
-                        guardInputKeyDown(e, handleSaveRecipe, () => {
-                          revertField("recipe-note");
-                        })
-                      }
-                      className="h-[24px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+                      className="min-w-[120px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
                     />
                     <button
                       type="button"
-                      data-testid="cel-recipe-save-btn"
+                      data-testid="cel-update-mouth-btn"
                       onKeyDown={guardButtonKeyDown}
-                      onClick={handleSaveRecipe}
-                      className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                      onClick={handleUpdateMouth}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                     >
-                      <Save className="h-3 w-3" />
-                      保存
+                      <RefreshCw className="h-3 w-3" />
+                      <span>一括反映</span>
                     </button>
                   </div>
-                  {fieldErrors["recipe-name"] && (
+                  {fieldErrors["mouth-draft"] && (
                     <div
-                      id={recipeNameErrId}
+                      id={mouthErrId}
                       role="alert"
-                      className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                      className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
                     >
-                      {fieldErrors["recipe-name"]}
+                      {fieldErrors["mouth-draft"]}
                     </div>
                   )}
-                  {fieldErrors["recipe-note"] && (
-                    <div
-                      id={recipeNoteErrId}
-                      role="alert"
-                      className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
-                    >
-                      {fieldErrors["recipe-note"]}
-                    </div>
-                  )}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="relative min-w-[120px] flex-1">
-                      <Search className="pointer-events-none absolute top-1/2 left-2 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-secondary)]" />
-                      <input
-                        id={recipeSearchId}
-                        type="text"
-                        data-testid="cel-recipe-search-input"
-                        aria-label="レシピ名・メモで検索"
-                        aria-invalid={Boolean(fieldErrors["recipe-search"]) || undefined}
-                        aria-describedby={
-                          fieldErrors["recipe-search"] ? recipeSearchErrId : undefined
-                        }
-                        placeholder="レシピ名・メモで検索"
-                        value={recipeSearchQuery}
-                        onFocus={() => handleFieldFocus("recipe-search", recipeSearchQuery)}
-                        onBlur={() => handleFieldBlur("recipe-search")}
-                        onChange={(e) => {
-                          const next = e.target.value;
-                          dirtyFieldsRef.current.add("recipe-search");
-                          setRecipeSearchQuery(next);
-                          if (hasSingleLineControlChars(next)) {
-                            setFieldError("recipe-search", "検索語に制御文字は使用できません。");
-                          } else if (next.length > MAX_SEARCH_LEN) {
-                            setFieldError(
-                              "recipe-search",
-                              `検索語は ${MAX_SEARCH_LEN} 文字以内で入力してください。`,
-                            );
-                          } else {
-                            setFieldError("recipe-search", null);
-                          }
-                        }}
-                        onKeyDown={(e) =>
-                          guardInputKeyDown(e, undefined, () => {
-                            revertField("recipe-search");
-                          })
-                        }
-                        className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
-                      />
-                    </div>
-                    <span className="shrink-0 font-timecode text-[10px] tabular-nums text-[var(--text-secondary)]">
-                      {filteredRecipes.length}/{allRecipes.length}件
-                    </span>
+                </div>
+
+                <div className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
+                  <div className="min-w-0 break-words font-semibold text-[var(--text-primary)]">
+                    まばたきを 1 コマだけ独立移動（体・口は不変）
                   </div>
-                  {fieldErrors["recipe-search"] && (
-                    <div
-                      id={recipeSearchErrId}
-                      role="alert"
-                      className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="cel-blink-prev-btn"
+                      onKeyDown={guardButtonKeyDown}
+                      onClick={() => handleShiftBlink(-1)}
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
-                      {fieldErrors["recipe-search"]}
-                    </div>
-                  )}
-                  <div className="grid max-h-[140px] grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
-                    {filteredRecipes.length === 0 ? (
-                      <p className="col-span-full m-0 py-1.5 text-center text-[10px] text-[var(--text-secondary)]">
-                        一致するレシピはありません
-                      </p>
-                    ) : (
-                      withStableDupKeys(
-                        filteredRecipes,
-                        (r) => `${r.builtIn ? "bi" : "cu"}:${r.name}`,
-                      ).map(({ item: recipe, key: rKey }) => (
-                        <div
-                          key={rKey}
-                          data-testid={`cel-recipe-item-${recipe.name}`}
-                          className="flex items-start justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
-                        >
-                          <button
-                            type="button"
-                            onKeyDown={guardButtonKeyDown}
-                            onClick={() => handleApplyRecipe(recipe)}
-                            className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left"
-                          >
-                            <span className="flex w-full min-w-0 flex-wrap items-center gap-1">
-                              <span className="min-w-0 break-words text-[10px] font-semibold text-[var(--text-primary)]">
-                                {recipe.name}
-                              </span>
-                              {recipe.builtIn ? (
-                                <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)]">
-                                  既定
-                                </span>
-                              ) : null}
-                            </span>
-                            {recipe.note ? (
-                              <span className="w-full min-w-0 break-words text-[10px] text-[var(--text-secondary)]">
-                                {recipe.note}
-                              </span>
-                            ) : null}
-                          </button>
-                          {!recipe.builtIn ? (
-                            <div className="flex shrink-0 items-center gap-0.5">
-                              <button
-                                type="button"
-                                aria-label={`${recipe.name} をお気に入り切替`}
-                                aria-pressed={recipe.favorite}
-                                onKeyDown={guardButtonKeyDown}
-                                onClick={() => handleToggleFavoriteRecipe(recipe.name)}
-                                className={`inline-flex h-5 w-5 items-center justify-center rounded-[2px] border ${
-                                  recipe.favorite
-                                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                                }`}
-                              >
-                                <Star
-                                  className="h-2.5 w-2.5"
-                                  fill={recipe.favorite ? "currentColor" : "none"}
-                                />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`${recipe.name} を削除`}
-                                onKeyDown={guardButtonKeyDown}
-                                onClick={() => handleDeleteRecipe(recipe.name)}
-                                className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
-                              >
-                                <Trash2 className="h-2.5 w-2.5" />
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                      ))
-                    )}
+                      <ArrowLeft className="h-3 w-3" />
+                      <span>1コマ前へ</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cel-blink-next-btn"
+                      onKeyDown={guardButtonKeyDown}
+                      onClick={() => handleShiftBlink(1)}
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <span>1コマ後へ</span>
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
                   </div>
                 </div>
-              ) : null}
+              </div>
+            </div>
 
-              {shareOpen ? (
-                <div
-                  data-testid="cel-share-drawer"
-                  className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex flex-wrap items-center gap-1">
-                      {(["markdown", "csv", "json"] as const).map((fmt) => (
-                        <button
-                          key={fmt}
-                          type="button"
-                          data-testid={`cel-export-format-${fmt}`}
-                          aria-pressed={exportFormat === fmt}
-                          onKeyDown={guardButtonKeyDown}
-                          onClick={() => {
-                            setExportFormat(fmt);
-                            const res = buildProgressExport(fmt);
-                            if (res.ok) setShareText(res.text);
+            {/* Right: Selected Exposure Inspector & XDTS Bridge */}
+            <aside className="flex w-full min-w-0 shrink-0 flex-col gap-2.5 lg:w-[360px]">
+              {/* Exposure Editor */}
+              <section
+                data-testid="cel-editor-panel"
+                className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] pb-1">
+                  <span className="font-semibold text-[var(--text-primary)]">選択区間の編集</span>
+                  {selectedLayer && selectedRun && (
+                    <span className="text-[10px] text-[var(--text-secondary)]">
+                      {selectedLayer.name} / {selectedRun.startFrame + 1}〜
+                      {selectedRun.startFrame + selectedRun.durationFrames} コマ
+                    </span>
+                  )}
+                </div>
+
+                {selectedLayer && selectedRun ? (
+                  <>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      <label
+                        htmlFor={editStartId}
+                        className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]"
+                      >
+                        <span>開始コマ</span>
+                        <input
+                          id={editStartId}
+                          type="text"
+                          inputMode="numeric"
+                          data-testid="cel-edit-start"
+                          aria-invalid={Boolean(fieldErrors["edit-start"]) || undefined}
+                          aria-describedby={fieldErrors["edit-start"] ? editStartErrId : undefined}
+                          value={editStart}
+                          onFocus={() => handleFieldFocus("edit-start", editStart)}
+                          onBlur={() => handleFieldBlur("edit-start")}
+                          onChange={(e) => {
+                            dirtyFieldsRef.current.add("edit-start");
+                            setEditStart(e.target.value);
+                            if (fieldErrors["edit-start"]) setFieldError("edit-start", null);
                           }}
-                          className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
-                            exportFormat === fmt
-                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                          }`}
+                          onKeyDown={(e) =>
+                            guardInputKeyDown(e, handleApplyEdit, () => {
+                              revertField("edit-start");
+                            })
+                          }
+                          className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        />
+                      </label>
+                      <label
+                        htmlFor={editDurId}
+                        className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]"
+                      >
+                        <span>尺（コマ数）</span>
+                        <input
+                          id={editDurId}
+                          type="text"
+                          inputMode="numeric"
+                          data-testid="cel-edit-duration"
+                          aria-invalid={Boolean(fieldErrors["edit-duration"]) || undefined}
+                          aria-describedby={fieldErrors["edit-duration"] ? editDurErrId : undefined}
+                          value={editDuration}
+                          onFocus={() => handleFieldFocus("edit-duration", editDuration)}
+                          onBlur={() => handleFieldBlur("edit-duration")}
+                          onChange={(e) => {
+                            dirtyFieldsRef.current.add("edit-duration");
+                            setEditDuration(e.target.value);
+                            if (fieldErrors["edit-duration"]) setFieldError("edit-duration", null);
+                          }}
+                          onKeyDown={(e) =>
+                            guardInputKeyDown(e, handleApplyEdit, () => {
+                              revertField("edit-duration");
+                            })
+                          }
+                          className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        />
+                      </label>
+                    </div>
+                    {fieldErrors["edit-start"] && (
+                      <div
+                        id={editStartErrId}
+                        role="alert"
+                        className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {fieldErrors["edit-start"]}
+                      </div>
+                    )}
+                    {fieldErrors["edit-duration"] && (
+                      <div
+                        id={editDurErrId}
+                        role="alert"
+                        className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {fieldErrors["edit-duration"]}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      {([1, 2, 3] as const).map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          data-testid={`cel-preset-${n}`}
+                          onKeyDown={guardButtonKeyDown}
+                          onClick={() => handlePresetDuration(n)}
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                         >
-                          {fmt === "markdown" ? "Markdown" : fmt.toUpperCase()}
+                          {n}コマ打ち
                         </button>
                       ))}
+                      <label className="ml-auto inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                        <input
+                          type="checkbox"
+                          data-testid="cel-edit-hold"
+                          checked={editHold}
+                          onChange={(e) => setEditHold(e.target.checked)}
+                        />
+                        <span>止め</span>
+                      </label>
                     </div>
-                    <label className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-                      <span>重複時の扱い</span>
+
+                    <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
+                      <span>絵の割り当て</span>
                       <select
-                        data-testid="cel-import-policy-select"
-                        value={importPolicy}
-                        onChange={(e) => setImportPolicy(e.target.value as CelImportPolicy)}
-                        className="h-[22px] min-w-0 max-w-full rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none"
+                        data-testid="cel-edit-cell-select"
+                        value={editCellChoice}
+                        onChange={(e) => setEditCellChoice(e.target.value)}
+                        className="min-w-0 max-w-full rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 py-1 text-[11px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
                       >
-                        <option value="rename">別名追加</option>
-                        <option value="overwrite">上書き</option>
-                        <option value="skip">スキップ</option>
-                      </select>
-                    </label>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="cel-export-progress-btn"
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={() => handleExportProgress(exportFormat)}
-                      className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <Download className="h-3 w-3" />
-                      書き出し
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="cel-share-copy-btn"
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={handleCopyShareText}
-                      className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <Copy className="h-3 w-3" />
-                      コピー
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="cel-share-import-btn"
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={handleImportPack}
-                      className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
-                    >
-                      <Upload className="h-3 w-3" />
-                      JSON取り込み
-                    </button>
-                  </div>
-                  <textarea
-                    id={shareTextId}
-                    data-testid="cel-share-textarea"
-                    aria-label="進行表・共有データ"
-                    aria-invalid={Boolean(fieldErrors["share-text"]) || undefined}
-                    aria-describedby={toolsFeedback?.tone === "error" ? toolsFbId : undefined}
-                    rows={4}
-                    placeholder="書き出した進行表、または受け取った共有 JSON を貼り付け"
-                    value={shareText}
-                    onFocus={() => handleFieldFocus("share-text", shareText)}
-                    onBlur={() => handleFieldBlur("share-text")}
-                    onChange={(e) => {
-                      dirtyFieldsRef.current.add("share-text");
-                      setShareText(e.target.value);
-                      if (fieldErrors["share-text"]) setFieldError("share-text", null);
-                    }}
-                    onKeyDown={(e) =>
-                      guardInputKeyDown(e, undefined, () => {
-                        revertField("share-text");
-                      })
-                    }
-                    className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
-                  />
-                </div>
-              ) : null}
-
-              {toolsFeedback ? (
-                <div
-                  id={toolsFbId}
-                  role={toolsFeedback.tone === "error" ? "alert" : "status"}
-                  data-testid="cel-tools-feedback"
-                  className={`min-w-0 break-words rounded-[2px] border px-2 py-1 text-[10px] ${
-                    toolsFeedback.tone === "error"
-                      ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
-                      : toolsFeedback.tone === "warn"
-                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                        : "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
-                  }`}
-                >
-                  {toolsFeedback.message}
-                </div>
-              ) : null}
-            </div>
-
-            {filteredSheet.matchedCount === 0 ? (
-              <div
-                data-testid="cel-filter-empty"
-                className="flex flex-col items-center justify-center gap-1.5 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-4 text-center text-[11px] text-[var(--text-secondary)]"
-              >
-                <span>条件に一致するセル区間が見つかりませんでした。</span>
-                <button
-                  type="button"
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={() => {
-                    dirtyFieldsRef.current.delete("filter-search");
-                    delete lastValidRef.current["filter-search"];
-                    setFieldError("filter-search", null);
-                    setFilterQuery("");
-                    setFilterStatus("all");
-                  }}
-                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                >
-                  絞り込みを解除
-                </button>
-              </div>
-            ) : (
-              <div
-                data-testid="cel-timesheet-grid"
-                className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"
-              >
-                {withStableDupKeys(filteredSheet.layers, (l) => l.id).map(
-                  ({ item: layer, key: lKey }) => (
-                    <section
-                      key={lKey}
-                      data-testid={`cel-layer-${layer.id}`}
-                      className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] pb-1">
-                        <span className="inline-flex min-w-0 items-center gap-1 font-semibold text-[var(--text-primary)]">
-                          <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-                          <span className="min-w-0 break-words">{layer.name}</span>
-                        </span>
-                        <span className="text-[10px] tabular-nums text-[var(--text-secondary)]">
-                          {layer.exposures.length} 区間
-                        </span>
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        {withStableDupKeys(layer.exposures, (r) => r.id).map(
-                          ({ item: run, key: rKey }) => {
-                            const label = run.cellKey
-                              ? (layer.cellLabels[run.cellKey] ?? "未登録")
-                              : "空セル（透過）";
-                            const isSelected =
-                              selectedLayer?.id === layer.id && selectedRun?.id === run.id;
-                            const isCurrent =
-                              resolvedSource >= run.startFrame &&
-                              resolvedSource < run.startFrame + run.durationFrames;
-                            return (
-                              <button
-                                key={rKey}
-                                type="button"
-                                data-testid={`cel-run-${run.id}`}
-                                onKeyDown={guardButtonKeyDown}
-                                onClick={() => syncEditorFromRun(layer.id, run.id)}
-                                className={`flex w-full min-w-0 flex-col gap-0.5 rounded-[2px] border px-2 py-1 text-left text-[11px] transition-colors ${
-                                  isSelected
-                                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                                    : run.cellKey === null
-                                      ? "border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)]"
-                                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
-                                }`}
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-1 tabular-nums">
-                                  <span className="font-semibold">
-                                    {isCurrent ? "▸ " : ""}
-                                    {run.startFrame + 1}〜{run.startFrame + run.durationFrames} コマ
-                                  </span>
-                                  <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                                    {run.hold ? "止め" : `${run.durationFrames}コマ打ち`}
-                                  </span>
-                                </div>
-                                <div className="min-w-0 break-words text-[10px] text-[var(--text-secondary)]">
-                                  {label}
-                                </div>
-                              </button>
-                            );
-                          },
-                        )}
-                      </div>
-                    </section>
-                  ),
-                )}
-              </div>
-            )}
-
-            {/* Quick Operations (preserved from #490) */}
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
-                <div className="min-w-0 break-words font-semibold text-[var(--text-primary)]">
-                  同じ口の絵を一括で更新（{mouthAUsages} 箇所に反映）
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <input
-                    id={mouthInputId}
-                    type="text"
-                    value={mouthDraft}
-                    aria-label="口Aの新しい絵名"
-                    aria-invalid={Boolean(fieldErrors["mouth-draft"]) || undefined}
-                    aria-describedby={fieldErrors["mouth-draft"] ? mouthErrId : undefined}
-                    onFocus={() => handleFieldFocus("mouth-draft", mouthDraft)}
-                    onBlur={() => handleFieldBlur("mouth-draft")}
-                    onChange={(e) => {
-                      dirtyFieldsRef.current.add("mouth-draft");
-                      setMouthDraft(e.target.value);
-                      if (fieldErrors["mouth-draft"]) setFieldError("mouth-draft", null);
-                    }}
-                    onKeyDown={(e) =>
-                      guardInputKeyDown(e, handleUpdateMouth, () => {
-                        revertField("mouth-draft");
-                      })
-                    }
-                    className="min-w-[120px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    data-testid="cel-update-mouth-btn"
-                    onKeyDown={guardButtonKeyDown}
-                    onClick={handleUpdateMouth}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    <span>一括反映</span>
-                  </button>
-                </div>
-                {fieldErrors["mouth-draft"] && (
-                  <div
-                    id={mouthErrId}
-                    role="alert"
-                    className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
-                  >
-                    {fieldErrors["mouth-draft"]}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex min-w-0 flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
-                <div className="min-w-0 break-words font-semibold text-[var(--text-primary)]">
-                  まばたきを 1 コマだけ独立移動（体・口は不変）
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="cel-blink-prev-btn"
-                    onKeyDown={guardButtonKeyDown}
-                    onClick={() => handleShiftBlink(-1)}
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  >
-                    <ArrowLeft className="h-3 w-3" />
-                    <span>1コマ前へ</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="cel-blink-next-btn"
-                    onKeyDown={guardButtonKeyDown}
-                    onClick={() => handleShiftBlink(1)}
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  >
-                    <span>1コマ後へ</span>
-                    <ArrowRight className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Selected Exposure Inspector & XDTS Bridge */}
-          <aside className="flex w-full min-w-0 shrink-0 flex-col gap-2.5 lg:w-[360px]">
-            {/* Exposure Editor */}
-            <section
-              data-testid="cel-editor-panel"
-              className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] pb-1">
-                <span className="font-semibold text-[var(--text-primary)]">選択区間の編集</span>
-                {selectedLayer && selectedRun && (
-                  <span className="text-[10px] text-[var(--text-secondary)]">
-                    {selectedLayer.name} / {selectedRun.startFrame + 1}〜
-                    {selectedRun.startFrame + selectedRun.durationFrames} コマ
-                  </span>
-                )}
-              </div>
-
-              {selectedLayer && selectedRun ? (
-                <>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    <label
-                      htmlFor={editStartId}
-                      className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]"
-                    >
-                      <span>開始コマ</span>
-                      <input
-                        id={editStartId}
-                        type="text"
-                        inputMode="numeric"
-                        data-testid="cel-edit-start"
-                        aria-invalid={Boolean(fieldErrors["edit-start"]) || undefined}
-                        aria-describedby={fieldErrors["edit-start"] ? editStartErrId : undefined}
-                        value={editStart}
-                        onFocus={() => handleFieldFocus("edit-start", editStart)}
-                        onBlur={() => handleFieldBlur("edit-start")}
-                        onChange={(e) => {
-                          dirtyFieldsRef.current.add("edit-start");
-                          setEditStart(e.target.value);
-                          if (fieldErrors["edit-start"]) setFieldError("edit-start", null);
-                        }}
-                        onKeyDown={(e) =>
-                          guardInputKeyDown(e, handleApplyEdit, () => {
-                            revertField("edit-start");
-                          })
-                        }
-                        className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
-                      />
-                    </label>
-                    <label
-                      htmlFor={editDurId}
-                      className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]"
-                    >
-                      <span>尺（コマ数）</span>
-                      <input
-                        id={editDurId}
-                        type="text"
-                        inputMode="numeric"
-                        data-testid="cel-edit-duration"
-                        aria-invalid={Boolean(fieldErrors["edit-duration"]) || undefined}
-                        aria-describedby={fieldErrors["edit-duration"] ? editDurErrId : undefined}
-                        value={editDuration}
-                        onFocus={() => handleFieldFocus("edit-duration", editDuration)}
-                        onBlur={() => handleFieldBlur("edit-duration")}
-                        onChange={(e) => {
-                          dirtyFieldsRef.current.add("edit-duration");
-                          setEditDuration(e.target.value);
-                          if (fieldErrors["edit-duration"]) setFieldError("edit-duration", null);
-                        }}
-                        onKeyDown={(e) =>
-                          guardInputKeyDown(e, handleApplyEdit, () => {
-                            revertField("edit-duration");
-                          })
-                        }
-                        className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
-                      />
-                    </label>
-                  </div>
-                  {fieldErrors["edit-start"] && (
-                    <div
-                      id={editStartErrId}
-                      role="alert"
-                      className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
-                    >
-                      {fieldErrors["edit-start"]}
-                    </div>
-                  )}
-                  {fieldErrors["edit-duration"] && (
-                    <div
-                      id={editDurErrId}
-                      role="alert"
-                      className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
-                    >
-                      {fieldErrors["edit-duration"]}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-1">
-                    {([1, 2, 3] as const).map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        data-testid={`cel-preset-${n}`}
-                        onKeyDown={guardButtonKeyDown}
-                        onClick={() => handlePresetDuration(n)}
-                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
-                      >
-                        {n}コマ打ち
-                      </button>
-                    ))}
-                    <label className="ml-auto inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
-                      <input
-                        type="checkbox"
-                        data-testid="cel-edit-hold"
-                        checked={editHold}
-                        onChange={(e) => setEditHold(e.target.checked)}
-                      />
-                      <span>止め</span>
-                    </label>
-                  </div>
-
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
-                    <span>絵の割り当て</span>
-                    <select
-                      data-testid="cel-edit-cell-select"
-                      value={editCellChoice}
-                      onChange={(e) => setEditCellChoice(e.target.value)}
-                      className="min-w-0 max-w-full rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 py-1 text-[11px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
-                    >
-                      <option value={BLANK_OPTION}>空セル（透過）</option>
-                      {withStableDupKeys(Object.entries(selectedLayer.cellLabels), ([k]) => k).map(
-                        ({ item: [, label], key: optKey }, idx) => (
+                        <option value={BLANK_OPTION}>空セル（透過）</option>
+                        {withStableDupKeys(
+                          Object.entries(selectedLayer.cellLabels),
+                          ([k]) => k,
+                        ).map(({ item: [, label], key: optKey }, idx) => (
                           <option key={optKey} value={String(idx)}>
                             {label}
                           </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
+                        ))}
+                      </select>
+                    </label>
 
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    <input
-                      id={editNewKeyId}
-                      type="text"
-                      data-testid="cel-edit-new-key"
-                      aria-label="新しい絵の番号"
-                      aria-invalid={Boolean(fieldErrors["edit-new-key"]) || undefined}
-                      aria-describedby={fieldErrors["edit-new-key"] ? editNewKeyErrId : undefined}
-                      placeholder="新しい絵の番号（例: 3）"
-                      value={editNewKey}
-                      onFocus={() => handleFieldFocus("edit-new-key", editNewKey)}
-                      onBlur={() => handleFieldBlur("edit-new-key")}
-                      onChange={(e) => {
-                        dirtyFieldsRef.current.add("edit-new-key");
-                        setEditNewKey(e.target.value);
-                        if (fieldErrors["edit-new-key"]) setFieldError("edit-new-key", null);
-                      }}
-                      onKeyDown={(e) =>
-                        guardInputKeyDown(e, handleApplyEdit, () => {
-                          revertField("edit-new-key");
-                        })
-                      }
-                      className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
-                    />
-                    <input
-                      id={editNewLabelId}
-                      type="text"
-                      data-testid="cel-edit-new-label"
-                      aria-label="新しい絵名"
-                      aria-invalid={Boolean(fieldErrors["edit-new-label"]) || undefined}
-                      aria-describedby={
-                        fieldErrors["edit-new-label"] ? editNewLabelErrId : undefined
-                      }
-                      placeholder="絵名（例: 口C（う））"
-                      value={editNewLabel}
-                      onFocus={() => handleFieldFocus("edit-new-label", editNewLabel)}
-                      onBlur={() => handleFieldBlur("edit-new-label")}
-                      onChange={(e) => {
-                        dirtyFieldsRef.current.add("edit-new-label");
-                        setEditNewLabel(e.target.value);
-                        if (fieldErrors["edit-new-label"]) setFieldError("edit-new-label", null);
-                      }}
-                      onKeyDown={(e) =>
-                        guardInputKeyDown(e, handleApplyEdit, () => {
-                          revertField("edit-new-label");
-                        })
-                      }
-                      className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
-                    />
-                  </div>
-                  {fieldErrors["edit-new-key"] && (
-                    <div
-                      id={editNewKeyErrId}
-                      role="alert"
-                      className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
-                    >
-                      {fieldErrors["edit-new-key"]}
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      <input
+                        id={editNewKeyId}
+                        type="text"
+                        data-testid="cel-edit-new-key"
+                        aria-label="新しい絵の番号"
+                        aria-invalid={Boolean(fieldErrors["edit-new-key"]) || undefined}
+                        aria-describedby={fieldErrors["edit-new-key"] ? editNewKeyErrId : undefined}
+                        placeholder="新しい絵の番号（例: 3）"
+                        value={editNewKey}
+                        onFocus={() => handleFieldFocus("edit-new-key", editNewKey)}
+                        onBlur={() => handleFieldBlur("edit-new-key")}
+                        onChange={(e) => {
+                          dirtyFieldsRef.current.add("edit-new-key");
+                          setEditNewKey(e.target.value);
+                          if (fieldErrors["edit-new-key"]) setFieldError("edit-new-key", null);
+                        }}
+                        onKeyDown={(e) =>
+                          guardInputKeyDown(e, handleApplyEdit, () => {
+                            revertField("edit-new-key");
+                          })
+                        }
+                        className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                      <input
+                        id={editNewLabelId}
+                        type="text"
+                        data-testid="cel-edit-new-label"
+                        aria-label="新しい絵名"
+                        aria-invalid={Boolean(fieldErrors["edit-new-label"]) || undefined}
+                        aria-describedby={
+                          fieldErrors["edit-new-label"] ? editNewLabelErrId : undefined
+                        }
+                        placeholder="絵名（例: 口C（う））"
+                        value={editNewLabel}
+                        onFocus={() => handleFieldFocus("edit-new-label", editNewLabel)}
+                        onBlur={() => handleFieldBlur("edit-new-label")}
+                        onChange={(e) => {
+                          dirtyFieldsRef.current.add("edit-new-label");
+                          setEditNewLabel(e.target.value);
+                          if (fieldErrors["edit-new-label"]) setFieldError("edit-new-label", null);
+                        }}
+                        onKeyDown={(e) =>
+                          guardInputKeyDown(e, handleApplyEdit, () => {
+                            revertField("edit-new-label");
+                          })
+                        }
+                        className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
                     </div>
-                  )}
-                  {fieldErrors["edit-new-label"] && (
-                    <div
-                      id={editNewLabelErrId}
-                      role="alert"
-                      className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
-                    >
-                      {fieldErrors["edit-new-label"]}
-                    </div>
-                  )}
+                    {fieldErrors["edit-new-key"] && (
+                      <div
+                        id={editNewKeyErrId}
+                        role="alert"
+                        className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {fieldErrors["edit-new-key"]}
+                      </div>
+                    )}
+                    {fieldErrors["edit-new-label"] && (
+                      <div
+                        id={editNewLabelErrId}
+                        role="alert"
+                        className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {fieldErrors["edit-new-label"]}
+                      </div>
+                    )}
 
+                    <button
+                      type="button"
+                      data-testid="cel-edit-apply-btn"
+                      onKeyDown={guardButtonKeyDown}
+                      onClick={handleApplyEdit}
+                      className="w-full rounded-[3px] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                    >
+                      この内容で区間を更新
+                    </button>
+
+                    <div className="grid grid-cols-2 gap-1 border-t border-[var(--border-subtle)] pt-2 sm:grid-cols-4">
+                      <button
+                        type="button"
+                        data-testid="cel-add-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={handleAddAfter}
+                        className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>追加</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="cel-dup-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={handleDuplicate}
+                        className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>複製</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="cel-copy-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={handleCopy}
+                        className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
+                      >
+                        <ClipboardCopy className="h-3 w-3" />
+                        <span>コピー</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="cel-delete-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={handleDelete}
+                        className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)] enabled:hover:bg-[var(--btn-danger-bg-hover)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>削除</span>
+                      </button>
+                    </div>
+
+                    {/* Paste target controls */}
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      <select
+                        data-testid="cel-paste-layer"
+                        aria-label="貼り付け先の層"
+                        value={pasteLayerId}
+                        onChange={(e) => setPasteLayerId(e.target.value)}
+                        className="min-w-0 max-w-full rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 py-1 text-[11px] text-[var(--select-fg)]"
+                      >
+                        {withStableDupKeys(sheet.layers, (l) => l.id).map(
+                          ({ item: l, key: lKey }) => (
+                            <option key={lKey} value={l.id}>
+                              {l.name}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                      <input
+                        id={pasteStartId}
+                        type="text"
+                        inputMode="numeric"
+                        data-testid="cel-paste-start"
+                        aria-label="貼り付け開始コマ"
+                        aria-invalid={Boolean(fieldErrors["paste-start"]) || undefined}
+                        aria-describedby={fieldErrors["paste-start"] ? pasteStartErrId : undefined}
+                        value={pasteStart}
+                        onFocus={() => handleFieldFocus("paste-start", pasteStart)}
+                        onBlur={() => handleFieldBlur("paste-start")}
+                        onChange={(e) => {
+                          dirtyFieldsRef.current.add("paste-start");
+                          setPasteStart(e.target.value);
+                          if (fieldErrors["paste-start"]) setFieldError("paste-start", null);
+                        }}
+                        onKeyDown={(e) =>
+                          guardInputKeyDown(e, handlePaste, () => {
+                            revertField("paste-start");
+                          })
+                        }
+                        className="w-[62px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-center text-[11px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        data-testid="cel-paste-btn"
+                        onKeyDown={guardButtonKeyDown}
+                        onClick={handlePaste}
+                        className="inline-flex min-w-[104px] flex-1 items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
+                      >
+                        <ClipboardPaste className="h-3 w-3 shrink-0" />
+                        <span>指定位置に貼付</span>
+                      </button>
+                    </div>
+                    {fieldErrors["paste-start"] && (
+                      <div
+                        id={pasteStartErrId}
+                        role="alert"
+                        className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {fieldErrors["paste-start"]}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    左の表から編集したい区間をクリックしてください。
+                  </p>
+                )}
+              </section>
+
+              {/* XDTS Bidirectional Bridge */}
+              <section
+                data-testid="cel-xdts-bridge"
+                className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+              >
+                <div className="font-semibold text-[var(--text-primary)]">
+                  標準タイムシート（XDTS）双方向変換
+                </div>
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
                   <button
                     type="button"
-                    data-testid="cel-edit-apply-btn"
+                    data-testid="cel-xdts-export-btn"
                     onKeyDown={guardButtonKeyDown}
-                    onClick={handleApplyEdit}
-                    className="w-full rounded-[3px] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                    onClick={handleExportXdts}
+                    className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--bg-active)]"
                   >
-                    この内容で区間を更新
+                    <span>XDTS へ書き出し</span>
                   </button>
-
-                  <div className="grid grid-cols-2 gap-1 border-t border-[var(--border-subtle)] pt-2 sm:grid-cols-4">
-                    <button
-                      type="button"
-                      data-testid="cel-add-btn"
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={handleAddAfter}
-                      className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>追加</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="cel-dup-btn"
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={handleDuplicate}
-                      className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
-                    >
-                      <Copy className="h-3 w-3" />
-                      <span>複製</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="cel-copy-btn"
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={handleCopy}
-                      className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
-                    >
-                      <ClipboardCopy className="h-3 w-3" />
-                      <span>コピー</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="cel-delete-btn"
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={handleDelete}
-                      className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)] enabled:hover:bg-[var(--btn-danger-bg-hover)]"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>削除</span>
-                    </button>
-                  </div>
-
-                  {/* Paste target controls */}
-                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                    <select
-                      data-testid="cel-paste-layer"
-                      aria-label="貼り付け先の層"
-                      value={pasteLayerId}
-                      onChange={(e) => setPasteLayerId(e.target.value)}
-                      className="min-w-0 max-w-full rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 py-1 text-[11px] text-[var(--select-fg)]"
-                    >
-                      {withStableDupKeys(sheet.layers, (l) => l.id).map(
-                        ({ item: l, key: lKey }) => (
-                          <option key={lKey} value={l.id}>
-                            {l.name}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                    <input
-                      id={pasteStartId}
-                      type="text"
-                      inputMode="numeric"
-                      data-testid="cel-paste-start"
-                      aria-label="貼り付け開始コマ"
-                      aria-invalid={Boolean(fieldErrors["paste-start"]) || undefined}
-                      aria-describedby={fieldErrors["paste-start"] ? pasteStartErrId : undefined}
-                      value={pasteStart}
-                      onFocus={() => handleFieldFocus("paste-start", pasteStart)}
-                      onBlur={() => handleFieldBlur("paste-start")}
-                      onChange={(e) => {
-                        dirtyFieldsRef.current.add("paste-start");
-                        setPasteStart(e.target.value);
-                        if (fieldErrors["paste-start"]) setFieldError("paste-start", null);
-                      }}
-                      onKeyDown={(e) =>
-                        guardInputKeyDown(e, handlePaste, () => {
-                          revertField("paste-start");
-                        })
-                      }
-                      className="w-[62px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-center text-[11px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      data-testid="cel-paste-btn"
-                      onKeyDown={guardButtonKeyDown}
-                      onClick={handlePaste}
-                      className="inline-flex min-w-[104px] flex-1 items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)]"
-                    >
-                      <ClipboardPaste className="h-3 w-3 shrink-0" />
-                      <span>指定位置に貼付</span>
-                    </button>
-                  </div>
-                  {fieldErrors["paste-start"] && (
-                    <div
-                      id={pasteStartErrId}
-                      role="alert"
-                      className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
-                    >
-                      {fieldErrors["paste-start"]}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  左の表から編集したい区間をクリックしてください。
-                </p>
-              )}
-            </section>
-
-            {/* XDTS Bidirectional Bridge */}
-            <section
-              data-testid="cel-xdts-bridge"
-              className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
-            >
-              <div className="font-semibold text-[var(--text-primary)]">
-                標準タイムシート（XDTS）双方向変換
-              </div>
-              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                <button
-                  type="button"
-                  data-testid="cel-xdts-export-btn"
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={handleExportXdts}
-                  className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--bg-active)]"
-                >
-                  <span>XDTS へ書き出し</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="cel-xdts-copy-btn"
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={handleCopyXdts}
-                  className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                >
-                  <ClipboardCopy className="h-3 w-3" />
-                  <span>コピー</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="cel-xdts-download-btn"
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={handleDownloadXdts}
-                  className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                >
-                  <Download className="h-3 w-3" />
-                  <span>ファイル保存</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="cel-xdts-open-studio-btn"
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={handleOpenInXdtsStudio}
-                  className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  <span>スタジオへ渡す</span>
-                </button>
-              </div>
-              <textarea
-                id={xdtsTextId}
-                data-testid="cel-xdts-textarea"
-                aria-label="XDTS データ"
-                aria-invalid={Boolean(fieldErrors["xdts-text"]) || undefined}
-                aria-describedby={xdtsStatus?.tone === "error" ? xdtsStatusId : undefined}
-                rows={4}
-                value={xdtsText}
-                onFocus={() => handleFieldFocus("xdts-text", xdtsText)}
-                onBlur={() => handleFieldBlur("xdts-text")}
-                onChange={(e) => {
-                  dirtyFieldsRef.current.add("xdts-text");
-                  setXdtsText(e.target.value);
-                  if (fieldErrors["xdts-text"]) setFieldError("xdts-text", null);
-                }}
-                onKeyDown={(e) =>
-                  guardInputKeyDown(e, undefined, () => {
-                    revertField("xdts-text");
-                  })
-                }
-                placeholder="XDTS 形式のデータを貼り付けるか「XDTS へ書き出し」を押してください"
-                className="w-full resize-y rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
-              />
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  data-testid="cel-xdts-import-btn"
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={handleImportXdts}
-                  className="inline-flex min-w-[120px] flex-1 items-center justify-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
-                >
-                  <Upload className="h-3 w-3" />
-                  <span>XDTS から取り込む</span>
-                </button>
-                <button
-                  type="button"
-                  onKeyDown={guardButtonKeyDown}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
-                >
-                  <span>ファイル選択</span>
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".xdts,.json,.txt"
-                  data-testid="cel-xdts-file-input"
-                  onChange={handleXdtsFileChange}
-                  className="hidden"
+                  <button
+                    type="button"
+                    data-testid="cel-xdts-copy-btn"
+                    onKeyDown={guardButtonKeyDown}
+                    onClick={handleCopyXdts}
+                    className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ClipboardCopy className="h-3 w-3" />
+                    <span>コピー</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cel-xdts-download-btn"
+                    onKeyDown={guardButtonKeyDown}
+                    onClick={handleDownloadXdts}
+                    className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>ファイル保存</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cel-xdts-open-studio-btn"
+                    onKeyDown={guardButtonKeyDown}
+                    onClick={handleOpenInXdtsStudio}
+                    className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>スタジオへ渡す</span>
+                  </button>
+                </div>
+                <textarea
+                  id={xdtsTextId}
+                  data-testid="cel-xdts-textarea"
+                  aria-label="XDTS データ"
+                  aria-invalid={Boolean(fieldErrors["xdts-text"]) || undefined}
+                  aria-describedby={xdtsStatus?.tone === "error" ? xdtsStatusId : undefined}
+                  rows={4}
+                  value={xdtsText}
+                  onFocus={() => handleFieldFocus("xdts-text", xdtsText)}
+                  onBlur={() => handleFieldBlur("xdts-text")}
+                  onChange={(e) => {
+                    dirtyFieldsRef.current.add("xdts-text");
+                    setXdtsText(e.target.value);
+                    if (fieldErrors["xdts-text"]) setFieldError("xdts-text", null);
+                  }}
+                  onKeyDown={(e) =>
+                    guardInputKeyDown(e, undefined, () => {
+                      revertField("xdts-text");
+                    })
+                  }
+                  placeholder="XDTS 形式のデータを貼り付けるか「XDTS へ書き出し」を押してください"
+                  className="w-full resize-y rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
                 />
-              </div>
-              {xdtsStatus && (
-                <p
-                  id={xdtsStatusId}
-                  role={xdtsStatus.tone === "error" ? "alert" : "status"}
-                  data-testid="cel-xdts-status"
-                  className={`m-0 min-w-0 break-words text-[10px] leading-snug ${
-                    xdtsStatus.tone === "error"
-                      ? "text-[var(--btn-danger-fg)]"
-                      : "text-[var(--status-ok)]"
-                  }`}
-                >
-                  {xdtsStatus.message}
-                </p>
-              )}
-            </section>
-          </aside>
-        </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="cel-xdts-import-btn"
+                    onKeyDown={guardButtonKeyDown}
+                    onClick={handleImportXdts}
+                    className="inline-flex min-w-[120px] flex-1 items-center justify-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                  >
+                    <Upload className="h-3 w-3" />
+                    <span>XDTS から取り込む</span>
+                  </button>
+                  <button
+                    type="button"
+                    onKeyDown={guardButtonKeyDown}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
+                  >
+                    <span>ファイル選択</span>
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".xdts,.json,.txt"
+                    data-testid="cel-xdts-file-input"
+                    onChange={handleXdtsFileChange}
+                    className="hidden"
+                  />
+                </div>
+                {xdtsStatus && (
+                  <p
+                    id={xdtsStatusId}
+                    role={xdtsStatus.tone === "error" ? "alert" : "status"}
+                    data-testid="cel-xdts-status"
+                    className={`m-0 min-w-0 break-words text-[10px] leading-snug ${
+                      xdtsStatus.tone === "error"
+                        ? "text-[var(--btn-danger-fg)]"
+                        : "text-[var(--status-ok)]"
+                    }`}
+                  >
+                    {xdtsStatus.message}
+                  </p>
+                )}
+              </section>
+            </aside>
+          </div>
+        )}
       </div>
     </div>
   );
