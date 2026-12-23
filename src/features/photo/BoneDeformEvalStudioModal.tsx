@@ -79,6 +79,89 @@ function toSvgPolygonPoints(points: readonly Point2D[]): string {
   return points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
 }
 
+const MAX_BONE_IMPORT_BYTES = 2 * 1024 * 1024;
+const MAX_MANUAL_HANDWORK_MINUTES = 10_000;
+const ALLOWED_BONE_IMPORT_MIMES = new Set(["application/json", "text/json", "text/plain"]);
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+/**
+ * Strips C0/C1 control characters, DEL, and Unicode line/paragraph separators (U+2028/U+2029).
+ */
+function stripUnsafeCharsForBone(raw: string): { value: string; adjusted: boolean } {
+  let out = "";
+  let adjusted = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (
+      code < 0x20 ||
+      code === 0x7f ||
+      (code >= 0x80 && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      adjusted = true;
+      continue;
+    }
+    out += raw[i];
+  }
+  return { value: out, adjusted };
+}
+
+function getActiveWindowEscapeEvent(): {
+  type?: string;
+  key?: string;
+  repeat?: boolean;
+} | null {
+  if (typeof window === "undefined") return null;
+  const ev = (window as { event?: { type?: string; key?: string; repeat?: boolean } }).event;
+  return ev ?? null;
+}
+
+function sanitizeDecodedJsonValue(value: unknown): { value: unknown; adjustedCount: number } {
+  if (typeof value === "string") {
+    const clean = stripUnsafeCharsForBone(value);
+    return { value: clean.value, adjustedCount: clean.adjusted ? 1 : 0 };
+  }
+  if (Array.isArray(value)) {
+    let adjustedCount = 0;
+    const next = value.map((item) => {
+      const res = sanitizeDecodedJsonValue(item);
+      adjustedCount += res.adjustedCount;
+      return res.value;
+    });
+    return { value: next, adjustedCount };
+  }
+  if (typeof value === "object" && value !== null) {
+    let adjustedCount = 0;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const cleanVal = sanitizeDecodedJsonValue(v);
+      adjustedCount += cleanVal.adjustedCount;
+      out[k] = cleanVal.value;
+    }
+    return { value: out, adjustedCount };
+  }
+  return { value, adjustedCount: 0 };
+}
+
+function validateBoneImportFileMeta(file: File): string | null {
+  const mimeBase = (file.type || "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const hasJsonExt = file.name.trim().toLowerCase().endsWith(".json");
+  if (!hasJsonExt) {
+    return "対応していないファイル拡張子です。JSON ファイル（.json）を選択してください。";
+  }
+  if (mimeBase.length > 0 && !ALLOWED_BONE_IMPORT_MIMES.has(mimeBase)) {
+    return "対応していないファイル形式です。JSON ファイル（.json）を選択してください。";
+  }
+  if (file.size > MAX_BONE_IMPORT_BYTES) {
+    return "ファイルサイズが大きすぎます（上限 2 MB）。内容を分割して再度選択してください。";
+  }
+  return null;
+}
+
 export interface BoneDeformArmCanvasSvgProps {
   readonly geometry: BoneDeformVisualGeometry;
   readonly costume: BoneCostumeDefinition;
@@ -264,19 +347,24 @@ export function BoneDeformArmCanvasSvg({
         {/* 重み付きメッシュ格子表示 */}
         {showMeshGrid && (
           <g opacity={geometry.method === "weighted_mesh" ? 0.85 : 0.45}>
-            {geometry.meshRings.map((ring) => {
-              const pts = toSvgPolygonPoints(ring);
-              return (
-                <polyline
-                  key={pts}
-                  points={pts}
-                  fill="none"
-                  stroke={geometry.method === "weighted_mesh" ? "#0284c7" : "#64748b"}
-                  strokeWidth="0.9"
-                  strokeDasharray={geometry.method === "weighted_mesh" ? undefined : "2 2"}
-                />
-              );
-            })}
+            {(() => {
+              const seen = new Map<string, number>();
+              return geometry.meshRings.map((ring) => {
+                const pts = toSvgPolygonPoints(ring);
+                const count = (seen.get(pts) ?? 0) + 1;
+                seen.set(pts, count);
+                return (
+                  <polyline
+                    key={count === 1 ? `ring_${pts}` : `ring_${pts}#${count}`}
+                    points={pts}
+                    fill="none"
+                    stroke={geometry.method === "weighted_mesh" ? "#0284c7" : "#64748b"}
+                    strokeWidth="0.9"
+                    strokeDasharray={geometry.method === "weighted_mesh" ? undefined : "2 2"}
+                  />
+                );
+              });
+            })()}
             {[0, 1, 2].map((colIdx) => (
               <polyline
                 key={`col_${colIdx}`}
@@ -339,55 +427,68 @@ export function BoneDeformArmCanvasSvg({
 
         {/* 輪郭の隙間・不自然な伸び・袖つぶれの自動検出ハイライト（重なり防止の固定レーン配置＋リーダー線） */}
         {showDefectOverlay &&
-          geometry.defects.map((defect) => {
-            const strokeColor = defect.severity === "error" ? "#dc2626" : "#b45309";
-            const fillColor =
-              defect.severity === "error" ? "rgba(220, 38, 38, 0.14)" : "rgba(180, 83, 9, 0.16)";
-            const tagPos =
-              defect.kind === "unnatural_stretch"
-                ? { x: 178, y: 10 }
-                : defect.kind === "sleeve_crush"
-                  ? { x: 178, y: 34 }
-                  : { x: 178, y: 196 };
-            const targetCenterX = defect.region.x + defect.region.w / 2;
-            const targetCenterY = defect.region.y + defect.region.h / 2;
-            const anchorX = tagPos.x;
-            const anchorY = tagPos.y + 9;
-            return (
-              <g key={`${defect.kind}_${defect.value}`}>
-                <rect
-                  x={defect.region.x}
-                  y={defect.region.y}
-                  width={defect.region.w}
-                  height={defect.region.h}
-                  rx="4"
-                  fill={fillColor}
-                  stroke={strokeColor}
-                  strokeWidth="1.8"
-                  strokeDasharray="4 2"
-                />
-                <line
-                  x1={anchorX}
-                  y1={anchorY}
-                  x2={targetCenterX}
-                  y2={targetCenterY}
-                  stroke={strokeColor}
-                  strokeWidth="1.1"
-                  strokeDasharray="2 2"
-                />
-                <rect x={tagPos.x} y={tagPos.y} width="94" height="18" rx="3" fill={strokeColor} />
-                <text
-                  x={tagPos.x + 6}
-                  y={tagPos.y + 12.5}
-                  fill="#ffffff"
-                  fontSize="10"
-                  fontWeight="700"
-                >
-                  {defect.labelJa}
-                </text>
-              </g>
-            );
-          })}
+          (() => {
+            const seen = new Map<string, number>();
+            return geometry.defects.map((defect) => {
+              const strokeColor = defect.severity === "error" ? "#dc2626" : "#b45309";
+              const fillColor =
+                defect.severity === "error" ? "rgba(220, 38, 38, 0.14)" : "rgba(180, 83, 9, 0.16)";
+              const tagPos =
+                defect.kind === "unnatural_stretch"
+                  ? { x: 178, y: 10 }
+                  : defect.kind === "sleeve_crush"
+                    ? { x: 178, y: 34 }
+                    : { x: 178, y: 196 };
+              const targetCenterX = defect.region.x + defect.region.w / 2;
+              const targetCenterY = defect.region.y + defect.region.h / 2;
+              const anchorX = tagPos.x;
+              const anchorY = tagPos.y + 9;
+              const baseKey = `${defect.kind}_${defect.value}`;
+              const count = (seen.get(baseKey) ?? 0) + 1;
+              seen.set(baseKey, count);
+              return (
+                <g key={count === 1 ? baseKey : `${baseKey}#${count}`}>
+                  <rect
+                    x={defect.region.x}
+                    y={defect.region.y}
+                    width={defect.region.w}
+                    height={defect.region.h}
+                    rx="4"
+                    fill={fillColor}
+                    stroke={strokeColor}
+                    strokeWidth="1.8"
+                    strokeDasharray="4 2"
+                  />
+                  <line
+                    x1={anchorX}
+                    y1={anchorY}
+                    x2={targetCenterX}
+                    y2={targetCenterY}
+                    stroke={strokeColor}
+                    strokeWidth="1.1"
+                    strokeDasharray="2 2"
+                  />
+                  <rect
+                    x={tagPos.x}
+                    y={tagPos.y}
+                    width="94"
+                    height="18"
+                    rx="3"
+                    fill={strokeColor}
+                  />
+                  <text
+                    x={tagPos.x + 6}
+                    y={tagPos.y + 12.5}
+                    fill="#ffffff"
+                    fontSize="10"
+                    fontWeight="700"
+                  >
+                    {defect.labelJa}
+                  </text>
+                </g>
+              );
+            });
+          })()}
       </svg>
 
       {/* 下部メトリクス帯 */}
@@ -550,6 +651,7 @@ export function BoneDeformEvalStudioModal({
   const [manualHandworkDraft, setManualHandworkDraft] = useState<string>(() =>
     String(projectState.manualHandworkMinutesPerScene),
   );
+  const [manualInputError, setManualInputError] = useState<string | null>(null);
   const projectScopeKey = normalizeFavoriteScope(projectId);
   const [abByProject, setAbByProject] = useState<Record<string, BoneEvalAbPair>>({});
   const [historyByProject, setHistoryByProject] = useState<Record<string, BoneEvalHistoryStack>>(
@@ -563,9 +665,16 @@ export function BoneDeformEvalStudioModal({
   const [shareFormat, setShareFormat] = useState<BoneEvalShareFormat>("markdown");
   const [importPolicy, setImportPolicy] = useState<BoneEvalImportPolicy>("skip");
   const [importDraft, setImportDraft] = useState("");
+  const [importReading, setImportReading] = useState(false);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeImportReaderRef = useRef<FileReader | null>(null);
+  const importReadReqIdRef = useRef(0);
+  const importReadingRef = useRef(false);
+  importReadingRef.current = importReading;
+  const shareCopyReqIdRef = useRef(0);
+  const escapeHeldRef = useRef(false);
   const showShareDrawerRef = useRef(showShareDrawer);
   showShareDrawerRef.current = showShareDrawer;
   const skipManualBlurCommitRef = useRef(false);
@@ -686,9 +795,14 @@ export function BoneDeformEvalStudioModal({
     return countAbDifferences(currentComparisonSnap, otherSlot);
   }, [currentAbPair, currentComparisonSnap]);
 
+  const sanitizedPoseSearch = useMemo(
+    () => stripUnsafeCharsForBone(poseSearch).value,
+    [poseSearch],
+  );
   const filteredSortedPoses = useMemo(
-    () => filterAndSortSavedPoses(projectState.savedPoses, currentFavoriteNames, poseSearch),
-    [projectState.savedPoses, currentFavoriteNames, poseSearch],
+    () =>
+      filterAndSortSavedPoses(projectState.savedPoses, currentFavoriteNames, sanitizedPoseSearch),
+    [projectState.savedPoses, currentFavoriteNames, sanitizedPoseSearch],
   );
 
   const shareExportText = useMemo(
@@ -709,7 +823,7 @@ export function BoneDeformEvalStudioModal({
   const backdropMouseDownRef = useRef(false);
   const backdropGuardRef = useRef(
     createDualBackdropCloseGuard({
-      isBusy: () => false,
+      isBusy: () => importReadingRef.current,
       onClose: () => {
         boneDeformEvalActions.setPlayingMotionLoop(false);
         onCloseRef.current();
@@ -720,13 +834,42 @@ export function BoneDeformEvalStudioModal({
     }),
   );
 
-  // アンマウント時に再生停止・タイマー解除・未確定ドラッグ/背景ガード解放・遅延 Promise 無効化
+  const abortActiveImportReader = useCallback(() => {
+    importReadReqIdRef.current += 1;
+    const reader = activeImportReaderRef.current;
+    activeImportReaderRef.current = null;
+    importReadingRef.current = false;
+    setImportReading(false);
+    if (reader) {
+      try {
+        reader.abort();
+      } catch {
+        // Ignore abort errors on already completed readers.
+      }
+    }
+  }, []);
+
+  // アンマウント時に再生停止・タイマー解除・読込中断・未確定ドラッグ/背景ガード解放・遅延 Promise 無効化
   useEffect(() => {
     mountedRef.current = true;
     const guard = backdropGuardRef.current;
     return () => {
       mountedRef.current = false;
       scopeEpochRef.current += 1;
+      copyReqIdRef.current += 1;
+      shareCopyReqIdRef.current += 1;
+      importReadReqIdRef.current += 1;
+      escapeHeldRef.current = false;
+      const reader = activeImportReaderRef.current;
+      activeImportReaderRef.current = null;
+      importReadingRef.current = false;
+      if (reader) {
+        try {
+          reader.abort();
+        } catch {
+          // Ignore abort errors during unmount.
+        }
+      }
       clearCopyTimer();
       guard.reset();
       cancelSliderDrag();
@@ -736,17 +879,29 @@ export function BoneDeformEvalStudioModal({
     };
   }, [cancelSliderDrag, clearCopyTimer]);
 
-  // 開閉・案件切替時に背景ガード・コピー状態・タイマー・手作業時間下書き・未確定ドラッグを初期化
+  // 開閉・案件切替時に背景ガード・コピー状態・読込状態・タイマー・手作業時間下書き・未確定ドラッグを初期化
   const activeScopeKey = `${open ? "open" : "closed"}:${projectId ?? ""}`;
+  const prevProjectIdRef = useRef<string | null>(projectId);
   const manualMinutesRef = useRef(projectState.manualHandworkMinutesPerScene);
   manualMinutesRef.current = projectState.manualHandworkMinutesPerScene;
   useEffect(() => {
     if (!activeScopeKey) return;
     scopeEpochRef.current += 1;
     copyReqIdRef.current += 1;
+    shareCopyReqIdRef.current += 1;
+    escapeHeldRef.current = false;
+    abortActiveImportReader();
     clearCopyTimer();
     setCopiedReport(false);
     setCopyError(null);
+    setShareNotice(null);
+    setShareError(null);
+    setManualInputError(null);
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      setImportDraft("");
+      setPoseSearch("");
+    }
     skipManualBlurCommitRef.current = false;
     setManualHandworkDraft(String(manualMinutesRef.current));
     backdropMouseDownRef.current = false;
@@ -755,7 +910,7 @@ export function BoneDeformEvalStudioModal({
     if (!open && getBoneDeformEvalState().playingMotionLoop) {
       boneDeformEvalActions.setPlayingMotionLoop(false);
     }
-  }, [activeScopeKey, cancelSliderDrag, clearCopyTimer, open]);
+  }, [abortActiveImportReader, activeScopeKey, cancelSliderDrag, clearCopyTimer, open, projectId]);
 
   // 外部から確定値が更新された際に手作業時間入力欄の表示も同期する
   useEffect(() => {
@@ -795,22 +950,54 @@ export function BoneDeformEvalStudioModal({
 
   const escapeHandlerRef = useRef<() => void>(() => {});
   escapeHandlerRef.current = () => {
+    const winEv = getActiveWindowEscapeEvent();
+    if (
+      escapeHeldRef.current ||
+      (winEv?.type === "keydown" && winEv.key === "Escape" && winEv.repeat === true)
+    ) {
+      return;
+    }
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    if (activeEl && activeEl.tagName?.toUpperCase() === "SELECT") {
+      return;
+    }
+    if (importReadingRef.current) {
+      setShareNotice(null);
+      setShareError("ファイル読み込み中です。完了するまでお待ちください。");
+      return;
+    }
+    const isRealEscapeKeyDown = winEv?.type === "keydown" && winEv.key === "Escape";
     if (
       typeof document !== "undefined" &&
       manualInputRef.current &&
       document.activeElement === manualInputRef.current
     ) {
       skipManualBlurCommitRef.current = true;
+      setManualInputError(null);
       setManualHandworkDraft(String(manualMinutesRef.current));
       manualInputRef.current.blur();
+      if (isRealEscapeKeyDown) {
+        escapeHeldRef.current = true;
+      }
       return;
     }
-    if (blurFocusedTextEntryInModal(dialogRef.current)) return;
+    if (blurFocusedTextEntryInModal(dialogRef.current)) {
+      if (isRealEscapeKeyDown) {
+        escapeHeldRef.current = true;
+      }
+      return;
+    }
     if (showShareDrawerRef.current) {
       setShowShareDrawer(false);
       setShareNotice(null);
       setShareError(null);
+      if (isRealEscapeKeyDown) {
+        escapeHeldRef.current = true;
+      }
       return;
+    }
+    if (isRealEscapeKeyDown) {
+      escapeHeldRef.current = true;
     }
     boneDeformEvalActions.setPlayingMotionLoop(false);
     onCloseRef.current();
@@ -819,6 +1006,44 @@ export function BoneDeformEvalStudioModal({
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => escapeHandlerRef.current());
+  }, [open]);
+
+  // Escape 長押し抑止フラグを capture keyup / blur / visibilitychange で確実に解除（registerModalEscapeHandler 効果から分離）
+  useEffect(() => {
+    if (!open) {
+      escapeHeldRef.current = false;
+      return;
+    }
+    const clearHeld = () => {
+      escapeHeldRef.current = false;
+    };
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        escapeHeldRef.current = false;
+      }
+    };
+    const handleVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        escapeHeldRef.current = false;
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("keyup", handleKeyUp, true);
+      window.addEventListener("blur", clearHeld);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility);
+    }
+    return () => {
+      escapeHeldRef.current = false;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("keyup", handleKeyUp, true);
+        window.removeEventListener("blur", clearHeld);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility);
+      }
+    };
   }, [open]);
 
   useEffect(() => {
@@ -910,11 +1135,23 @@ export function BoneDeformEvalStudioModal({
   const commitManualHandworkDraft = () => {
     const trimmed = manualHandworkDraft.trim();
     const parsed = Number(trimmed);
-    if (trimmed.length === 0 || !Number.isFinite(parsed) || parsed < 1) {
+    if (
+      trimmed.length === 0 ||
+      !Number.isFinite(parsed) ||
+      parsed < 1 ||
+      parsed > MAX_MANUAL_HANDWORK_MINUTES
+    ) {
       setManualHandworkDraft(String(projectState.manualHandworkMinutesPerScene));
+      setManualInputError(
+        `手作業時間は 1〜${MAX_MANUAL_HANDWORK_MINUTES} 分の有限数値で入力してください。元の値（${projectState.manualHandworkMinutesPerScene}分）へ戻しました。`,
+      );
       return;
     }
-    const normalized = Math.max(1, Math.round(parsed * 10) / 10);
+    const normalized = Math.max(
+      1,
+      Math.min(MAX_MANUAL_HANDWORK_MINUTES, Math.round(parsed * 10) / 10),
+    );
+    setManualInputError(null);
     setManualHandworkDraft(String(normalized));
     if (normalized !== projectState.manualHandworkMinutesPerScene) {
       boneDeformEvalActions.updateManualHandworkMinutes(normalized, projectId);
@@ -922,7 +1159,9 @@ export function BoneDeformEvalStudioModal({
   };
 
   const handleSavePose = () => {
-    const res = boneDeformEvalActions.saveCurrentPose(newPoseName, newPoseNote, projectId);
+    const cleanName = stripUnsafeCharsForBone(newPoseName);
+    const cleanNote = stripUnsafeCharsForBone(newPoseNote);
+    const res = boneDeformEvalActions.saveCurrentPose(cleanName.value, cleanNote.value, projectId);
     if (res.ok) {
       const latest = res.state.savedPoses[res.state.savedPoses.length - 1];
       if (latest) setSelectedPoseId(latest.poseId);
@@ -1015,21 +1254,55 @@ export function BoneDeformEvalStudioModal({
   };
 
   const handleCopyShareExport = async () => {
-    setShareError(null);
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareExportText);
-        setShareNotice("クリップボードへコピーしました。");
-      } else {
-        setShareNotice("プレビュー欄から手動でコピーしてください。");
+    const epoch = scopeEpochRef.current;
+    const reqId = ++shareCopyReqIdRef.current;
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      if (
+        mountedRef.current &&
+        scopeEpochRef.current === epoch &&
+        shareCopyReqIdRef.current === reqId &&
+        openRef.current
+      ) {
+        setShareNotice(null);
+        setShareError("クリップボードを利用できません。プレビュー欄から手動でコピーしてください。");
       }
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(shareExportText);
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== epoch ||
+        shareCopyReqIdRef.current !== reqId ||
+        !openRef.current
+      ) {
+        return;
+      }
+      setShareError(null);
+      setShareNotice("クリップボードへコピーしました。");
     } catch {
-      setShareError("クリップボードへのコピーに失敗しました。");
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== epoch ||
+        shareCopyReqIdRef.current !== reqId ||
+        !openRef.current
+      ) {
+        return;
+      }
+      setShareNotice(null);
+      setShareError("クリップボードへのコピーに失敗しました。手動で選択してコピーしてください。");
     }
   };
 
   const handleDownloadShareExport = () => {
     setShareError(null);
+    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      setShareNotice(null);
+      setShareError("この環境ではファイル保存機能を利用できません。コピーして保存してください。");
+      return;
+    }
+    let url: string | null = null;
+    const a = document.createElement("a");
     try {
       const ext = shareFormat === "markdown" ? "md" : shareFormat === "csv" ? "csv" : "json";
       const mime =
@@ -1039,24 +1312,53 @@ export function BoneDeformEvalStudioModal({
             ? "text/csv;charset=utf-8"
             : "application/json;charset=utf-8";
       const blob = new Blob([shareExportText], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
+      url = URL.createObjectURL(blob);
       a.href = url;
       a.download = `bone-deform-eval.${ext}`;
       document.body.appendChild(a);
       a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
       setShareNotice(`bone-deform-eval.${ext} を保存しました。`);
     } catch {
+      setShareNotice(null);
       setShareError("ファイルの保存に失敗しました。");
+    } finally {
+      if (a.parentNode) {
+        a.parentNode.removeChild(a);
+      }
+      if (url && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(url);
+      }
     }
   };
 
   const handleApplyJsonImport = () => {
+    if (importReadingRef.current) {
+      setShareNotice(null);
+      setShareError("ファイル読み込み中です。完了するまでお待ちください。");
+      return;
+    }
     setShareError(null);
     setShareNotice(null);
-    const res = parseBoneEvalImportJson(projectState.savedPoses, importDraft, importPolicy);
+    if (utf8ByteLength(importDraft) > MAX_BONE_IMPORT_BYTES) {
+      setShareError(
+        "取り込みデータが大きすぎます（上限 2 MB）。内容を分割して再度お試しください。",
+      );
+      return;
+    }
+    let textForImport = importDraft;
+    let decodedAdjustedCount = 0;
+    const trimmed = importDraft.trim();
+    if (trimmed.length > 0) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const sanitized = sanitizeDecodedJsonValue(parsed);
+        decodedAdjustedCount = sanitized.adjustedCount;
+        textForImport = JSON.stringify(sanitized.value);
+      } catch {
+        // Leave raw text untouched so parseBoneEvalImportJson reports malformed JSON cleanly.
+      }
+    }
+    const res = parseBoneEvalImportJson(projectState.savedPoses, textForImport, importPolicy);
     if (!res.ok) {
       setShareError(res.error ?? "共有 JSON を読み込めませんでした。");
       return;
@@ -1107,23 +1409,120 @@ export function BoneDeformEvalStudioModal({
     if (res.protectedLockedCount > 0) {
       parts.push(`不変保護 ${res.protectedLockedCount}`);
     }
-    if (res.sanitizedCount > 0) {
-      parts.push(`補正 ${res.sanitizedCount}`);
+    if (res.sanitizedCount > 0 || decodedAdjustedCount > 0) {
+      parts.push(`補正 ${res.sanitizedCount + decodedAdjustedCount}`);
     }
     setShareNotice(`取り込み完了（${parts.join(" / ")}）`);
     setImportDraft("");
   };
 
-  const handlePickImportFile = async (file: File | null) => {
+  const handlePickImportFile = (file: File | null) => {
     if (!file) return;
-    setShareError(null);
-    try {
-      const text = await file.text();
-      setImportDraft(text);
-      setShareNotice("共有ファイルを読み込み欄へ反映しました。「読込」で確定します。");
-    } catch {
-      setShareError("ファイルの読み込みに失敗しました。");
+    const metaError = validateBoneImportFileMeta(file);
+    if (metaError) {
+      setShareNotice(null);
+      setShareError(metaError);
+      return;
     }
+    abortActiveImportReader();
+    const epoch = scopeEpochRef.current;
+    const reqId = ++importReadReqIdRef.current;
+    setShareError(null);
+    setShareNotice("共有ファイルを読み込み中です...");
+    importReadingRef.current = true;
+    setImportReading(true);
+
+    if (typeof FileReader === "undefined") {
+      importReadingRef.current = false;
+      setImportReading(false);
+      setShareNotice(null);
+      setShareError("この環境ではファイル読み込みを利用できません。内容を直接貼り付けてください。");
+      return;
+    }
+
+    const reader = new FileReader();
+    activeImportReaderRef.current = reader;
+
+    const isStale = () =>
+      !mountedRef.current ||
+      !openRef.current ||
+      scopeEpochRef.current !== epoch ||
+      importReadReqIdRef.current !== reqId;
+
+    const finalize = () => {
+      if (activeImportReaderRef.current === reader) {
+        activeImportReaderRef.current = null;
+      }
+      if (!isStale()) {
+        importReadingRef.current = false;
+        setImportReading(false);
+      }
+    };
+
+    reader.onload = () => {
+      if (isStale()) return;
+      finalize();
+      if (typeof reader.result !== "string") {
+        setShareNotice(null);
+        setShareError("共有ファイルをテキストとして読み込めませんでした。");
+        return;
+      }
+      if (utf8ByteLength(reader.result) > MAX_BONE_IMPORT_BYTES) {
+        setShareNotice(null);
+        setShareError(
+          "ファイルサイズが大きすぎます（上限 2 MB）。内容を分割して再度選択してください。",
+        );
+        return;
+      }
+      setImportDraft(reader.result);
+      setShareError(null);
+      setShareNotice("共有ファイルを読み込み欄へ反映しました。「読込」で確定します。");
+    };
+
+    reader.onerror = () => {
+      if (isStale()) return;
+      finalize();
+      setShareNotice(null);
+      setShareError("ファイルの読み込みに失敗しました。ファイル内容と権限を確認してください。");
+    };
+
+    reader.onabort = () => {
+      if (isStale()) return;
+      finalize();
+      setShareNotice(null);
+      setShareError("ファイルの読み込みが中断されました。再度選択してください。");
+    };
+
+    try {
+      reader.readAsText(file, "utf-8");
+    } catch {
+      if (!isStale()) {
+        finalize();
+        setShareNotice(null);
+        setShareError("ファイルの読み込みを開始できませんでした。");
+      }
+    }
+  };
+
+  const handleRequestCloseModal = () => {
+    if (importReadingRef.current) {
+      setShareNotice(null);
+      setShareError("ファイル読み込み中です。完了するまでお待ちください。");
+      return;
+    }
+    boneDeformEvalActions.setPlayingMotionLoop(false);
+    onClose();
+  };
+
+  const handleToggleShareDrawer = () => {
+    if (importReadingRef.current) {
+      setShareNotice(null);
+      setShareError("ファイル読み込み中です。完了するまでお待ちください。");
+      return;
+    }
+    setShowShareDrawer((prev) => !prev);
+    setShareNotice(null);
+    setShareError(null);
   };
 
   const jointSliders: ReadonlyArray<{
@@ -1146,6 +1545,10 @@ export function BoneDeformEvalStudioModal({
       onPointerDown={(e) => {
         const isBackdrop = e.button === 0 && e.target === e.currentTarget;
         backdropMouseDownRef.current = isBackdrop;
+        if (isBackdrop && importReadingRef.current) {
+          setShareNotice(null);
+          setShareError("ファイル読み込み中です。完了するまでお待ちください。");
+        }
         backdropGuardRef.current.pointerDown({
           pointerId: e.pointerId,
           button: e.button,
@@ -1165,6 +1568,10 @@ export function BoneDeformEvalStudioModal({
       onMouseDown={(e) => {
         const isBackdrop = e.button === 0 && e.target === e.currentTarget;
         backdropMouseDownRef.current = isBackdrop;
+        if (isBackdrop && importReadingRef.current) {
+          setShareNotice(null);
+          setShareError("ファイル読み込み中です。完了するまでお待ちください。");
+        }
         backdropGuardRef.current.mouseDown({
           button: e.button,
           isBackdropTarget: e.target === e.currentTarget,
@@ -1176,21 +1583,21 @@ export function BoneDeformEvalStudioModal({
           isBackdropTarget: e.target === e.currentTarget,
         });
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2 backdrop-blur-[1px] sm:p-3"
     >
       <div
         ref={dialogRef}
-        className="flex max-h-[92vh] w-[96vw] max-w-[1260px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl"
+        className="flex max-h-[94vh] w-[98vw] max-w-[1260px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl sm:max-h-[92vh] sm:w-[96vw]"
       >
         {/* ヘッダー */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 sm:px-3.5">
           <div className="flex min-w-0 items-center gap-2">
             <Bone className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
             <div className="min-w-0">
-              <h2 className="m-0 truncate text-[13px] font-semibold text-[var(--text-primary)]">
+              <h2 className="m-0 break-words text-[13px] font-semibold leading-snug text-[var(--text-primary)]">
                 切り絵ボーン・重み付きメッシュ変形 比較評価スタジオ
               </h2>
-              <p className="m-0 truncate text-[10.5px] text-[var(--text-secondary)]">
+              <p className="m-0 truncate text-[11px] text-[var(--text-secondary)]">
                 {projectState.baseArtwork.modelNameJa} ・ 表示衣装: {activeCostume.labelJa}
               </p>
             </div>
@@ -1225,12 +1632,9 @@ export function BoneDeformEvalStudioModal({
               type="button"
               data-testid="bone-share-toggle-btn"
               aria-expanded={showShareDrawer}
-              onClick={() => {
-                setShowShareDrawer((prev) => !prev);
-                setShareNotice(null);
-                setShareError(null);
-              }}
-              className={`flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] border px-2 text-[10px] font-medium ${
+              disabled={importReading}
+              onClick={handleToggleShareDrawer}
+              className={`flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                 showShareDrawer
                   ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -1249,10 +1653,7 @@ export function BoneDeformEvalStudioModal({
             <button
               type="button"
               data-testid="bone-studio-close-btn"
-              onClick={() => {
-                boneDeformEvalActions.setPlayingMotionLoop(false);
-                onClose();
-              }}
+              onClick={handleRequestCloseModal}
               className="flex h-7 w-7 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               aria-label="閉じる"
             >
@@ -1279,7 +1680,7 @@ export function BoneDeformEvalStudioModal({
                     recordHistoryBeforeChange();
                     boneDeformEvalActions.applyMotionPreset(preset.id, projectId);
                   }}
-                  className={`rounded-[3px] border px-2.5 py-1 text-[10.5px] font-semibold transition-colors ${
+                  className={`rounded-[3px] border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                     active
                       ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -1293,7 +1694,7 @@ export function BoneDeformEvalStudioModal({
               type="button"
               data-testid="bone-motion-loop-btn"
               onClick={() => boneDeformEvalActions.togglePlayingMotionLoop()}
-              className={`flex items-center gap-1 rounded-[3px] border px-2 py-1 text-[10.5px] font-medium ${
+              className={`flex items-center gap-1 rounded-[3px] border px-2 py-1 text-[11px] font-medium ${
                 storeState.playingMotionLoop
                   ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -1308,7 +1709,7 @@ export function BoneDeformEvalStudioModal({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -1475,7 +1876,7 @@ export function BoneDeformEvalStudioModal({
                 <button
                   type="button"
                   aria-label="台帳・共有パネルを閉じる"
-                  onClick={() => setShowShareDrawer(false)}
+                  onClick={handleToggleShareDrawer}
                   className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-3 w-3" />
@@ -1518,24 +1919,26 @@ export function BoneDeformEvalStudioModal({
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0] ?? null;
-                    void handlePickImportFile(file);
+                    handlePickImportFile(file);
                     e.target.value = "";
                   }}
                 />
                 <button
                   type="button"
                   data-testid="bone-import-file-btn"
+                  disabled={importReading}
                   onClick={() => importFileInputRef.current?.click()}
-                  className="flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                 >
                   <FileUp className="h-3 w-3" />
-                  <span>ファイル</span>
+                  <span>{importReading ? "読込中..." : "ファイル"}</span>
                 </button>
                 <button
                   type="button"
                   data-testid="bone-import-apply-btn"
+                  disabled={importReading}
                   onClick={handleApplyJsonImport}
-                  className="h-[24px] shrink-0 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                  className="h-[24px] shrink-0 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:border-[var(--accent-focus)] enabled:hover:bg-[var(--tone-blue-bg-hover)] enabled:hover:text-[var(--tone-blue-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                 >
                   読込
                 </button>
@@ -1550,7 +1953,7 @@ export function BoneDeformEvalStudioModal({
                 setShareError(null);
               }}
               onKeyDown={(e) => {
-                if (isImeComposingKeyEvent(e)) return;
+                if (isImeComposingKeyEvent(e) || e.repeat) return;
               }}
               rows={2}
               placeholder="共有 JSON データを貼り付けて「読込」を押してください（既存の採用済み姿勢は保護されます）"
@@ -1560,6 +1963,7 @@ export function BoneDeformEvalStudioModal({
             {shareNotice && (
               <p
                 role="status"
+                aria-live="polite"
                 data-testid="bone-share-notice"
                 className="m-0 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
               >
@@ -1569,6 +1973,7 @@ export function BoneDeformEvalStudioModal({
             {shareError && (
               <p
                 role="alert"
+                aria-live="assertive"
                 data-testid="bone-share-error"
                 className="m-0 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
               >
@@ -1616,7 +2021,7 @@ export function BoneDeformEvalStudioModal({
 
             {projectState.compareViewMode === "split" && (
               <div className="flex flex-col gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[var(--text-secondary)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
                   <span>右側の比較方式:</span>
                   <div className="flex items-center gap-1">
                     {(["bone", "weighted_mesh"] as const).map((m) => (
@@ -1651,7 +2056,7 @@ export function BoneDeformEvalStudioModal({
                   showMeshGrid={projectState.showMeshGrid}
                   showDefectOverlay={projectState.showDefectOverlay}
                 />
-                <label className="flex items-center gap-2 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
                   <span className="shrink-0">ワイプ位置</span>
                   <input
                     type="range"
@@ -1682,7 +2087,7 @@ export function BoneDeformEvalStudioModal({
                       key={m}
                       type="button"
                       onClick={() => boneDeformEvalActions.setActiveMethod(m, projectId)}
-                      className={`rounded-[3px] border px-2 py-0.5 text-[10.5px] font-medium ${
+                      className={`rounded-[3px] border px-2 py-0.5 text-[11px] font-medium ${
                         projectState.activeMethod === m
                           ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
@@ -1776,7 +2181,7 @@ export function BoneDeformEvalStudioModal({
                       <span className="font-medium text-[var(--text-primary)]">
                         {slider.labelJa}
                       </span>
-                      <span className="font-mono text-[10.5px] font-semibold text-[var(--text-primary)] tabular-nums">
+                      <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)] tabular-nums">
                         {liveAnglesWithDraft[slider.key]}°
                       </span>
                     </span>
@@ -1831,7 +2236,7 @@ export function BoneDeformEvalStudioModal({
 
           {/* 右カラム: 3 タブ（姿勢再利用 / 衣装違い比較 / 時間・採否評価） */}
           <div className="flex min-w-0 flex-col gap-2.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-1 gap-1 sm:grid-cols-3">
               {(
                 [
                   { id: "poses", label: "姿勢再利用", icon: Layers },
@@ -1846,7 +2251,7 @@ export function BoneDeformEvalStudioModal({
                     type="button"
                     data-testid={`bone-studio-tab-${tab.id}`}
                     onClick={() => setRightTab(tab.id)}
-                    className={`flex items-center justify-center gap-1 rounded-[3px] border px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                    className={`flex items-center justify-center gap-1 rounded-[3px] border px-2 py-1 text-[11px] font-semibold transition-colors ${
                       rightTab === tab.id
                         ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1864,7 +2269,7 @@ export function BoneDeformEvalStudioModal({
               <div data-testid="bone-tab-poses" className="flex flex-col gap-2.5">
                 {/* 現在の姿勢を採用済み姿勢として保存 */}
                 <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-semibold text-[var(--text-primary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-[var(--text-primary)]">
                     <span>現在の姿勢を採用済みとして保護保存</span>
                     <span className="font-mono text-[10px] text-[var(--text-secondary)]">
                       肩 {projectState.liveAngles.shoulderDeg}° / ひじ{" "}
@@ -1878,19 +2283,19 @@ export function BoneDeformEvalStudioModal({
                       value={newPoseName}
                       onChange={(e) => setNewPoseName(e.target.value)}
                       onKeyDown={(e) => {
-                        if (isImeComposingKeyEvent(e)) return;
+                        if (isImeComposingKeyEvent(e) || e.repeat) return;
                         if (e.key === "Enter") {
                           e.preventDefault();
                         }
                       }}
                       placeholder="姿勢名（例: 高く手を振る姿勢）"
-                      className="min-w-[140px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-primary)]"
+                      className="min-w-[140px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
                     />
                     <button
                       type="button"
                       data-testid="bone-save-pose-btn"
                       onClick={handleSavePose}
-                      className="flex shrink-0 items-center gap-1 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-1 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                      className="flex shrink-0 items-center gap-1 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:border-[var(--accent-focus)] enabled:hover:bg-[var(--tone-blue-bg-hover)] enabled:hover:text-[var(--tone-blue-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                     >
                       <Save className="h-3 w-3" />
                       <span>姿勢保存</span>
@@ -1901,7 +2306,7 @@ export function BoneDeformEvalStudioModal({
                     value={newPoseNote}
                     onChange={(e) => setNewPoseNote(e.target.value)}
                     onKeyDown={(e) => {
-                      if (isImeComposingKeyEvent(e)) return;
+                      if (isImeComposingKeyEvent(e) || e.repeat) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                       }
@@ -1913,7 +2318,7 @@ export function BoneDeformEvalStudioModal({
 
                 {/* 採用済み姿勢一覧と別場面への適用 */}
                 <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-semibold text-[var(--text-primary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-[var(--text-primary)]">
                     <span>採用済み姿勢ライブラリ（不変保護）</span>
                     <span className="flex items-center gap-2 font-mono text-[10px] font-normal text-[var(--text-secondary)]">
                       <span data-testid="bone-pose-count">
@@ -1929,7 +2334,7 @@ export function BoneDeformEvalStudioModal({
                       value={poseSearch}
                       onChange={(e) => setPoseSearch(e.target.value)}
                       onKeyDown={(e) => {
-                        if (isImeComposingKeyEvent(e)) return;
+                        if (isImeComposingKeyEvent(e) || e.repeat) return;
                       }}
                       placeholder="姿勢名・メモで検索..."
                       className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
@@ -2020,7 +2425,7 @@ export function BoneDeformEvalStudioModal({
 
                 {/* 別場面スロットへの適用と片方だけの独立修正 */}
                 <div className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
-                  <div className="text-[10.5px] font-semibold text-[var(--text-primary)]">
+                  <div className="text-[11px] font-semibold text-[var(--text-primary)]">
                     別場面への再利用と片方だけの独立修正
                   </div>
                   <div className="grid grid-cols-1 gap-1">
@@ -2155,7 +2560,7 @@ export function BoneDeformEvalStudioModal({
             {rightTab === "costumes" && (
               <div data-testid="bone-tab-costumes" className="flex flex-col gap-2.5">
                 <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
-                  <div className="text-[10.5px] font-semibold text-[var(--text-primary)]">
+                  <div className="text-[11px] font-semibold text-[var(--text-primary)]">
                     衣装別の素材と支点の組み合わせ（同一人物）
                   </div>
                   <div className="grid grid-cols-1 gap-1.5">
@@ -2216,7 +2621,7 @@ export function BoneDeformEvalStudioModal({
                 </div>
 
                 {/* 標準衣装 vs 選択衣装違いの並置ミニ比較 */}
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   <BoneDeformArmCanvasSvg
                     geometry={baseCostumeGeometry}
                     costume={projectState.costumeCatalog.standard_jacket}
@@ -2354,7 +2759,7 @@ export function BoneDeformEvalStudioModal({
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
                       <span className="flex justify-between">
                         <span>評価再利用回数</span>
@@ -2385,10 +2790,12 @@ export function BoneDeformEvalStudioModal({
                         type="number"
                         data-testid="bone-manual-handwork-input"
                         min={1}
+                        max={MAX_MANUAL_HANDWORK_MINUTES}
                         step={1}
                         value={manualHandworkDraft}
                         onChange={(e) => {
                           skipManualBlurCommitRef.current = false;
+                          setManualInputError(null);
                           setManualHandworkDraft(e.target.value);
                         }}
                         onBlur={() => {
@@ -2399,11 +2806,12 @@ export function BoneDeformEvalStudioModal({
                           commitManualHandworkDraft();
                         }}
                         onKeyDown={(e) => {
-                          if (isImeComposingKeyEvent(e)) return;
+                          if (isImeComposingKeyEvent(e) || e.repeat) return;
                           if (e.key === "Escape") {
                             e.preventDefault();
                             e.stopPropagation();
                             skipManualBlurCommitRef.current = true;
+                            setManualInputError(null);
                             setManualHandworkDraft(
                               String(projectState.manualHandworkMinutesPerScene),
                             );
@@ -2417,6 +2825,16 @@ export function BoneDeformEvalStudioModal({
                       />
                     </label>
                   </div>
+                  {manualInputError && (
+                    <p
+                      role="alert"
+                      aria-live="assertive"
+                      data-testid="bone-manual-handwork-error"
+                      className="m-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                    >
+                      {manualInputError}
+                    </p>
+                  )}
                   <div className="text-[10px] text-[var(--text-secondary)]">
                     手作業（毎回描き直し）合計:{" "}
                     <strong className="font-mono text-[var(--text-primary)]">
@@ -2504,7 +2922,7 @@ export function BoneDeformEvalStudioModal({
                             </option>
                           ))}
                         </select>
-                        <span className="min-w-[140px] flex-1 text-[10px] leading-snug text-[var(--text-secondary)]">
+                        <span className="w-full min-w-0 break-words text-[10px] leading-snug text-[var(--text-secondary)] sm:min-w-[140px] sm:flex-1">
                           {row.reasonJa}
                         </span>
                       </div>

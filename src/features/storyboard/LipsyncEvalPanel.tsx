@@ -28,7 +28,9 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { blurFocusedTextEntryInModal, createLifoSubEditorStack } from "../../app/modalFocusGuards";
+import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { BibleVersionDocument } from "../bible/bibleVersionEngine";
 import type { ShotCastingDocument } from "../bible/shotCastingEngine";
 import type { WorldBibleEntry } from "../bible/worldBibleEngine";
@@ -81,11 +83,85 @@ import {
   upsertCustomLipsyncRecipe,
 } from "./lipsyncEvalExport";
 import {
+  getLipsyncEvalState,
   LIPSYNC_EVAL_STORAGE_KEY,
   type LipsyncEvalSectionTab,
   lipsyncEvalActions,
   useLipsyncEvalState,
 } from "./lipsyncEvalStore";
+
+const MAX_LIPSYNC_IMPORT_BYTES = 1_000_000;
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+/**
+ * Strips C0/C1 control characters, DEL, and Unicode line/paragraph separators (U+2028/U+2029).
+ */
+function stripUnsafeCharsForLipsync(raw: string): { value: string; adjusted: boolean } {
+  let out = "";
+  let adjusted = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (
+      code < 0x20 ||
+      code === 0x7f ||
+      (code >= 0x80 && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      adjusted = true;
+      continue;
+    }
+    out += raw[i];
+  }
+  return { value: out, adjusted };
+}
+
+function sanitizeDecodedJsonValue(value: unknown): { value: unknown; adjustedCount: number } {
+  if (typeof value === "string") {
+    const clean = stripUnsafeCharsForLipsync(value);
+    return { value: clean.value, adjustedCount: clean.adjusted ? 1 : 0 };
+  }
+  if (Array.isArray(value)) {
+    let adjustedCount = 0;
+    const next = value.map((item) => {
+      const res = sanitizeDecodedJsonValue(item);
+      adjustedCount += res.adjustedCount;
+      return res.value;
+    });
+    return { value: next, adjustedCount };
+  }
+  if (typeof value === "object" && value !== null) {
+    let adjustedCount = 0;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const cleanVal = sanitizeDecodedJsonValue(v);
+      adjustedCount += cleanVal.adjustedCount;
+      out[k] = cleanVal.value;
+    }
+    return { value: out, adjustedCount };
+  }
+  return { value, adjustedCount: 0 };
+}
+
+function parseFiniteSliderValue(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : null;
+}
+
+function getActiveWindowEscapeEvent(): {
+  type?: string;
+  key?: string;
+  repeat?: boolean;
+} | null {
+  if (typeof window === "undefined") return null;
+  const ev = (window as { event?: { type?: string; key?: string; repeat?: boolean } }).event;
+  return ev ?? null;
+}
 
 export interface LipsyncEvalPanelProps {
   readonly activeCutId?: string | null;
@@ -455,6 +531,14 @@ export function LipsyncEvalPanel({
 }: LipsyncEvalPanelProps) {
   const store = useLipsyncEvalState();
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const [copyReportError, setCopyReportError] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const copyReportReqIdRef = useRef(0);
+  const copyReportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shareCopyReqIdRef = useRef(0);
+  const escapeHeldRef = useRef(false);
+  const drawerStackRef = useRef(createLifoSubEditorStack<"recipes" | "share">());
 
   // Recipes state (persisted in localStorage with safe recovery)
   const [recipeLoadState] = useState(() => loadCustomLipsyncRecipes());
@@ -580,16 +664,149 @@ export function LipsyncEvalPanel({
     lipsyncEvalActions.setCurrentFrameIndex(next);
   };
 
-  const handleCopyReport = async () => {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(reportMarkdown);
+  const clearCopyReportTimer = () => {
+    if (copyReportTimerRef.current !== null) {
+      clearTimeout(copyReportTimerRef.current);
+      copyReportTimerRef.current = null;
+    }
+  };
+
+  // Cleanup timers, in-flight async guards, and stop playback only if active on unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copyReportReqIdRef.current += 1;
+      shareCopyReqIdRef.current += 1;
+      escapeHeldRef.current = false;
+      if (copyReportTimerRef.current !== null) {
+        clearTimeout(copyReportTimerRef.current);
+        copyReportTimerRef.current = null;
       }
+      if (getLipsyncEvalState().isPlaying) {
+        lipsyncEvalActions.setIsPlaying(false);
+      }
+    };
+  }, []);
+
+  const hasOpenDrawer = recipesOpen || shareOpen;
+
+  const setRecipesDrawerOpen = (nextOpen: boolean) => {
+    drawerStackRef.current.syncOpen("recipes", nextOpen);
+    setRecipesOpen(nextOpen);
+  };
+
+  const setShareDrawerOpen = (nextOpen: boolean) => {
+    drawerStackRef.current.syncOpen("share", nextOpen);
+    setShareOpen(nextOpen);
+  };
+
+  const escapeHandlerRef = useRef<() => void>(() => {});
+  escapeHandlerRef.current = () => {
+    const winEv = getActiveWindowEscapeEvent();
+    if (
+      escapeHeldRef.current ||
+      (winEv?.type === "keydown" && winEv.key === "Escape" && winEv.repeat === true)
+    ) {
+      return;
+    }
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    if (activeEl && activeEl.tagName?.toUpperCase() === "SELECT") {
+      return;
+    }
+    const isRealEscapeKeyDown = winEv?.type === "keydown" && winEv.key === "Escape";
+    if (blurFocusedTextEntryInModal(panelRef.current)) {
+      if (isRealEscapeKeyDown) {
+        escapeHeldRef.current = true;
+      }
+      return;
+    }
+    const topDrawer = drawerStackRef.current.popLatest();
+    if (topDrawer === "share") {
+      setShareOpen(false);
+      if (isRealEscapeKeyDown) {
+        escapeHeldRef.current = true;
+      }
+      return;
+    }
+    if (topDrawer === "recipes") {
+      setRecipesOpen(false);
+      if (isRealEscapeKeyDown) {
+        escapeHeldRef.current = true;
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!hasOpenDrawer) {
+      escapeHeldRef.current = false;
+      return;
+    }
+    const unregister = registerModalEscapeHandler(() => escapeHandlerRef.current());
+    const clearHeld = () => {
+      escapeHeldRef.current = false;
+    };
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        escapeHeldRef.current = false;
+      }
+    };
+    const handleVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        escapeHeldRef.current = false;
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("keyup", handleKeyUp, true);
+      window.addEventListener("blur", clearHeld);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility);
+    }
+    return () => {
+      unregister();
+      escapeHeldRef.current = false;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("keyup", handleKeyUp, true);
+        window.removeEventListener("blur", clearHeld);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility);
+      }
+    };
+  }, [hasOpenDrawer]);
+
+  const handleCopyReport = async () => {
+    const reqId = ++copyReportReqIdRef.current;
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      if (mountedRef.current && copyReportReqIdRef.current === reqId) {
+        clearCopyReportTimer();
+        setCopiedNotice(false);
+        setCopyReportError(
+          "クリップボードを利用できません。レポート欄から手動で選択してコピーしてください。",
+        );
+      }
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(reportMarkdown);
+      if (!mountedRef.current || copyReportReqIdRef.current !== reqId) return;
+      clearCopyReportTimer();
+      setCopyReportError(null);
       setCopiedNotice(true);
-      setTimeout(() => setCopiedNotice(false), 1800);
+      copyReportTimerRef.current = setTimeout(() => {
+        copyReportTimerRef.current = null;
+        if (mountedRef.current && copyReportReqIdRef.current === reqId) {
+          setCopiedNotice(false);
+        }
+      }, 1800);
     } catch {
-      setCopiedNotice(true);
-      setTimeout(() => setCopiedNotice(false), 1800);
+      if (!mountedRef.current || copyReportReqIdRef.current !== reqId) return;
+      clearCopyReportTimer();
+      setCopiedNotice(false);
+      setCopyReportError(
+        "レポートのコピーに失敗しました。レポート欄から手動で選択してコピーしてください。",
+      );
     }
   };
 
@@ -613,9 +830,13 @@ export function LipsyncEvalPanel({
   );
 
   const allRecipes = useMemo(() => listAllLipsyncRecipes(customRecipes), [customRecipes]);
+  const sanitizedRecipeSearchQuery = useMemo(
+    () => stripUnsafeCharsForLipsync(recipeSearchQuery).value,
+    [recipeSearchQuery],
+  );
   const filteredRecipes = useMemo(
-    () => filterLipsyncRecipes(allRecipes, recipeSearchQuery),
-    [allRecipes, recipeSearchQuery],
+    () => filterLipsyncRecipes(allRecipes, sanitizedRecipeSearchQuery),
+    [allRecipes, sanitizedRecipeSearchQuery],
   );
 
   const recordHistory = (snapshotDoc: LipsyncEvalDocument, charId: string) => {
@@ -796,6 +1017,17 @@ export function LipsyncEvalPanel({
   };
 
   const handleResetEval = () => {
+    copyReportReqIdRef.current += 1;
+    shareCopyReqIdRef.current += 1;
+    clearCopyReportTimer();
+    setCopiedNotice(false);
+    setCopyReportError(null);
+    setRecipeFeedback(null);
+    setShareFeedback(null);
+    setRecipeNameDraft("");
+    setRecipeNoteDraft("");
+    setRecipeSearchQuery("");
+    setShareText("");
     setHistoryByChar({});
     setAbByChar({});
     setCelFilter("all");
@@ -803,22 +1035,26 @@ export function LipsyncEvalPanel({
   };
 
   const handleSaveRecipe = () => {
+    const cleanName = stripUnsafeCharsForLipsync(recipeNameDraft);
+    const cleanNote = stripUnsafeCharsForLipsync(recipeNoteDraft);
     const res = upsertCustomLipsyncRecipe(customRecipes, {
-      name: recipeNameDraft,
-      note: recipeNoteDraft,
+      name: cleanName.value,
+      note: cleanNote.value,
       params: currentTimingParams,
     });
     if (!res.ok) {
       setRecipeFeedback({ tone: "danger", message: res.messageJa });
       return;
     }
+    const extraAdjusted = (cleanName.adjusted ? 1 : 0) + (cleanNote.adjusted ? 1 : 0);
     setCustomRecipes(res.recipes);
     saveCustomLipsyncRecipes(res.recipes);
     setRecipeNameDraft("");
     setRecipeNoteDraft("");
     setRecipeFeedback({
-      tone: res.adjustedCount > 0 ? "warning" : "success",
-      message: res.messageJa,
+      tone: res.adjustedCount > 0 || extraAdjusted > 0 ? "warning" : "success",
+      message:
+        extraAdjusted > 0 ? `${res.messageJa}（制御文字・行区切りを除去しました）` : res.messageJa,
     });
   };
 
@@ -899,21 +1135,52 @@ export function LipsyncEvalPanel({
       });
       return;
     }
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareText);
+    const reqId = ++shareCopyReqIdRef.current;
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      if (mountedRef.current && shareCopyReqIdRef.current === reqId) {
+        setShareFeedback({
+          tone: "warning",
+          message:
+            "クリップボードを利用できない環境のため、テキスト欄から手動でコピーしてください。",
+        });
       }
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(shareText);
+      if (!mountedRef.current || shareCopyReqIdRef.current !== reqId) return;
       setShareFeedback({ tone: "success", message: "出力内容をクリップボードへコピーしました。" });
     } catch {
+      if (!mountedRef.current || shareCopyReqIdRef.current !== reqId) return;
       setShareFeedback({
-        tone: "warning",
-        message: "自動コピーできない環境のため、テキスト欄から選択してコピーしてください。",
+        tone: "danger",
+        message: "出力内容のコピーに失敗しました。テキスト欄から選択してコピーしてください。",
       });
     }
   };
 
   const handleImportJson = () => {
-    const res = importLipsyncJson(shareText, customRecipes, importPolicy);
+    if (utf8ByteLength(shareText) > MAX_LIPSYNC_IMPORT_BYTES) {
+      setShareFeedback({
+        tone: "danger",
+        message: "取り込みデータが大きすぎます（上限 1 MB）。内容を分割して再度お試しください。",
+      });
+      return;
+    }
+    let textForImport = shareText;
+    let decodedAdjustedCount = 0;
+    const trimmed = shareText.trim();
+    if (trimmed.length > 0) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const sanitized = sanitizeDecodedJsonValue(parsed);
+        decodedAdjustedCount = sanitized.adjustedCount;
+        textForImport = JSON.stringify(sanitized.value);
+      } catch {
+        // Leave raw text untouched so importLipsyncJson reports malformed JSON cleanly.
+      }
+    }
+    const res = importLipsyncJson(textForImport, customRecipes, importPolicy);
     if (!res.ok) {
       setShareFeedback({ tone: "danger", message: res.messageJa });
       return;
@@ -921,13 +1188,20 @@ export function LipsyncEvalPanel({
     setCustomRecipes(res.recipes);
     saveCustomLipsyncRecipes(res.recipes);
     setShareFeedback({
-      tone: res.adjustedCount > 0 || res.protectedCount > 0 ? "warning" : "success",
-      message: res.messageJa,
+      tone:
+        res.adjustedCount > 0 || res.protectedCount > 0 || decodedAdjustedCount > 0
+          ? "warning"
+          : "success",
+      message:
+        decodedAdjustedCount > 0
+          ? `${res.messageJa}（制御文字・行区切りを除去しました: ${decodedAdjustedCount}件）`
+          : res.messageJa,
     });
   };
 
   return (
     <div
+      ref={panelRef}
       data-testid="lipsync-eval-panel"
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
@@ -952,16 +1226,16 @@ export function LipsyncEvalPanel({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {/* Character & Expression Selector (#508 / #509 linked) */}
-          <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-            <span>対象人物</span>
+          <label className="flex min-w-0 max-w-full items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+            <span className="shrink-0">対象人物</span>
             <select
               data-testid="lipsync-character-select"
               aria-label="対象カットの人物を選択"
               value={activeCharacter.characterId}
               onChange={(e) => lipsyncEvalActions.selectCharacter(e.target.value)}
-              className="h-[24px] rounded-[2px] border px-1.5 text-[10px] font-medium"
+              className="h-[24px] min-w-0 max-w-full rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] font-medium text-[var(--select-fg)]"
             >
               {effectiveDoc.characters.map((ch) => (
                 <option key={ch.characterId} value={ch.characterId}>
@@ -971,8 +1245,8 @@ export function LipsyncEvalPanel({
             </select>
           </label>
 
-          <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-            <span>許可表情</span>
+          <label className="flex min-w-0 max-w-full items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+            <span className="shrink-0">許可表情</span>
             <select
               data-testid="lipsync-expression-select"
               aria-label="使用許可された表情セットを選択"
@@ -980,7 +1254,7 @@ export function LipsyncEvalPanel({
               onChange={(e) =>
                 lipsyncEvalActions.selectCharacter(activeCharacter.characterId, e.target.value)
               }
-              className="h-[24px] rounded-[2px] border px-1.5 text-[10px] font-medium"
+              className="h-[24px] min-w-0 max-w-full rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] font-medium text-[var(--select-fg)]"
             >
               {activeCharacter.expressions.map((exp) => (
                 <option key={exp.expressionId} value={exp.expressionId}>
@@ -994,7 +1268,7 @@ export function LipsyncEvalPanel({
           <div
             role="tablist"
             aria-label="口パク・まばたき評価セクション"
-            className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+            className="flex max-w-full flex-wrap items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
           >
             {SECTION_TABS.map((tab) => {
               const active = store.activeSection === tab.id;
@@ -1035,7 +1309,17 @@ export function LipsyncEvalPanel({
       {store.statusBanner && (
         <div
           data-testid="lipsync-status-banner"
-          className={`flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1 text-[11px] ${
+          role={
+            store.statusBanner.tone === "danger" || store.statusBanner.tone === "warning"
+              ? "alert"
+              : "status"
+          }
+          aria-live={
+            store.statusBanner.tone === "danger" || store.statusBanner.tone === "warning"
+              ? "assertive"
+              : "polite"
+          }
+          className={`flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px] ${
             store.statusBanner.tone === "success"
               ? "bg-[var(--toast-success-bg)] text-[var(--tone-emerald-fg)]"
               : store.statusBanner.tone === "warning"
@@ -1045,7 +1329,9 @@ export function LipsyncEvalPanel({
                   : "bg-[var(--toast-info-bg)] text-[var(--tone-blue-fg)]"
           }`}
         >
-          <span className="truncate font-medium">{store.statusBanner.message}</span>
+          <span className="min-w-0 break-words font-medium leading-snug">
+            {store.statusBanner.message}
+          </span>
           <button
             type="button"
             onClick={() => lipsyncEvalActions.setStatusBanner(null)}
@@ -1058,20 +1344,20 @@ export function LipsyncEvalPanel({
       )}
 
       {/* Always-visible 4-KPI Summary Strip */}
-      <div className="grid shrink-0 grid-cols-2 gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 lg:grid-cols-4">
+      <div className="grid shrink-0 grid-cols-1 gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 sm:grid-cols-2 lg:grid-cols-4">
         <div
           data-testid="lipsync-kpi-time"
-          className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+          className="min-w-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5"
         >
           <div className="text-[10px] text-[var(--text-secondary)]">
             作業時間（手作業 → 候補＋修正）
           </div>
-          <div className="mt-0.5 flex items-baseline justify-between gap-1">
-            <span className="font-timecode text-[13px] font-bold text-[var(--text-primary)]">
+          <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-1">
+            <span className="font-timecode whitespace-nowrap text-[13px] font-bold text-[var(--text-primary)]">
               {metrics.manualWorkSeconds}秒 → {metrics.candidateTotalWorkSeconds}秒
             </span>
             <span
-              className={`rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${
+              className={`whitespace-nowrap rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${
                 metrics.timeReductionPercent >= 30
                   ? toneBadgeClass("emerald")
                   : toneBadgeClass("amber")
@@ -1084,16 +1370,16 @@ export function LipsyncEvalPanel({
 
         <div
           data-testid="lipsync-kpi-frames"
-          className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+          className="min-w-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5"
         >
           <div className="text-[10px] text-[var(--text-secondary)]">
             直したコマ数（全120コマ中）
           </div>
-          <div className="mt-0.5 flex items-baseline justify-between gap-1">
-            <span className="font-timecode text-[13px] font-bold text-[var(--text-primary)]">
+          <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-1">
+            <span className="font-timecode whitespace-nowrap text-[13px] font-bold text-[var(--text-primary)]">
               {metrics.manualEditedFrames} → {metrics.candidateCorrectedFrames} コマ
             </span>
-            <span className="text-[10px] text-[var(--text-secondary)]">
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
               手動保護 {isolation.manualEditedPreservedCount} / 止め{" "}
               {isolation.lockedHoldPreservedCount}
             </span>
@@ -1102,14 +1388,14 @@ export function LipsyncEvalPanel({
 
         <div
           data-testid="lipsync-kpi-silence-errors"
-          className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+          className="min-w-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5"
         >
           <div className="text-[10px] text-[var(--text-secondary)]">
             無音時の誤った口開閉（48無音コマ）
           </div>
-          <div className="mt-0.5 flex items-baseline justify-between gap-1">
+          <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-1">
             <span
-              className={`font-timecode text-[13px] font-bold ${
+              className={`font-timecode whitespace-nowrap text-[13px] font-bold ${
                 metrics.candidateSilenceFalseOpenCount === 0
                   ? "text-[var(--status-ok)]"
                   : "text-[var(--btn-danger-fg)]"
@@ -1117,7 +1403,7 @@ export function LipsyncEvalPanel({
             >
               {metrics.candidateSilenceFalseOpenCount} コマ
             </span>
-            <span className="text-[10px] text-[var(--text-secondary)]">
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
               手作業基準 {metrics.manualSilenceFalseOpenCount} コマ
             </span>
           </div>
@@ -1125,14 +1411,14 @@ export function LipsyncEvalPanel({
 
         <div
           data-testid="lipsync-kpi-isolation"
-          className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+          className="min-w-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5"
         >
           <div className="text-[10px] text-[var(--text-secondary)]">
             人物別口形隔離（{activeCharacter.characterNameJa}）
           </div>
-          <div className="mt-0.5 flex items-baseline justify-between gap-1">
+          <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-1">
             <span
-              className={`font-timecode text-[13px] font-bold ${
+              className={`font-timecode whitespace-nowrap text-[13px] font-bold ${
                 isolation.foreignCharacterMixCount === 0
                   ? "text-[var(--status-ok)]"
                   : "text-[var(--btn-danger-fg)]"
@@ -1141,7 +1427,7 @@ export function LipsyncEvalPanel({
               別人物混入 {isolation.foreignCharacterMixCount} 件
             </span>
             <span
-              className={`rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${toneBadgeClass("emerald")}`}
+              className={`whitespace-nowrap rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${toneBadgeClass("emerald")}`}
             >
               設定削減 -{settingsComp.savedFixFramesBySettings}コマ
             </span>
@@ -1228,7 +1514,7 @@ export function LipsyncEvalPanel({
             type="button"
             data-testid="lipsync-recipes-toggle-btn"
             aria-expanded={recipesOpen}
-            onClick={() => setRecipesOpen((prev) => !prev)}
+            onClick={() => setRecipesDrawerOpen(!recipesOpen)}
             className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 font-semibold ${
               recipesOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
@@ -1242,7 +1528,7 @@ export function LipsyncEvalPanel({
             type="button"
             data-testid="lipsync-share-toggle-btn"
             aria-expanded={shareOpen}
-            onClick={() => setShareOpen((prev) => !prev)}
+            onClick={() => setShareDrawerOpen(!shareOpen)}
             className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 font-semibold ${
               shareOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
@@ -1279,8 +1565,12 @@ export function LipsyncEvalPanel({
                   aria-label="レシピ名・メモで検索"
                   value={recipeSearchQuery}
                   onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isImeComposingKeyEvent(e) || e.repeat) return;
+                    if (e.key === "Enter") e.preventDefault();
+                  }}
                   placeholder="名前・メモ検索"
-                  className="h-[24px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none sm:w-[148px]"
                 />
               </div>
               {recipeSearchQuery && (
@@ -1309,8 +1599,12 @@ export function LipsyncEvalPanel({
               aria-label="保存するレシピ名"
               value={recipeNameDraft}
               onChange={(e) => setRecipeNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e) || e.repeat) return;
+                if (e.key === "Enter") e.preventDefault();
+              }}
               placeholder="新しいレシピ名（例: 朝の静かな独白）"
-              className="h-[26px] w-[210px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[26px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none sm:w-[210px]"
             />
             <input
               type="text"
@@ -1318,8 +1612,12 @@ export function LipsyncEvalPanel({
               aria-label="レシピのメモ"
               value={recipeNoteDraft}
               onChange={(e) => setRecipeNoteDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e) || e.repeat) return;
+                if (e.key === "Enter") e.preventDefault();
+              }}
               placeholder="用途メモ（任意）"
-              className="h-[26px] min-w-[180px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[26px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none sm:min-w-[180px] sm:flex-1"
             />
             <button
               type="button"
@@ -1335,7 +1633,9 @@ export function LipsyncEvalPanel({
           {recipeFeedback && (
             <div
               data-testid="lipsync-recipe-feedback"
-              className={`mt-1.5 rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+              role={recipeFeedback.tone === "success" ? "status" : "alert"}
+              aria-live={recipeFeedback.tone === "success" ? "polite" : "assertive"}
+              className={`mt-1.5 break-words rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
                 recipeFeedback.tone === "success"
                   ? toneBadgeClass("emerald")
                   : recipeFeedback.tone === "warning"
@@ -1358,7 +1658,7 @@ export function LipsyncEvalPanel({
             <div className="mt-2 grid max-h-[168px] grid-cols-1 gap-1.5 overflow-y-auto md:grid-cols-2 xl:grid-cols-3">
               {filteredRecipes.map((recipe) => (
                 <div
-                  key={recipe.name}
+                  key={`${recipe.builtIn ? "builtin" : "custom"}:${recipe.name.toLowerCase()}`}
                   data-testid={`lipsync-recipe-card-${recipe.builtIn ? "builtin" : "custom"}`}
                   className="flex flex-col justify-between gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
                 >
@@ -1539,6 +1839,9 @@ export function LipsyncEvalPanel({
             rows={5}
             value={shareText}
             onChange={(e) => setShareText(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeComposingKeyEvent(e) || e.repeat) return;
+            }}
             placeholder="「書き出し」で選択形式の検品表を生成します。JSON 形式のパックを貼り付けて「JSON取り込み」を押すとレシピを安全に取り込めます。"
             className="mt-2 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
           />
@@ -1546,7 +1849,9 @@ export function LipsyncEvalPanel({
           {shareFeedback && (
             <div
               data-testid="lipsync-share-feedback"
-              className={`mt-1.5 rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+              role={shareFeedback.tone === "success" ? "status" : "alert"}
+              aria-live={shareFeedback.tone === "success" ? "polite" : "assertive"}
+              className={`mt-1.5 break-words rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
                 shareFeedback.tone === "success"
                   ? toneBadgeClass("emerald")
                   : shareFeedback.tone === "warning"
@@ -1579,7 +1884,7 @@ export function LipsyncEvalPanel({
 
               {/* 24fps Playback Controls */}
               <div className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
-                <div className="flex items-center justify-between gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -1649,9 +1954,11 @@ export function LipsyncEvalPanel({
                     min={0}
                     max={effectiveDoc.sample.totalFrames - 1}
                     value={currentIdx}
-                    onChange={(e) =>
-                      lipsyncEvalActions.setCurrentFrameIndex(Number(e.target.value))
-                    }
+                    onChange={(e) => {
+                      const val = parseFiniteSliderValue(e.target.value);
+                      if (val === null) return;
+                      lipsyncEvalActions.setCurrentFrameIndex(val);
+                    }}
                     className="st-range flex-1"
                   />
                   <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
@@ -1665,7 +1972,7 @@ export function LipsyncEvalPanel({
                 data-testid="lipsync-frame-editor-card"
                 className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
               >
-                <div className="flex items-center justify-between gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="text-[11px] font-semibold text-[var(--text-primary)]">
                     {currentIdx + 1} コマ目の手直し・止め保護
                   </span>
@@ -1760,16 +2067,16 @@ export function LipsyncEvalPanel({
                   data-testid="lipsync-mouth-channel-card"
                   className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <AudioLines className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
-                      <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <AudioLines className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+                      <span className="min-w-0 break-words text-[11px] font-semibold text-[var(--text-primary)]">
                         口（リップシンク候補・振幅＆フォルマント）
                       </span>
                     </div>
                     <span
                       data-testid="lipsync-mouth-adoption-badge"
-                      className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(
+                      className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(
                         adoptionBadgeTone(effectiveDoc.mouthAdoption),
                       )}`}
                     >
@@ -1777,7 +2084,7 @@ export function LipsyncEvalPanel({
                     </span>
                   </div>
 
-                  <div className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
+                  <div className="mt-2 grid grid-cols-1 gap-2 text-[10px] sm:grid-cols-3">
                     <label className="flex flex-col gap-1">
                       <span className="text-[var(--text-secondary)]">
                         無音ゲート ({effectiveDoc.mouthParams.silenceGateThreshold.toFixed(2)})
@@ -1789,11 +2096,11 @@ export function LipsyncEvalPanel({
                         max={0.2}
                         step={0.01}
                         value={effectiveDoc.mouthParams.silenceGateThreshold}
-                        onChange={(e) =>
-                          handleUpdateMouthParams({
-                            silenceGateThreshold: Number(e.target.value),
-                          })
-                        }
+                        onChange={(e) => {
+                          const val = parseFiniteSliderValue(e.target.value);
+                          if (val === null) return;
+                          handleUpdateMouthParams({ silenceGateThreshold: val });
+                        }}
                         className="st-range w-full"
                       />
                     </label>
@@ -1808,11 +2115,11 @@ export function LipsyncEvalPanel({
                         max={1.6}
                         step={0.1}
                         value={effectiveDoc.mouthParams.vowelSensitivity}
-                        onChange={(e) =>
-                          handleUpdateMouthParams({
-                            vowelSensitivity: Number(e.target.value),
-                          })
-                        }
+                        onChange={(e) => {
+                          const val = parseFiniteSliderValue(e.target.value);
+                          if (val === null) return;
+                          handleUpdateMouthParams({ vowelSensitivity: val });
+                        }}
                         className="st-range w-full"
                       />
                     </label>
@@ -1827,11 +2134,11 @@ export function LipsyncEvalPanel({
                         max={5}
                         step={1}
                         value={effectiveDoc.mouthParams.minHoldFrames}
-                        onChange={(e) =>
-                          handleUpdateMouthParams({
-                            minHoldFrames: Number(e.target.value),
-                          })
-                        }
+                        onChange={(e) => {
+                          const val = parseFiniteSliderValue(e.target.value);
+                          if (val === null) return;
+                          handleUpdateMouthParams({ minHoldFrames: val });
+                        }}
                         className="st-range w-full"
                       />
                     </label>
@@ -1884,16 +2191,16 @@ export function LipsyncEvalPanel({
                   data-testid="lipsync-blink-channel-card"
                   className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <Eye className="h-3.5 w-3.5 text-[var(--tone-purple-icon)]" />
-                      <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Eye className="h-3.5 w-3.5 shrink-0 text-[var(--tone-purple-icon)]" />
+                      <span className="min-w-0 break-words text-[11px] font-semibold text-[var(--text-primary)]">
                         目（まばたき候補・演技の無音＆間）
                       </span>
                     </div>
                     <span
                       data-testid="lipsync-blink-adoption-badge"
-                      className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(
+                      className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${toneBadgeClass(
                         adoptionBadgeTone(effectiveDoc.blinkAdoption),
                       )}`}
                     >
@@ -1901,7 +2208,7 @@ export function LipsyncEvalPanel({
                     </span>
                   </div>
 
-                  <div className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
+                  <div className="mt-2 grid grid-cols-1 gap-2 text-[10px] sm:grid-cols-3">
                     <label className="flex flex-col gap-1">
                       <span className="text-[var(--text-secondary)]">
                         最小無音間 ({effectiveDoc.blinkParams.minPauseFrames}コマ)
@@ -1913,11 +2220,11 @@ export function LipsyncEvalPanel({
                         max={20}
                         step={1}
                         value={effectiveDoc.blinkParams.minPauseFrames}
-                        onChange={(e) =>
-                          handleUpdateBlinkParams({
-                            minPauseFrames: Number(e.target.value),
-                          })
-                        }
+                        onChange={(e) => {
+                          const val = parseFiniteSliderValue(e.target.value);
+                          if (val === null) return;
+                          handleUpdateBlinkParams({ minPauseFrames: val });
+                        }}
                         className="st-range w-full"
                       />
                     </label>
@@ -1932,11 +2239,11 @@ export function LipsyncEvalPanel({
                         max={72}
                         step={2}
                         value={effectiveDoc.blinkParams.blinkCadenceFrames}
-                        onChange={(e) =>
-                          handleUpdateBlinkParams({
-                            blinkCadenceFrames: Number(e.target.value),
-                          })
-                        }
+                        onChange={(e) => {
+                          const val = parseFiniteSliderValue(e.target.value);
+                          if (val === null) return;
+                          handleUpdateBlinkParams({ blinkCadenceFrames: val });
+                        }}
                         className="st-range w-full"
                       />
                     </label>
@@ -1951,11 +2258,11 @@ export function LipsyncEvalPanel({
                         max={1.5}
                         step={0.1}
                         value={effectiveDoc.blinkParams.blinkSensitivity}
-                        onChange={(e) =>
-                          handleUpdateBlinkParams({
-                            blinkSensitivity: Number(e.target.value),
-                          })
-                        }
+                        onChange={(e) => {
+                          const val = parseFiniteSliderValue(e.target.value);
+                          if (val === null) return;
+                          handleUpdateBlinkParams({ blinkSensitivity: val });
+                        }}
                         className="st-range w-full"
                       />
                     </label>
@@ -2037,7 +2344,7 @@ export function LipsyncEvalPanel({
                 <div className="relative flex h-[54px] w-full items-end gap-[1px] overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-1">
                   {/* Silence gate line */}
                   <div
-                    className="pointer-events-none absolute right-0 left-0 border-t border-dashed border-[var(--status-warn)] opacity-75"
+                    className="pointer-events-none absolute right-0 left-0 border-t border-dashed border-[var(--status-warn)]"
                     style={{
                       bottom: `${Math.min(95, Math.max(4, effectiveDoc.mouthParams.silenceGateThreshold * 100))}%`,
                     }}
@@ -2050,7 +2357,7 @@ export function LipsyncEvalPanel({
                       ? "bg-[var(--status-danger)]"
                       : audio.isGroundTruthSpeech
                         ? "bg-[var(--accent-focus)]"
-                        : "bg-[var(--text-muted)] opacity-55";
+                        : "bg-[var(--border-default)]";
                     return (
                       <button
                         key={audio.frameIndex}
@@ -2281,14 +2588,16 @@ export function LipsyncEvalPanel({
                 data-testid="lipsync-isolation-audit-card"
                 className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
-                    <Users className="h-4 w-4 text-[var(--accent-focus)]" />
-                    <span>人物別口形隔離・表情制約の監査（同一5秒音声）</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Users className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
+                    <span className="min-w-0 break-words">
+                      人物別口形隔離・表情制約の監査（同一5秒音声）
+                    </span>
                   </div>
                   <span
                     data-testid="lipsync-isolation-verdict-badge"
-                    className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-semibold ${
+                    className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-semibold ${
                       isolation.passed ? toneBadgeClass("emerald") : toneBadgeClass("danger")
                     }`}
                   >
@@ -2296,7 +2605,7 @@ export function LipsyncEvalPanel({
                   </span>
                 </div>
 
-                <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px]">
+                <div className="mt-2.5 grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
                   <div className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
                     <div className="text-[10px] text-[var(--text-secondary)]">対象人物・採用版</div>
                     <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
@@ -2385,13 +2694,15 @@ export function LipsyncEvalPanel({
                 data-testid="lipsync-settings-comparison-card"
                 className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
-                    <BarChart3 className="h-4 w-4 text-[var(--accent-focus)]" />
-                    <span>設定連携あり vs 設定連携なし 作業量比較</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <BarChart3 className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
+                    <span className="min-w-0 break-words">
+                      設定連携あり vs 設定連携なし 作業量比較
+                    </span>
                   </div>
                   <span
-                    className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-semibold ${toneBadgeClass("emerald")}`}
+                    className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-semibold ${toneBadgeClass("emerald")}`}
                   >
                     {settingsComp.savedFixFramesBySettings} コマ /{" "}
                     {settingsComp.savedSecondsBySettings} 秒削減
@@ -2472,67 +2783,69 @@ export function LipsyncEvalPanel({
                 data-testid="lipsync-benchmark-table-card"
                 className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 break-words text-[12px] font-semibold text-[var(--text-primary)]">
                     手作業 vs 候補使用（修正込み）計測比較
                   </span>
-                  <span className="text-[10px] text-[var(--text-secondary)]">
+                  <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                     許諾済み 5秒・120コマ・ローカル完結
                   </span>
                 </div>
 
-                <table className="mt-2 w-full border-collapse text-left text-[11px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border-default)] text-[var(--text-secondary)]">
-                      <th className="px-2 py-1.5 font-medium">評価指標</th>
-                      <th className="px-2 py-1.5 text-right font-medium">手作業基準</th>
-                      <th className="px-2 py-1.5 text-right font-medium">候補使用（修正込み）</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className="border-b border-[var(--border-subtle)]">
-                      <td className="px-2 py-1.5">合計作業時間</td>
-                      <td className="font-timecode px-2 py-1.5 text-right">
-                        {metrics.manualWorkSeconds} 秒
-                      </td>
-                      <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--status-ok)]">
-                        {metrics.candidateTotalWorkSeconds} 秒（-{metrics.timeReductionPercent}%）
-                      </td>
-                    </tr>
-                    <tr className="border-b border-[var(--border-subtle)]">
-                      <td className="px-2 py-1.5">直したコマ数</td>
-                      <td className="font-timecode px-2 py-1.5 text-right">
-                        {metrics.manualEditedFrames} コマ
-                      </td>
-                      <td className="font-timecode px-2 py-1.5 text-right font-semibold">
-                        {metrics.candidateCorrectedFrames} コマ（-
-                        {metrics.frameEditReductionPercent}%）
-                      </td>
-                    </tr>
-                    <tr className="border-b border-[var(--border-subtle)]">
-                      <td className="px-2 py-1.5">無音時の誤った口開閉</td>
-                      <td className="font-timecode px-2 py-1.5 text-right">
-                        {metrics.manualSilenceFalseOpenCount} コマ
-                      </td>
-                      <td
-                        className={`font-timecode px-2 py-1.5 text-right font-semibold ${
-                          metrics.candidateSilenceFalseOpenCount === 0
-                            ? "text-[var(--status-ok)]"
-                            : "text-[var(--btn-danger-fg)]"
-                        }`}
-                      >
-                        {metrics.candidateSilenceFalseOpenCount} コマ
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="px-2 py-1.5">自動外部送信回数</td>
-                      <td className="font-timecode px-2 py-1.5 text-right">0 件</td>
-                      <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--status-ok)]">
-                        {metrics.externalTransmissionCount} 件（ローカル完結）
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                <div className="mt-2 overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-[11px]">
+                    <thead>
+                      <tr className="border-b border-[var(--border-default)] text-[var(--text-secondary)]">
+                        <th className="px-2 py-1.5 font-medium">評価指標</th>
+                        <th className="px-2 py-1.5 text-right font-medium">手作業基準</th>
+                        <th className="px-2 py-1.5 text-right font-medium">候補使用（修正込み）</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <td className="px-2 py-1.5">合計作業時間</td>
+                        <td className="font-timecode px-2 py-1.5 text-right">
+                          {metrics.manualWorkSeconds} 秒
+                        </td>
+                        <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--status-ok)]">
+                          {metrics.candidateTotalWorkSeconds} 秒（-{metrics.timeReductionPercent}%）
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <td className="px-2 py-1.5">直したコマ数</td>
+                        <td className="font-timecode px-2 py-1.5 text-right">
+                          {metrics.manualEditedFrames} コマ
+                        </td>
+                        <td className="font-timecode px-2 py-1.5 text-right font-semibold">
+                          {metrics.candidateCorrectedFrames} コマ（-
+                          {metrics.frameEditReductionPercent}%）
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <td className="px-2 py-1.5">無音時の誤った口開閉</td>
+                        <td className="font-timecode px-2 py-1.5 text-right">
+                          {metrics.manualSilenceFalseOpenCount} コマ
+                        </td>
+                        <td
+                          className={`font-timecode px-2 py-1.5 text-right font-semibold ${
+                            metrics.candidateSilenceFalseOpenCount === 0
+                              ? "text-[var(--status-ok)]"
+                              : "text-[var(--btn-danger-fg)]"
+                          }`}
+                        >
+                          {metrics.candidateSilenceFalseOpenCount} コマ
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-2 py-1.5">自動外部送信回数</td>
+                        <td className="font-timecode px-2 py-1.5 text-right">0 件</td>
+                        <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--status-ok)]">
+                          {metrics.externalTransmissionCount} 件（ローカル完結）
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               {/* Recommendation & Producer Decision Record */}
@@ -2557,12 +2870,22 @@ export function LipsyncEvalPanel({
                 </div>
 
                 <ul className="mt-2 space-y-1 text-[11px] text-[var(--text-secondary)]">
-                  {recommendation.reasonsJa.map((reason) => (
-                    <li key={reason} className="flex items-start gap-1.5">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-                      <span>{reason}</span>
-                    </li>
-                  ))}
+                  {(() => {
+                    const seen = new Map<string, number>();
+                    return recommendation.reasonsJa.map((reason) => {
+                      const count = (seen.get(reason) ?? 0) + 1;
+                      seen.set(reason, count);
+                      return (
+                        <li
+                          key={count === 1 ? reason : `${reason}#${count}`}
+                          className="flex items-start gap-1.5"
+                        >
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+                          <span>{reason}</span>
+                        </li>
+                      );
+                    });
+                  })()}
                 </ul>
 
                 <label className="mt-2.5 block text-[10px] text-[var(--text-secondary)]">
@@ -2572,6 +2895,9 @@ export function LipsyncEvalPanel({
                     rows={3}
                     value={store.rationaleDraftJa}
                     onChange={(e) => lipsyncEvalActions.setRationaleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e) || e.repeat) return;
+                    }}
                     placeholder="例: 修正込みで作業時間を大幅に短縮しつつ、無音誤開閉 0 コマと手決めの止めを維持できたため採用。"
                     className="mt-1 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                   />
@@ -2620,25 +2946,46 @@ export function LipsyncEvalPanel({
               data-testid="lipsync-report-preview-card"
               className="flex min-w-0 flex-col rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
-                  <FileText className="h-4 w-4 text-[var(--accent-focus)]" />
-                  <span>根拠付き評価レポート出力（Markdown）</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                  <FileText className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
+                  <span className="min-w-0 break-words">根拠付き評価レポート出力（Markdown）</span>
                 </div>
                 <button
                   type="button"
                   data-testid="lipsync-copy-report-btn"
                   onClick={() => void handleCopyReport()}
-                  className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   <ClipboardCopy className="h-3 w-3" />
                   <span>{copiedNotice ? "コピーしました" : "レポートをコピー"}</span>
                 </button>
               </div>
 
+              {copiedNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="lipsync-copy-report-status"
+                  className={`mt-2 rounded-[2px] border px-2 py-1 text-[10px] font-medium ${toneBadgeClass("emerald")}`}
+                >
+                  評価レポートをクリップボードへコピーしました。
+                </div>
+              )}
+              {copyReportError && (
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  data-testid="lipsync-copy-report-error"
+                  className={`mt-2 break-words rounded-[2px] border px-2 py-1 text-[10px] font-medium ${toneBadgeClass("danger")}`}
+                >
+                  {copyReportError}
+                </div>
+              )}
+
               <pre
                 data-testid="lipsync-report-markdown"
-                className="mt-2 min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap break-words rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[10.5px] leading-relaxed text-[var(--text-primary)]"
+                className="mt-2 min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap break-words rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]"
               >
                 {reportMarkdown}
               </pre>
