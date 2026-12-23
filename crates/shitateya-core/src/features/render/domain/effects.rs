@@ -549,6 +549,7 @@ pub fn apply_rounded_mask_in_transform(
     radius_px: f64,
 ) -> Result<(), RenderError> {
     LayerEffectSpec::RoundedMask { radius_px }.validate()?;
+    transform.validate()?;
     if radius_px <= 1e-4 {
         return Ok(());
     }
@@ -574,10 +575,25 @@ pub fn apply_rounded_mask_in_transform(
             }
             let (lx, ly) =
                 transform.inverse_map_point(x as f32 + 0.5, dy, w, h, local_width, local_height);
-            let qx = (lx - hx).abs() - inner_x;
-            let qy = (ly - hy).abs() - inner_y;
-            let sdf = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
-            let cov = (0.5 - sdf).clamp(0.0, 1.0);
+            let dx_center = lx - hx;
+            let dy_center = ly - hy;
+            let qx = dx_center.abs() - inner_x;
+            let qy = dy_center.abs() - inner_y;
+            let out_x = qx.max(0.0);
+            let out_y = qy.max(0.0);
+            let out_len = out_x.hypot(out_y);
+            let sdf = out_len + qx.max(qy).min(0.0) - r;
+            let sign_x = if dx_center >= 0.0 { 1.0 } else { -1.0 };
+            let sign_y = if dy_center >= 0.0 { 1.0 } else { -1.0 };
+            let (nx, ny) = if out_len > 1e-6 {
+                (sign_x * (out_x / out_len), sign_y * (out_y / out_len))
+            } else if qx > qy {
+                (sign_x, 0.0)
+            } else {
+                (0.0, sign_y)
+            };
+            let canvas_sdf = transform.canvas_distance_along_normal(sdf, nx, ny);
+            let cov = (0.5 - canvas_sdf).clamp(0.0, 1.0);
             px.a *= cov;
             if px.a <= 1e-6 {
                 *px = LinearRgba::TRANSPARENT;
@@ -623,6 +639,8 @@ pub fn apply_alpha_mask(
 }
 
 fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
+    let nx64 = f64::from(nx);
+    let ny64 = f64::from(ny);
     let (raw, invert) = match mask {
         AlphaMaskSpec::Rect {
             x,
@@ -632,22 +650,25 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
             feather,
             invert,
         } => {
-            let cx = (*x + *width * 0.5) as f32;
-            let cy = (*y + *height * 0.5) as f32;
-            let hx = (*width * 0.5) as f32;
-            let hy = (*height * 0.5) as f32;
-            let dx = (nx - cx).abs() - hx;
-            let dy = (ny - cy).abs() - hy;
+            let cx = *x + *width * 0.5;
+            let cy = *y + *height * 0.5;
+            let hx = *width * 0.5;
+            let hy = *height * 0.5;
+            let dx = (nx64 - cx).abs() - hx;
+            let dy = (ny64 - cy).abs() - hy;
             let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0);
-            let f = *feather as f32;
-            let val = if f <= 1e-6 {
+            let val = if !dist.is_finite() {
+                0.0
+            } else if *feather <= 1e-6 {
                 if dist <= 0.0 {
                     1.0
                 } else {
                     0.0
                 }
             } else {
-                1.0 - smoothstep(-f * 0.5, f * 0.5, dist)
+                let f = *feather;
+                let t = ((dist - (-f * 0.5)) / f).clamp(0.0, 1.0);
+                (1.0 - t * t * (3.0 - 2.0 * t)) as f32
             };
             (val, *invert)
         }
@@ -658,17 +679,19 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
             outer_radius,
             invert,
         } => {
-            let d = (nx - *center_x as f32).hypot(ny - *center_y as f32);
-            let inner = *inner_radius as f32;
-            let outer = *outer_radius as f32;
-            let val = if (outer - inner).abs() <= 1e-6 {
-                if d <= inner {
+            let d = (nx64 - *center_x).hypot(ny64 - *center_y);
+            let span = *outer_radius - *inner_radius;
+            let val = if !d.is_finite() {
+                0.0
+            } else if span.abs() <= 1e-6 {
+                if d <= *inner_radius {
                     1.0
                 } else {
                     0.0
                 }
             } else {
-                1.0 - smoothstep(inner, outer, d)
+                let t = ((d - *inner_radius) / span).clamp(0.0, 1.0);
+                (1.0 - t * t * (3.0 - 2.0 * t)) as f32
             };
             (val, *invert)
         }
@@ -679,13 +702,24 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
             end_y,
             invert,
         } => {
-            let sx = *start_x as f32;
-            let sy = *start_y as f32;
-            let vx = *end_x as f32 - sx;
-            let vy = *end_y as f32 - sy;
-            let len_sq = vx * vx + vy * vy;
-            let t = (((nx - sx) * vx + (ny - sy) * vy) / len_sq).clamp(0.0, 1.0);
-            (1.0 - smoothstep(0.0, 1.0, t), *invert)
+            let vx = *end_x - *start_x;
+            let vy = *end_y - *start_y;
+            let len = vx.hypot(vy);
+            let val = if len <= 0.0 || !len.is_finite() {
+                1.0
+            } else {
+                let ux = vx / len;
+                let uy = vy / len;
+                let proj = (nx64 - *start_x) * ux + (ny64 - *start_y) * uy;
+                let t_raw = proj / len;
+                let t = if t_raw.is_nan() {
+                    0.0
+                } else {
+                    t_raw.clamp(0.0, 1.0)
+                };
+                (1.0 - t * t * (3.0 - 2.0 * t)) as f32
+            };
+            (val, *invert)
         }
         AlphaMaskSpec::LuminanceBuffer {
             width,
@@ -712,10 +746,11 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
         }
     };
 
-    if invert {
-        (1.0 - raw).clamp(0.0, 1.0)
+    let out = if invert { 1.0 - raw } else { raw };
+    if out.is_finite() {
+        out.clamp(0.0, 1.0)
     } else {
-        raw.clamp(0.0, 1.0)
+        1.0
     }
 }
 
@@ -874,10 +909,4 @@ fn edt_1d(f: &[f64], out: &mut [f64]) {
         let dx = qf - v[env] as f64;
         *slot = dx * dx + f[v[env]];
     }
-}
-
-#[inline]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }

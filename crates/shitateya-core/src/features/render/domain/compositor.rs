@@ -259,6 +259,13 @@ impl LinearCanvas {
         Some(self.pixel_at(x, y).to_srgb_u8())
     }
 
+    /// Returns `true` when every pixel's RGBA linear `f32` channels are finite (no `NaN`/`Inf`).
+    pub fn all_pixels_finite(&self) -> bool {
+        self.pixels
+            .iter()
+            .all(|px| px.r.is_finite() && px.g.is_finite() && px.b.is_finite() && px.a.is_finite())
+    }
+
     /// Computes the 256-bin real RGB + Rec.709 luminance histogram for this canvas.
     pub fn histogram(&self) -> RgbHistogram {
         compute_rgb_histogram(self)

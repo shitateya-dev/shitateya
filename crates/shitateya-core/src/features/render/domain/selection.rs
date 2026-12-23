@@ -123,37 +123,53 @@ pub fn build_selection_mask(
             RenderError::InvalidRequest("Selection mask dimensions overflow".to_string())
         })?;
 
-    let cx = spec.x + spec.width * 0.5;
-    let cy = spec.y + spec.height * 0.5;
-    let hx = spec.width * 0.5;
-    let hy = spec.height * 0.5;
+    let cx_f64 = f64::from(spec.x) + f64::from(spec.width) * 0.5;
+    let cy_f64 = f64::from(spec.y) + f64::from(spec.height) * 0.5;
+    let hx_f64 = f64::from(spec.width) * 0.5;
+    let hy_f64 = f64::from(spec.height) * 0.5;
     let feather = spec.feather_px;
 
     let mut values = Vec::with_capacity(len);
     for y in 0..height {
-        let py = y as f32 + 0.5;
+        let py = f64::from(y) + 0.5;
         for x in 0..width {
-            let px = x as f32 + 0.5;
+            let px = f64::from(x) + 0.5;
             let sdf = match spec.shape {
                 SelectionShape::Rectangle => {
-                    let qx = (px - cx).abs() - hx;
-                    let qy = (py - cy).abs() - hy;
-                    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)
+                    let qx = (px - cx_f64).abs() - hx_f64;
+                    let qy = (py - cy_f64).abs() - hy_f64;
+                    (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)) as f32
                 }
                 SelectionShape::Ellipse => {
-                    let u = (px - cx) / hx;
-                    let v = (py - cy) / hy;
+                    let u = (px - cx_f64) / hx_f64;
+                    let v = (py - cy_f64) / hy_f64;
                     let k0 = u.hypot(v);
-                    if k0 <= 1e-6 {
-                        -hx.min(hy)
+                    let dist = if k0 <= 1e-12 {
+                        -hx_f64.min(hy_f64)
                     } else {
-                        let k1 = (u / hx).hypot(v / hy);
-                        k0 * (k0 - 1.0) / k1
+                        let k1 = (u / hx_f64).hypot(v / hy_f64);
+                        if !k0.is_finite() || !k1.is_finite() || k1 <= 0.0 {
+                            let fallback = (px - cx_f64).hypot(py - cy_f64);
+                            if fallback.is_finite() {
+                                fallback
+                            } else {
+                                f32::MAX as f64
+                            }
+                        } else {
+                            k0 * (k0 - 1.0) / k1
+                        }
+                    };
+                    if dist.is_finite() {
+                        dist as f32
+                    } else {
+                        f32::MAX
                     }
                 }
             };
 
-            let mut cov = if feather <= 1e-4 {
+            let mut cov = if !sdf.is_finite() {
+                0.0
+            } else if feather <= 1e-4 {
                 (0.5 - sdf).clamp(0.0, 1.0)
             } else {
                 1.0 - smoothstep(-feather, feather, sdf)
@@ -163,7 +179,11 @@ pub fn build_selection_mask(
                 cov = 1.0 - cov;
             }
 
-            values.push(cov.clamp(0.0, 1.0));
+            values.push(if cov.is_finite() {
+                cov.clamp(0.0, 1.0)
+            } else {
+                0.0
+            });
         }
     }
 
@@ -197,7 +217,11 @@ pub fn blend_canvas_with_selection(
         .zip(modified.pixels().iter())
         .zip(mask.values().iter())
     {
-        let w = m.clamp(0.0, 1.0);
+        let w = if m.is_finite() {
+            m.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if w <= 1e-6 {
             continue;
         }

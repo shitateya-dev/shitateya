@@ -193,9 +193,19 @@ impl VectorPlacement {
         )
     }
 
+    /// Returns `true` when the linear part has a finite, non-degenerate determinant.
+    #[inline]
+    fn is_invertible(&self) -> bool {
+        let det = self.a * self.d - self.b * self.c;
+        det.is_finite() && det.abs() > 1e-12
+    }
+
     /// Maps a continuous canvas point back into continuous layout coordinates.
     fn unmap(&self, x: f32, y: f32) -> (f32, f32) {
         let det = self.a * self.d - self.b * self.c;
+        if !det.is_finite() || det.abs() <= 1e-12 {
+            return (f32::INFINITY, f32::INFINITY);
+        }
         let dx = x - self.dst_cx;
         let dy = y - self.dst_cy;
         let u = (self.d * dx - self.b * dy) / det;
@@ -213,12 +223,18 @@ impl VectorPlacement {
 
     /// Converts a layout-space distance measured along the unit normal `(nx, ny)` into canvas pixels.
     fn canvas_distance(&self, layout_distance: f32, nx: f32, ny: f32) -> f32 {
+        if !layout_distance.is_finite() {
+            return layout_distance;
+        }
         // For dst = A * src, a level-set distance scales by 1 / |A^-T n|.
         let det = self.a * self.d - self.b * self.c;
+        if !det.is_finite() || det.abs() <= 1e-12 {
+            return layout_distance * self.mean_scale();
+        }
         let tx = (self.d * nx - self.c * ny) / det;
         let ty = (-self.b * nx + self.a * ny) / det;
         let norm = (tx * tx + ty * ty).sqrt();
-        if norm <= 1e-9 {
+        if !norm.is_finite() || norm <= 1e-9 {
             layout_distance * self.mean_scale()
         } else {
             layout_distance / norm
@@ -329,10 +345,17 @@ pub fn paint_text_layer(
     placement: &VectorPlacement,
 ) -> Result<LinearCanvas, RenderError> {
     let (width, height) = placement.canvas_size();
-    if mask.width != width || mask.height != height {
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| RenderError::InvalidRequest("Text coverage dimensions overflow".into()))?;
+    if mask.width != width || mask.height != height || mask.coverage.len() != expected_len {
         return Err(RenderError::InvalidRequest(format!(
-            "Text coverage {}x{} does not match canvas {}x{}",
-            mask.width, mask.height, width, height
+            "Text coverage {}x{} ({} samples) does not match canvas {}x{} ({expected_len} samples)",
+            mask.width,
+            mask.height,
+            mask.coverage.len(),
+            width,
+            height
         )));
     }
     let fill = parse_hex_rgba(&spec.color_hex);
@@ -342,7 +365,10 @@ pub fn paint_text_layer(
         .filter(|_| spec.outline_width > 0.0)
         .map(parse_hex_rgba);
     let outline_coverage = match outline {
-        Some(_) => dilate_coverage(mask, spec.outline_width as f32 * placement.mean_scale()),
+        Some(_) => dilate_coverage(
+            mask,
+            (spec.outline_width * f64::from(placement.mean_scale())) as f32,
+        ),
         None => Vec::new(),
     };
 
@@ -365,6 +391,9 @@ pub fn render_shape_layer(
 ) -> Result<LinearCanvas, RenderError> {
     let (canvas_w, canvas_h) = placement.canvas_size();
     let mut canvas = LinearCanvas::solid(canvas_w, canvas_h, LinearRgba::TRANSPARENT)?;
+    if !placement.is_invertible() {
+        return Ok(canvas);
+    }
     let geometry = ShapeGeometry::new(spec, placement.layout_size());
     let paint = ShapePaint::new(spec);
     if paint.is_empty() {
@@ -387,11 +416,16 @@ pub fn render_shape_layer(
             let to_canvas =
                 |layout_distance: f32| placement.canvas_distance(layout_distance, nx, ny);
 
-            let fill_alpha = paint
-                .fill
-                .map_or(0.0, |_| (0.5 - to_canvas(distance)).clamp(0.0, 1.0));
+            let coverage = |canvas_dist: f32| {
+                if !canvas_dist.is_finite() {
+                    0.0
+                } else {
+                    (0.5 - canvas_dist).clamp(0.0, 1.0)
+                }
+            };
+            let fill_alpha = paint.fill.map_or(0.0, |_| coverage(to_canvas(distance)));
             let stroke_alpha = paint.stroke.map_or(0.0, |_| {
-                (0.5 - to_canvas(distance.abs() - paint.stroke_half_width)).clamp(0.0, 1.0)
+                coverage(to_canvas(distance.abs() - paint.stroke_half_width))
             });
             if fill_alpha <= 0.0 && stroke_alpha <= 0.0 {
                 continue;
@@ -582,7 +616,9 @@ fn ellipse_distance(px: f32, py: f32, rx: f32, ry: f32) -> f32 {
     let gx = 2.0 * px / (rx * rx);
     let gy = 2.0 * py / (ry * ry);
     let grad = (gx * gx + gy * gy).sqrt();
-    if grad <= 1e-9 {
+    if !k.is_finite() || !grad.is_finite() {
+        f32::INFINITY
+    } else if grad <= 1e-9 {
         -rx.min(ry)
     } else {
         (k - 1.0) / grad
@@ -595,14 +631,22 @@ fn dilate_coverage(mask: &TextCoverageMask, radius: f32) -> Vec<f32> {
     let width = mask.width as usize;
     let height = mask.height as usize;
     let mut out = vec![0.0_f32; mask.coverage.len()];
+    if radius.is_nan() || radius <= 0.0 {
+        return out;
+    }
     let Some((gx0, gy0, gx1, gy1)) = coverage_bounds(mask) else {
         return out;
     };
-    let pad = radius.ceil() as usize + 2;
+    let max_span = width.max(height);
+    let pad = if radius.is_infinite() || radius >= max_span as f32 {
+        max_span
+    } else {
+        (radius.ceil() as usize).saturating_add(2).min(max_span)
+    };
     let x0 = gx0.saturating_sub(pad);
     let y0 = gy0.saturating_sub(pad);
-    let x1 = (gx1 + pad).min(width);
-    let y1 = (gy1 + pad).min(height);
+    let x1 = gx1.saturating_add(pad).min(width);
+    let y1 = gy1.saturating_add(pad).min(height);
     let region_w = x1 - x0;
     let region_h = y1 - y0;
 
