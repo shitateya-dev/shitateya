@@ -10,6 +10,12 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import { renderPhotoProToCanvas } from "./photoProRenderer";
@@ -212,6 +218,8 @@ interface SnsVariantPreviewCardProps {
   sourceBuffer: SnsRgbaBuffer | null;
   baseFileName: string;
   format: SnsExportImageFormat;
+  disabled: boolean;
+  sliderDrafts: ReturnType<typeof useStudioRangeSliderDrafts<undefined>>;
   onUpdate: (variantId: string, patch: Partial<SnsVariantConfig>) => void;
 }
 
@@ -220,6 +228,8 @@ function SnsVariantPreviewCard({
   sourceBuffer,
   baseFileName,
   format,
+  disabled,
+  sliderDrafts,
   onUpdate,
 }: SnsVariantPreviewCardProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -253,8 +263,36 @@ function SnsVariantPreviewCard({
   }, [sourceBuffer, variant]);
 
   const fitMeta = getSnsFitModeMeta(variant.fitMode);
-  const focalXPct = Math.round(clampSnsFocal(variant.focalX) * 100);
-  const focalYPct = Math.round(clampSnsFocal(variant.focalY) * 100);
+  const focalXPct = Math.round(
+    sliderDrafts.getValue(`focalX:${variant.id}`, clampSnsFocal(variant.focalX) * 100),
+  );
+  const focalYPct = Math.round(
+    sliderDrafts.getValue(`focalY:${variant.id}`, clampSnsFocal(variant.focalY) * 100),
+  );
+  const blurRadiusValue = clampSnsBlurRadius(
+    sliderDrafts.getValue(`blur:${variant.id}`, variant.blurRadiusPx),
+  );
+  const focalXBinding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(
+        `focalX:${variant.id}`,
+        Math.round(clampSnsFocal(variant.focalX) * 100),
+        undefined,
+        (nextPct) => onUpdate(variant.id, { focalX: nextPct / 100 }),
+      );
+  const focalYBinding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(
+        `focalY:${variant.id}`,
+        Math.round(clampSnsFocal(variant.focalY) * 100),
+        undefined,
+        (nextPct) => onUpdate(variant.id, { focalY: nextPct / 100 }),
+      );
+  const blurBinding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(`blur:${variant.id}`, variant.blurRadiusPx, undefined, (nextBlur) =>
+        onUpdate(variant.id, { blurRadiusPx: clampSnsBlurRadius(nextBlur) }),
+      );
 
   return (
     <article
@@ -297,7 +335,7 @@ function SnsVariantPreviewCard({
           data-focal-y={variant.focalY.toFixed(2)}
           data-canvas-hash={canvasHash}
           aria-label={`${variant.labelJa} (${variant.width}×${variant.height}) 実ピクセルプレビュー`}
-          className="max-h-full max-w-full rounded-[2px] shadow-[0_2px_10px_rgba(0,0,0,0.55)] ring-1 ring-white/15"
+          className="max-h-full max-w-full rounded-[2px] shadow-[0_2px_10px_rgba(0,0,0,0.55)] ring-1 ring-[var(--border-default)]"
           style={{
             aspectRatio: `${variant.width} / ${variant.height}`,
           }}
@@ -318,9 +356,15 @@ function SnsVariantPreviewCard({
             aria-label={`${variant.labelJa} の収め方`}
             data-testid={`sns-card-fit-select-${variant.id}`}
             data-sns-card-fit-select={variant.id}
+            disabled={disabled}
             value={variant.fitMode}
-            onChange={(e) => onUpdate(variant.id, { fitMode: e.target.value as SnsFitMode })}
-            className="w-full rounded-[3px] border border-[var(--select-border)] px-2 py-1 text-[11px] font-medium outline-none"
+            onChange={(e) => {
+              const nextMode = e.target.value as SnsFitMode;
+              if (nextMode !== variant.fitMode) {
+                onUpdate(variant.id, { fitMode: nextMode });
+              }
+            }}
+            className="w-full rounded-[3px] border border-[var(--select-border)] px-2 py-1 text-[11px] font-medium outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             {SNS_FIT_MODE_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -339,6 +383,7 @@ function SnsVariantPreviewCard({
             </div>
             <input
               type="range"
+              disabled={disabled}
               aria-label={`${variant.labelJa} の横位置`}
               data-testid={`sns-card-focal-x-${variant.id}`}
               data-sns-card-focal-x={variant.id}
@@ -346,8 +391,9 @@ function SnsVariantPreviewCard({
               max={100}
               step={1}
               value={focalXPct}
-              onChange={(e) => onUpdate(variant.id, { focalX: Number(e.target.value) / 100 })}
-              className="st-range w-full"
+              {...focalXBinding}
+              onChange={(e) => focalXBinding?.onChange(e)}
+              className="st-range w-full disabled:cursor-not-allowed disabled:opacity-100"
             />
           </label>
           <label className="block space-y-0.5">
@@ -357,6 +403,7 @@ function SnsVariantPreviewCard({
             </div>
             <input
               type="range"
+              disabled={disabled}
               aria-label={`${variant.labelJa} の縦位置`}
               data-testid={`sns-card-focal-y-${variant.id}`}
               data-sns-card-focal-y={variant.id}
@@ -364,8 +411,9 @@ function SnsVariantPreviewCard({
               max={100}
               step={1}
               value={focalYPct}
-              onChange={(e) => onUpdate(variant.id, { focalY: Number(e.target.value) / 100 })}
-              className="st-range w-full"
+              {...focalYBinding}
+              onChange={(e) => focalYBinding?.onChange(e)}
+              className="st-range w-full disabled:cursor-not-allowed disabled:opacity-100"
             />
           </label>
         </div>
@@ -375,22 +423,20 @@ function SnsVariantPreviewCard({
           <label className="block space-y-0.5 border-t border-[var(--border-subtle)] pt-1.5">
             <div className="flex items-center justify-between text-[10px]">
               <span className="text-[var(--text-secondary)]">背景ぼかし強さ</span>
-              <span className="tabular-nums text-[var(--text-primary)]">
-                {variant.blurRadiusPx} px
-              </span>
+              <span className="tabular-nums text-[var(--text-primary)]">{blurRadiusValue} px</span>
             </div>
             <input
               type="range"
+              disabled={disabled}
               aria-label={`${variant.labelJa} の背景ぼかし強さ`}
               data-testid={`sns-card-blur-${variant.id}`}
               min={8}
               max={48}
               step={2}
-              value={variant.blurRadiusPx}
-              onChange={(e) =>
-                onUpdate(variant.id, { blurRadiusPx: clampSnsBlurRadius(Number(e.target.value)) })
-              }
-              className="st-range w-full"
+              value={blurRadiusValue}
+              {...blurBinding}
+              onChange={(e) => blurBinding?.onChange(e)}
+              className="st-range w-full disabled:cursor-not-allowed disabled:opacity-100"
             />
           </label>
         )}
@@ -403,24 +449,26 @@ function SnsVariantPreviewCard({
                 <button
                   key={hex}
                   type="button"
+                  disabled={disabled}
                   title={`余白色を ${hex} に設定`}
                   aria-label={`${variant.labelJa} の余白色 ${hex}`}
                   onClick={() => onUpdate(variant.id, { backgroundColor: hex })}
-                  className={`h-4 w-4 rounded-[2px] border ${
+                  className={`h-4 w-4 rounded-[2px] border disabled:cursor-not-allowed disabled:opacity-100 ${
                     variant.backgroundColor.toUpperCase() === hex
                       ? "border-[var(--accent-focus)] ring-1 ring-[var(--accent-focus)]"
-                      : "border-white/30"
+                      : "border-[var(--border-default)]"
                   }`}
                   style={{ backgroundColor: hex }}
                 />
               ))}
               <input
                 type="color"
+                disabled={disabled}
                 aria-label={`${variant.labelJa} の余白カラー選択`}
                 data-testid={`sns-card-bg-${variant.id}`}
                 value={variant.backgroundColor}
                 onChange={(e) => onUpdate(variant.id, { backgroundColor: e.target.value })}
-                className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
               />
             </div>
           </div>
@@ -466,18 +514,50 @@ export function SnsBatchExportModal({
     sourceBufferOverride ?? null,
   );
   const [exporting, setExporting] = useState<boolean>(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const scopeEpochRef = useRef(0);
+  const exportRunIdRef = useRef(0);
   const backdropMouseDownRef = useRef(false);
   const [exportProgressLabel, setExportProgressLabel] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<SnsBatchExportResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const sliderDrafts = useStudioRangeSliderDrafts();
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+
+  const activeScopeKey = `${open ? "open" : "closed"}:${studio.project?.id ?? ""}`;
+  useEffect(() => {
+    if (!activeScopeKey) return;
+    scopeEpochRef.current += 1;
+    exportingRef.current = false;
+    setExporting(false);
+    setExportProgressLabel(null);
+    setLastResult(null);
+    setErrorMessage(null);
+    setCustomFormOpen(false);
+    setCustomError(null);
+    backdropGuardRef.current.reset();
+    sliderDrafts.cancelActive();
     if (!open) return;
     setFormat(initialFormat);
     setQuality(initialQuality);
     setBaseFileName(studio.project?.name || "shitateya_sns");
-    setErrorMessage(null);
-  }, [initialFormat, initialQuality, open, studio.project?.name]);
+  }, [activeScopeKey, initialFormat, initialQuality, open, studio.project?.name, sliderDrafts]);
+
+  useEffect(() => {
+    if (exporting) {
+      sliderDrafts.cancelActive();
+    }
+  }, [exporting, sliderDrafts]);
 
   useEffect(() => {
     if (!open) return;
@@ -496,10 +576,23 @@ export function SnsBatchExportModal({
   const customFormOpenRef = useRef(customFormOpen);
   customFormOpenRef.current = customFormOpen;
 
+  const backdropGuardRef = useRef(
+    createDualBackdropCloseGuard({
+      isBusy: () => exportingRef.current,
+      onClose: () => {
+        if (!exportingRef.current) onCloseRef.current();
+      },
+      onInvalidateMouseRef: () => {
+        backdropMouseDownRef.current = false;
+      },
+    }),
+  );
+
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
       if (exportingRef.current) return;
+      if (blurFocusedTextEntryInModal(dialogRef.current)) return;
       if (customFormOpenRef.current) {
         setCustomFormOpen(false);
         setCustomError(null);
@@ -508,6 +601,13 @@ export function SnsBatchExportModal({
       onCloseRef.current();
     });
   }, [open]);
+
+  useEffect(() => {
+    const guard = backdropGuardRef.current;
+    return () => {
+      guard.reset();
+    };
+  }, []);
 
   const enabledVariants = useMemo(() => variants.filter((variant) => variant.enabled), [variants]);
 
@@ -537,6 +637,7 @@ export function SnsBatchExportModal({
   );
 
   const handleAddCustomVariant = () => {
+    if (exportingRef.current) return;
     const result = validateAndCreateCustomSnsVariant(
       customLabel,
       customWidth,
@@ -593,7 +694,17 @@ export function SnsBatchExportModal({
   };
 
   const handleRunBatchExport = async () => {
-    if (exporting || enabledVariants.length === 0) return;
+    if (exportingRef.current || enabledVariants.length === 0) return;
+    const epoch = scopeEpochRef.current;
+    const runId = exportRunIdRef.current + 1;
+    exportRunIdRef.current = runId;
+    const isCurrentRun = () =>
+      mountedRef.current &&
+      openRef.current &&
+      scopeEpochRef.current === epoch &&
+      exportRunIdRef.current === runId;
+
+    exportingRef.current = true;
     setExporting(true);
     setErrorMessage(null);
     setLastResult(null);
@@ -613,6 +724,7 @@ export function SnsBatchExportModal({
       let totalBytes = 0;
 
       for (let i = 0; i < enabledVariants.length; i += 1) {
+        if (!isCurrentRun()) return;
         const variant = enabledVariants[i];
         setExportProgressLabel(
           `書き出し中 (${i + 1}/${enabledVariants.length}): ${variant.labelJa} (${variant.width}×${variant.height})`,
@@ -621,6 +733,7 @@ export function SnsBatchExportModal({
         const canvas = document.createElement("canvas");
         renderSnsVariantToCanvas(canvas, fullSource, variant);
         const bytes = await encodeCanvasToBytes(canvas, format, quality);
+        if (!isCurrentRun()) return;
         const name = buildSnsVariantFilename(baseFileName, variant, format);
         exportedFiles.push({
           name,
@@ -633,6 +746,7 @@ export function SnsBatchExportModal({
         totalBytes += bytes.length;
       }
 
+      if (!isCurrentRun()) return;
       const safeBase = sanitizeSnsBaseName(baseFileName);
       let archiveFileName: string | null = null;
       let zipBytes: Uint8Array | null = null;
@@ -645,6 +759,7 @@ export function SnsBatchExportModal({
             bytes: file.bytes,
           })),
         );
+        if (!isCurrentRun()) return;
         archiveFileName = `${safeBase}_sns_batch.zip`;
         const zipPayload = new Uint8Array(zipBytes.byteLength);
         zipPayload.set(zipBytes);
@@ -655,12 +770,14 @@ export function SnsBatchExportModal({
       } else {
         const mime = snsFormatMimeType(format);
         for (const file of exportedFiles) {
+          if (!isCurrentRun()) return;
           const payload = new Uint8Array(file.bytes.byteLength);
           payload.set(file.bytes);
           triggerBrowserBlobDownload(new Blob([payload.buffer], { type: mime }), file.name);
         }
       }
 
+      if (!isCurrentRun()) return;
       const result: SnsBatchExportResult = {
         format,
         quality,
@@ -674,12 +791,17 @@ export function SnsBatchExportModal({
       setExportProgressLabel(null);
       onBatchExportComplete?.(result);
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "SNS 一括書き出し中にエラーが発生しました。",
-      );
-      setExportProgressLabel(null);
+      if (isCurrentRun()) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "SNS 一括書き出し中にエラーが発生しました。",
+        );
+        setExportProgressLabel(null);
+      }
     } finally {
-      setExporting(false);
+      if (isCurrentRun()) {
+        exportingRef.current = false;
+        setExporting(false);
+      }
     }
   };
 
@@ -689,6 +811,10 @@ export function SnsBatchExportModal({
 
   const docWidth = studio.project?.canvas.width ?? previewSource?.width ?? 1920;
   const docHeight = studio.project?.canvas.height ?? previewSource?.height ?? 1080;
+  const qualityDisplayValue = Math.round(sliderDrafts.getValue("quality", quality));
+  const qualityBinding = exporting
+    ? undefined
+    : sliderDrafts.bindRange("quality", quality, undefined, (nextQ) => setQuality(nextQ));
 
   return (
     <div
@@ -697,9 +823,30 @@ export function SnsBatchExportModal({
       aria-modal="true"
       aria-label="SNS マルチサイズ一括展開・書き出しスタジオ"
       data-testid="sns-batch-export-modal"
+      onPointerDown={(event) => {
+        backdropGuardRef.current.pointerDown({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerUp={(event) => {
+        backdropGuardRef.current.pointerUp({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerCancel={(event) => {
+        backdropGuardRef.current.pointerCancel(event.pointerId);
+      }}
       onMouseDown={(event) => {
         backdropMouseDownRef.current =
           event.button === 0 && event.target === event.currentTarget && !exporting;
+        backdropGuardRef.current.mouseDown({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
       }}
       onMouseUp={(event) => {
         const startedOnBackdrop = backdropMouseDownRef.current;
@@ -710,11 +857,20 @@ export function SnsBatchExportModal({
           event.target === event.currentTarget &&
           !exporting
         ) {
-          onClose();
+          backdropGuardRef.current.mouseUp({
+            button: event.button,
+            isBackdropTarget: event.target === event.currentTarget,
+          });
+        } else {
+          backdropGuardRef.current.mouseUp({
+            button: event.button,
+            isBackdropTarget: false,
+          });
         }
       }}
     >
       <div
+        ref={dialogRef}
         data-testid="sns-batch-export-dialog"
         className="flex h-[min(90vh,780px)] max-h-[calc(100vh-24px)] w-full max-w-[1160px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shadow-2xl"
       >
@@ -752,11 +908,11 @@ export function SnsBatchExportModal({
         </div>
 
         {/* 2-Pane Main Body */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           {/* Left Pane: Format, Target Checklist, Custom Size, Bulk Apply */}
           <aside
             data-testid="sns-batch-left-pane"
-            className="flex w-[308px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
+            className="flex max-h-[45%] w-full shrink-0 flex-col gap-3 overflow-y-auto border-b border-[var(--border-default)] bg-[var(--bg-panel)] p-3 lg:max-h-none lg:w-[308px] lg:border-r lg:border-b-0"
           >
             {/* Output Base Name & Format */}
             <div className="space-y-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
@@ -766,11 +922,19 @@ export function SnsBatchExportModal({
                 </span>
                 <input
                   type="text"
+                  disabled={exporting}
                   aria-label="出力ベースファイル名"
                   data-testid="sns-batch-basename-input"
                   value={baseFileName}
+                  onKeyDown={(e) => {
+                    if (isImeComposingKeyEvent(e)) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    }
+                  }}
                   onChange={(e) => setBaseFileName(e.target.value)}
-                  className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                  className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </label>
 
@@ -783,11 +947,12 @@ export function SnsBatchExportModal({
                     <button
                       key={fmt}
                       type="button"
+                      disabled={exporting}
                       data-testid={`sns-format-${fmt}`}
                       data-sns-format={fmt}
                       aria-pressed={format === fmt}
                       onClick={() => setFormat(fmt)}
-                      className={`rounded-[3px] border py-1 text-[11px] font-semibold uppercase transition-colors ${
+                      className={`rounded-[3px] border py-1 text-[11px] font-semibold uppercase transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                         format === fmt
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -804,19 +969,21 @@ export function SnsBatchExportModal({
                   <div className="flex items-center justify-between text-[10.5px]">
                     <span className="text-[var(--text-secondary)]">圧縮画質</span>
                     <span className="tabular-nums font-medium text-[var(--text-primary)]">
-                      {quality}%
+                      {qualityDisplayValue}%
                     </span>
                   </div>
                   <input
                     type="range"
+                    disabled={exporting}
                     aria-label="SNS 一括書き出し画質"
                     data-testid="sns-quality-slider"
                     min={10}
                     max={100}
                     step={1}
-                    value={quality}
-                    onChange={(e) => setQuality(Number(e.target.value))}
-                    className="st-range w-full"
+                    value={qualityDisplayValue}
+                    {...qualityBinding}
+                    onChange={(e) => qualityBinding?.onChange(e)}
+                    className="st-range w-full disabled:cursor-not-allowed disabled:opacity-100"
                   />
                 </label>
               )}
@@ -828,10 +995,11 @@ export function SnsBatchExportModal({
                 <div className="grid grid-cols-2 gap-1">
                   <button
                     type="button"
+                    disabled={exporting}
                     data-testid="sns-delivery-zip"
                     aria-pressed={deliveryMode === "zip"}
                     onClick={() => setDeliveryMode("zip")}
-                    className={`flex items-center justify-center gap-1 rounded-[3px] border py-1 text-[10.5px] font-medium ${
+                    className={`flex items-center justify-center gap-1 rounded-[3px] border py-1 text-[10.5px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       deliveryMode === "zip"
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -842,10 +1010,11 @@ export function SnsBatchExportModal({
                   </button>
                   <button
                     type="button"
+                    disabled={exporting}
                     data-testid="sns-delivery-individual"
                     aria-pressed={deliveryMode === "individual"}
                     onClick={() => setDeliveryMode("individual")}
-                    className={`flex items-center justify-center gap-1 rounded-[3px] border py-1 text-[10.5px] font-medium ${
+                    className={`flex items-center justify-center gap-1 rounded-[3px] border py-1 text-[10.5px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       deliveryMode === "individual"
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -866,11 +1035,12 @@ export function SnsBatchExportModal({
                 </span>
                 <input
                   type="color"
+                  disabled={exporting}
                   aria-label="一括適用用の余白色"
                   title="余白カラー一括適用時の基準色"
                   value={bulkSolidColor}
                   onChange={(e) => setBulkSolidColor(e.target.value)}
-                  className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                  className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
                 />
               </div>
               <div className="grid grid-cols-3 gap-1">
@@ -878,11 +1048,12 @@ export function SnsBatchExportModal({
                   <button
                     key={opt.id}
                     type="button"
+                    disabled={exporting}
                     data-testid={`sns-bulk-fit-${opt.id}`}
                     data-sns-bulk-fit={opt.id}
                     title={opt.descriptionJa}
                     onClick={() => handleBulkApplyFitMode(opt.id)}
-                    className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     {opt.shortLabelJa}
                   </button>
@@ -899,17 +1070,19 @@ export function SnsBatchExportModal({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    disabled={exporting}
                     data-testid="sns-select-core5-btn"
                     onClick={() => handleSelectPresetGroup("core5")}
-                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     主要5種
                   </button>
                   <button
                     type="button"
+                    disabled={exporting}
                     data-testid="sns-select-all-btn"
                     onClick={() => handleSelectPresetGroup("all")}
-                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     全選択
                   </button>
@@ -933,11 +1106,12 @@ export function SnsBatchExportModal({
                       <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
                         <input
                           type="checkbox"
+                          disabled={exporting}
                           data-testid={`sns-variant-toggle-${variant.id}`}
                           data-sns-variant-toggle={variant.id}
                           checked={variant.enabled}
                           onChange={() => handleToggleVariant(variant.id)}
-                          className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)]"
+                          className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
@@ -956,10 +1130,11 @@ export function SnsBatchExportModal({
                       {variant.isCustom && (
                         <button
                           type="button"
+                          disabled={exporting}
                           aria-label={`${variant.labelJa} を削除`}
                           data-testid={`sns-variant-remove-${variant.id}`}
                           onClick={() => handleRemoveCustomVariant(variant.id)}
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -974,9 +1149,10 @@ export function SnsBatchExportModal({
                 {!customFormOpen ? (
                   <button
                     type="button"
+                    disabled={exporting}
                     data-testid="sns-add-custom-toggle"
                     onClick={() => setCustomFormOpen(true)}
-                    className="flex w-full items-center justify-center gap-1 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] py-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                    className="flex w-full items-center justify-center gap-1 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] py-1.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>カスタムサイズ追加</span>
@@ -988,47 +1164,71 @@ export function SnsBatchExportModal({
                   >
                     <input
                       type="text"
+                      disabled={exporting}
                       aria-label="カスタムサイズ名称"
                       data-testid="sns-custom-label-input"
                       placeholder="例: 広告バナー横長"
                       value={customLabel}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          if (!exporting) handleAddCustomVariant();
+                        }
+                      }}
                       onChange={(e) => {
                         setCustomLabel(e.target.value);
                         if (customError) setCustomError(null);
                       }}
-                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                     <div className="grid grid-cols-2 gap-1.5">
                       <label className="block space-y-0.5">
                         <span className="text-[10px] text-[var(--text-secondary)]">幅 (px)</span>
                         <input
                           type="number"
+                          disabled={exporting}
                           aria-label="カスタム幅"
                           data-testid="sns-custom-width-input"
                           min={64}
                           max={8192}
                           value={customWidth}
+                          onKeyDown={(e) => {
+                            if (isImeComposingKeyEvent(e)) return;
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              if (!exporting) handleAddCustomVariant();
+                            }
+                          }}
                           onChange={(e) => {
                             setCustomWidth(Number(e.target.value));
                             if (customError) setCustomError(null);
                           }}
-                          className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
+                          className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         />
                       </label>
                       <label className="block space-y-0.5">
                         <span className="text-[10px] text-[var(--text-secondary)]">高さ (px)</span>
                         <input
                           type="number"
+                          disabled={exporting}
                           aria-label="カスタム高さ"
                           data-testid="sns-custom-height-input"
                           min={64}
                           max={8192}
                           value={customHeight}
+                          onKeyDown={(e) => {
+                            if (isImeComposingKeyEvent(e)) return;
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              if (!exporting) handleAddCustomVariant();
+                            }
+                          }}
                           onChange={(e) => {
                             setCustomHeight(Number(e.target.value));
                             if (customError) setCustomError(null);
                           }}
-                          className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
+                          className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         />
                       </label>
                     </div>
@@ -1044,19 +1244,22 @@ export function SnsBatchExportModal({
                     <div className="flex justify-end gap-1 pt-0.5">
                       <button
                         type="button"
+                        disabled={exporting}
                         onClick={() => {
+                          if (exportingRef.current) return;
                           setCustomError(null);
                           setCustomFormOpen(false);
                         }}
-                        className="rounded-[2px] border border-[var(--border-default)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        className="rounded-[2px] border border-[var(--border-default)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         キャンセル
                       </button>
                       <button
                         type="button"
+                        disabled={exporting}
                         data-testid="sns-add-custom-submit"
                         onClick={handleAddCustomVariant}
-                        className="rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                        className="rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         追加
                       </button>
@@ -1080,9 +1283,10 @@ export function SnsBatchExportModal({
               </div>
               <button
                 type="button"
+                disabled={exporting}
                 data-testid="sns-reset-focals-btn"
                 onClick={handleResetAllFocals}
-                className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>基準位置をすべて中央へ</span>
@@ -1106,6 +1310,8 @@ export function SnsBatchExportModal({
                       sourceBuffer={previewSource}
                       baseFileName={baseFileName}
                       format={format}
+                      disabled={exporting}
+                      sliderDrafts={sliderDrafts}
                       onUpdate={handleUpdateVariant}
                     />
                   ))}

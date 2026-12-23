@@ -9,6 +9,9 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import { useEffect } from "react";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   applyPenCutoutPreset,
   closePenCutoutPath,
@@ -52,29 +55,66 @@ function formatPxValue(value: number, signed = false): string {
 
 interface PenCutoutSliderProps {
   testId: string;
+  draftKey: string;
   label: string;
   value: number;
   min: number;
   max: number;
   bipolar?: boolean;
   disabled: boolean;
+  sliderDrafts: ReturnType<typeof useStudioRangeSliderDrafts<undefined>>;
   onChange: (value: number) => void;
+}
+
+function arePenCutoutConfigsEqual(a: PenCutoutConfig, b: PenCutoutConfig): boolean {
+  if (
+    a.enabled !== b.enabled ||
+    a.bypassed !== b.bypassed ||
+    a.closed !== b.closed ||
+    a.invert !== b.invert ||
+    a.curveMode !== b.curveMode ||
+    a.presetId !== b.presetId ||
+    Math.abs(a.featherPx - b.featherPx) > 1e-6 ||
+    Math.abs(a.expandPx - b.expandPx) > 1e-6 ||
+    a.points.length !== b.points.length
+  ) {
+    return false;
+  }
+  return a.points.every(
+    (pt, i) => Math.abs(pt.x - b.points[i].x) < 1e-6 && Math.abs(pt.y - b.points[i].y) < 1e-6,
+  );
 }
 
 function PenCutoutSlider({
   testId,
+  draftKey,
   label,
   value,
   min,
   max,
   bipolar = false,
   disabled,
+  sliderDrafts,
   onChange,
 }: PenCutoutSliderProps) {
+  const displayValue = sliderDrafts.getValue(draftKey, value);
   const span = Math.max(1e-6, max - min);
-  const ratio = Math.max(0, Math.min(1, (value - min) / span));
+  const ratio = Math.max(0, Math.min(1, (displayValue - min) / span));
   const fillLeftPct = bipolar ? Math.min(50, ratio * 100) : 0;
   const fillWidthPct = bipolar ? Math.abs(ratio * 100 - 50) : ratio * 100;
+
+  const binding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(draftKey, value, undefined, (nextVal) => {
+        if (Math.abs(nextVal - value) > 1e-6) {
+          onChange(nextVal);
+        }
+      });
+
+  const handleResetZero = () => {
+    if (disabled || Math.abs(value) < 1e-6) return;
+    onChange(0);
+  };
 
   return (
     <div className="space-y-0.5">
@@ -84,11 +124,11 @@ function PenCutoutSlider({
           type="button"
           disabled={disabled}
           data-testid={`${testId}-value`}
-          onDoubleClick={() => onChange(0)}
+          onDoubleClick={handleResetZero}
           title="ダブルクリックで 0 に戻す"
           className="min-w-[46px] shrink-0 cursor-pointer rounded-[2px] border border-transparent bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
-          {formatPxValue(value, bipolar)}
+          {formatPxValue(displayValue, bipolar)}
         </button>
       </div>
       <div className="relative flex h-4 items-center">
@@ -111,10 +151,11 @@ function PenCutoutSlider({
           min={min}
           max={max}
           step={1}
-          value={value}
+          value={displayValue}
           disabled={disabled}
-          onChange={(e) => onChange(Number.parseFloat(e.target.value))}
-          onDoubleClick={() => onChange(0)}
+          {...binding}
+          onChange={(e) => binding?.onChange(e)}
+          onDoubleClick={handleResetZero}
           className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
@@ -139,6 +180,13 @@ export function PenCutoutPanel({
   const controlsDisabled = disabled || !config.enabled;
   const pointCount = config.points.length;
   const canClose = !config.closed && pointCount >= PEN_CUTOUT_MIN_CLOSED_POINTS;
+  const sliderDrafts = useStudioRangeSliderDrafts();
+
+  useEffect(() => {
+    if (controlsDisabled) {
+      sliderDrafts.cancelActive();
+    }
+  }, [controlsDisabled, sliderDrafts]);
 
   const statusText = config.bypassed
     ? "比較中"
@@ -161,14 +209,20 @@ export function PenCutoutPanel({
 
   const handleApplyPreset = (presetId: PenCutoutPresetId) => {
     if (disabled) return;
-    onChange(applyPenCutoutPreset(presetId, config));
+    const next = applyPenCutoutPreset(presetId, config);
+    if (arePenCutoutConfigsEqual(config, next)) return;
+    onChange(next);
   };
 
   const handlePointCoordChange = (pointId: string, axis: "x" | "y", raw: string) => {
     if (controlsDisabled) return;
     const parsed = Number.parseFloat(raw);
     if (!Number.isFinite(parsed)) return;
-    onChange(updatePenCutoutPoint(config, pointId, { [axis]: parsed }));
+    const prevPt = config.points.find((p) => p.id === pointId);
+    const next = updatePenCutoutPoint(config, pointId, { [axis]: parsed });
+    const nextPt = next.points.find((p) => p.id === pointId);
+    if (prevPt && nextPt && Math.abs(prevPt[axis] - nextPt[axis]) < 1e-9) return;
+    onChange(next);
   };
 
   return (
@@ -290,7 +344,7 @@ export function PenCutoutPanel({
       {(config.bypassed || !config.enabled) && (
         <div
           data-testid="pen-cutout-bypass-banner"
-          className="rounded-[2px] border border-[var(--status-warn)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
+          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           {config.bypassed
             ? "元画像と比較中 — 切り抜き前の画素を表示しています"
@@ -307,13 +361,15 @@ export function PenCutoutPanel({
             aria-label="輪郭モード"
             disabled={controlsDisabled}
             value={config.curveMode}
-            onChange={(e) =>
+            onChange={(e) => {
+              const nextMode = e.target.value as PenCutoutCurveMode;
+              if (nextMode === config.curveMode) return;
               onChange({
                 ...config,
-                curveMode: e.target.value as PenCutoutCurveMode,
-              })
-            }
-            className="h-[22px] min-w-[136px] rounded-[2px] border px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                curveMode: nextMode,
+              });
+            }}
+            className="h-[22px] min-w-[136px] rounded-[2px] border border-[var(--select-border)] px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <option value="polygon">直線（多角形パス）</option>
             <option value="smooth_bezier">滑らかな曲線（ベジェ）</option>
@@ -328,7 +384,10 @@ export function PenCutoutPanel({
               disabled={controlsDisabled}
               data-testid="pen-cutout-keep-inside-btn"
               aria-pressed={!config.invert}
-              onClick={() => onChange({ ...config, invert: false })}
+              onClick={() => {
+                if (!config.invert) return;
+                onChange({ ...config, invert: false });
+              }}
               className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 !config.invert
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -342,7 +401,10 @@ export function PenCutoutPanel({
               disabled={controlsDisabled}
               data-testid="pen-cutout-keep-outside-btn"
               aria-pressed={config.invert}
-              onClick={() => onChange({ ...config, invert: true })}
+              onClick={() => {
+                if (config.invert) return;
+                onChange({ ...config, invert: true });
+              }}
               className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 config.invert
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -360,21 +422,25 @@ export function PenCutoutPanel({
         <div className="text-[10px] font-semibold text-[var(--text-muted)]">境界の仕上げ</div>
         <PenCutoutSlider
           testId="pen-cutout-feather-slider"
+          draftKey="featherPx"
           label="境界ぼかし（フェザー）"
           value={config.featherPx}
           min={PEN_CUTOUT_FEATHER_MIN}
           max={PEN_CUTOUT_FEATHER_MAX}
           disabled={controlsDisabled}
+          sliderDrafts={sliderDrafts}
           onChange={(featherPx) => onChange({ ...config, featherPx })}
         />
         <PenCutoutSlider
           testId="pen-cutout-expand-slider"
+          draftKey="expandPx"
           label="輪郭の拡張・縮小"
           value={config.expandPx}
           min={PEN_CUTOUT_EXPAND_MIN}
           max={PEN_CUTOUT_EXPAND_MAX}
           bipolar
           disabled={controlsDisabled}
+          sliderDrafts={sliderDrafts}
           onChange={(expandPx) => onChange({ ...config, expandPx })}
         />
       </div>
@@ -431,7 +497,10 @@ export function PenCutoutPanel({
             aria-label="編集パス線をプレビューに表示"
             disabled={controlsDisabled}
             checked={config.showPathOverlay}
-            onChange={(e) => onChange({ ...config, showPathOverlay: e.target.checked })}
+            onChange={(e) => {
+              if (e.target.checked === config.showPathOverlay) return;
+              onChange({ ...config, showPathOverlay: e.target.checked });
+            }}
             className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
         </label>
@@ -474,6 +543,14 @@ export function PenCutoutPanel({
                     step={0.01}
                     value={pt.x}
                     disabled={controlsDisabled}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Escape" || e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.currentTarget.blur();
+                      }
+                    }}
                     onChange={(e) => handlePointCoordChange(pt.id, "x", e.target.value)}
                     className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
@@ -489,6 +566,14 @@ export function PenCutoutPanel({
                     step={0.01}
                     value={pt.y}
                     disabled={controlsDisabled}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Escape" || e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.currentTarget.blur();
+                      }
+                    }}
                     onChange={(e) => handlePointCoordChange(pt.id, "y", e.target.value)}
                     className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />

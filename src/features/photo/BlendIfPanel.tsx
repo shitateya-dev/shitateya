@@ -1,4 +1,6 @@
 import { Eye, EyeOff, RotateCcw } from "lucide-react";
+import { useEffect } from "react";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   applyBlendIfPreset,
   BLEND_IF_CHANNELS,
@@ -54,7 +56,26 @@ interface BlendIfRangeEditorProps {
   range: BlendIfRange;
   enabled: boolean;
   disabled: boolean;
+  sliderDrafts: ReturnType<typeof useStudioRangeSliderDrafts<undefined>>;
   onChange: (nextRange: BlendIfRange) => void;
+}
+
+function areBlendIfRangesEqual(a: BlendIfRange, b: BlendIfRange): boolean {
+  return (
+    a.blackClip === b.blackClip &&
+    a.blackFeather === b.blackFeather &&
+    a.whiteFeather === b.whiteFeather &&
+    a.whiteClip === b.whiteClip
+  );
+}
+
+function areBlendIfConfigsEqual(a: BlendIfConfig, b: BlendIfConfig): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.channel === b.channel &&
+    areBlendIfRangesEqual(a.thisLayer, b.thisLayer) &&
+    areBlendIfRangesEqual(a.underlyingLayer, b.underlyingLayer)
+  );
 }
 
 function BlendIfRangeEditor({
@@ -64,9 +85,16 @@ function BlendIfRangeEditor({
   range,
   enabled,
   disabled,
+  sliderDrafts,
   onChange,
 }: BlendIfRangeEditorProps) {
-  const { linePoints, areaPoints } = buildBlendIfCurveSvgPoints(range, 255, 24, 2);
+  const effectiveRange: BlendIfRange = {
+    blackClip: Math.round(sliderDrafts.getValue(`${scopeKey}:blackClip`, range.blackClip)),
+    blackFeather: Math.round(sliderDrafts.getValue(`${scopeKey}:blackFeather`, range.blackFeather)),
+    whiteFeather: Math.round(sliderDrafts.getValue(`${scopeKey}:whiteFeather`, range.whiteFeather)),
+    whiteClip: Math.round(sliderDrafts.getValue(`${scopeKey}:whiteClip`, range.whiteClip)),
+  };
+  const { linePoints, areaPoints } = buildBlendIfCurveSvgPoints(effectiveRange, 255, 24, 2);
 
   return (
     <div
@@ -79,7 +107,8 @@ function BlendIfRangeEditor({
           data-testid={`blend-if-${scopeKey}-summary`}
           className="shrink-0 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
         >
-          {range.blackClip}–{range.blackFeather} / {range.whiteFeather}–{range.whiteClip}
+          {effectiveRange.blackClip}–{effectiveRange.blackFeather} / {effectiveRange.whiteFeather}–
+          {effectiveRange.whiteClip}
         </span>
       </div>
 
@@ -109,34 +138,34 @@ function BlendIfRangeEditor({
             vectorEffect="non-scaling-stroke"
           />
           <line
-            x1={range.blackClip}
+            x1={effectiveRange.blackClip}
             y1={0}
-            x2={range.blackClip}
+            x2={effectiveRange.blackClip}
             y2={24}
             stroke="rgba(244,246,250,0.45)"
             strokeWidth="1"
             strokeDasharray="2 2"
           />
           <line
-            x1={range.blackFeather}
+            x1={effectiveRange.blackFeather}
             y1={0}
-            x2={range.blackFeather}
+            x2={effectiveRange.blackFeather}
             y2={24}
             stroke="rgba(96,165,250,0.75)"
             strokeWidth="1"
           />
           <line
-            x1={range.whiteFeather}
+            x1={effectiveRange.whiteFeather}
             y1={0}
-            x2={range.whiteFeather}
+            x2={effectiveRange.whiteFeather}
             y2={24}
             stroke="rgba(96,165,250,0.75)"
             strokeWidth="1"
           />
           <line
-            x1={range.whiteClip}
+            x1={effectiveRange.whiteClip}
             y1={0}
-            x2={range.whiteClip}
+            x2={effectiveRange.whiteClip}
             y2={24}
             stroke="rgba(244,246,250,0.45)"
             strokeWidth="1"
@@ -147,34 +176,47 @@ function BlendIfRangeEditor({
 
       {/* 4 段階スライダー（暗部切り抜き / 暗部フェザー / 明部フェザー / 明部切り抜き） */}
       <div className="space-y-1">
-        {RANGE_STOP_FIELDS.map((stop) => (
-          <label
-            key={stop.key}
-            className="grid grid-cols-[68px_minmax(0,1fr)_26px] items-center gap-1.5 text-[10px]"
-          >
-            <span className="truncate text-[var(--text-secondary)]">{stop.label}</span>
-            <input
-              type="range"
-              min={0}
-              max={255}
-              step={1}
-              disabled={disabled}
-              value={range[stop.key]}
-              aria-label={`${title} ${stop.label}`}
-              data-testid={`blend-if-${scopeKey}-${stop.key}`}
-              onChange={(e) => {
-                const parsed = Number.parseInt(e.target.value, 10);
-                if (Number.isFinite(parsed)) {
-                  onChange(updateBlendIfRangeStop(range, stop.key, parsed));
-                }
-              }}
-              className="st-range h-3 w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
-            />
-            <span className="text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums">
-              {range[stop.key]}
-            </span>
-          </label>
-        ))}
+        {RANGE_STOP_FIELDS.map((stop) => {
+          const displayValue = effectiveRange[stop.key];
+          const binding = disabled
+            ? undefined
+            : sliderDrafts.bindRange(
+                `${scopeKey}:${stop.key}`,
+                range[stop.key],
+                undefined,
+                (next) => {
+                  if (!Number.isFinite(next)) return;
+                  const nextRange = updateBlendIfRangeStop(range, stop.key, Math.round(next));
+                  if (!areBlendIfRangesEqual(range, nextRange)) {
+                    onChange(nextRange);
+                  }
+                },
+              );
+          return (
+            <label
+              key={stop.key}
+              className="grid grid-cols-[68px_minmax(0,1fr)_30px] items-center gap-1.5 text-[10px]"
+            >
+              <span className="truncate text-[var(--text-secondary)]">{stop.label}</span>
+              <input
+                type="range"
+                min={0}
+                max={255}
+                step={1}
+                disabled={disabled}
+                value={displayValue}
+                aria-label={`${title} ${stop.label}`}
+                data-testid={`blend-if-${scopeKey}-${stop.key}`}
+                {...binding}
+                onChange={(e) => binding?.onChange(e)}
+                className="st-range h-3 w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
+              />
+              <span className="text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums">
+                {displayValue}
+              </span>
+            </label>
+          );
+        })}
       </div>
     </div>
   );
@@ -194,6 +236,13 @@ export function BlendIfPanel({
   const isActive = hasActiveBlendIf(config);
   const isDefault = isDefaultBlendIfConfig(config);
   const activePresetId = detectActiveBlendIfPreset(config);
+  const sliderDrafts = useStudioRangeSliderDrafts();
+
+  useEffect(() => {
+    if (disabled) {
+      sliderDrafts.cancelActive();
+    }
+  }, [disabled, sliderDrafts]);
 
   const handleToggleEnabled = () => {
     if (disabled) return;
@@ -201,7 +250,7 @@ export function BlendIfPanel({
   };
 
   const handleChannelChange = (channel: BlendIfChannel) => {
-    if (disabled) return;
+    if (disabled || channel === config.channel) return;
     onChange({
       ...config,
       channel,
@@ -210,11 +259,13 @@ export function BlendIfPanel({
 
   const handlePresetClick = (presetId: BlendIfPresetId) => {
     if (disabled) return;
-    onChange(applyBlendIfPreset(presetId));
+    const next = applyBlendIfPreset(presetId);
+    if (areBlendIfConfigsEqual(config, next)) return;
+    onChange(next);
   };
 
   const handleThisRangeChange = (nextRange: BlendIfRange) => {
-    if (disabled) return;
+    if (disabled || (config.enabled && areBlendIfRangesEqual(config.thisLayer, nextRange))) return;
     onChange({
       ...config,
       enabled: true,
@@ -223,7 +274,9 @@ export function BlendIfPanel({
   };
 
   const handleUnderlyingRangeChange = (nextRange: BlendIfRange) => {
-    if (disabled) return;
+    if (disabled || (config.enabled && areBlendIfRangesEqual(config.underlyingLayer, nextRange))) {
+      return;
+    }
     onChange({
       ...config,
       enabled: true,
@@ -232,7 +285,7 @@ export function BlendIfPanel({
   };
 
   const handleReset = () => {
-    if (disabled) return;
+    if (disabled || (isDefault && !onReset)) return;
     if (onReset) {
       onReset();
       return;
@@ -361,6 +414,7 @@ export function BlendIfPanel({
         range={config.thisLayer}
         enabled={config.enabled}
         disabled={disabled}
+        sliderDrafts={sliderDrafts}
         onChange={handleThisRangeChange}
       />
 
@@ -372,6 +426,7 @@ export function BlendIfPanel({
         range={config.underlyingLayer}
         enabled={config.enabled}
         disabled={disabled}
+        sliderDrafts={sliderDrafts}
         onChange={handleUnderlyingRangeChange}
       />
     </section>
