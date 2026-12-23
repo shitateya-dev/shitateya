@@ -293,6 +293,10 @@ map_Kd ./emit.png
         "http:example.com/a.bin",
         "buf%00.bin",
         "bad%FF%FE.bin",
+        "%20/etc/passwd",
+        "%20../secret.bin",
+        "sub/..%20/secret.bin",
+        "%20",
     ];
     let bin = minimal_triangle_bin();
     for bad_uri in dangerous_uris {
@@ -662,7 +666,7 @@ fn s3_gltf_spec_validation_and_obj_invalid_texture_isolation() {
         Err(Scene3DError::ParseError(_))
     ));
 
-    // 2. Out-of-bounds scene index must return ParseError.
+    // 2. Out-of-bounds scene index must return ParseError (both with and without nodes).
     let bad_scene_json = json!({
         "asset": { "version": "2.0" },
         "scene": 5,
@@ -676,6 +680,20 @@ fn s3_gltf_spec_validation_and_obj_invalid_texture_isolation() {
     .to_string();
     assert!(matches!(
         parse_glb_bytes(&pack_glb(&bad_scene_json, &bin), "bad_scene"),
+        Err(Scene3DError::ParseError(_))
+    ));
+    let bad_scene_no_nodes_json = json!({
+        "asset": { "version": "2.0" },
+        "scene": 5,
+        "scenes": [],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+    })
+    .to_string();
+    assert!(matches!(
+        parse_glb_bytes(&pack_glb(&bad_scene_no_nodes_json, &bin), "bad_scene_empty"),
         Err(Scene3DError::ParseError(_))
     ));
 
@@ -1027,7 +1045,7 @@ fn s5_karaoke_reflow_weights_sweep_extreme_coords_max_time_and_nested_brackets()
     }
 
     // 1B. Short custom_token_weights where orig_w == None gets split into >20 char chunk.
-    let long_ascii = "A".repeat(80);
+    let long_ascii = "A".repeat(160);
     let mut cue_b = make_cue("k_wb", 0, 5_000, &format!("一|{long_ascii}"));
     cue_b.style.font_size = 48;
     cue_b.karaoke = Some(KaraokeSubtitleSpec {
@@ -1042,6 +1060,12 @@ fn s5_karaoke_reflow_weights_sweep_extreme_coords_max_time_and_nested_brackets()
         .as_ref()
         .and_then(|k| k.custom_token_weights.as_ref())
         .expect("weights present");
+    assert!(
+        out_w_b.len() > 2,
+        "expected pattern B long token to split in Step 3 (got {} weights)",
+        out_w_b.len()
+    );
+    assert_eq!(out_w_b[0], 1.5, "first weight must be preserved");
     for &w in out_w_b {
         assert!(
             w.is_finite() && (0.1..=20.0).contains(&w),
@@ -1111,13 +1135,30 @@ fn s5_karaoke_reflow_weights_sweep_extreme_coords_max_time_and_nested_brackets()
     assert_eq!(eval_max.cue_progress, 1.0);
     assert!(eval_max.lines.iter().all(|l| l.sweep_progress == 1.0));
 
-    // Also trigger wrap_evaluated_karaoke_lines_for_width via Sweep SVG at narrow width.
-    let long_max_cue = make_cue(
+    // Also match Preview/Export in composite_karaoke_sweep_frame_rgba at start_ms == end_ms == u32::MAX.
+    let max_line = KaraokeSweepLineGeometry {
+        line_index: 0,
+        start_ms: u32::MAX,
+        end_ms: u32::MAX,
+        left_x: 0.0,
+        right_x: f64::from(w),
+        top_y: 0.0,
+        bottom_y: f64::from(h),
+    };
+    composite_karaoke_sweep_frame_rgba(&base, &hi, w, h, &[max_line], u32::MAX, &mut out);
+    assert_eq!(
+        out, hi,
+        "composite_karaoke_sweep_frame_rgba at start_ms==end_ms==time_ms==u32::MAX must render 100% highlight"
+    );
+
+    // Trigger wrap_evaluated_karaoke_lines_for_width definitely into >=2 lines via Sweep SVG.
+    let mut long_max_cue = make_cue(
         "k_max_wrap",
         u32::MAX,
         u32::MAX,
-        "これはとても長いテスト字幕で必ず複数行に折り返されます",
+        "これはとても長いテスト字幕で必ず複数行に折り返されて二行目以降も検証されます",
     );
+    long_max_cue.style.font_size = 80;
     let sweep_spec = KaraokeSubtitleSpec {
         karaoke_mode: KaraokeMode::Sweep,
         ..KaraokeSubtitleSpec::default()
@@ -1132,9 +1173,25 @@ fn s5_karaoke_reflow_weights_sweep_extreme_coords_max_time_and_nested_brackets()
         700,
     );
     assert!(
-        sweep_svg.contains("clip-path="),
-        "wrapped Sweep at u32::MAX must render completed highlight clip-path (sweep_progress == 1.0)"
+        sweep_svg.contains(r#"id="sweep_clip_1""#),
+        "long Sweep at u32::MAX must wrap into >=2 lines (got {sweep_svg})"
     );
+    let mut clip_count = 0usize;
+    let mut rest = sweep_svg.as_str();
+    while let Some(pos) = rest.find(r#"<clipPath id="sweep_clip_"#) {
+        let after = &rest[pos..];
+        let w_pos = after.find(r#"width=""#).expect("clipPath rect width");
+        let w_rest = &after[w_pos + r#"width=""#.len()..];
+        let w_end = w_rest.find('"').expect("closing quote");
+        let clip_w: f64 = w_rest[..w_end].parse().expect("finite clip width");
+        assert!(
+            clip_w > 0.0,
+            "wrapped Sweep clipPath #{clip_count} must have width > 0 at u32::MAX (got {clip_w})"
+        );
+        clip_count += 1;
+        rest = &after[w_pos + w_end..];
+    }
+    assert!(clip_count >= 2, "expected >=2 clipPaths, got {clip_count}");
 
     // 4. Consecutive opening brackets must not split into standalone '「' token.
     let bracket_tokens =
