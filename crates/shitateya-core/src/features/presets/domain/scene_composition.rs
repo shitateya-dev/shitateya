@@ -22,6 +22,12 @@ fn default_one() -> f64 {
     1.0
 }
 
+#[inline]
+fn has_forbidden_text_char(s: &str) -> bool {
+    s.chars()
+        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}'))
+}
+
 fn default_film_border_px() -> u16 {
     2
 }
@@ -208,15 +214,15 @@ impl SceneSlotSpec {
     pub fn validate(&self, scene_duration_ms: u32) -> Result<(), PresetError> {
         if self.slot_key.trim().is_empty()
             || self.slot_key.trim() != self.slot_key
-            || self.slot_key.contains('\0')
+            || has_forbidden_text_char(&self.slot_key)
         {
             return Err(PresetError::InvalidSpec(
-                "SceneSlotSpec slot_key must not be empty, padded with whitespace, or contain null characters".to_string(),
+                "SceneSlotSpec slot_key must not be empty, padded with whitespace, or contain control/invisible separator characters".to_string(),
             ));
         }
-        if self.label.trim().is_empty() || self.label.contains('\0') {
+        if self.label.trim().is_empty() || has_forbidden_text_char(&self.label) {
             return Err(PresetError::InvalidSpec(format!(
-                "SceneSlotSpec '{}' label must not be empty or contain null characters",
+                "SceneSlotSpec '{}' label must not be empty or contain control/invisible separator characters",
                 self.slot_key
             )));
         }
@@ -227,6 +233,12 @@ impl SceneSlotSpec {
             )));
         }
         for kind in &self.accepted_kinds {
+            if has_forbidden_text_char(kind) {
+                return Err(PresetError::InvalidSpec(format!(
+                    "SceneSlotSpec '{}' accepted_kind must not contain control/invisible separator characters",
+                    self.slot_key
+                )));
+            }
             let norm = kind.trim().to_ascii_lowercase();
             if !VALID_SLOT_KINDS.contains(&norm.as_str()) {
                 return Err(PresetError::InvalidSpec(format!(
@@ -245,6 +257,12 @@ impl SceneSlotSpec {
             validate_duration_ms(dur)?;
         }
         if let Some(ref fit) = self.fit_mode {
+            if has_forbidden_text_char(fit) {
+                return Err(PresetError::InvalidSpec(format!(
+                    "SceneSlotSpec '{}' fit_mode must not contain control/invisible separator characters",
+                    self.slot_key
+                )));
+            }
             let norm = fit.trim().to_ascii_lowercase();
             if !VALID_FIT_MODES.contains(&norm.as_str()) {
                 return Err(PresetError::InvalidSpec(format!(
@@ -257,6 +275,12 @@ impl SceneSlotSpec {
             crop.validate()?;
         }
         if let Some(ref blend) = self.blend_mode {
+            if has_forbidden_text_char(blend) {
+                return Err(PresetError::InvalidSpec(format!(
+                    "SceneSlotSpec '{}' blend_mode must not contain control/invisible separator characters",
+                    self.slot_key
+                )));
+            }
             let norm = blend.trim().to_ascii_lowercase();
             if !VALID_BLEND_MODES.contains(&norm.as_str()) {
                 return Err(PresetError::InvalidSpec(format!(
@@ -305,6 +329,12 @@ impl SceneSlotSpec {
             eff.validate()?;
         }
         if let Some(ref tr) = self.transition_in {
+            if has_forbidden_text_char(tr) {
+                return Err(PresetError::InvalidSpec(format!(
+                    "SceneSlotSpec '{}' transition_in must not contain control/invisible separator characters",
+                    self.slot_key
+                )));
+            }
             let norm = tr.trim().to_ascii_lowercase();
             let valid_tr = matches!(norm.as_str(), "fade" | "slide")
                 || PresetTransitionStyleKey::from_preset_id(&norm).is_some();
@@ -396,11 +426,25 @@ pub struct SceneCompositionPreset {
 impl SceneCompositionPreset {
     pub fn validate(&self) -> Result<(), PresetError> {
         validate_preset_id(&self.id)?;
-        if self.name.trim().is_empty() || self.name.contains('\0') {
+        if self.name.trim().is_empty() || has_forbidden_text_char(&self.name) {
             return Err(PresetError::InvalidSpec(
-                "SceneCompositionPreset name must not be empty or contain null characters"
+                "SceneCompositionPreset name must not be empty or contain control/invisible separator characters"
                     .to_string(),
             ));
+        }
+        if has_forbidden_text_char(&self.description) {
+            return Err(PresetError::InvalidSpec(
+                "SceneCompositionPreset description must not contain control/invisible separator characters"
+                    .to_string(),
+            ));
+        }
+        for tag in &self.tags {
+            if tag.trim().is_empty() || has_forbidden_text_char(tag) {
+                return Err(PresetError::InvalidSpec(
+                    "SceneCompositionPreset tags must not be empty or contain control/invisible separator characters"
+                        .to_string(),
+                ));
+            }
         }
         validate_duration_ms(self.default_duration_ms)?;
         if self.slots.is_empty() {
@@ -456,8 +500,11 @@ impl SceneCompositionPreset {
                 return true;
             }
             let unscaled_dur = slot.resolved_duration_ms(clamped_scene);
-            let unscaled_end = slot.start_offset_ms.saturating_add(unscaled_dur);
-            unscaled_end > clamped_scene
+            let overflows_or_exceeds = slot
+                .start_offset_ms
+                .checked_add(unscaled_dur)
+                .is_none_or(|end| end > clamped_scene);
+            overflows_or_exceeds
                 || clamped_scene.saturating_sub(slot.start_offset_ms) < min_comfortable_ms
         })
     }
