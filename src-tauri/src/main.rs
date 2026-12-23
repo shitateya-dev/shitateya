@@ -31,6 +31,12 @@ fn main() {
             shitateya_lib::observability::shutdown();
             std::process::exit(code);
         }
+        Some("export-audio-stems") => {
+            shitateya_lib::observability::init_cli();
+            let code = shitateya_lib::headless::run_cli(&args[1..]);
+            shitateya_lib::observability::shutdown();
+            std::process::exit(code);
+        }
         Some("mcp") => {
             shitateya_lib::observability::init_cli();
             let code = shitateya_lib::headless::run_mcp_with_args(&args[2..]);

@@ -157,6 +157,7 @@ export const commands = {
 	listAudioDspPresets: (options?: InvokeOptions) => __TAURI_INVOKE<AudioDspPresetDto[]>("list_audio_dsp_presets", undefined, options),
 	evaluateAudioDspCurve: (input: EvaluateAudioDspCurveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AudioDspCurveDto_Serialize>("evaluate_audio_dsp_curve", { input }, options),
 	processAudioDspFile: (input: ProcessAudioDspFileInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProcessAudioDspFileResultDto_Serialize>("process_audio_dsp_file", { input }, options),
+	exportAudioStems: (input: ExportAudioStemsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportAudioStemsResultDto_Serialize>("export_audio_stems", { input }, options),
 	measureAudioDspSpectrum: (input: MeasureAudioDspSpectrumInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AudioSpectrumAnalysisDto_Serialize>("measure_audio_dsp_spectrum", { input }, options),
 	getNativeAudioStatus: (options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("get_native_audio_status", undefined, options),
 	nativeAudioStartTimeline: (input: NativeAudioStartTimelineInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_start_timeline", { input }, options),
@@ -2002,6 +2003,70 @@ export type ExcludedAssetEntryDto = {
 	path: string,
 	reason: string,
 	usedByProjects: string[],
+};
+
+export type ExportAudioStemsInput = ExportAudioStemsInput_Serialize | ExportAudioStemsInput_Deserialize;
+
+export type ExportAudioStemsInput_Deserialize = {
+	projectId: string,
+	outputDir: string,
+	preset?: string | null,
+	stems?: string[] | null,
+	bitDepth?: number | null,
+	sampleRateHz?: number | null,
+	soloPolicy?: string | null,
+	duckingMode?: string | null,
+	keepDuckingWhenDialogueExcluded?: boolean | null,
+	normalizeEnabled?: boolean | null,
+	targetLufs?: number | null,
+	lufsToleranceDb?: number | null,
+	limiterEnabled?: boolean | null,
+	ceilingDbtp?: number | null,
+	filenameTemplate?: string | null,
+	checksheetBaseName?: string | null,
+	checksheetFormats?: string[] | null,
+	roleOverrides?: { [key in string]: string } | null,
+};
+
+export type ExportAudioStemsInput_Serialize = {
+	projectId: string,
+	outputDir: string,
+	preset: string | null,
+	stems: string[] | null,
+	bitDepth: number | null,
+	sampleRateHz: number | null,
+	soloPolicy: string | null,
+	duckingMode: string | null,
+	keepDuckingWhenDialogueExcluded: boolean | null,
+	normalizeEnabled: boolean | null,
+	targetLufs: number | null,
+	lufsToleranceDb: number | null,
+	limiterEnabled: boolean | null,
+	ceilingDbtp: number | null,
+	filenameTemplate: string | null,
+	checksheetBaseName: string | null,
+	checksheetFormats: string[] | null,
+	roleOverrides: { [key in string]: string } | null,
+};
+
+export type ExportAudioStemsResultDto = ExportAudioStemsResultDto_Serialize | ExportAudioStemsResultDto_Deserialize;
+
+export type ExportAudioStemsResultDto_Deserialize = {
+	projectId: string,
+	outputDir: string,
+	renderedWavCount: number,
+	writtenWavPaths: string[],
+	writtenChecksheetPaths: string[],
+	checksheet: StemCheckSheetDto_Deserialize,
+};
+
+export type ExportAudioStemsResultDto_Serialize = {
+	projectId: string,
+	outputDir: string,
+	renderedWavCount: number,
+	writtenWavPaths: string[],
+	writtenChecksheetPaths: string[],
+	checksheet: StemCheckSheetDto_Serialize,
 };
 
 export type ExportCandidateMetricsDto = ExportCandidateMetricsDto_Serialize | ExportCandidateMetricsDto_Deserialize;
@@ -4538,6 +4603,114 @@ export type SplitTimelineClipResultDto_Serialize = {
 export type StabilizationModeDto = "perspective" | "translation" | "camera_lock";
 
 export type StabilizationSmoothingKernelDto = "gaussian" | "moving_average";
+
+export type StemCheckSheetDto = StemCheckSheetDto_Serialize | StemCheckSheetDto_Deserialize;
+
+export type StemCheckSheetDto_Deserialize = {
+	schemaVersion: number,
+	projectName: string,
+	presetId?: string | null,
+	sampleRateHz: number,
+	bitDepth: number,
+	soloPolicy: string,
+	duckingMode: string,
+	totalFrames: number | null,
+	durationSec: number | null,
+	meMixLinearSumDiff?: number | null,
+	fullMixLinearSumDiff?: number | null,
+	globalWarnings: string[],
+	classifications: StemTrackClassificationDto[],
+	stems: StemRenderReportDto_Deserialize[],
+	overallPass: boolean,
+};
+
+export type StemCheckSheetDto_Serialize = {
+	schemaVersion: number,
+	projectName: string,
+	presetId: string | null,
+	sampleRateHz: number,
+	bitDepth: number,
+	soloPolicy: string,
+	duckingMode: string,
+	totalFrames: number | null,
+	durationSec: number | null,
+	meMixLinearSumDiff: number | null,
+	fullMixLinearSumDiff: number | null,
+	globalWarnings: string[],
+	classifications: StemTrackClassificationDto[],
+	stems: StemRenderReportDto_Serialize[],
+	overallPass: boolean,
+};
+
+export type StemRenderReportDto = StemRenderReportDto_Serialize | StemRenderReportDto_Deserialize;
+
+export type StemRenderReportDto_Deserialize = {
+	role: string,
+	roleLabelJa: string,
+	fileName: string,
+	bitDepth: number,
+	sampleRateHz: number,
+	frames: number | null,
+	durationSec: number | null,
+	activeTrackCount: number,
+	appliedGainDb: number | null,
+	preQuantLufs?: number | null,
+	preQuantTruePeakDbtp?: number | null,
+	postQuantLufs?: number | null,
+	postQuantUngatedKRmsDb?: number | null,
+	postQuantSamplePeakDbfs?: number | null,
+	postQuantTruePeakDbtp?: number | null,
+	targetLufs?: number | null,
+	lufsDeltaDb?: number | null,
+	lufsPass: boolean,
+	ceilingDbtp?: number | null,
+	ceilingPass: boolean,
+	leakageMaxAbs: number | null,
+	isSilent: boolean,
+	isShortUngated: boolean,
+	warnings: string[],
+	failureReasons: string[],
+	pass: boolean,
+};
+
+export type StemRenderReportDto_Serialize = {
+	role: string,
+	roleLabelJa: string,
+	fileName: string,
+	bitDepth: number,
+	sampleRateHz: number,
+	frames: number | null,
+	durationSec: number | null,
+	activeTrackCount: number,
+	appliedGainDb: number | null,
+	preQuantLufs: number | null,
+	preQuantTruePeakDbtp: number | null,
+	postQuantLufs: number | null,
+	postQuantUngatedKRmsDb: number | null,
+	postQuantSamplePeakDbfs: number | null,
+	postQuantTruePeakDbtp: number | null,
+	targetLufs: number | null,
+	lufsDeltaDb: number | null,
+	lufsPass: boolean,
+	ceilingDbtp: number | null,
+	ceilingPass: boolean,
+	leakageMaxAbs: number | null,
+	isSilent: boolean,
+	isShortUngated: boolean,
+	warnings: string[],
+	failureReasons: string[],
+	pass: boolean,
+};
+
+export type StemTrackClassificationDto = {
+	trackId: string,
+	trackName: string,
+	role: string,
+	manualOverride: boolean,
+	ambiguousMatch: boolean,
+	fallbackUnclassified: boolean,
+	warnings: string[],
+};
 
 export type StyledTransitionSpecDto = StyledTransitionSpecDto_Serialize | StyledTransitionSpecDto_Deserialize;
 

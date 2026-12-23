@@ -78,6 +78,14 @@ impl<'a> StemExportFlow<'a> {
         &self,
         request: &StemBatchExportRequest,
     ) -> Result<StemBatchExportOutcome, AudioDspError> {
+        self.export_batch_with_warnings(request, &[])
+    }
+
+    pub fn export_batch_with_warnings(
+        &self,
+        request: &StemBatchExportRequest,
+        extra_warnings: &[String],
+    ) -> Result<StemBatchExportOutcome, AudioDspError> {
         let cfg = &request.config;
         validate_stem_export_config(cfg, &request.tracks)?;
         let resolved = resolve_and_validate_filenames(cfg)?;
@@ -119,7 +127,7 @@ impl<'a> StemExportFlow<'a> {
 
         // Check active track visibility under mute-first + fader-cutoff + solo rules.
         let any_solo = request.tracks.iter().any(|t| t.solo);
-        let mut global_warnings = Vec::new();
+        let mut global_warnings = extra_warnings.to_vec();
         if any_solo {
             match cfg.solo_policy {
                 StemSoloPolicy::IgnoreSolo => global_warnings.push(
@@ -242,12 +250,25 @@ impl<'a> StemExportFlow<'a> {
                 };
                 let src_frames = buf.frames() as u64;
                 let source_in_frames = ms_to_frames_checked(clip.source_in_ms, cfg.sample_rate_hz)?;
-                if source_in_frames < src_frames {
+                if source_in_frames >= src_frames {
+                    global_warnings.push(format!(
+                        "source_overrun_clamped: clip '{}' source_in_ms ({}) exceeds decoded source length",
+                        clip.clip_id, clip.source_in_ms
+                    ));
+                } else {
                     let avail = src_frames - source_in_frames;
                     let req = match clip.duration_ms {
                         Some(d) => ms_to_frames_checked(d, cfg.sample_rate_hz)?,
                         None => avail,
                     };
+                    if let Some(d) = clip.duration_ms {
+                        if req > avail {
+                            global_warnings.push(format!(
+                                "source_overrun_clamped: clip '{}' requested duration_ms ({d}) exceeds available source length",
+                                clip.clip_id
+                            ));
+                        }
+                    }
                     let start = ms_to_frames_checked(clip.start_ms, cfg.sample_rate_hz)?;
                     let end = start.checked_add(avail.min(req)).ok_or_else(|| {
                         AudioDspError::InvalidConfig("timeline end frame overflow".to_string())

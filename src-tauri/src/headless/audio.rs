@@ -1,7 +1,16 @@
 //! Audio mixing, DSP, ducking, L/J split edits, and beat detection MCP tools.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use serde_json::{json, Map, Value};
+use shitateya_core::app::{
+    parse_checksheet_format_strict, parse_individual_stem_role_strict,
+    parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
+    parse_stem_solo_policy_strict, ProjectStemExportOptions,
+};
 use shitateya_core::features::agent_bridge::domain::{format_missing_id_hint, AgentBridgeError};
+use shitateya_core::features::audio_dsp::domain::StemBitDepth;
 use shitateya_core::features::timeline::domain::{
     AudioPanKeyframe, AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe,
     BeatDetectionOptions, DuckingRule, AUDIO_PAN_EASINGS, AUDIO_REVERB_PRESETS, MAX_AUDIO_GAIN_DB,
@@ -40,6 +49,7 @@ pub(super) fn try_execute(
         "detect_audio_beats_to_markers" => {
             executor.tool_detect_audio_beats_to_markers(project_path, args)
         }
+        "export_audio_stems" => executor.tool_export_audio_stems(project_path, args),
         _ => return None,
     })
 }
@@ -790,5 +800,172 @@ impl ShitateyaMcpExecutor<'_> {
             map.insert("detected_beats".to_string(), json!(detected));
         }
         Ok(resp)
+    }
+
+    fn tool_export_audio_stems(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let output_dir = required_str(args, "output_dir")?;
+        if output_dir.trim().is_empty() {
+            return Err(AgentBridgeError::InvalidRequest(
+                "output_dir must not be empty".to_string(),
+            ));
+        }
+        let preset = match opt_str(args, "preset")? {
+            Some(raw) => Some(
+                parse_stem_preset_strict(raw)
+                    .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?,
+            ),
+            None => None,
+        };
+        let roles = match opt_array(args, "stems")? {
+            Some(arr) => {
+                if arr.is_empty() {
+                    return Err(AgentBridgeError::InvalidRequest(
+                        "stems must not be empty".to_string(),
+                    ));
+                }
+                let mut parsed = Vec::with_capacity(arr.len());
+                for (i, item) in arr.iter().enumerate() {
+                    let s = item.as_str().ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(format!(
+                            "stems[{i}] must be a string, got {item}"
+                        ))
+                    })?;
+                    let role = parse_stem_role_strict(s)
+                        .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+                    if parsed.contains(&role) {
+                        return Err(AgentBridgeError::InvalidRequest(format!(
+                            "duplicate stem role '{}' in stems",
+                            role.slug()
+                        )));
+                    }
+                    parsed.push(role);
+                }
+                Some(parsed)
+            }
+            None => None,
+        };
+        let bit_depth = match opt_u32(args, "bit_depth")? {
+            Some(bits) => {
+                let b = u16::try_from(bits).map_err(|_| {
+                    AgentBridgeError::InvalidRequest(format!("invalid bit_depth: {bits}"))
+                })?;
+                Some(
+                    StemBitDepth::from_bits(b)
+                        .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?,
+                )
+            }
+            None => None,
+        };
+        let sample_rate_hz = opt_u32(args, "sample_rate_hz")?;
+        let solo_policy = match opt_str(args, "solo_policy")? {
+            Some(raw) => Some(
+                parse_stem_solo_policy_strict(raw)
+                    .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?,
+            ),
+            None => None,
+        };
+        let ducking_mode = match opt_str(args, "ducking_mode")? {
+            Some(raw) => Some(
+                parse_stem_ducking_mode_strict(raw)
+                    .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?,
+            ),
+            None => None,
+        };
+        let keep_ducking_when_dialogue_excluded =
+            opt_bool(args, "keep_ducking_when_dialogue_excluded")?;
+        let normalize_enabled = opt_bool(args, "normalize_enabled")?;
+        let target_lufs = opt_f64(args, "target_lufs")?;
+        let lufs_tolerance_db = opt_f64(args, "lufs_tolerance_db")?;
+        let limiter_enabled = opt_bool(args, "limiter_enabled")?;
+        let ceiling_dbtp = opt_f64(args, "ceiling_dbtp")?;
+        let filename_template = opt_str(args, "filename_template")?.map(str::to_string);
+        let checksheet_base_name = opt_str(args, "checksheet_base_name")?.map(str::to_string);
+        let checksheet_formats = match opt_array(args, "checksheet_formats")? {
+            Some(arr) => {
+                let mut parsed = Vec::with_capacity(arr.len());
+                for (i, item) in arr.iter().enumerate() {
+                    let s = item.as_str().ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(format!(
+                            "checksheet_formats[{i}] must be a string, got {item}"
+                        ))
+                    })?;
+                    let fmt = parse_checksheet_format_strict(s)
+                        .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+                    if parsed.contains(&fmt) {
+                        return Err(AgentBridgeError::InvalidRequest(format!(
+                            "duplicate checksheet format '{}' in checksheet_formats",
+                            fmt.extension()
+                        )));
+                    }
+                    parsed.push(fmt);
+                }
+                Some(parsed)
+            }
+            None => None,
+        };
+        let mut role_overrides = BTreeMap::new();
+        if let Some(obj) = opt_object(args, "role_overrides")? {
+            for (track_id, val) in obj {
+                let s = val.as_str().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "role_overrides['{track_id}'] must be a string, got {val}"
+                    ))
+                })?;
+                let role = parse_individual_stem_role_strict(s)
+                    .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+                role_overrides.insert(track_id.clone(), role);
+            }
+        }
+
+        let options = ProjectStemExportOptions {
+            output_dir: PathBuf::from(output_dir),
+            preset,
+            roles,
+            bit_depth,
+            sample_rate_hz,
+            solo_policy,
+            ducking_mode,
+            keep_ducking_when_dialogue_excluded,
+            normalize_enabled,
+            target_lufs,
+            lufs_tolerance_db,
+            limiter_enabled,
+            ceiling_dbtp,
+            filename_template,
+            checksheet_base_name,
+            checksheet_formats,
+            role_overrides,
+        };
+
+        let project_id = self.ensure_loaded(project_path)?;
+        let outcome = self
+            .app
+            .export_audio_stems(&project_id, &options)
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+
+        let written_wav_paths: Vec<String> = outcome
+            .written_wav_paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let written_checksheet_paths: Vec<String> = outcome
+            .written_checksheet_paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+
+        Ok(json!({
+            "project_path": project_path,
+            "project_id": project_id,
+            "output_dir": output_dir,
+            "rendered_wav_count": outcome.rendered_wav_count,
+            "written_wav_paths": written_wav_paths,
+            "written_checksheet_paths": written_checksheet_paths,
+            "checksheet": outcome.checksheet,
+        }))
     }
 }

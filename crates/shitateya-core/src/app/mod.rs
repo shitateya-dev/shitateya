@@ -5,6 +5,7 @@
 //! `presets`, and `agent_bridge`.
 
 mod asset_library_bridge;
+mod audio_stems_bridge;
 mod edit_history;
 mod preflight;
 mod preset_application;
@@ -12,6 +13,12 @@ mod preview_cache_bridge;
 mod project_assets;
 mod scene3d_bridge;
 mod scene_presets_bridge;
+
+pub use audio_stems_bridge::{
+    parse_checksheet_format_strict, parse_individual_stem_role_strict,
+    parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
+    parse_stem_solo_policy_strict, ProjectStemExportOptions,
+};
 
 pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};
 pub use scene_presets_bridge::{ScenePresetApplicationOutcome, SubtitleDefaultPresetOutcome};
@@ -38,6 +45,7 @@ use crate::features::asset_library::domain::{
     AssetLibraryEntry, AssetLibraryError, AssetLibraryPort, AssetLibraryQuery,
     ImportedLibraryAsset, SaveAssetToLibraryRequest, UpdateAssetLibraryEntryRequest,
 };
+use crate::features::audio_dsp::domain::AudioDspError;
 use crate::features::presets::adapters::{
     InMemoryPresetStore, InMemoryScenePresetStore, JsonFilePresetStore, JsonFileScenePresetStore,
 };
@@ -176,6 +184,8 @@ pub enum CoreError {
     AgentBridge(#[from] AgentBridgeError),
     #[error(transparent)]
     AssetLibrary(#[from] AssetLibraryError),
+    #[error(transparent)]
+    AudioDsp(#[from] AudioDspError),
 }
 
 fn default_preset_store_dir() -> PathBuf {

@@ -40,8 +40,8 @@ use crate::commands::asset_library::{
     list_asset_library_entries, save_asset_to_library, update_asset_library_entry,
 };
 use crate::commands::audio_dsp::{
-    evaluate_audio_dsp_curve, list_audio_dsp_presets, measure_audio_dsp_spectrum,
-    process_audio_dsp_file,
+    evaluate_audio_dsp_curve, export_audio_stems, list_audio_dsp_presets,
+    measure_audio_dsp_spectrum, process_audio_dsp_file,
 };
 use crate::commands::audio_playback::{
     get_native_audio_status, native_audio_pause, native_audio_seek,
@@ -597,6 +597,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             list_audio_dsp_presets,
             evaluate_audio_dsp_curve,
             process_audio_dsp_file,
+            export_audio_stems,
             measure_audio_dsp_spectrum,
             get_native_audio_status,
             native_audio_start_timeline,
