@@ -10,6 +10,19 @@ import type {
   TrimPathMarkerSpec,
   TrimPathOverlaySpec,
 } from "./trimPathMath";
+import {
+  applyTrimPathSettings,
+  cloneTrimPathSpec,
+  createTrimPathHistory,
+  generateUniqueTrimPathName,
+  recordTrimPathHistory,
+  redoTrimPathHistory,
+  type TrimPathHistorySnapshot,
+  type TrimPathHistoryState,
+  type TrimPathRecipeSettings,
+  trimPathListSignature,
+  undoTrimPathHistory,
+} from "./trimPathPresetStore";
 
 export interface TrimPathIpcBridge {
   upsertTrimPath?: (overlay: TrimPathOverlaySpec) => Promise<void>;
@@ -20,6 +33,10 @@ export interface TrimPathStoreSnapshot {
   trimPaths: TrimPathOverlaySpec[];
   selectedId: string | null;
   selectedAnchorIndex: number | null;
+  /** 元に戻せる編集の件数（専用 Undo 履歴）。 */
+  undoDepth: number;
+  /** やり直せる編集の件数（専用 Redo 履歴）。 */
+  redoDepth: number;
 }
 
 export type TrimPathPresetKind = "l_route" | "s_curve" | "callout";
@@ -28,15 +45,56 @@ let state: TrimPathStoreSnapshot = {
   trimPaths: [],
   selectedId: null,
   selectedAnchorIndex: null,
+  undoDepth: 0,
+  redoDepth: 0,
 };
 
 let ipcBridge: TrimPathIpcBridge | null = null;
 const listeners = new Set<() => void>();
 
+/** 経路編集専用の元に戻す・やり直す履歴。 */
+let history: TrimPathHistoryState = createTrimPathHistory();
+/** 自分が送出した直近の経路一覧の指紋。作品側からの再読込が自分の編集かの判定に使う。 */
+let recentSignatures: string[] = [];
+const RECENT_SIGNATURE_LIMIT = 24;
+let duplicateSeq = 1;
+
 function emit(): void {
   for (const listener of listeners) {
     listener();
   }
+}
+
+function rememberSignature(list: readonly TrimPathOverlaySpec[]): void {
+  const signature = trimPathListSignature(list);
+  recentSignatures = [signature, ...recentSignatures.filter((s) => s !== signature)].slice(
+    0,
+    RECENT_SIGNATURE_LIMIT,
+  );
+}
+
+function currentHistorySnapshot(): TrimPathHistorySnapshot {
+  return { trimPaths: state.trimPaths, selectedId: state.selectedId };
+}
+
+/** 経路一覧を変える編集を確定し、履歴へ積んで通知する。 */
+function commitMutation(
+  next: {
+    trimPaths: TrimPathOverlaySpec[];
+    selectedId: string | null;
+    selectedAnchorIndex: number | null;
+  },
+  coalesceKey: string | null,
+): void {
+  history = recordTrimPathHistory(
+    history,
+    currentHistorySnapshot(),
+    { trimPaths: next.trimPaths, selectedId: next.selectedId },
+    coalesceKey,
+  );
+  rememberSignature(next.trimPaths);
+  state = { ...next, undoDepth: history.past.length, redoDepth: history.future.length };
+  emit();
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -312,13 +370,72 @@ function syncUpsert(spec: TrimPathOverlaySpec): void {
   }
 }
 
+function uniqueRouteName(base: string): string {
+  const taken = new Set(state.trimPaths.map((tp) => tp.name.trim().toLocaleLowerCase("ja")));
+  const clean = base.trim().slice(0, 56) || "自作ルート";
+  if (!taken.has(clean.toLocaleLowerCase("ja"))) return clean;
+  let suffix = 2;
+  while (taken.has(`${clean} ${suffix}`.toLocaleLowerCase("ja"))) suffix += 1;
+  return `${clean} ${suffix}`;
+}
+
+/** 履歴の復元。画面の経路一覧を置き換え、差分の経路だけをバックエンドへ再送する。 */
+function restoreSnapshot(target: TrimPathHistorySnapshot): void {
+  const before = state.trimPaths;
+  const nextList = target.trimPaths.map(cloneTrimPathSpec);
+  // 画像プレビュー（ブラウザ専用）は復元元に含まれない場合があるため、同じ経路から引き継ぐ。
+  const previewById = new Map(before.map((tp) => [tp.id, tp.marker.imagePreviewUrl ?? null]));
+  for (const tp of nextList) {
+    if (!tp.marker.imagePreviewUrl) {
+      const preview = previewById.get(tp.id);
+      if (preview) tp.marker.imagePreviewUrl = preview;
+    }
+  }
+  const selectedId =
+    target.selectedId && nextList.some((tp) => tp.id === target.selectedId)
+      ? target.selectedId
+      : (nextList[0]?.id ?? null);
+  rememberSignature(nextList);
+  state = {
+    trimPaths: nextList,
+    selectedId,
+    selectedAnchorIndex: null,
+    undoDepth: history.past.length,
+    redoDepth: history.future.length,
+  };
+  emit();
+
+  const nextIds = new Set(nextList.map((tp) => tp.id));
+  const beforeById = new Map(before.map((tp) => [tp.id, tp]));
+  for (const tp of before) {
+    if (!nextIds.has(tp.id)) void ipcBridge?.removeTrimPath?.(tp.id);
+  }
+  // 再送の順序は「削除 → 更新 → 追加（復活）」。
+  const updated: TrimPathOverlaySpec[] = [];
+  const revived: TrimPathOverlaySpec[] = [];
+  for (const tp of nextList) {
+    const prev = beforeById.get(tp.id);
+    if (!prev) revived.push(tp);
+    else if (trimPathListSignature([prev]) !== trimPathListSignature([tp])) updated.push(tp);
+  }
+  for (const tp of [...updated, ...revived]) syncUpsert(tp);
+}
+
 export const trimPathStoreActions = {
   setIpcBridge(bridge: TrimPathIpcBridge | null): void {
     ipcBridge = bridge;
   },
 
   reset(): void {
-    state = { trimPaths: [], selectedId: null, selectedAnchorIndex: null };
+    history = createTrimPathHistory();
+    recentSignatures = [];
+    state = {
+      trimPaths: [],
+      selectedId: null,
+      selectedAnchorIndex: null,
+      undoDepth: 0,
+      redoDepth: 0,
+    };
     emit();
   },
 
@@ -332,10 +449,20 @@ export const trimPathStoreActions = {
       state.selectedId && nextList.some((tp) => tp.id === state.selectedId)
         ? state.selectedId
         : (nextList[0]?.id ?? null);
+    // 自分の編集が同期されて戻ってきただけなら履歴を保ち、外部から内容が変わったときだけ破棄する。
+    const incoming = trimPathListSignature(nextList);
+    const isOwnEdit =
+      incoming === trimPathListSignature(state.trimPaths) || recentSignatures.includes(incoming);
+    if (!isOwnEdit) {
+      history = createTrimPathHistory();
+      recentSignatures = [incoming];
+    }
     state = {
       trimPaths: nextList,
       selectedId,
       selectedAnchorIndex: state.selectedAnchorIndex,
+      undoDepth: history.past.length,
+      redoDepth: history.future.length,
     };
     emit();
   },
@@ -355,56 +482,125 @@ export const trimPathStoreActions = {
       createPresetTrimPath(preset, startMs, state.trimPaths.length + 1),
     );
     const nextList = [...state.trimPaths, spec].sort((a, b) => a.startMs - b.startMs);
-    state = {
-      trimPaths: nextList,
-      selectedId: spec.id,
-      selectedAnchorIndex: 1,
-    };
-    emit();
+    commitMutation({ trimPaths: nextList, selectedId: spec.id, selectedAnchorIndex: 1 }, null);
     syncUpsert(spec);
     return spec;
   },
 
-  upsertTrimPath(spec: TrimPathOverlaySpec): void {
+  /**
+   * 自作レシピなどの設定一式から新しい経路を追加する。
+   * 名前が既存と重なる場合は連番を付けて一意にする。
+   */
+  addFromSettings(
+    settings: TrimPathRecipeSettings,
+    startMs: number,
+    name: string,
+  ): TrimPathOverlaySpec {
+    const base = createPresetTrimPath("l_route", startMs, state.trimPaths.length + 1);
+    const seeded: TrimPathOverlaySpec = {
+      ...base,
+      id: `trim_path_${Date.now().toString(36)}_r${duplicateSeq}`,
+      name: uniqueRouteName(name),
+    };
+    duplicateSeq += 1;
+    const spec = normalizeOverlay(applyTrimPathSettings(seeded, settings));
+    const nextList = [...state.trimPaths, spec].sort((a, b) => a.startMs - b.startMs);
+    commitMutation({ trimPaths: nextList, selectedId: spec.id, selectedAnchorIndex: null }, null);
+    syncUpsert(spec);
+    return spec;
+  },
+
+  /** 選択した経路をそのまま複製し、新しい識別子と一意な名前を付けて選択する。 */
+  duplicateTrimPath(id: string): TrimPathOverlaySpec | null {
+    const source = state.trimPaths.find((tp) => tp.id === id);
+    if (!source) return null;
+    const copy = normalizeOverlay({
+      ...cloneTrimPathSpec(source),
+      id: `trim_path_${Date.now().toString(36)}_d${duplicateSeq}`,
+      name: generateUniqueTrimPathName(
+        source.name,
+        state.trimPaths.map((tp) => tp.name),
+      ),
+    });
+    duplicateSeq += 1;
+    const nextList = [...state.trimPaths, copy].sort((a, b) => a.startMs - b.startMs);
+    commitMutation({ trimPaths: nextList, selectedId: copy.id, selectedAnchorIndex: null }, null);
+    syncUpsert(copy);
+    return copy;
+  },
+
+  /** 名前・表示切替・開始時刻を保ったまま、設定一式だけを経路へ写す。 */
+  applySettingsToTrimPath(id: string, settings: TrimPathRecipeSettings): void {
+    trimPathStoreActions.updateTrimPath(id, (prev) => applyTrimPathSettings(prev, settings));
+  },
+
+  upsertTrimPath(spec: TrimPathOverlaySpec, coalesceKey: string | null = null): void {
     const normalized = normalizeOverlay(spec);
     const exists = state.trimPaths.some((tp) => tp.id === normalized.id);
     const nextList = exists
       ? state.trimPaths.map((tp) => (tp.id === normalized.id ? normalized : tp))
       : [...state.trimPaths, normalized];
     nextList.sort((a, b) => a.startMs - b.startMs);
-    state = {
-      ...state,
-      trimPaths: nextList,
-      selectedId: state.selectedId ?? normalized.id,
-    };
-    emit();
+    commitMutation(
+      {
+        trimPaths: nextList,
+        selectedId: state.selectedId ?? normalized.id,
+        selectedAnchorIndex: state.selectedAnchorIndex,
+      },
+      coalesceKey,
+    );
     syncUpsert(normalized);
   },
 
   removeTrimPath(id: string): void {
     const nextList = state.trimPaths.filter((tp) => tp.id !== id);
     const selectedId = state.selectedId === id ? (nextList[0]?.id ?? null) : state.selectedId;
-    state = {
-      trimPaths: nextList,
-      selectedId,
-      selectedAnchorIndex: null,
-    };
-    emit();
+    commitMutation({ trimPaths: nextList, selectedId, selectedAnchorIndex: null }, null);
     void ipcBridge?.removeTrimPath?.(id);
   },
 
-  updateTrimPath(id: string, updater: (prev: TrimPathOverlaySpec) => TrimPathOverlaySpec): void {
+  /**
+   * 経路を更新する。同じ coalesceKey の編集が連続した場合は 1 つの取り消し単位にまとめる。
+   */
+  updateTrimPath(
+    id: string,
+    updater: (prev: TrimPathOverlaySpec) => TrimPathOverlaySpec,
+    coalesceKey: string | null = null,
+  ): void {
     const current = state.trimPaths.find((tp) => tp.id === id);
     if (!current) return;
     const updated = normalizeOverlay(updater(current));
-    trimPathStoreActions.upsertTrimPath(updated);
+    if (trimPathListSignature([current]) === trimPathListSignature([updated])) return;
+    trimPathStoreActions.upsertTrimPath(updated, coalesceKey ? `${id}:${coalesceKey}` : null);
+  },
+
+  /** 直前の経路一覧へ戻す。戻せる履歴が無ければ false。 */
+  undo(): boolean {
+    const res = undoTrimPathHistory(history, currentHistorySnapshot());
+    if (!res.snapshot) return false;
+    history = res.history;
+    restoreSnapshot(res.snapshot);
+    return true;
+  },
+
+  /** 戻した操作をやり直す。やり直せる履歴が無ければ false。 */
+  redo(): boolean {
+    const res = redoTrimPathHistory(history, currentHistorySnapshot());
+    if (!res.snapshot) return false;
+    history = res.history;
+    restoreSnapshot(res.snapshot);
+    return true;
   },
 
   updateAnchor(id: string, index: number, patch: Partial<TrimPathAnchorSpec>): void {
-    trimPathStoreActions.updateTrimPath(id, (prev) => ({
-      ...prev,
-      anchors: prev.anchors.map((a, idx) => (idx === index ? { ...a, ...patch } : a)),
-    }));
+    trimPathStoreActions.updateTrimPath(
+      id,
+      (prev) => ({
+        ...prev,
+        anchors: prev.anchors.map((a, idx) => (idx === index ? { ...a, ...patch } : a)),
+      }),
+      `anchor-${index}-${Object.keys(patch).join("")}`,
+    );
   },
 
   addAnchor(id: string, anchor?: TrimPathAnchorSpec): void {
@@ -463,10 +659,14 @@ export const trimPathStoreActions = {
   },
 
   updateMarker(id: string, patch: Partial<TrimPathMarkerSpec>): void {
-    trimPathStoreActions.updateTrimPath(id, (prev) => ({
-      ...prev,
-      marker: { ...prev.marker, ...patch },
-    }));
+    trimPathStoreActions.updateTrimPath(
+      id,
+      (prev) => ({
+        ...prev,
+        marker: { ...prev.marker, ...patch },
+      }),
+      `marker-${Object.keys(patch).join("")}`,
+    );
   },
 
   getSnapshot(): TrimPathStoreSnapshot {

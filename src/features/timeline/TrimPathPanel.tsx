@@ -1,15 +1,28 @@
 import {
   ChevronDown,
   ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
+  Download,
   Eye,
   EyeOff,
+  FileJson,
   Image as ImageIcon,
   Plus,
+  Redo2,
   Route,
+  Save,
+  Search,
   Spline,
+  Star,
   Trash2,
+  Undo2,
+  Upload,
 } from "lucide-react";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import type { StudioStateController } from "../../app/useStudioState";
 import { renderTrimPathMarkerSvg } from "./TrimPathMonitorOverlay";
 import {
@@ -22,11 +35,49 @@ import {
   type TrimPathMarkerKind,
   timeMsForFrameIndex,
 } from "./trimPathMath";
+import {
+  copyTrimPathSettingsToClipboard,
+  countActiveTrimPathFavorites,
+  deleteTrimPathRecipe,
+  exportTrimPathPackJson,
+  extractTrimPathSettings,
+  filterAndSortTrimPathRecipes,
+  getTrimPathClipboard,
+  hasTrimPathClipboard,
+  importTrimPathPackJson,
+  loadTrimPathRecipeState,
+  saveTrimPathRecipe,
+  saveTrimPathRecipeState,
+  subscribeTrimPathClipboard,
+  type TrimPathDuplicateMode,
+  type TrimPathRecipe,
+  type TrimPathRecipeState,
+  toggleTrimPathFavorite,
+} from "./trimPathPresetStore";
 import { trimPathStoreActions, useTrimPathState } from "./trimPathStore";
 
 export interface TrimPathPanelProps {
   studio: StudioStateController;
+  /** 自作レシピ欄の初期表示（既定は閉じる）。 */
+  defaultRecipesOpen?: boolean;
+  /** レシピ共有（JSON）欄の初期表示（既定は閉じる）。 */
+  defaultShareOpen?: boolean;
+  /** 自作レシピの保存先。未指定ならブラウザの保存領域を使う。 */
+  recipeStorage?: Storage | null;
 }
+
+const TP_DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+const TP_TOOL_BTN_CLASS = `flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] ${TP_DISABLED_BTN_CLASS}`;
+
+type TpFeedbackTone = "ok" | "warn" | "error";
+
+const TP_FEEDBACK_TONE_CLASS: Record<TpFeedbackTone, string> = {
+  ok: "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
+  warn: "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
+  error: "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
+};
 
 const EASING_OPTIONS: Array<{ value: TrimPathEasingPreset; label: string }> = [
   { value: "linear", label: "等速（Linear）" },
@@ -44,10 +95,38 @@ const MARKER_OPTIONS: Array<{ value: TrimPathMarkerKind; label: string }> = [
   { value: "none", label: "印なし" },
 ];
 
-export function TrimPathPanel({ studio }: TrimPathPanelProps) {
-  const { trimPaths, selectedId, selectedAnchorIndex } = useTrimPathState();
+export function TrimPathPanel({
+  studio,
+  defaultRecipesOpen = false,
+  defaultShareOpen = false,
+  recipeStorage,
+}: TrimPathPanelProps) {
+  const { trimPaths, selectedId, selectedAnchorIndex, undoDepth, redoDepth } = useTrimPathState();
   const [open, setOpen] = useState(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [hasClipboard, setHasClipboard] = useState<boolean>(() => hasTrimPathClipboard());
+  const [recipeState, setRecipeState] = useState<TrimPathRecipeState>(() =>
+    loadTrimPathRecipeState(recipeStorage),
+  );
+  const [recipesOpen, setRecipesOpen] = useState(defaultRecipesOpen);
+  const [shareOpen, setShareOpen] = useState(defaultShareOpen);
+  const [recipeName, setRecipeName] = useState("");
+  const [recipeMemo, setRecipeMemo] = useState("");
+  const [recipeQuery, setRecipeQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [jsonText, setJsonText] = useState("");
+  const [duplicateMode, setDuplicateMode] = useState<TrimPathDuplicateMode>("skip");
+  const [feedback, setFeedback] = useState<{ tone: TpFeedbackTone; message: string } | null>(null);
+
+  useEffect(() => {
+    setHasClipboard(hasTrimPathClipboard());
+    return subscribeTrimPathClipboard(() => setHasClipboard(hasTrimPathClipboard()));
+  }, []);
+
+  useEffect(() => {
+    if (recipeStorage !== undefined) setRecipeState(loadTrimPathRecipeState(recipeStorage));
+  }, [recipeStorage]);
 
   const fps = Math.max(1, studio.timeline?.fps ?? 30);
   const selected = useMemo(
@@ -86,6 +165,156 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
     e.target.value = "";
   };
 
+  const favoriteSet = useMemo(() => new Set(recipeState.favoriteIds), [recipeState.favoriteIds]);
+  const favoriteCount = useMemo(() => countActiveTrimPathFavorites(recipeState), [recipeState]);
+  const visibleRecipes = useMemo(
+    () => filterAndSortTrimPathRecipes(recipeState, recipeQuery, favoritesOnly),
+    [recipeState, recipeQuery, favoritesOnly],
+  );
+
+  const persistRecipes = (next: TrimPathRecipeState) => {
+    setRecipeState(next);
+    saveTrimPathRecipeState(next, recipeStorage);
+  };
+
+  const handleDuplicate = () => {
+    if (!selected) return;
+    const copy = trimPathStoreActions.duplicateTrimPath(selected.id);
+    if (copy) setFeedback({ tone: "ok", message: `「${copy.name}」として複製しました` });
+  };
+
+  const handleCopySettings = () => {
+    if (!selected) return;
+    copyTrimPathSettingsToClipboard(extractTrimPathSettings(selected));
+    setFeedback({ tone: "ok", message: `「${selected.name}」の設定一式をコピーしました` });
+  };
+
+  const handlePasteSettings = () => {
+    if (!selected) return;
+    const copied = getTrimPathClipboard();
+    if (!copied) {
+      setFeedback({ tone: "warn", message: "先に経路の設定一式をコピーしてください" });
+      return;
+    }
+    trimPathStoreActions.applySettingsToTrimPath(selected.id, copied);
+    setFeedback({ tone: "ok", message: `「${selected.name}」へ設定一式を貼り付けました` });
+  };
+
+  const handleUndo = () => {
+    if (trimPathStoreActions.undo()) {
+      setFeedback({ tone: "ok", message: "直前の経路の状態へ戻しました" });
+    }
+  };
+
+  const handleRedo = () => {
+    if (trimPathStoreActions.redo()) {
+      setFeedback({ tone: "ok", message: "経路の編集をやり直しました" });
+    }
+  };
+
+  const handleSaveRecipe = () => {
+    const res = saveTrimPathRecipe(recipeState, {
+      name: recipeName,
+      memo: recipeMemo,
+      spec: selected,
+    });
+    if (!res.ok) {
+      setFeedback({ tone: "error", message: res.error });
+      return;
+    }
+    persistRecipes(res.state);
+    setRecipeName("");
+    setRecipeMemo("");
+    setFeedback({ tone: "ok", message: `レシピ「${res.recipe.name}」を保存しました` });
+  };
+
+  const handleApplyRecipeToSelected = (recipe: TrimPathRecipe) => {
+    if (!selected) return;
+    trimPathStoreActions.applySettingsToTrimPath(selected.id, recipe.settings);
+    setFeedback({
+      tone: "ok",
+      message: `「${selected.name}」へレシピ「${recipe.name}」を反映しました`,
+    });
+  };
+
+  const handleApplyRecipeAsNew = (recipe: TrimPathRecipe) => {
+    const created = trimPathStoreActions.addFromSettings(
+      recipe.settings,
+      studio.playheadMs,
+      recipe.name,
+    );
+    setFeedback({
+      tone: "ok",
+      message: `レシピ「${recipe.name}」から「${created.name}」を追加しました`,
+    });
+  };
+
+  const handleDeleteRecipe = (recipe: TrimPathRecipe) => {
+    persistRecipes(deleteTrimPathRecipe(recipeState, recipe.id));
+    setFeedback({ tone: "warn", message: `レシピ「${recipe.name}」を削除しました` });
+  };
+
+  const handleExportJson = async () => {
+    const res = exportTrimPathPackJson(recipeState.recipes);
+    if (!res.ok) {
+      setFeedback({ tone: "warn", message: res.error });
+      return;
+    }
+    setJsonText(res.json);
+    setShareOpen(true);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.json);
+      }
+    } catch {
+      // 制限された環境ではクリップボード書き込みの失敗を無視する。
+    }
+    setFeedback({ tone: "ok", message: `自作レシピ ${res.count}件の JSON を書き出しました` });
+  };
+
+  const handleDownloadJson = () => {
+    const res = exportTrimPathPackJson(recipeState.recipes);
+    if (!res.ok) {
+      setFeedback({ tone: "warn", message: res.error });
+      return;
+    }
+    setJsonText(res.json);
+    const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "trim-path-recipes.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+    setFeedback({ tone: "ok", message: `自作レシピ ${res.count}件をファイル保存しました` });
+  };
+
+  const handleImportJson = (raw: string) => {
+    const res = importTrimPathPackJson(recipeState, raw, duplicateMode);
+    if (!res.ok) {
+      setFeedback({ tone: "error", message: res.error ?? "取り込みに失敗しました" });
+      return;
+    }
+    persistRecipes(res.state);
+    setFeedback({
+      tone: res.rejected > 0 ? "warn" : "ok",
+      message: `取込完了: 追加 ${res.added} / 上書 ${res.overwritten} / 省略 ${res.skipped} / 除外 ${res.rejected}`,
+    });
+  };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const content = await file.text();
+      setJsonText(content);
+      handleImportJson(content);
+    } catch {
+      setFeedback({ tone: "error", message: "ファイルの読み込みに失敗しました" });
+    }
+  };
+
   return (
     <section
       data-testid="pro-trim-path-section"
@@ -108,7 +337,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
         </span>
         <span
           data-testid="trim-path-count-badge"
-          className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-secondary)] tabular-nums"
+          className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] tabular-nums"
         >
           {trimPaths.length} 件
         </span>
@@ -136,6 +365,81 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
               <Spline className="h-3 w-3" />
               <span>曲線ルート追加</span>
             </button>
+          </div>
+
+          {/* 複製・設定コピー貼付・専用 Undo/Redo */}
+          <div
+            data-testid="trim-path-ops-bar"
+            className="space-y-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  disabled={!selected}
+                  data-testid="trim-path-duplicate-btn"
+                  onClick={handleDuplicate}
+                  className={TP_TOOL_BTN_CLASS}
+                >
+                  <CopyPlus className="h-3 w-3 shrink-0" />
+                  <span>複製</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!selected}
+                  data-testid="trim-path-copy-btn"
+                  onClick={handleCopySettings}
+                  className={TP_TOOL_BTN_CLASS}
+                >
+                  <ClipboardCopy className="h-3 w-3 shrink-0" />
+                  <span>設定コピー</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!selected || !hasClipboard}
+                  data-testid="trim-path-paste-btn"
+                  onClick={handlePasteSettings}
+                  className={TP_TOOL_BTN_CLASS}
+                >
+                  <ClipboardPaste className="h-3 w-3 shrink-0" />
+                  <span>設定貼付</span>
+                </button>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={undoDepth === 0}
+                  data-testid="trim-path-undo-btn"
+                  aria-label="経路の編集を元に戻す"
+                  title={`元に戻す（${undoDepth}件）`}
+                  onClick={handleUndo}
+                  className={`flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${TP_DISABLED_BTN_CLASS}`}
+                >
+                  <Undo2 className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={redoDepth === 0}
+                  data-testid="trim-path-redo-btn"
+                  aria-label="経路の編集をやり直す"
+                  title={`やり直す（${redoDepth}件）`}
+                  onClick={handleRedo}
+                  className={`flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${TP_DISABLED_BTN_CLASS}`}
+                >
+                  <Redo2 className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+            {feedback && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="trim-path-feedback"
+                className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${TP_FEEDBACK_TONE_CLASS[feedback.tone]}`}
+              >
+                {feedback.message}
+              </div>
+            )}
           </div>
 
           {trimPaths.length === 0 ? (
@@ -190,7 +494,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                         <span className="truncate font-medium text-[var(--text-primary)]">
                           {tp.name}
                         </span>
-                        <span className="ml-auto shrink-0 text-[9px] text-[var(--text-muted)] tabular-nums">
+                        <span className="ml-auto shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">
                           {tp.anchors.length}点 · {(effectiveDrawDurationMs(tp) / 1000).toFixed(1)}s
                         </span>
                       </button>
@@ -212,7 +516,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                 <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-2">
                   {/* Live Mini Path & Tip Preview */}
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[9px] text-[var(--text-secondary)]">
+                    <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
                       <span>経路＆先端追従プレビュー</span>
                       <span data-testid="trim-path-completion-readout" className="tabular-nums">
                         完了: F{completionFrame} ({(completionMs / 1000).toFixed(2)}s)
@@ -307,7 +611,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                           "mini-marker",
                         )}
                     </svg>
-                    <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] tabular-nums">
+                    <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
                       <span data-testid="trim-path-progress-readout">
                         進捗:{" "}
                         {evaluated ? `${Math.round(evaluated.easedProgress * 100)}%` : "範囲外"}
@@ -329,7 +633,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                       タイミング・所要時間・緩急
                     </div>
                     <div className="grid grid-cols-3 gap-1.5">
-                      <label className="flex flex-col gap-0.5 text-[9px] text-[var(--text-secondary)]">
+                      <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                         <span>開始 (ms)</span>
                         <input
                           type="number"
@@ -338,15 +642,19 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                           step={100}
                           value={selected.startMs}
                           onChange={(e) =>
-                            trimPathStoreActions.updateTrimPath(selected.id, (prev) => ({
-                              ...prev,
-                              startMs: Math.max(0, Number(e.target.value) || 0),
-                            }))
+                            trimPathStoreActions.updateTrimPath(
+                              selected.id,
+                              (prev) => ({
+                                ...prev,
+                                startMs: Math.max(0, Number(e.target.value) || 0),
+                              }),
+                              "startMs",
+                            )
                           }
                           className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                         />
                       </label>
-                      <label className="flex flex-col gap-0.5 text-[9px] text-[var(--text-secondary)]">
+                      <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                         <span>表示尺 (ms)</span>
                         <input
                           type="number"
@@ -355,15 +663,19 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                           step={100}
                           value={selected.durationMs}
                           onChange={(e) =>
-                            trimPathStoreActions.updateTrimPath(selected.id, (prev) => ({
-                              ...prev,
-                              durationMs: Math.max(100, Number(e.target.value) || 100),
-                            }))
+                            trimPathStoreActions.updateTrimPath(
+                              selected.id,
+                              (prev) => ({
+                                ...prev,
+                                durationMs: Math.max(100, Number(e.target.value) || 100),
+                              }),
+                              "durationMs",
+                            )
                           }
                           className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                         />
                       </label>
-                      <label className="flex flex-col gap-0.5 text-[9px] text-[var(--text-secondary)]">
+                      <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
                         <span>描き切り (ms)</span>
                         <input
                           type="number"
@@ -373,19 +685,23 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                           step={100}
                           value={effectiveDrawDurationMs(selected)}
                           onChange={(e) =>
-                            trimPathStoreActions.updateTrimPath(selected.id, (prev) => ({
-                              ...prev,
-                              drawDurationMs: Math.max(
-                                100,
-                                Math.min(prev.durationMs, Number(e.target.value) || 100),
-                              ),
-                            }))
+                            trimPathStoreActions.updateTrimPath(
+                              selected.id,
+                              (prev) => ({
+                                ...prev,
+                                drawDurationMs: Math.max(
+                                  100,
+                                  Math.min(prev.durationMs, Number(e.target.value) || 100),
+                                ),
+                              }),
+                              "drawDurationMs",
+                            )
                           }
                           className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                         />
                       </label>
                     </div>
-                    <label className="flex items-center justify-between gap-2 text-[9px] text-[var(--text-secondary)]">
+                    <label className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]">
                       <span>緩急イージング</span>
                       <select
                         data-testid="trim-path-easing-select"
@@ -417,7 +733,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                         type="button"
                         data-testid="trim-path-add-anchor-btn"
                         onClick={() => trimPathStoreActions.addAnchor(selected.id)}
-                        className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                        className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
                       >
                         <Plus className="h-2.5 w-2.5" />
                         <span>頂点追加</span>
@@ -435,7 +751,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                           <div
                             key={rowKey}
                             data-testid={`trim-path-anchor-row-${idx}`}
-                            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[9px]"
+                            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]"
                           >
                             <span className="w-7 shrink-0 font-medium text-[var(--text-secondary)]">
                               P{idx + 1}
@@ -454,7 +770,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                                     x: (Number(e.target.value) || 0) / 100,
                                   })
                                 }
-                                className="w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] text-[var(--text-primary)] tabular-nums"
+                                className="w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                               />
                             </label>
                             <label className="flex items-center gap-0.5 text-[var(--text-muted)]">
@@ -471,7 +787,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                                     y: (Number(e.target.value) || 0) / 100,
                                   })
                                 }
-                                className="w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] text-[var(--text-primary)] tabular-nums"
+                                className="w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                               />
                             </label>
                             <button
@@ -480,7 +796,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                               onClick={() =>
                                 trimPathStoreActions.toggleAnchorSmoothCurve(selected.id, idx)
                               }
-                              className={`ml-auto rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+                              className={`ml-auto rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
                                 isCurved
                                   ? "border-[var(--accent-focus)] bg-[var(--bg-surface)] font-medium text-[var(--accent-focus)]"
                                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -505,22 +821,26 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                     </div>
 
                     <div className="grid grid-cols-3 gap-1.5 pt-1">
-                      <label className="flex items-center gap-1 text-[9px] text-[var(--text-secondary)]">
+                      <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                         <span>線色</span>
                         <input
                           type="color"
                           data-testid="trim-path-stroke-color-input"
                           value={selected.strokeColorHex.slice(0, 7)}
                           onChange={(e) =>
-                            trimPathStoreActions.updateTrimPath(selected.id, (prev) => ({
-                              ...prev,
-                              strokeColorHex: e.target.value,
-                            }))
+                            trimPathStoreActions.updateTrimPath(
+                              selected.id,
+                              (prev) => ({
+                                ...prev,
+                                strokeColorHex: e.target.value,
+                              }),
+                              "strokeColor",
+                            )
                           }
                           className="h-5 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
                         />
                       </label>
-                      <label className="flex items-center gap-1 text-[9px] text-[var(--text-secondary)]">
+                      <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                         <span>太さ</span>
                         <input
                           type="number"
@@ -529,15 +849,19 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                           max={80}
                           value={selected.strokeWidthPx}
                           onChange={(e) =>
-                            trimPathStoreActions.updateTrimPath(selected.id, (prev) => ({
-                              ...prev,
-                              strokeWidthPx: Math.max(1, Number(e.target.value) || 1),
-                            }))
+                            trimPathStoreActions.updateTrimPath(
+                              selected.id,
+                              (prev) => ({
+                                ...prev,
+                                strokeWidthPx: Math.max(1, Number(e.target.value) || 1),
+                              }),
+                              "strokeWidth",
+                            )
                           }
                           className="w-12 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums"
                         />
                       </label>
-                      <label className="flex items-center gap-1 text-[9px] text-[var(--text-secondary)]">
+                      <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                         <input
                           type="checkbox"
                           data-testid="trim-path-dashed-checkbox"
@@ -568,7 +892,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                           onClick={() =>
                             trimPathStoreActions.updateMarker(selected.id, { kind: opt.value })
                           }
-                          className={`rounded-[2px] border px-1 py-1 text-[9px] font-medium ${
+                          className={`rounded-[2px] border px-1 py-1 text-[10px] font-medium ${
                             selected.marker.kind === opt.value
                               ? "border-[var(--accent-focus)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
@@ -582,7 +906,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                     {selected.marker.kind !== "none" && (
                       <>
                         <div className="grid grid-cols-2 gap-1.5">
-                          <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-secondary)]">
+                          <label className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
                             <span>サイズ (px)</span>
                             <input
                               type="number"
@@ -599,7 +923,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                             />
                           </label>
                           {selected.marker.kind !== "image" && (
-                            <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-secondary)]">
+                            <label className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
                               <span>印の色</span>
                               <input
                                 type="color"
@@ -629,13 +953,13 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                                     imagePath: e.target.value,
                                   })
                                 }
-                                className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[9px] text-[var(--text-primary)]"
+                                className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px] text-[var(--text-primary)]"
                               />
                               <button
                                 type="button"
                                 data-testid="trim-path-marker-image-pick-btn"
                                 onClick={() => fileInputRef.current?.click()}
-                                className="flex shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                                className="flex shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
                               >
                                 <ImageIcon className="h-3 w-3" />
                                 <span>選択</span>
@@ -651,7 +975,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
                           </div>
                         )}
 
-                        <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[9px] text-[var(--text-secondary)]">
+                        <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[10px] text-[var(--text-secondary)]">
                           <label className="flex items-center gap-1">
                             <input
                               type="checkbox"
@@ -686,6 +1010,305 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
               )}
             </>
           )}
+
+          {/* 自作経路演出レシピ＋JSON 共有 */}
+          <section
+            data-testid="trim-path-recipes-section"
+            aria-label="自作経路演出レシピ"
+            className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+          >
+            <button
+              type="button"
+              aria-expanded={recipesOpen}
+              data-testid="trim-path-recipes-toggle"
+              onClick={() => setRecipesOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-1.5 px-2 py-1.5 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span className="flex min-w-0 items-center gap-1">
+                {recipesOpen ? (
+                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                )}
+                <span className="truncate">自作経路演出レシピ</span>
+                <span
+                  data-testid="trim-path-recipes-count"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] font-mono tabular-nums text-[var(--text-secondary)]"
+                >
+                  {recipeState.recipes.length}
+                </span>
+              </span>
+              {favoriteCount > 0 && (
+                <span className="flex shrink-0 items-center gap-0.5 text-[10px] font-medium tabular-nums text-[var(--tone-amber-fg)]">
+                  <Star className="h-2.5 w-2.5 fill-current" />
+                  {favoriteCount}
+                </span>
+              )}
+            </button>
+
+            {recipesOpen && (
+              <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-2">
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={recipeName}
+                    onChange={(e) => setRecipeName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !isImeComposingKeyEvent(e)) {
+                        e.preventDefault();
+                        handleSaveRecipe();
+                      }
+                    }}
+                    placeholder="レシピ名（例：旅番組・赤破線＋飛行機）"
+                    aria-label="保存するレシピ名"
+                    data-testid="trim-path-recipe-name"
+                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!selected}
+                    data-testid="trim-path-recipe-save"
+                    onClick={handleSaveRecipe}
+                    className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${TP_DISABLED_BTN_CLASS}`}
+                  >
+                    <Save className="h-3 w-3 shrink-0" />
+                    <span>保存</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={recipeMemo}
+                  onChange={(e) => setRecipeMemo(e.target.value)}
+                  placeholder="演出メモ（任意：都市間移動・強調線など）"
+                  aria-label="レシピの演出メモ"
+                  data-testid="trim-path-recipe-memo"
+                  className="h-[20px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <div className="flex items-center gap-1">
+                  <label className="flex h-[20px] min-w-0 flex-1 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5">
+                    <Search className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
+                    <input
+                      type="search"
+                      value={recipeQuery}
+                      onChange={(e) => setRecipeQuery(e.target.value)}
+                      placeholder="レシピ検索"
+                      aria-label="自作レシピを検索"
+                      data-testid="trim-path-recipe-search"
+                      className="min-w-0 flex-1 border border-transparent bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    aria-pressed={favoritesOnly}
+                    aria-label="お気に入りだけ表示"
+                    data-testid="trim-path-fav-filter"
+                    onClick={() => setFavoritesOnly((v) => !v)}
+                    className={`flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                      favoritesOnly
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <Star className={`h-2.5 w-2.5 ${favoritesOnly ? "fill-current" : ""}`} />
+                    <span className="tabular-nums">{favoriteCount}</span>
+                  </button>
+                </div>
+
+                {visibleRecipes.length === 0 ? (
+                  <div
+                    data-testid="trim-path-recipes-empty"
+                    className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+                  >
+                    {recipeState.recipes.length === 0
+                      ? "保存済みの自作レシピはありません。"
+                      : "条件に一致するレシピがありません。"}
+                  </div>
+                ) : (
+                  <div
+                    data-testid="trim-path-recipes-list"
+                    className="max-h-40 space-y-1 overflow-y-auto pr-0.5"
+                  >
+                    {visibleRecipes.map((recipe) => {
+                      const isFav = favoriteSet.has(recipe.id);
+                      return (
+                        <div
+                          key={recipe.id}
+                          data-testid="trim-path-recipe-item"
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px]"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <div className="flex min-w-0 items-center gap-1">
+                              <button
+                                type="button"
+                                aria-label={`${recipe.name} のお気に入り切替`}
+                                aria-pressed={isFav}
+                                data-testid="trim-path-recipe-fav-btn"
+                                onClick={() =>
+                                  persistRecipes(toggleTrimPathFavorite(recipeState, recipe.id))
+                                }
+                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent hover:bg-[var(--bg-hover)] ${
+                                  isFav
+                                    ? "text-[var(--tone-amber-fg)]"
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                              </button>
+                              <span className="truncate font-medium text-[var(--text-primary)]">
+                                {recipe.name}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={!selected}
+                                data-testid="trim-path-recipe-apply"
+                                onClick={() => handleApplyRecipeToSelected(recipe)}
+                                className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${TP_DISABLED_BTN_CLASS}`}
+                              >
+                                反映
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="trim-path-recipe-add"
+                                onClick={() => handleApplyRecipeAsNew(recipe)}
+                                className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${TP_DISABLED_BTN_CLASS}`}
+                              >
+                                新規
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`${recipe.name} を削除`}
+                                data-testid="trim-path-recipe-delete"
+                                onClick={() => handleDeleteRecipe(recipe)}
+                                className="rounded-[2px] border border-transparent p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                              >
+                                <Trash2 className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          </div>
+                          {recipe.memo && (
+                            <div className="mt-0.5 truncate pl-5 text-[10px] text-[var(--text-muted)]">
+                              {recipe.memo}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* JSON 共有 */}
+                <div className="border-t border-[var(--border-subtle)] pt-1">
+                  <button
+                    type="button"
+                    aria-expanded={shareOpen}
+                    data-testid="trim-path-json-toggle"
+                    onClick={() => setShareOpen((v) => !v)}
+                    className="flex w-full items-center justify-between gap-1 rounded-[2px] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <span className="flex items-center gap-1">
+                      <FileJson className="h-3 w-3 shrink-0" />
+                      <span>レシピ共有（JSON）</span>
+                    </span>
+                    {shareOpen ? (
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 shrink-0" />
+                    )}
+                  </button>
+
+                  {shareOpen && (
+                    <div
+                      data-testid="trim-path-json-drawer"
+                      className="mt-1 space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+                    >
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          disabled={recipeState.recipes.length === 0}
+                          data-testid="trim-path-json-export"
+                          onClick={() => {
+                            void handleExportJson();
+                          }}
+                          className={`${TP_TOOL_BTN_CLASS} justify-center`}
+                        >
+                          <Copy className="h-3 w-3 shrink-0" />
+                          <span>JSON 書出</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={recipeState.recipes.length === 0}
+                          data-testid="trim-path-json-download"
+                          onClick={handleDownloadJson}
+                          className={`${TP_TOOL_BTN_CLASS} justify-center`}
+                        >
+                          <Download className="h-3 w-3 shrink-0" />
+                          <span>ファイル保存</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                          <span className="shrink-0">重複時</span>
+                          <select
+                            value={duplicateMode}
+                            onChange={(e) =>
+                              setDuplicateMode(e.target.value as TrimPathDuplicateMode)
+                            }
+                            aria-label="重複レシピの取り込み方法"
+                            data-testid="trim-path-json-duplicate-mode"
+                            className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          >
+                            <option value="skip">スキップ</option>
+                            <option value="rename">別名追加</option>
+                            <option value="overwrite">上書き</option>
+                          </select>
+                        </label>
+                        <input
+                          ref={jsonFileInputRef}
+                          type="file"
+                          accept=".json,application/json"
+                          className="hidden"
+                          aria-label="レシピ JSON ファイルを選択"
+                          onChange={(e) => {
+                            void handleImportFile(e);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="trim-path-json-file-btn"
+                          onClick={() => jsonFileInputRef.current?.click()}
+                          className={`${TP_TOOL_BTN_CLASS} shrink-0`}
+                        >
+                          <Upload className="h-3 w-3 shrink-0" />
+                          <span>ファイル</span>
+                        </button>
+                      </div>
+                      <textarea
+                        value={jsonText}
+                        onChange={(e) => setJsonText(e.target.value)}
+                        rows={4}
+                        placeholder="書き出した JSON をコピー、またはここに貼り付けて取り込み"
+                        aria-label="レシピ共有 JSON テキスト"
+                        data-testid="trim-path-json-textarea"
+                        className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={jsonText.trim().length === 0}
+                        data-testid="trim-path-json-import"
+                        onClick={() => handleImportJson(jsonText)}
+                        className={`flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${TP_DISABLED_BTN_CLASS}`}
+                      >
+                        <Upload className="h-3 w-3 shrink-0" />
+                        <span>JSON を取り込み</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
         </div>
       )}
     </section>
