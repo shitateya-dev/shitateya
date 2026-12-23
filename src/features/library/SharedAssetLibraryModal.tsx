@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   BookOpen,
   Box,
   Check,
@@ -26,8 +27,12 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildLibraryMediaUrl } from "../../app/mediaUrl";
+import {
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { AssetLibraryEntryDto_Serialize, AssetLibraryKindDto } from "../../generated/bindings";
@@ -170,6 +175,83 @@ function createEditDraft(entry: AssetLibraryEntryDto_Serialize): EditDraft {
   };
 }
 
+const UTF8_ENCODER = new TextEncoder();
+const MAX_CATALOG_JSON_BYTES = 2 * 1024 * 1024;
+const MULTI_LINE_CATALOG_KEYS = new Set(["script", "qualityNotes", "prompt", "styleSummary"]);
+
+function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).byteLength;
+}
+
+function hasControlChar(text: string, allowMultiline: boolean): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (allowMultiline && (code === 0x09 || code === 0x0a || code === 0x0d)) {
+      continue;
+    }
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateAssetTextField(
+  raw: string,
+  fieldLabel: string,
+  maxBytes: number,
+  options?: { required?: boolean; multiline?: boolean },
+): string | null {
+  if (hasControlChar(raw, Boolean(options?.multiline))) {
+    return `${fieldLabel}に使用できない制御文字が含まれています。`;
+  }
+  const trimmed = raw.trim();
+  if (options?.required && trimmed.length === 0) {
+    return `${fieldLabel}を入力してください。`;
+  }
+  if (utf8ByteLength(trimmed) > maxBytes) {
+    return `${fieldLabel}は UTF-8 で ${maxBytes} バイト以内で入力してください。`;
+  }
+  return null;
+}
+
+function validateDecodedCatalogJson(value: unknown, keyName?: string): string | null {
+  if (typeof value === "string") {
+    const isMultiline = keyName !== undefined && MULTI_LINE_CATALOG_KEYS.has(keyName);
+    if (hasControlChar(value, isMultiline)) {
+      return `取り込み JSON の「${keyName ?? "値"}」に使用できない制御文字が含まれています。`;
+    }
+    return null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const err = validateDecodedCatalogJson(item, keyName);
+      if (err) return err;
+    }
+    return null;
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const err = validateDecodedCatalogJson(v, k);
+      if (err) return err;
+    }
+  }
+  return null;
+}
+
+function isSelectElementFocused(): boolean {
+  return typeof document !== "undefined" && document.activeElement?.tagName === "SELECT";
+}
+
+function withOccurrenceKeys(items: readonly string[]): Array<{ value: string; key: string }> {
+  const counts = new Map<string, number>();
+  return items.map((value) => {
+    const next = (counts.get(value) ?? 0) + 1;
+    counts.set(value, next);
+    return { value, key: `${value}__${next}` };
+  });
+}
+
 function parseCommaTags(raw: string): string[] {
   return raw
     .split(/[,、\n]+/)
@@ -204,10 +286,12 @@ async function copyTextSafe(text: string): Promise<boolean> {
     textarea.style.opacity = "0";
     textarea.style.pointerEvents = "none";
     document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
+    try {
+      textarea.select();
+      return document.execCommand("copy");
+    } finally {
+      textarea.parentNode?.removeChild(textarea);
+    }
   } catch {
     return false;
   }
@@ -243,7 +327,12 @@ export function SharedAssetLibraryModal({
   const bibleVersionState = useBibleVersionState();
   const shotCastingState = useShotCastingState();
   const [editing, setEditing] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
   const backdropMouseDownRef = useRef(false);
+  const escapeLatchRef = useRef(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const actionBusyRef = useRef(false);
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedMode, setCopiedMode] = useState<"handoff" | "script" | "bible" | null>(null);
@@ -254,49 +343,158 @@ export function SharedAssetLibraryModal({
   const [exchangeOpen, setExchangeOpen] = useState(false);
   const [bulkTagInput, setBulkTagInput] = useState("");
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [searchWarning, setSearchWarning] = useState<string | null>(null);
+  const [formValidationError, setFormValidationError] = useState<string | null>(null);
+  const [editValidationError, setEditValidationError] = useState<string | null>(null);
+  const [bulkTagError, setBulkTagError] = useState<string | null>(null);
   const inspectorScrollRef = useRef<HTMLDivElement>(null);
+
+  const clearCopiedTimer = useCallback(() => {
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearCopiedTimer();
+    };
+  }, [clearCopiedTimer]);
 
   useEffect(() => {
     if (!open || !state.pendingRegisterPrefill) return;
     setEditing(false);
     setEditDraft(null);
+    setEditValidationError(null);
+    setFormValidationError(null);
     setConfirmDeleteId(null);
     setRegisterDraft(mergeRegisterPrefill(state.pendingRegisterPrefill));
     assetLibraryActions.clearPendingRegisterPrefill();
   }, [open, state.pendingRegisterPrefill]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      escapeLatchRef.current = false;
+      clearCopiedTimer();
+      setCopiedMode(null);
+      setSearchWarning(null);
+      setFormValidationError(null);
+      setEditValidationError(null);
+      setBulkTagError(null);
+      return;
+    }
     if (!state.initialized) {
       void assetLibraryActions.loadEntries();
     }
-  }, [open, state.initialized]);
+  }, [open, state.initialized, clearCopiedTimer]);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const editingRef = useRef(editing);
   editingRef.current = editing;
+  const exchangeOpenRef = useRef(exchangeOpen);
+  exchangeOpenRef.current = exchangeOpen;
+  const confirmDeleteIdRef = useRef(confirmDeleteId);
+  confirmDeleteIdRef.current = confirmDeleteId;
+  const confirmBatchDeleteRef = useRef(confirmBatchDelete);
+  confirmBatchDeleteRef.current = confirmBatchDelete;
   const registerFormOpenRef = useRef(state.registerFormOpen);
   registerFormOpenRef.current = state.registerFormOpen;
-  const mutatingRef = useRef(state.mutating);
-  mutatingRef.current = state.mutating;
+  const stateMutatingRef = useRef(state.mutating);
+  stateMutatingRef.current = state.mutating;
+  const mutatingRef = useRef(state.mutating || actionBusyRef.current);
+  mutatingRef.current = state.mutating || actionBusyRef.current;
+
+  const isBusySync = useCallback(
+    () => stateMutatingRef.current || actionBusyRef.current || mutatingRef.current,
+    [],
+  );
+  const setActionBusySync = useCallback((next: boolean) => {
+    actionBusyRef.current = next;
+    mutatingRef.current = stateMutatingRef.current || next;
+  }, []);
+
+  const backdropGuardRef = useRef<ReturnType<typeof createDualBackdropCloseGuard> | null>(null);
+  if (!backdropGuardRef.current) {
+    backdropGuardRef.current = createDualBackdropCloseGuard({
+      isBusy: () => isBusySync(),
+      onClose: () => onCloseRef.current(),
+      onInvalidateMouseRef: () => {
+        backdropMouseDownRef.current = false;
+      },
+    });
+  }
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        escapeLatchRef.current = false;
+      }
+    };
+    const handleBlur = () => {
+      escapeLatchRef.current = false;
+      backdropMouseDownRef.current = false;
+      backdropGuardRef.current?.reset();
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        escapeLatchRef.current = false;
+      }
+    };
+    window.addEventListener("keyup", handleKeyUp, true);
+    window.addEventListener("blur", handleBlur);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    return () => {
+      escapeLatchRef.current = false;
+      backdropGuardRef.current?.reset();
+      window.removeEventListener("keyup", handleKeyUp, true);
+      window.removeEventListener("blur", handleBlur);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
-      if (mutatingRef.current) return;
+      if (isBusySync()) return;
+      if (isSelectElementFocused()) return;
+      if (escapeLatchRef.current) return;
+      escapeLatchRef.current = true;
+      if (confirmDeleteIdRef.current !== null) {
+        setConfirmDeleteId(null);
+        return;
+      }
+      if (confirmBatchDeleteRef.current) {
+        setConfirmBatchDelete(false);
+        return;
+      }
+      if (exchangeOpenRef.current) {
+        setExchangeOpen(false);
+        return;
+      }
       if (editingRef.current) {
         setEditing(false);
         setEditDraft(null);
+        setEditValidationError(null);
         return;
       }
       if (registerFormOpenRef.current) {
+        setFormValidationError(null);
         assetLibraryActions.setRegisterFormOpen(false);
         return;
       }
+      if (blurFocusedTextEntryInModal(modalRef.current)) return;
       onCloseRef.current();
     });
-  }, [open]);
+  }, [open, isBusySync]);
 
   const favoriteIdSet = useMemo(() => new Set(state.favoriteEntryIds), [state.favoriteEntryIds]);
 
@@ -510,82 +708,169 @@ export function SharedAssetLibraryModal({
   };
 
   const handleRegisterSubmit = async () => {
-    await assetLibraryActions.saveEntry({
-      sourcePath: registerDraft.sourcePath.trim(),
-      title: registerDraft.title.trim(),
-      kind: registerDraft.kind,
-      language: registerDraft.language.trim() || null,
-      script: registerDraft.script.trim() ? registerDraft.script : null,
-      prompt: registerDraft.prompt.trim() || null,
-      qualityNotes: registerDraft.qualityNotes.trim(),
-      styleSummary: registerDraft.styleSummary.trim(),
-      tags: parseCommaTags(registerDraft.tagsText),
-      rating: registerDraft.rating,
-      sourceProject: projectName,
-    });
+    if (isBusySync()) return;
+    const err =
+      validateAssetTextField(registerDraft.sourcePath, "素材パス", 1024, { required: true }) ??
+      validateAssetTextField(registerDraft.title, "タイトル", 240, { required: true }) ??
+      validateAssetTextField(registerDraft.tagsText, "タグ", 512) ??
+      validateAssetTextField(registerDraft.styleSummary, "テイスト要約", 1000, {
+        multiline: true,
+      }) ??
+      validateAssetTextField(registerDraft.qualityNotes, "品質メモ", 4000, {
+        multiline: true,
+      }) ??
+      validateAssetTextField(registerDraft.prompt, "AI プロンプト控え", 8000, {
+        multiline: true,
+      }) ??
+      validateAssetTextField(registerDraft.script, "生成スクリプト", 64000, {
+        multiline: true,
+      });
+    if (err) {
+      setFormValidationError(err);
+      assetLibraryActions.setStatusBanner({ tone: "error", message: err });
+      return;
+    }
+    setFormValidationError(null);
+    setActionBusySync(true);
+    try {
+      await assetLibraryActions.saveEntry({
+        sourcePath: registerDraft.sourcePath.trim(),
+        title: registerDraft.title.trim(),
+        kind: registerDraft.kind,
+        language: registerDraft.language.trim() || null,
+        script: registerDraft.script.trim() ? registerDraft.script : null,
+        prompt: registerDraft.prompt.trim() || null,
+        qualityNotes: registerDraft.qualityNotes.trim(),
+        styleSummary: registerDraft.styleSummary.trim(),
+        tags: parseCommaTags(registerDraft.tagsText),
+        rating: registerDraft.rating,
+        sourceProject: projectName,
+      });
+    } finally {
+      setActionBusySync(false);
+    }
   };
 
   const handleStartEditing = (entry: AssetLibraryEntryDto_Serialize) => {
     setConfirmDeleteId(null);
+    setEditValidationError(null);
     setEditDraft(createEditDraft(entry));
     setEditing(true);
   };
 
   const handleSaveEdit = async () => {
-    if (!selectedEntry || !editDraft) return;
-    const updated = await assetLibraryActions.updateEntry({
-      entryId: selectedEntry.id,
-      title: editDraft.title.trim() || selectedEntry.title,
-      rating: editDraft.rating,
-      tags: parseCommaTags(editDraft.tagsText),
-      styleSummary: editDraft.styleSummary,
-      qualityNotes: editDraft.qualityNotes,
-      language: editDraft.language,
-      prompt: editDraft.prompt,
-      script: editDraft.script,
-    });
-    if (updated) {
-      setEditing(false);
-      setEditDraft(null);
+    if (!selectedEntry || !editDraft || isBusySync()) return;
+    const err =
+      validateAssetTextField(editDraft.title, "タイトル", 240, { required: true }) ??
+      validateAssetTextField(editDraft.styleSummary, "テイスト要約", 1000, {
+        multiline: true,
+      }) ??
+      validateAssetTextField(editDraft.qualityNotes, "品質メモ", 4000, {
+        multiline: true,
+      }) ??
+      validateAssetTextField(editDraft.tagsText, "タグ", 512) ??
+      validateAssetTextField(editDraft.prompt, "AI プロンプト控え", 8000, {
+        multiline: true,
+      }) ??
+      validateAssetTextField(editDraft.script, "生成スクリプト", 64000, {
+        multiline: true,
+      });
+    if (err) {
+      setEditValidationError(err);
+      assetLibraryActions.setStatusBanner({ tone: "error", message: err });
+      return;
     }
+    setEditValidationError(null);
+    setActionBusySync(true);
+    try {
+      const updated = await assetLibraryActions.updateEntry({
+        entryId: selectedEntry.id,
+        title: editDraft.title.trim(),
+        rating: editDraft.rating,
+        tags: parseCommaTags(editDraft.tagsText),
+        styleSummary: editDraft.styleSummary,
+        qualityNotes: editDraft.qualityNotes,
+        language: editDraft.language,
+        prompt: editDraft.prompt,
+        script: editDraft.script,
+      });
+      if (updated && mountedRef.current) {
+        setEditing(false);
+        setEditDraft(null);
+      }
+    } finally {
+      setActionBusySync(false);
+    }
+  };
+
+  const scheduleCopiedReset = (mode: "handoff" | "script" | "bible") => {
+    clearCopiedTimer();
+    setCopiedMode(mode);
+    copiedTimerRef.current = window.setTimeout(() => {
+      copiedTimerRef.current = null;
+      if (mountedRef.current) {
+        setCopiedMode((cur) => (cur === mode ? null : cur));
+      }
+    }, 2200);
   };
 
   const handleCopyHandoff = async (entry: AssetLibraryEntryDto_Serialize) => {
     const text = buildAiReferenceHandoffText(entry);
-    await copyTextSafe(text);
-    setCopiedMode("handoff");
+    const ok = await copyTextSafe(text);
+    if (!mountedRef.current) return;
+    if (!ok) {
+      clearCopiedTimer();
+      setCopiedMode(null);
+      assetLibraryActions.setStatusBanner({
+        tone: "error",
+        message: "クリップボードへのコピーに失敗しました。",
+      });
+      return;
+    }
+    scheduleCopiedReset("handoff");
     assetLibraryActions.setStatusBanner({
       tone: "success",
       message: `「${entry.title}」の AI 再現レシピ一式をクリップボードへコピーしました`,
     });
-    window.setTimeout(() => {
-      setCopiedMode((cur) => (cur === "handoff" ? null : cur));
-    }, 2200);
   };
 
   const handleCopyScriptOnly = async (entry: AssetLibraryEntryDto_Serialize) => {
     if (!entry.recipe.script) return;
-    await copyTextSafe(entry.recipe.script);
-    setCopiedMode("script");
+    const ok = await copyTextSafe(entry.recipe.script);
+    if (!mountedRef.current) return;
+    if (!ok) {
+      clearCopiedTimer();
+      setCopiedMode(null);
+      assetLibraryActions.setStatusBanner({
+        tone: "error",
+        message: "生成スクリプトのコピーに失敗しました。",
+      });
+      return;
+    }
+    scheduleCopiedReset("script");
     assetLibraryActions.setStatusBanner({
       tone: "success",
       message: `「${entry.title}」の生成スクリプトをコピーしました`,
     });
-    window.setTimeout(() => {
-      setCopiedMode((cur) => (cur === "script" ? null : cur));
-    }, 2200);
   };
 
   const handleCopyStyleBible = async (markdown: string, referenceCount: number) => {
-    await copyTextSafe(markdown);
-    setCopiedMode("bible");
+    const ok = await copyTextSafe(markdown);
+    if (!mountedRef.current) return;
+    if (!ok) {
+      clearCopiedTimer();
+      setCopiedMode(null);
+      assetLibraryActions.setStatusBanner({
+        tone: "error",
+        message: "統一スタイルバイブルのコピーに失敗しました。",
+      });
+      return;
+    }
+    scheduleCopiedReset("bible");
     assetLibraryActions.setStatusBanner({
       tone: "success",
       message: `${referenceCount} 件のお手本素材から作成した統一スタイルバイブルをクリップボードへコピーしました`,
     });
-    window.setTimeout(() => {
-      setCopiedMode((cur) => (cur === "bible" ? null : cur));
-    }, 2200);
   };
 
   const handleThumbError = (entryId: string) => {
@@ -605,56 +890,136 @@ export function SharedAssetLibraryModal({
   };
 
   const handleImportToCurrentProject = async (entry: AssetLibraryEntryDto_Serialize) => {
-    const result = await assetLibraryActions.importEntryToProject({
-      projectId,
-      projectName,
-      entryId: entry.id,
-    });
-    if (!result) return;
+    if (isBusySync()) return;
+    setActionBusySync(true);
+    try {
+      const result = await assetLibraryActions.importEntryToProject({
+        projectId,
+        projectName,
+        entryId: entry.id,
+      });
+      if (!result) return;
 
-    if (result.snapshot && studio.syncProjectSnapshot) {
-      studio.syncProjectSnapshot(
-        result.snapshot,
-        `共有ライブラリーから「${result.entry.title}」を取り込みました`,
-      );
-    } else {
-      await studio.addMediaAssetsFromPaths([result.importedPath]);
+      if (result.snapshot && studio.syncProjectSnapshot) {
+        studio.syncProjectSnapshot(
+          result.snapshot,
+          `共有ライブラリーから「${result.entry.title}」を取り込みました`,
+        );
+      } else {
+        await studio.addMediaAssetsFromPaths([result.importedPath]);
+      }
+    } finally {
+      setActionBusySync(false);
     }
   };
 
   const handleBatchImportToCurrentProject = async (
     entriesToImport: readonly AssetLibraryEntryDto_Serialize[],
   ) => {
-    if (entriesToImport.length < 2) return;
-    const batch = await assetLibraryActions.importEntriesToProject({
-      projectId,
-      projectName,
-      entryIds: entriesToImport.map((item) => item.id),
-    });
-    if (batch.succeeded.length === 0) return;
+    if (entriesToImport.length < 2 || isBusySync()) return;
+    setActionBusySync(true);
+    try {
+      const batch = await assetLibraryActions.importEntriesToProject({
+        projectId,
+        projectName,
+        entryIds: entriesToImport.map((item) => item.id),
+      });
+      if (batch.succeeded.length === 0) return;
 
-    const latestWithSnapshot = [...batch.succeeded].reverse().find((res) => res.snapshot);
-    if (latestWithSnapshot?.snapshot && studio.syncProjectSnapshot) {
-      studio.syncProjectSnapshot(
-        latestWithSnapshot.snapshot,
-        `共有ライブラリーから ${batch.succeeded.length} 件を取り込みました`,
-      );
-    } else {
-      await studio.addMediaAssetsFromPaths(batch.succeeded.map((res) => res.importedPath));
+      const latestWithSnapshot = [...batch.succeeded].reverse().find((res) => res.snapshot);
+      if (latestWithSnapshot?.snapshot && studio.syncProjectSnapshot) {
+        studio.syncProjectSnapshot(
+          latestWithSnapshot.snapshot,
+          `共有ライブラリーから ${batch.succeeded.length} 件を取り込みました`,
+        );
+      } else {
+        await studio.addMediaAssetsFromPaths(batch.succeeded.map((res) => res.importedPath));
+      }
+    } finally {
+      setActionBusySync(false);
     }
   };
 
   const handleConfirmDelete = async (entryId: string) => {
-    const ok = await assetLibraryActions.deleteEntry(entryId);
-    if (ok) {
-      setConfirmDeleteId(null);
-      setEditing(false);
-      setEditDraft(null);
+    if (isBusySync()) return;
+    setActionBusySync(true);
+    try {
+      const ok = await assetLibraryActions.deleteEntry(entryId);
+      if (ok && mountedRef.current) {
+        setConfirmDeleteId(null);
+        setEditing(false);
+        setEditDraft(null);
+      }
+    } finally {
+      setActionBusySync(false);
+    }
+  };
+
+  const handleImportCatalogJsonSafe = async (
+    rawJson: string,
+    mode: Parameters<typeof assetLibraryActions.importCatalogPack>[1],
+  ) => {
+    if (isBusySync()) return;
+    if (!rawJson.trim()) {
+      assetLibraryActions.setStatusBanner({
+        tone: "error",
+        message: "取り込む JSON カタログを入力してください。",
+      });
+      return;
+    }
+    if (utf8ByteLength(rawJson) > MAX_CATALOG_JSON_BYTES) {
+      assetLibraryActions.setStatusBanner({
+        tone: "error",
+        message: "JSON カタログが大きすぎます（上限 2MB）。",
+      });
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      assetLibraryActions.setStatusBanner({
+        tone: "error",
+        message: "JSON カタログの形式が正しくありません。",
+      });
+      return;
+    }
+    const validationErr = validateDecodedCatalogJson(parsed);
+    if (validationErr) {
+      assetLibraryActions.setStatusBanner({ tone: "error", message: validationErr });
+      return;
+    }
+    setActionBusySync(true);
+    try {
+      await assetLibraryActions.importCatalogPack(rawJson, mode);
+    } finally {
+      setActionBusySync(false);
+    }
+  };
+
+  const handleUndoLibrary = async () => {
+    if (isBusySync() || state.historyPast.length === 0) return;
+    setActionBusySync(true);
+    try {
+      await assetLibraryActions.undoLibraryHistory();
+    } finally {
+      setActionBusySync(false);
+    }
+  };
+
+  const handleRedoLibrary = async () => {
+    if (isBusySync() || state.historyFuture.length === 0) return;
+    setActionBusySync(true);
+    try {
+      await assetLibraryActions.redoLibraryHistory();
+    } finally {
+      setActionBusySync(false);
     }
   };
 
   return (
     <div
+      ref={modalRef}
       data-testid="asset-library-modal-backdrop"
       role="dialog"
       aria-modal="true"
@@ -663,6 +1028,10 @@ export function SharedAssetLibraryModal({
       onMouseDown={(event) => {
         backdropMouseDownRef.current =
           event.button === 0 && event.target === event.currentTarget && !state.mutating;
+        backdropGuardRef.current?.mouseDown({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
       }}
       onMouseUp={(event) => {
         const startedOnBackdrop = backdropMouseDownRef.current;
@@ -673,8 +1042,31 @@ export function SharedAssetLibraryModal({
           event.target === event.currentTarget &&
           !state.mutating
         ) {
-          onClose();
+          backdropGuardRef.current?.mouseUp({
+            button: event.button,
+            isBackdropTarget: event.target === event.currentTarget,
+          });
+        } else {
+          backdropGuardRef.current?.reset();
         }
+      }}
+      onPointerDown={(event) => {
+        backdropGuardRef.current?.pointerDown({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerUp={(event) => {
+        backdropGuardRef.current?.pointerUp({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerCancel={(event) => {
+        backdropMouseDownRef.current = false;
+        backdropGuardRef.current?.pointerCancel(event.pointerId);
       }}
     >
       <div
@@ -682,8 +1074,8 @@ export function SharedAssetLibraryModal({
         className="flex h-[min(688px,calc(100vh-24px))] w-[min(1240px,calc(100vw-24px))] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl xl:h-[min(860px,calc(100vh-44px))] xl:w-[min(1420px,calc(100vw-44px))]"
       >
         {/* Top Modal Header */}
-        <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-h-[44px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 sm:px-3.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]">
               <Library className="h-3.5 w-3.5" strokeWidth={1.8} />
             </div>
@@ -704,13 +1096,13 @@ export function SharedAssetLibraryModal({
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
                 data-testid="asset-library-undo-btn"
                 disabled={state.mutating || state.historyPast.length === 0}
-                onClick={() => void assetLibraryActions.undoLibraryHistory()}
+                onClick={() => void handleUndoLibrary()}
                 title={
                   state.historyPast.length > 0
                     ? `元に戻す: ${state.historyPast[state.historyPast.length - 1].label}`
@@ -725,7 +1117,7 @@ export function SharedAssetLibraryModal({
                 type="button"
                 data-testid="asset-library-redo-btn"
                 disabled={state.mutating || state.historyFuture.length === 0}
-                onClick={() => void assetLibraryActions.redoLibraryHistory()}
+                onClick={() => void handleRedoLibrary()}
                 title={
                   state.historyFuture.length > 0
                     ? `やり直す: ${state.historyFuture[0].label}`
@@ -778,7 +1170,7 @@ export function SharedAssetLibraryModal({
               data-testid="asset-library-close-btn"
               disabled={state.mutating}
               onClick={() => {
-                if (!state.mutating) onClose();
+                if (!isBusySync()) onClose();
               }}
               aria-label="共有素材ライブラリーを閉じる"
               className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -791,6 +1183,8 @@ export function SharedAssetLibraryModal({
         {/* Status Banner */}
         {state.statusBanner && (
           <div
+            role={state.statusBanner.tone === "error" ? "alert" : "status"}
+            aria-live={state.statusBanner.tone === "error" ? "assertive" : "polite"}
             data-testid="asset-library-status-banner"
             className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-1.5 text-[11px] ${
               state.statusBanner.tone === "success"
@@ -801,8 +1195,12 @@ export function SharedAssetLibraryModal({
             }`}
           >
             <div className="flex min-w-0 items-center gap-1.5">
-              <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-              <span className="truncate font-medium">{state.statusBanner.message}</span>
+              {state.statusBanner.tone === "error" ? (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+              ) : (
+                <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+              )}
+              <span className="min-w-0 break-words font-medium">{state.statusBanner.message}</span>
             </div>
             <button
               type="button"
@@ -815,17 +1213,17 @@ export function SharedAssetLibraryModal({
           </div>
         )}
 
-        {/* Main 2-Pane Body */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Main 2-Pane Body (stacks vertically on narrow screens) */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           {/* Left Pane: Search, Filters & Visual Card Grid */}
           <section
             aria-label="共有素材一覧"
-            className="flex min-w-0 flex-1 flex-col overflow-hidden border-r border-[var(--border-default)] bg-[var(--bg-canvas)]"
+            className="flex min-h-[180px] min-w-0 flex-1 flex-col overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-canvas)] lg:border-b-0 lg:border-r"
           >
             {/* Search & Kind Tabs */}
-            <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
-              <div className="flex items-center gap-2">
-                <div className="relative min-w-0 flex-1">
+            <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 sm:p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-0 flex-1 basis-[180px]">
                   <Search
                     className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
                     strokeWidth={1.7}
@@ -834,15 +1232,28 @@ export function SharedAssetLibraryModal({
                     type="text"
                     data-testid="asset-library-search-input"
                     value={state.searchText}
-                    onChange={(event) => assetLibraryActions.setSearchText(event.target.value)}
+                    onChange={(event) => {
+                      const nextVal = event.target.value;
+                      assetLibraryActions.setSearchText(nextVal);
+                      setSearchWarning(
+                        hasControlChar(nextVal, false)
+                          ? "検索語に使用できない制御文字が含まれています。"
+                          : utf8ByteLength(nextVal) > 240
+                            ? "検索語は UTF-8 で 240 バイト以内を目安に入力してください。"
+                            : null,
+                      );
+                    }}
                     placeholder="タイトル・タグ・品質メモ・プロンプトで検索"
-                    className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-8 pr-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    className="h-[30px] w-full min-w-0 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-8 pr-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                   />
                   {state.searchText && (
                     <button
                       type="button"
                       aria-label="検索語をクリア"
-                      onClick={() => assetLibraryActions.setSearchText("")}
+                      onClick={() => {
+                        assetLibraryActions.setSearchText("");
+                        setSearchWarning(null);
+                      }}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     >
                       <X className="h-3.5 w-3.5" />
@@ -857,7 +1268,7 @@ export function SharedAssetLibraryModal({
                   onChange={(event) =>
                     assetLibraryActions.setSortBy(event.target.value as AssetLibrarySortBy)
                   }
-                  className="h-[30px] shrink-0 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  className="h-[30px] max-w-full shrink-0 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
                 >
                   <option value="updated_desc">更新が新しい順</option>
                   <option value="rating_desc">評価が高い順</option>
@@ -865,13 +1276,24 @@ export function SharedAssetLibraryModal({
                   <option value="title_asc">タイトル順</option>
                 </select>
               </div>
+              {searchWarning && (
+                <p
+                  role="alert"
+                  aria-live="assertive"
+                  data-testid="asset-library-search-warning"
+                  className="flex items-center gap-1 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                >
+                  <AlertCircle className="h-3 w-3 shrink-0" />
+                  <span>{searchWarning}</span>
+                </p>
+              )}
 
               {/* Kind Filter Tabs + Star Rating Filter */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
                   role="tablist"
                   aria-label="素材種別フィルタ"
-                  className="flex items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-[2px]"
+                  className="flex max-w-full flex-wrap items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-[2px]"
                 >
                   {KIND_TABS.map((tab) => {
                     const active = state.kindFilter === tab.id;
@@ -1028,9 +1450,7 @@ export function SharedAssetLibraryModal({
                 bibleLinkedIdSet={bibleLinkedIdSet}
                 mutating={state.mutating}
                 onClose={() => setExchangeOpen(false)}
-                onImportCatalogJson={async (rawJson, mode) => {
-                  await assetLibraryActions.importCatalogPack(rawJson, mode);
-                }}
+                onImportCatalogJson={handleImportCatalogJsonSafe}
               />
             )}
 
@@ -1039,7 +1459,7 @@ export function SharedAssetLibraryModal({
               {filteredEntries.length === 0 ? (
                 <div
                   data-testid="asset-library-empty-state"
-                  className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)]/60 p-6 text-center"
+                  className="flex h-full min-h-[200px] flex-col items-center justify-center rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)]/60 p-6 text-center"
                 >
                   <Library className="mb-2.5 h-8 w-8 text-[var(--text-muted)]" strokeWidth={1.4} />
                   <p className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -1061,7 +1481,7 @@ export function SharedAssetLibraryModal({
               ) : (
                 <div
                   data-testid="asset-library-grid"
-                  className={`grid grid-cols-2 gap-2.5 ${isWideInspector ? "" : "xl:grid-cols-3"}`}
+                  className={`grid grid-cols-1 gap-2.5 sm:grid-cols-2 ${isWideInspector ? "" : "xl:grid-cols-3"}`}
                 >
                   {filteredEntries.map((entry) => {
                     const isSelected =
@@ -1168,7 +1588,7 @@ export function SharedAssetLibraryModal({
                               <div className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
                                 {entry.title}
                               </div>
-                              <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[var(--text-secondary)]">
+                              <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[var(--text-secondary)]">
                                 {entry.recipe.styleSummary ||
                                   entry.recipe.qualityNotes ||
                                   entry.originalFilename}
@@ -1211,14 +1631,16 @@ export function SharedAssetLibraryModal({
                                   <span>設定済</span>
                                 </span>
                               )}
-                              {entry.recipe.tags.slice(0, 2).map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="max-w-[82px] truncate rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                                >
-                                  {tag}
-                                </span>
-                              ))}
+                              {withOccurrenceKeys(entry.recipe.tags.slice(0, 2)).map(
+                                ({ value: tag, key: tagKey }) => (
+                                  <span
+                                    key={tagKey}
+                                    className="max-w-[82px] truncate rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                                  >
+                                    {tag}
+                                  </span>
+                                ),
+                              )}
                               {entry.recipe.script && (
                                 <span className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]">
                                   <Code2 className="h-2.5 w-2.5" />
@@ -1252,7 +1674,7 @@ export function SharedAssetLibraryModal({
                     {pickedEntries.length} 件選択中
                   </span>
                   {pickedEntries.length === 1 && (
-                    <span className="truncate text-[10.5px] text-[var(--text-secondary)]">
+                    <span className="truncate text-[11px] text-[var(--text-secondary)]">
                       もう 1 件選ぶと比較・統一レシピを作成できます
                     </span>
                   )}
@@ -1306,7 +1728,7 @@ export function SharedAssetLibraryModal({
                       setConfirmBatchDelete(false);
                       assetLibraryActions.clearPickedEntries();
                     }}
-                    className="h-[26px] shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="h-[26px] shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     選択解除
                   </button>
@@ -1319,23 +1741,39 @@ export function SharedAssetLibraryModal({
                       type="text"
                       data-testid="asset-library-bulk-tag-input"
                       value={bulkTagInput}
-                      onChange={(e) => setBulkTagInput(e.target.value)}
+                      onChange={(e) => {
+                        setBulkTagInput(e.target.value);
+                        setBulkTagError(null);
+                      }}
                       placeholder="例: 定番, 背景"
                       aria-label="一括操作するタグ"
-                      className="h-[24px] w-44 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      className="h-[24px] w-44 max-w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                     />
                     <button
                       type="button"
                       data-testid="asset-library-bulk-add-tag-btn"
                       disabled={state.mutating || bulkTagInput.trim().length === 0}
                       onClick={() => {
+                        if (isBusySync()) return;
+                        const err = validateAssetTextField(bulkTagInput, "一括タグ", 512, {
+                          required: true,
+                        });
+                        if (err) {
+                          setBulkTagError(err);
+                          return;
+                        }
+                        setBulkTagError(null);
+                        setActionBusySync(true);
                         void assetLibraryActions
                           .batchAddTags(
                             pickedEntries.map((e) => e.id),
                             bulkTagInput,
                           )
                           .then((res) => {
-                            if (res.updatedCount > 0) setBulkTagInput("");
+                            if (res.updatedCount > 0 && mountedRef.current) setBulkTagInput("");
+                          })
+                          .finally(() => {
+                            setActionBusySync(false);
                           });
                       }}
                       className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1347,19 +1785,41 @@ export function SharedAssetLibraryModal({
                       data-testid="asset-library-bulk-remove-tag-btn"
                       disabled={state.mutating || bulkTagInput.trim().length === 0}
                       onClick={() => {
+                        if (isBusySync()) return;
+                        const err = validateAssetTextField(bulkTagInput, "一括タグ", 512, {
+                          required: true,
+                        });
+                        if (err) {
+                          setBulkTagError(err);
+                          return;
+                        }
+                        setBulkTagError(null);
+                        setActionBusySync(true);
                         void assetLibraryActions
                           .batchRemoveTags(
                             pickedEntries.map((e) => e.id),
                             bulkTagInput,
                           )
                           .then((res) => {
-                            if (res.updatedCount > 0) setBulkTagInput("");
+                            if (res.updatedCount > 0 && mountedRef.current) setBulkTagInput("");
+                          })
+                          .finally(() => {
+                            setActionBusySync(false);
                           });
                       }}
                       className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       タグ削除
                     </button>
+                    {bulkTagError && (
+                      <span
+                        role="alert"
+                        aria-live="assertive"
+                        className="text-[10px] text-[var(--btn-danger-fg)]"
+                      >
+                        {bulkTagError}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1">
@@ -1370,12 +1830,18 @@ export function SharedAssetLibraryModal({
                         type="button"
                         data-testid={`asset-library-bulk-rating-${star}`}
                         disabled={state.mutating}
-                        onClick={() =>
-                          void assetLibraryActions.batchSetRating(
-                            pickedEntries.map((e) => e.id),
-                            star,
-                          )
-                        }
+                        onClick={() => {
+                          if (isBusySync()) return;
+                          setActionBusySync(true);
+                          void assetLibraryActions
+                            .batchSetRating(
+                              pickedEntries.map((e) => e.id),
+                              star,
+                            )
+                            .finally(() => {
+                              setActionBusySync(false);
+                            });
+                        }}
                         className="flex h-[24px] items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] tabular-nums text-[var(--tone-amber-fg)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <Star className="h-2.5 w-2.5 fill-current" />
@@ -1389,10 +1855,14 @@ export function SharedAssetLibraryModal({
                         data-testid="asset-library-bulk-delete-confirm-btn"
                         disabled={state.mutating}
                         onClick={() => {
+                          if (isBusySync()) return;
                           setConfirmBatchDelete(false);
-                          void assetLibraryActions.batchDeleteEntries(
-                            pickedEntries.map((e) => e.id),
-                          );
+                          setActionBusySync(true);
+                          void assetLibraryActions
+                            .batchDeleteEntries(pickedEntries.map((e) => e.id))
+                            .finally(() => {
+                              setActionBusySync(false);
+                            });
                         }}
                         className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg-hover)] px-2 text-[10px] font-semibold text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
@@ -1420,12 +1890,12 @@ export function SharedAssetLibraryModal({
           {/* Right Pane: Register Form OR Mode Switcher (Detail / 2-Asset Compare / Unified Style Bible / Style Consistency) */}
           <aside
             aria-label="素材詳細・比較・統一スタイルバイブル・見本統一評価"
-            className={`flex shrink-0 flex-col overflow-hidden bg-[var(--bg-surface)] transition-[width] duration-150 ${
+            className={`flex max-h-[48%] min-h-[200px] w-full shrink-0 flex-col overflow-hidden bg-[var(--bg-surface)] transition-[width] duration-150 lg:max-h-none ${
               isConsistencyInspector
-                ? "w-[640px] xl:w-[760px]"
+                ? "lg:w-[560px] xl:w-[760px]"
                 : isWideInspector
-                  ? "w-[580px] xl:w-[680px]"
-                  : "w-[448px] xl:w-[520px]"
+                  ? "lg:w-[520px] xl:w-[680px]"
+                  : "lg:w-[448px] xl:w-[520px]"
             }`}
           >
             {!state.registerFormOpen && (
@@ -1562,7 +2032,7 @@ export function SharedAssetLibraryModal({
                               kind: "model3d",
                             }))
                           }
-                          className="text-[10.5px] font-medium text-[var(--accent-focus)] hover:underline"
+                          className="text-[11px] font-medium text-[var(--accent-focus)] hover:underline"
                         >
                           サンプル3Dパスを入力
                         </button>
@@ -1684,7 +2154,7 @@ export function SharedAssetLibraryModal({
                           setRegisterDraft((prev) => ({ ...prev, tagsText: event.target.value }))
                         }
                         placeholder="3Dモデル, ガジェット, 金属質感"
-                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                       />
                     </label>
                   </div>
@@ -1702,7 +2172,7 @@ export function SharedAssetLibraryModal({
                         setRegisterDraft((prev) => ({ ...prev, styleSummary: event.target.value }))
                       }
                       placeholder="例: マット黒アルマイト筐体＋微細ベベルのCM向けプロダクト造形"
-                      className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                     />
                   </label>
 
@@ -1718,7 +2188,7 @@ export function SharedAssetLibraryModal({
                         setRegisterDraft((prev) => ({ ...prev, qualityNotes: event.target.value }))
                       }
                       placeholder="例: 面取り分割数 4 以上、金属粗さ 0.32 前後、接地影が自然に出る底面構造を維持"
-                      className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[11.5px] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[12px] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                     />
                   </label>
 
@@ -1755,7 +2225,7 @@ export function SharedAssetLibraryModal({
                           setRegisterDraft((prev) => ({ ...prev, prompt: event.target.value }))
                         }
                         placeholder="生成時に使ったプロンプトや指示の要点"
-                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                       />
                     </label>
                   </div>
@@ -1779,11 +2249,22 @@ export function SharedAssetLibraryModal({
                 </div>
 
                 {/* Register Footer */}
+                {formValidationError && (
+                  <p
+                    role="alert"
+                    aria-live="assertive"
+                    data-testid="asset-library-register-error"
+                    className="mx-3.5 mb-2 flex items-center gap-1 rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2.5 py-1.5 text-[11px] text-[var(--btn-danger-fg)]"
+                  >
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{formValidationError}</span>
+                  </p>
+                )}
                 <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2.5">
                   <button
                     type="button"
                     onClick={() => assetLibraryActions.setRegisterFormOpen(false)}
-                    className="h-[30px] shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="h-[30px] shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     キャンセル
                   </button>
@@ -1796,7 +2277,7 @@ export function SharedAssetLibraryModal({
                       !registerDraft.sourcePath.trim()
                     }
                     onClick={() => void handleRegisterSubmit()}
-                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-transparent bg-[var(--accent-focus)] px-3.5 text-[11.5px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-transparent bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Plus className="h-3.5 w-3.5" strokeWidth={2} />
                     <span>共有ライブラリーへ保存</span>
@@ -1843,7 +2324,22 @@ export function SharedAssetLibraryModal({
                 castingDoc={shotCastingState.document}
                 bibleContext={activeBibleContext}
                 onCopyText={(text) => {
-                  void copyTextSafe(text);
+                  void copyTextSafe(text).then((ok) => {
+                    if (!mountedRef.current) return;
+                    if (ok) {
+                      assetLibraryActions.setStatusBanner({
+                        tone: "success",
+                        message: "統一評価テキストをクリップボードへコピーしました",
+                      });
+                    } else {
+                      clearCopiedTimer();
+                      setCopiedMode(null);
+                      assetLibraryActions.setStatusBanner({
+                        tone: "error",
+                        message: "クリップボードへのコピーに失敗しました。",
+                      });
+                    }
+                  });
                 }}
               />
             ) : state.inspectorMode === "replace" && selectedEntry ? (
@@ -1865,8 +2361,8 @@ export function SharedAssetLibraryModal({
                   className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5"
                 >
                   {/* Top Identity & Preview */}
-                  <div className="flex gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
-                    <div className="h-[96px] w-[124px] shrink-0 overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                  <div className="flex flex-col gap-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 sm:flex-row sm:gap-3">
+                    <div className="h-[96px] w-full shrink-0 overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] sm:w-[124px]">
                       <img
                         src={resolveThumbSrc(selectedEntry)}
                         alt={selectedEntry.title}
@@ -1883,7 +2379,7 @@ export function SharedAssetLibraryModal({
                         <div className="flex items-start justify-between gap-2">
                           <h3
                             data-testid="asset-library-detail-title"
-                            className="line-clamp-2 text-[13.5px] font-semibold leading-snug text-[var(--text-primary)]"
+                            className="line-clamp-2 text-[14px] font-semibold leading-snug text-[var(--text-primary)]"
                           >
                             {selectedEntry.title}
                           </h3>
@@ -1910,12 +2406,12 @@ export function SharedAssetLibraryModal({
                               }`}
                             />
                           ))}
-                          <span className="ml-1 text-[10.5px] tabular-nums text-[var(--text-secondary)]">
+                          <span className="ml-1 text-[11px] tabular-nums text-[var(--text-secondary)]">
                             ★{selectedEntry.recipe.rating}/5
                           </span>
                         </div>
                       </div>
-                      <div className="space-y-0.5 text-[10.5px] text-[var(--text-muted)]">
+                      <div className="space-y-0.5 text-[11px] text-[var(--text-muted)]">
                         <div className="truncate font-mono text-[var(--text-secondary)]">
                           {selectedEntry.originalFilename}
                         </div>
@@ -2000,7 +2496,7 @@ export function SharedAssetLibraryModal({
                                         </span>
                                       )}
                                     </div>
-                                    <div className="mt-0.5 truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                    <div className="mt-0.5 truncate text-[12px] font-semibold text-[var(--text-primary)]">
                                       {bibleEntry.title}
                                       {bibleEntry.disambiguationTag
                                         ? `（${bibleEntry.disambiguationTag}）`
@@ -2038,7 +2534,7 @@ export function SharedAssetLibraryModal({
                           {selectedEntry.geometry.format}
                         </span>
                       </div>
-                      <div className="grid grid-cols-3 gap-1.5 text-[10.5px]">
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px] sm:grid-cols-3">
                         <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
                           <div className="text-[10px] text-[var(--text-muted)]">頂点数</div>
                           <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
@@ -2084,7 +2580,7 @@ export function SharedAssetLibraryModal({
                           type="button"
                           data-testid="asset-library-edit-btn"
                           onClick={() => handleStartEditing(selectedEntry)}
-                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                           <Pencil className="h-3 w-3" />
                           <span>編集</span>
@@ -2097,7 +2593,7 @@ export function SharedAssetLibraryModal({
                               setEditing(false);
                               setEditDraft(null);
                             }}
-                            className="h-[22px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            className="h-[22px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                           >
                             キャンセル
                           </button>
@@ -2106,7 +2602,7 @@ export function SharedAssetLibraryModal({
                             data-testid="asset-library-edit-save-btn"
                             disabled={state.mutating}
                             onClick={() => void handleSaveEdit()}
-                            className="h-[22px] whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                            className="h-[22px] whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             保存
                           </button>
@@ -2121,7 +2617,7 @@ export function SharedAssetLibraryModal({
                           data-testid="asset-library-edit-title-input"
                           value={editDraft.title}
                           onChange={(e) => setEditDraft({ ...editDraft, title: e.target.value })}
-                          className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                         />
                         <textarea
                           rows={2}
@@ -2131,7 +2627,7 @@ export function SharedAssetLibraryModal({
                             setEditDraft({ ...editDraft, styleSummary: e.target.value })
                           }
                           placeholder="テイスト要約"
-                          className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                         />
                         <textarea
                           rows={3}
@@ -2141,19 +2637,33 @@ export function SharedAssetLibraryModal({
                             setEditDraft({ ...editDraft, qualityNotes: e.target.value })
                           }
                           placeholder="品質メモ・制作基準"
-                          className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                         />
                         <input
                           type="text"
                           data-testid="asset-library-edit-tags-input"
                           value={editDraft.tagsText}
-                          onChange={(e) => setEditDraft({ ...editDraft, tagsText: e.target.value })}
+                          onChange={(e) => {
+                            setEditDraft({ ...editDraft, tagsText: e.target.value });
+                            setEditValidationError(null);
+                          }}
                           placeholder="タグ（カンマ区切り）"
                           className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                         />
+                        {editValidationError && (
+                          <p
+                            role="alert"
+                            aria-live="assertive"
+                            data-testid="asset-library-edit-error"
+                            className="flex items-center gap-1 rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[11px] text-[var(--btn-danger-fg)]"
+                          >
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            <span>{editValidationError}</span>
+                          </p>
+                        )}
                       </div>
                     ) : (
-                      <div className="space-y-2 text-[11.5px]">
+                      <div className="space-y-2 text-[12px]">
                         <div>
                           <div className="text-[10px] font-medium text-[var(--text-muted)]">
                             テイスト要約
@@ -2175,14 +2685,16 @@ export function SharedAssetLibraryModal({
                         </div>
                         {selectedEntry.recipe.tags.length > 0 && (
                           <div className="flex flex-wrap gap-1 pt-0.5">
-                            {selectedEntry.recipe.tags.map((tag) => (
-                              <span
-                                key={tag}
-                                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                              >
-                                #{tag}
-                              </span>
-                            ))}
+                            {withOccurrenceKeys(selectedEntry.recipe.tags).map(
+                              ({ value: tag, key: tagKey }) => (
+                                <span
+                                  key={tagKey}
+                                  className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                                >
+                                  #{tag}
+                                </span>
+                              ),
+                            )}
                           </div>
                         )}
                       </div>
@@ -2210,7 +2722,7 @@ export function SharedAssetLibraryModal({
                             type="button"
                             data-testid="asset-library-copy-script-btn"
                             onClick={() => void handleCopyScriptOnly(selectedEntry)}
-                            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10.5px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[11px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
                           >
                             {copiedMode === "script" ? (
                               <Check className="h-3 w-3 text-[var(--status-ok)]" />
@@ -2226,7 +2738,7 @@ export function SharedAssetLibraryModal({
                           type="button"
                           data-testid="asset-library-copy-handoff-btn"
                           onClick={() => void handleCopyHandoff(selectedEntry)}
-                          className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                          className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                         >
                           {copiedMode === "handoff" ? (
                             <Check className="h-3 w-3" />
@@ -2263,13 +2775,13 @@ export function SharedAssetLibraryModal({
                         </div>
                         <pre
                           data-testid="asset-library-recipe-script"
-                          className="max-h-[168px] select-text overflow-auto p-2.5 font-mono text-[10.5px] leading-relaxed text-[var(--text-primary)]"
+                          className="max-h-[168px] select-text overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]"
                         >
                           <code>{selectedEntry.recipe.script}</code>
                         </pre>
                       </div>
                     ) : (
-                      <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10.5px] text-[var(--text-secondary)]">
+                      <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]">
                         生成スクリプトは未登録です。「レシピ一式をコピー」でテイスト要約・品質メモ・プロンプトをまとめて
                         AI へ引き継げます。
                       </div>
@@ -2290,14 +2802,16 @@ export function SharedAssetLibraryModal({
                         data-testid="asset-library-used-projects"
                         className="flex flex-wrap gap-1.5"
                       >
-                        {selectedEntry.usedInProjects.map((proj) => (
-                          <span
-                            key={proj}
-                            className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
-                          >
-                            {proj}
-                          </span>
-                        ))}
+                        {withOccurrenceKeys(selectedEntry.usedInProjects).map(
+                          ({ value: proj, key: projKey }) => (
+                            <span
+                              key={projKey}
+                              className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                            >
+                              {proj}
+                            </span>
+                          ),
+                        )}
                       </div>
                     )}
                   </div>
@@ -2312,7 +2826,7 @@ export function SharedAssetLibraryModal({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="rounded-[3px] border border-[var(--border-default)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          className="rounded-[3px] border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                         >
                           キャンセル
                         </button>
@@ -2320,7 +2834,7 @@ export function SharedAssetLibraryModal({
                           type="button"
                           data-testid="asset-library-delete-confirm-btn"
                           onClick={() => void handleConfirmDelete(selectedEntry.id)}
-                          className="rounded-[3px] border border-transparent bg-[var(--status-danger)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-danger-on-solid)] enabled:hover:brightness-110"
+                          className="rounded-[3px] border border-transparent bg-[var(--status-danger)] px-2 py-0.5 text-[11px] font-semibold text-[var(--status-danger-on-solid)] enabled:hover:brightness-110"
                         >
                           削除を確定
                         </button>
@@ -2330,7 +2844,7 @@ export function SharedAssetLibraryModal({
                         type="button"
                         data-testid="asset-library-delete-btn"
                         onClick={() => setConfirmDeleteId(selectedEntry.id)}
-                        className="flex items-center gap-1 rounded-[3px] px-2 py-1 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                        className="flex items-center gap-1 rounded-[3px] px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                       >
                         <Trash2 className="h-3 w-3" />
                         <span>ライブラリーから削除</span>
@@ -2340,12 +2854,12 @@ export function SharedAssetLibraryModal({
                 </div>
 
                 {/* Sticky Inspector Primary CTA Footer */}
-                <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2.5">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2.5">
                   <div className="min-w-0">
                     <div className="text-[10px] text-[var(--text-muted)]">取り込み先作品</div>
-                    <div className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                    <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
                       {projectName}
-                      <span className="ml-1.5 text-[10.5px] tabular-nums text-[var(--text-secondary)]">
+                      <span className="ml-1.5 text-[11px] tabular-nums text-[var(--text-secondary)]">
                         (素材 {studio.mediaPool.length} 件)
                       </span>
                     </div>

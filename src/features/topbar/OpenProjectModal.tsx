@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   Clapperboard,
   Clock,
   Copy,
@@ -155,6 +156,136 @@ const EMPTY_SNAPSHOT: ProjectHubSnapshotDto_Serialize = {
   series: [],
 };
 
+const UTF8_ENCODER = new TextEncoder();
+const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
+const ALLOWED_JSON_MIME_TYPES = new Set(["application/json", "text/json", "text/plain"]);
+const MULTI_LINE_JSON_KEYS = new Set(["memo", "script", "qualityNotes", "prompt"]);
+
+function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).byteLength;
+}
+
+function hasControlChar(text: string, allowMultiline: boolean): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (allowMultiline && (code === 0x09 || code === 0x0a || code === 0x0d)) {
+      continue;
+    }
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateTextEntry(
+  raw: string,
+  fieldLabel: string,
+  maxChars: number,
+  maxBytes: number,
+  options?: { required?: boolean; multiline?: boolean },
+): string | null {
+  if (hasControlChar(raw, Boolean(options?.multiline))) {
+    return `${fieldLabel}に使用できない制御文字が含まれています。`;
+  }
+  const trimmed = raw.trim();
+  if (options?.required && trimmed.length === 0) {
+    return `${fieldLabel}を入力してください。`;
+  }
+  if (trimmed.length > maxChars) {
+    return `${fieldLabel}は ${maxChars} 文字以内で入力してください。`;
+  }
+  if (utf8ByteLength(trimmed) > maxBytes) {
+    return `${fieldLabel}は UTF-8 で ${maxBytes} バイト以内で入力してください。`;
+  }
+  return null;
+}
+
+function validateDecodedJsonValue(value: unknown, keyName?: string): string | null {
+  if (typeof value === "string") {
+    const isMultiline = keyName !== undefined && MULTI_LINE_JSON_KEYS.has(keyName);
+    if (hasControlChar(value, isMultiline)) {
+      return `共有 JSON の「${keyName ?? "値"}」に使用できない制御文字が含まれています。`;
+    }
+    return null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const err = validateDecodedJsonValue(item, keyName);
+      if (err) return err;
+    }
+    return null;
+  }
+  if (value && typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    if (keyName === "templates") {
+      if (typeof rec.label === "string") {
+        const labelErr = validateTextEntry(rec.label, "テンプレート名", 40, 160, {
+          required: true,
+        });
+        if (labelErr) return labelErr;
+      }
+      if (typeof rec.memo === "string") {
+        const memoErr = validateTextEntry(rec.memo, "テンプレートメモ", 160, 640, {
+          multiline: true,
+        });
+        if (memoErr) return memoErr;
+      }
+      if (typeof rec.defaultTitle === "string") {
+        const titleErr = validateTextEntry(rec.defaultTitle, "既定作品名", 60, 240);
+        if (titleErr) return titleErr;
+      }
+    }
+    for (const [k, v] of Object.entries(rec)) {
+      const err = validateDecodedJsonValue(v, k);
+      if (err) return err;
+    }
+  }
+  return null;
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below for restricted or headless contexts
+    }
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "true");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    try {
+      textarea.select();
+      return document.execCommand("copy");
+    } finally {
+      textarea.parentNode?.removeChild(textarea);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function isSelectElementFocused(): boolean {
+  return typeof document !== "undefined" && document.activeElement?.tagName === "SELECT";
+}
+
+function withOccurrenceKeys(items: readonly string[]): Array<{ value: string; key: string }> {
+  const counts = new Map<string, number>();
+  return items.map((value) => {
+    const next = (counts.get(value) ?? 0) + 1;
+    counts.set(value, next);
+    return { value, key: `${value}__${next}` };
+  });
+}
+
 export function OpenProjectModal({
   open,
   studio,
@@ -207,6 +338,11 @@ export function OpenProjectModal({
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
+  const importFileReadGenRef = useRef(0);
+  const activeFileReaderRef = useRef<FileReader | null>(null);
+  const activeObjectUrlsRef = useRef<Set<string>>(new Set());
+  const escapeLatchRef = useRef(false);
+  const mountedRef = useRef(true);
   const [duplicatedEntries, setDuplicatedEntries] = useState<DiscoveredProjectFileDto_Serialize[]>(
     [],
   );
@@ -225,6 +361,8 @@ export function OpenProjectModal({
   const [cardAssignmentDraft, setCardAssignmentDraft] = useState<SeriesAssignmentDraft | null>(
     null,
   );
+  const [searchWarning, setSearchWarning] = useState<string | null>(null);
+  const [templateSearchWarning, setTemplateSearchWarning] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -233,6 +371,30 @@ export function OpenProjectModal({
   onCloseRef.current = onClose;
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const setBusySync = (next: boolean) => {
+    busyRef.current = next;
+    if (mountedRef.current) setBusy(next);
+  };
+  useEffect(() => {
+    mountedRef.current = true;
+    const urls = activeObjectUrlsRef.current;
+    return () => {
+      mountedRef.current = false;
+      importFileReadGenRef.current += 1;
+      if (activeFileReaderRef.current) {
+        try {
+          activeFileReaderRef.current.abort();
+        } catch {
+          // Ignore abort errors during unmount
+        }
+        activeFileReaderRef.current = null;
+      }
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+    };
+  }, []);
   const backdropCloseRef = useRef(() => {
     if (busyRef.current) return;
     onCloseRef.current();
@@ -284,6 +446,16 @@ export function OpenProjectModal({
 
   useEffect(() => {
     if (!open) {
+      escapeLatchRef.current = false;
+      importFileReadGenRef.current += 1;
+      if (activeFileReaderRef.current) {
+        try {
+          activeFileReaderRef.current.abort();
+        } catch {
+          // Ignore abort errors on close
+        }
+        activeFileReaderRef.current = null;
+      }
       subEditorStackRef.current.clear();
       setEditingDefaultDir(false);
       setAddingFolder(false);
@@ -299,6 +471,8 @@ export function OpenProjectModal({
       setShowShareDrawer(false);
       setShareNotice(null);
       setShareError(null);
+      setSearchWarning(null);
+      setTemplateSearchWarning(null);
     }
     return () => {
       subEditorStackRef.current.clear();
@@ -306,9 +480,42 @@ export function OpenProjectModal({
   }, [open]);
 
   useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        escapeLatchRef.current = false;
+      }
+    };
+    const handleBlur = () => {
+      escapeLatchRef.current = false;
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        escapeLatchRef.current = false;
+      }
+    };
+    window.addEventListener("keyup", handleKeyUp, true);
+    window.addEventListener("blur", handleBlur);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    return () => {
+      escapeLatchRef.current = false;
+      window.removeEventListener("keyup", handleKeyUp, true);
+      window.removeEventListener("blur", handleBlur);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [open]);
+
+  useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
       if (busyRef.current) return;
+      if (isSelectElementFocused()) return;
+      if (escapeLatchRef.current) return;
+      escapeLatchRef.current = true;
       const latestSub = subEditorStackRef.current.popLatest();
       if (latestSub === "defaultDir") {
         setEditingDefaultDir(false);
@@ -462,21 +669,22 @@ export function OpenProjectModal({
   };
 
   const handleUndoHub = async () => {
-    if (busy || !canUndoHub) return;
+    if (busyRef.current || !canUndoHub) return;
     const res = undoHubHistory(hubHistory, { hubMeta, templatesState });
     if (!res.snapshot) return;
     setActionError(null);
     if (res.assignmentToApply) {
-      setBusy(true);
+      setBusySync(true);
       try {
         await applyAssignmentPayload(res.assignmentToApply);
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : String(err));
+        if (mountedRef.current) setActionError(err instanceof Error ? err.message : String(err));
         return;
       } finally {
-        setBusy(false);
+        setBusySync(false);
       }
     }
+    if (!mountedRef.current) return;
     setHubHistory(res.stack);
     setHubMeta(res.snapshot.hubMeta);
     saveProjectHubMeta(res.snapshot.hubMeta);
@@ -486,21 +694,22 @@ export function OpenProjectModal({
   };
 
   const handleRedoHub = async () => {
-    if (busy || !canRedoHub) return;
+    if (busyRef.current || !canRedoHub) return;
     const res = redoHubHistory(hubHistory, { hubMeta, templatesState });
     if (!res.snapshot) return;
     setActionError(null);
     if (res.assignmentToApply) {
-      setBusy(true);
+      setBusySync(true);
       try {
         await applyAssignmentPayload(res.assignmentToApply);
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : String(err));
+        if (mountedRef.current) setActionError(err instanceof Error ? err.message : String(err));
         return;
       } finally {
-        setBusy(false);
+        setBusySync(false);
       }
     }
+    if (!mountedRef.current) return;
     setHubHistory(res.stack);
     setHubMeta(res.snapshot.hubMeta);
     saveProjectHubMeta(res.snapshot.hubMeta);
@@ -541,12 +750,26 @@ export function OpenProjectModal({
   };
 
   const handleSaveCustomTemplate = () => {
+    const labelErr = validateTextEntry(tplLabelDraft, "テンプレート名", 40, 160, {
+      required: true,
+    });
+    if (labelErr) {
+      setTplFormError(labelErr);
+      return;
+    }
+    const memoErr = validateTextEntry(tplMemoDraft, "テンプレートメモ", 160, 640, {
+      multiline: true,
+    });
+    if (memoErr) {
+      setTplFormError(memoErr);
+      return;
+    }
     const width = Number(tplWidthDraft);
     const height = Number(tplHeightDraft);
     const fps = Number(tplFpsDraft);
     const draft = {
-      label: tplLabelDraft,
-      memo: tplMemoDraft,
+      label: tplLabelDraft.trim(),
+      memo: tplMemoDraft.trim(),
       width,
       height,
       fps,
@@ -605,20 +828,23 @@ export function OpenProjectModal({
 
   const handleCopyShareExport = async () => {
     setShareError(null);
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareExportText);
-        setShareNotice("クリップボードへコピーしました");
-      } else {
-        setShareNotice("書き出しプレビューからコピーしてください");
-      }
-    } catch {
-      setShareError("クリップボードへのコピーに失敗しました。");
+    setShareNotice(null);
+    const ok = await copyTextWithFallback(shareExportText);
+    if (!mountedRef.current) return;
+    if (ok) {
+      setShareNotice("クリップボードへコピーしました");
+    } else {
+      setShareError(
+        "クリップボードへのコピーに失敗しました。書き出しプレビューから手動でコピーしてください。",
+      );
     }
   };
 
   const handleDownloadShareExport = () => {
     setShareError(null);
+    setShareNotice(null);
+    let url: string | null = null;
+    let anchor: HTMLAnchorElement | null = null;
     try {
       const ext = shareFormat === "markdown" ? "md" : shareFormat === "csv" ? "csv" : "json";
       const mime =
@@ -628,31 +854,56 @@ export function OpenProjectModal({
             ? "text/csv;charset=utf-8"
             : "application/json;charset=utf-8";
       const blob = new Blob([shareExportText], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `project-hub-ledger.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      url = URL.createObjectURL(blob);
+      activeObjectUrlsRef.current.add(url);
+      anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `project-hub-ledger.${ext}`;
+      document.body.appendChild(anchor);
+      anchor.click();
       setShareNotice(`project-hub-ledger.${ext} を保存しました`);
     } catch {
       setShareError("ファイルの保存に失敗しました。");
+    } finally {
+      if (anchor?.parentNode) {
+        anchor.parentNode.removeChild(anchor);
+      }
+      if (url) {
+        URL.revokeObjectURL(url);
+        activeObjectUrlsRef.current.delete(url);
+      }
     }
   };
 
   const handleApplyJsonImport = () => {
     setShareError(null);
     setShareNotice(null);
+    if (!importDraft.trim()) {
+      setShareError("取り込む共有 JSON データを入力してください。");
+      return;
+    }
+    if (utf8ByteLength(importDraft) > MAX_IMPORT_FILE_BYTES) {
+      setShareError("共有 JSON データが大きすぎます（上限 2MB）。");
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(importDraft);
+    } catch {
+      setShareError("JSON の形式が正しくありません。内容を確認してください。");
+      return;
+    }
+    const validationErr = validateDecodedJsonValue(parsed);
+    if (validationErr) {
+      setShareError(validationErr);
+      return;
+    }
     const res = importProjectHubJson(templatesState, importDraft, importPolicy);
     if (!res.ok) {
       setShareError(res.error ?? "共有 JSON を読み込めませんでした。");
       return;
     }
-    if (res.addedCount + res.overwrittenCount + res.renamedCount > 0) {
-      commitTemplatesState(res.state);
-    }
+    const appliedCount = res.addedCount + res.overwrittenCount + res.renamedCount;
     const parts = [
       `追加 ${res.addedCount}`,
       `上書き ${res.overwrittenCount}`,
@@ -665,19 +916,81 @@ export function OpenProjectModal({
     if (res.sanitizedCount > 0) {
       parts.push(`補正 ${res.sanitizedCount}`);
     }
+    if (appliedCount === 0) {
+      setShareError(
+        `取り込める新しい変更がありませんでした（${parts.join(" / ")}）。入力内容は保持しています。`,
+      );
+      return;
+    }
+    commitTemplatesState(res.state);
     setShareNotice(`取り込み完了（${parts.join(" / ")}）`);
     setImportDraft("");
   };
 
-  const handlePickImportFile = async (file: File | null) => {
+  const handlePickImportFile = (file: File | null) => {
     if (!file) return;
     setShareError(null);
-    try {
-      const text = await file.text();
+    setShareNotice(null);
+    if (!file.name.toLowerCase().endsWith(".json")) {
+      setShareError("拡張子が .json の共有ファイルを選択してください。入力内容は保持しています。");
+      return;
+    }
+    const mime = file.type.trim().toLowerCase();
+    if (mime && !ALLOWED_JSON_MIME_TYPES.has(mime) && mime !== "application/octet-stream") {
+      setShareError("JSON 形式以外のファイルは読み込めません。入力内容は保持しています。");
+      return;
+    }
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      setShareError("共有ファイルが大きすぎます（上限 2MB）。入力内容は保持しています。");
+      return;
+    }
+
+    const gen = importFileReadGenRef.current + 1;
+    importFileReadGenRef.current = gen;
+    if (activeFileReaderRef.current) {
+      try {
+        activeFileReaderRef.current.abort();
+      } catch {
+        // Ignore abort error from superseded read
+      }
+      activeFileReaderRef.current = null;
+    }
+
+    const reader = new FileReader();
+    activeFileReaderRef.current = reader;
+
+    reader.onload = () => {
+      if (importFileReadGenRef.current !== gen || !mountedRef.current) return;
+      activeFileReaderRef.current = null;
+      if (typeof reader.result !== "string") {
+        setShareError("ファイル内容を文字列として読み込めませんでした。入力内容は保持しています。");
+        return;
+      }
+      const text = reader.result;
+      if (utf8ByteLength(text) > MAX_IMPORT_FILE_BYTES) {
+        setShareError("読み込んだデータが大きすぎます（上限 2MB）。入力内容は保持しています。");
+        return;
+      }
       setImportDraft(text);
       setShareNotice("共有ファイルを読み込み欄へ反映しました。「読込」で確定します。");
+    };
+    reader.onerror = () => {
+      if (importFileReadGenRef.current !== gen || !mountedRef.current) return;
+      activeFileReaderRef.current = null;
+      setShareError("ファイルの読み込みに失敗しました。入力内容は保持しています。");
+    };
+    reader.onabort = () => {
+      if (importFileReadGenRef.current !== gen || !mountedRef.current) return;
+      activeFileReaderRef.current = null;
+      setShareError("ファイルの読み込みが中断されました。入力内容は保持しています。");
+    };
+    try {
+      reader.readAsText(file, "utf-8");
     } catch {
-      setShareError("ファイルの読み込みに失敗しました。");
+      if (importFileReadGenRef.current === gen && mountedRef.current) {
+        activeFileReaderRef.current = null;
+        setShareError("ファイルの読み込みを開始できませんでした。入力内容は保持しています。");
+      }
     }
   };
 
@@ -693,12 +1006,17 @@ export function OpenProjectModal({
   };
 
   const handleAddTag = (item: DiscoveredProjectFileDto_Serialize, rawTag: string) => {
-    const res = addProjectHubTag(hubMeta, item.canonicalPath, rawTag);
+    const err = validateTextEntry(rawTag, "タグ名", 40, 120, { required: true });
+    if (err) {
+      setTagError(err);
+      return;
+    }
+    const res = addProjectHubTag(hubMeta, item.canonicalPath, rawTag.trim());
     if (!res.added) {
       setTagError(
         res.rejectedReason === "empty"
-          ? "タグ名を入力してください"
-          : "同じタグはすでに登録されています",
+          ? "タグ名を入力してください。"
+          : "同じタグはすでに登録されています。",
       );
       return;
     }
@@ -712,25 +1030,31 @@ export function OpenProjectModal({
   };
 
   const handleDuplicateProject = async (item: DiscoveredProjectFileDto_Serialize) => {
-    setBusy(true);
+    if (busyRef.current) return;
+    setBusySync(true);
     setActionError(null);
     try {
       const dup = buildDuplicatedProjectEntry(item, allProjects);
-      setDuplicatedEntries((prev) => [dup, ...prev]);
+      if (mountedRef.current) {
+        setDuplicatedEntries((prev) => [dup, ...prev]);
+      }
       if (onDuplicateProject) {
         await onDuplicateProject(item, dup);
       }
-      setHubNotice(`「${dup.title}」を複製しました`);
+      if (mountedRef.current) {
+        setHubNotice(`「${dup.title}」を複製しました`);
+      }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleCreateFromTemplate = async (entry: ResolvedTemplateEntry) => {
+    if (busyRef.current) return;
     const template = resolvedTemplateToQuickStart(entry);
-    setBusy(true);
+    setBusySync(true);
     setActionError(null);
     try {
       if (onCreateFromTemplate) {
@@ -755,16 +1079,17 @@ export function OpenProjectModal({
           }
         }
       }
-      onClose();
+      onCloseRef.current();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleOpenProjectPath = async (path: string) => {
-    setBusy(true);
+    if (busyRef.current) return;
+    setBusySync(true);
     setActionError(null);
     try {
       const localDup = duplicatedEntries.find((item) => item.canonicalPath === path);
@@ -792,16 +1117,17 @@ export function OpenProjectModal({
       } else {
         await studio.openProject(path);
       }
-      onClose();
+      onCloseRef.current();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleBrowseOther = async () => {
-    setBusy(true);
+    if (busyRef.current) return;
+    setBusySync(true);
     setActionError(null);
     try {
       if (onBrowseOtherFile) {
@@ -811,11 +1137,11 @@ export function OpenProjectModal({
       } else {
         await studio.openProject();
       }
-      onClose();
+      onCloseRef.current();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
@@ -837,12 +1163,16 @@ export function OpenProjectModal({
   };
 
   const applyDefaultDir = async (dir: string) => {
-    const trimmed = dir.trim();
-    if (!trimmed) {
-      setActionError("既定の保存先フォルダのパスを入力してください。");
+    if (busyRef.current) return;
+    const err = validateTextEntry(dir, "既定の保存先フォルダのパス", 512, 1024, {
+      required: true,
+    });
+    if (err) {
+      setActionError(err);
       return;
     }
-    setBusy(true);
+    const trimmed = dir.trim();
+    setBusySync(true);
     setActionError(null);
     try {
       if (onChangeDefaultDir) {
@@ -850,11 +1180,11 @@ export function OpenProjectModal({
       } else {
         await studio.setDefaultProjectsDir?.(trimmed);
       }
-      setEditingDefaultDir(false);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setEditingDefaultDir(false);
+    } catch (e) {
+      if (mountedRef.current) setActionError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
@@ -874,12 +1204,21 @@ export function OpenProjectModal({
   };
 
   const applyAddFolder = async (path: string, label: string) => {
-    const trimmed = path.trim();
-    if (!trimmed) {
-      setActionError("登録する案件フォルダのパスを入力してください。");
+    if (busyRef.current) return;
+    const pathErr = validateTextEntry(path, "登録する案件フォルダのパス", 512, 1024, {
+      required: true,
+    });
+    if (pathErr) {
+      setActionError(pathErr);
       return;
     }
-    setBusy(true);
+    const labelErr = validateTextEntry(label, "案件フォルダの表示名", 80, 240);
+    if (labelErr) {
+      setActionError(labelErr);
+      return;
+    }
+    const trimmed = path.trim();
+    setBusySync(true);
     setActionError(null);
     try {
       const cleanLabel = label.trim() || undefined;
@@ -888,18 +1227,21 @@ export function OpenProjectModal({
       } else {
         await studio.addRegisteredProjectFolder?.(trimmed, cleanLabel);
       }
-      setNewFolderPath("");
-      setNewFolderLabel("");
-      setAddingFolder(false);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setNewFolderPath("");
+        setNewFolderLabel("");
+        setAddingFolder(false);
+      }
+    } catch (e) {
+      if (mountedRef.current) setActionError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleRemoveFolder = async (folderId: string) => {
-    setBusy(true);
+    if (busyRef.current) return;
+    setBusySync(true);
     setActionError(null);
     try {
       if (onRemoveRegisteredFolder) {
@@ -907,55 +1249,63 @@ export function OpenProjectModal({
       } else {
         await studio.removeRegisteredProjectFolder?.(folderId);
       }
-      if (filter.kind === "folder" && filter.folderId === folderId) {
+      if (mountedRef.current && filter.kind === "folder" && filter.folderId === folderId) {
         setFilter({ kind: "all" });
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleCreateSeries = async (title: string): Promise<SeriesRecordDto | null> => {
-    const trimmed = title.trim();
-    if (!trimmed) {
-      setActionError("シリーズ名を入力してください。");
+    if (busyRef.current) return null;
+    const err = validateTextEntry(title, "シリーズ名", 80, 240, { required: true });
+    if (err) {
+      setActionError(err);
       return null;
     }
-    setBusy(true);
+    const trimmed = title.trim();
+    setBusySync(true);
     setActionError(null);
     try {
       const created = onCreateSeries
         ? await onCreateSeries(trimmed)
         : ((await studio.createProjectSeries?.(trimmed)) ?? null);
-      if (created) {
+      if (created && mountedRef.current) {
         setNewSeriesTitle("");
         setAddingSeries(false);
         setFilter({ kind: "series", seriesId: created.id });
       }
       return created;
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+    } catch (e) {
+      if (mountedRef.current) setActionError(e instanceof Error ? e.message : String(e));
       return null;
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleRenameSeries = async (seriesId: string, newTitle: string) => {
-    setBusy(true);
+    if (busyRef.current) return;
+    const err = validateTextEntry(newTitle, "シリーズ名", 80, 240, { required: true });
+    if (err) {
+      setActionError(err);
+      return;
+    }
+    setBusySync(true);
     setActionError(null);
     try {
       if (onRenameSeries) {
-        await onRenameSeries(seriesId, newTitle);
+        await onRenameSeries(seriesId, newTitle.trim());
       } else {
-        await studio.renameProjectSeries?.(seriesId, newTitle);
+        await studio.renameProjectSeries?.(seriesId, newTitle.trim());
       }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+    } catch (e) {
+      if (mountedRef.current) setActionError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
@@ -963,39 +1313,52 @@ export function OpenProjectModal({
     seriesId: string,
     title: string,
   ): Promise<SeriesEpisodeRecordDto | null> => {
-    setBusy(true);
+    if (busyRef.current) return null;
+    const err = validateTextEntry(title, "話タイトル", 80, 240, { required: true });
+    if (err) {
+      setActionError(err);
+      return null;
+    }
+    setBusySync(true);
     setActionError(null);
     try {
       if (onAddSeriesEpisode) {
-        return await onAddSeriesEpisode(seriesId, title);
+        return await onAddSeriesEpisode(seriesId, title.trim());
       }
-      return (await studio.addSeriesEpisode?.(seriesId, title)) ?? null;
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      return (await studio.addSeriesEpisode?.(seriesId, title.trim())) ?? null;
+    } catch (e) {
+      if (mountedRef.current) setActionError(e instanceof Error ? e.message : String(e));
       return null;
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleRenameEpisode = async (seriesId: string, episodeId: string, newTitle: string) => {
-    setBusy(true);
+    if (busyRef.current) return;
+    const err = validateTextEntry(newTitle, "話タイトル", 80, 240, { required: true });
+    if (err) {
+      setActionError(err);
+      return;
+    }
+    setBusySync(true);
     setActionError(null);
     try {
       if (onRenameSeriesEpisode) {
-        await onRenameSeriesEpisode(seriesId, episodeId, newTitle);
+        await onRenameSeriesEpisode(seriesId, episodeId, newTitle.trim());
       } else {
-        await studio.renameSeriesEpisode?.(seriesId, episodeId, newTitle);
+        await studio.renameSeriesEpisode?.(seriesId, episodeId, newTitle.trim());
       }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+    } catch (e) {
+      if (mountedRef.current) setActionError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleReorderEpisodes = async (seriesId: string, orderedIds: string[]) => {
-    setBusy(true);
+    if (busyRef.current) return;
+    setBusySync(true);
     setActionError(null);
     try {
       if (onReorderSeriesEpisodes) {
@@ -1003,15 +1366,16 @@ export function OpenProjectModal({
       } else {
         await studio.reorderSeriesEpisodes?.(seriesId, orderedIds);
       }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+    } catch (e) {
+      if (mountedRef.current) setActionError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
   const handleAssignFileProduction = async (input: SeriesAssignmentPayload) => {
-    setBusy(true);
+    if (busyRef.current) return;
+    setBusySync(true);
     setActionError(null);
     const prevItem = allProjects.find((p) => p.path === input.path);
     const prevCtx = prevItem?.productionContext;
@@ -1024,6 +1388,7 @@ export function OpenProjectModal({
     };
     try {
       await applyAssignmentPayload(input);
+      if (!mountedRef.current) return;
       setHubHistory((prev) =>
         pushHubHistory(prev, {
           hubMeta,
@@ -1035,9 +1400,9 @@ export function OpenProjectModal({
       setCardAssignmentDraft(null);
       setHubNotice("作品のシリーズ所属を更新しました（ヘッダーの「戻す」で取り消せます）");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusySync(false);
     }
   };
 
@@ -1102,25 +1467,25 @@ export function OpenProjectModal({
         className="flex h-[min(680px,calc(100vh-32px))] w-[min(1040px,calc(100vw-32px))] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shadow-2xl"
       >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2 sm:px-4 sm:py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <FolderOpen className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.7} />
-            <h2 className="truncate text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+            <h2 className="shrink-0 whitespace-nowrap text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
               プロジェクトを開く
             </h2>
             <span
               data-testid="project-hub-total-count"
-              className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+              className="shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
             >
               全 {allCount} 件
             </span>
             {seriesList.length > 0 && (
-              <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+              <span className="shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
                 シリーズ {seriesList.length}
               </span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
             <button
               type="button"
               data-testid="project-hub-undo-btn"
@@ -1180,15 +1545,15 @@ export function OpenProjectModal({
         {/* Default Save Folder Banner & Top Actions */}
         <div
           data-testid="project-hub-default-folder-banner"
-          className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2"
+          className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2 sm:px-4"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <HardDrive className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-              <span className="shrink-0 text-[11px] font-semibold text-[var(--text-primary)]">
+              <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-[var(--text-primary)]">
                 既定の保存先
               </span>
-              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                 {hub.defaultProjectsDirIsCustom ? "カスタム" : "標準"}
               </span>
               <span
@@ -1200,7 +1565,7 @@ export function OpenProjectModal({
               </span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex max-w-full flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 data-testid="project-hub-change-default-btn"
@@ -1267,7 +1632,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-default-dir-save-btn"
                 disabled={busy}
                 onClick={() => void applyDefaultDir(defaultDirDraft)}
-                className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="h-[26px] rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 適用
               </button>
@@ -1291,8 +1656,15 @@ export function OpenProjectModal({
                 type="text"
                 value={newFolderPath}
                 onChange={(e) => setNewFolderPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposingStudioKey(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void applyAddFolder(newFolderPath, newFolderLabel);
+                  }
+                }}
                 placeholder="案件フォルダのパス（例: /Users/team/client-a-campaign）"
-                className="min-w-[240px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="min-w-0 flex-1 basis-[200px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
               <input
                 data-testid="project-hub-new-folder-label-input"
@@ -1307,14 +1679,14 @@ export function OpenProjectModal({
                   }
                 }}
                 placeholder="表示名（省略可・例: Client A 案件）"
-                className="w-[200px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="w-full min-w-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none sm:w-[200px]"
               />
               <button
                 type="button"
                 data-testid="project-hub-new-folder-confirm-btn"
                 disabled={busy}
                 onClick={() => void applyAddFolder(newFolderPath, newFolderLabel)}
-                className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="h-[26px] rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 登録
               </button>
@@ -1331,19 +1703,21 @@ export function OpenProjectModal({
           {actionError && (
             <div
               role="alert"
-              className="mt-2 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1 text-[11px] text-[var(--btn-danger-fg)]"
+              aria-live="assertive"
+              className="mt-2 flex items-center gap-1.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1 text-[11px] text-[var(--btn-danger-fg)]"
             >
-              {actionError}
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>{actionError}</span>
             </div>
           )}
         </div>
 
-        {/* Main 2-Column Body */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Main 2-Column Body (stacks vertically on mobile) */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
           {/* Left Source & Series Sidebar */}
           <aside
             aria-label="シリーズ・フォルダ絞り込み"
-            className="flex w-[248px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
+            className="flex max-h-[168px] w-full shrink-0 flex-col gap-1 overflow-y-auto border-b border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 md:max-h-none md:w-[248px] md:border-b-0 md:border-r"
           >
             <button
               type="button"
@@ -1485,7 +1859,7 @@ export function OpenProjectModal({
                     data-testid="project-hub-new-series-confirm-btn"
                     disabled={busy || !newSeriesTitle.trim()}
                     onClick={() => void handleCreateSeries(newSeriesTitle)}
-                    className="h-[22px] rounded-[2px] border enabled:border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="h-[22px] rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     作成
                   </button>
@@ -1583,7 +1957,7 @@ export function OpenProjectModal({
                         aria-label={`${folder.label} の登録を解除`}
                         title="登録を解除（フォルダ内のファイルは削除されません）"
                         onClick={() => void handleRemoveFolder(folder.id)}
-                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--status-danger)]"
+                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -1595,21 +1969,31 @@ export function OpenProjectModal({
           </aside>
 
           {/* Right Discovery & Series Board Pane */}
-          <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+          <section className="flex min-h-[260px] min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
             {/* Search & Sort Bar */}
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
-              <div className="relative min-w-[200px] flex-1">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2 sm:px-3.5">
+              <div className="relative w-full min-w-0 flex-1 basis-[180px]">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <input
                   data-testid="project-hub-search-input"
                   type="search"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSearchQuery(nextVal);
+                    setSearchWarning(
+                      hasControlChar(nextVal, false)
+                        ? "検索語に使用できない制御文字が含まれています。"
+                        : utf8ByteLength(nextVal) > 240
+                          ? "検索語は UTF-8 で 240 バイト以内を目安に入力してください。"
+                          : null,
+                    );
+                  }}
                   placeholder="作品名・タグ・シリーズ名・話数・フォルダ名で検索..."
-                  className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-8 pr-2.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  className="h-[28px] w-full min-w-0 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-8 pr-2.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                 />
               </div>
-              <div className="flex shrink-0 items-center gap-2 text-[10px] text-[var(--text-muted)]">
+              <div className="flex max-w-full flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)]">
                 <span className="hidden sm:inline">{activeFilterLabel}</span>
                 {filter.kind === "series" ? (
                   <span>話順（第1話〜）</span>
@@ -1624,7 +2008,7 @@ export function OpenProjectModal({
                         sortOrder: e.target.value as ProjectHubSortOrder,
                       })
                     }
-                    className="h-[26px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[10.5px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)]"
+                    className="h-[26px] max-w-full rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[11px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)]"
                   >
                     {PROJECT_HUB_SORT_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -1652,6 +2036,17 @@ export function OpenProjectModal({
                   <span>台帳・共有</span>
                 </button>
               </div>
+              {searchWarning && (
+                <p
+                  role="alert"
+                  aria-live="assertive"
+                  data-testid="project-hub-search-warning"
+                  className="flex w-full items-center gap-1 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                >
+                  <AlertCircle className="h-3 w-3 shrink-0" />
+                  <span>{searchWarning}</span>
+                </p>
+              )}
             </div>
 
             {/* Collapsible Ledger Export & JSON Share Import Drawer */}
@@ -1766,7 +2161,7 @@ export function OpenProjectModal({
                       type="button"
                       data-testid="project-hub-import-apply-btn"
                       onClick={handleApplyJsonImport}
-                      className="h-[24px] shrink-0 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className="h-[24px] shrink-0 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       読込
                     </button>
@@ -1788,6 +2183,7 @@ export function OpenProjectModal({
                 {shareNotice && (
                   <p
                     role="status"
+                    aria-live="polite"
                     data-testid="project-hub-share-notice"
                     className="rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
                   >
@@ -1797,6 +2193,7 @@ export function OpenProjectModal({
                 {shareError && (
                   <p
                     role="alert"
+                    aria-live="assertive"
                     data-testid="project-hub-share-error"
                     className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
                   >
@@ -1825,14 +2222,22 @@ export function OpenProjectModal({
                       表示 {resolvedTemplates.length} / {totalTemplateCount} 件
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex max-w-full flex-wrap items-center gap-1.5">
                     <input
                       data-testid="project-hub-template-search"
                       type="search"
                       value={templateSearch}
-                      onChange={(e) => setTemplateSearch(e.target.value)}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setTemplateSearch(nextVal);
+                        setTemplateSearchWarning(
+                          hasControlChar(nextVal, false)
+                            ? "テンプレート検索語に使用できない制御文字が含まれています。"
+                            : null,
+                        );
+                      }}
                       placeholder="テンプレート検索..."
-                      className="h-[22px] w-[140px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      className="h-[22px] w-[140px] max-w-full min-w-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1849,6 +2254,16 @@ export function OpenProjectModal({
                     </button>
                   </div>
                 </div>
+                {templateSearchWarning && (
+                  <p
+                    role="alert"
+                    aria-live="assertive"
+                    data-testid="project-hub-template-search-warning"
+                    className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    {templateSearchWarning}
+                  </p>
+                )}
 
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   {resolvedTemplates.length === 0 ? (
@@ -1908,7 +2323,7 @@ export function OpenProjectModal({
                               aria-label={`${tpl.label}を削除`}
                               title="自作テンプレートを削除"
                               onClick={() => handleDeleteCustomTemplate(tpl)}
-                              className="flex h-full w-[20px] shrink-0 items-center justify-center border-l border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--status-danger)]"
+                              className="flex h-full w-[20px] shrink-0 items-center justify-center border-l border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                             >
                               <Trash2 className="h-2.5 w-2.5" />
                             </button>
@@ -2017,7 +2432,7 @@ export function OpenProjectModal({
                           type="button"
                           data-testid="project-hub-tpl-save-btn"
                           onClick={handleSaveCustomTemplate}
-                          className="h-[24px] shrink-0 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                          className="h-[24px] shrink-0 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           {editingTemplateId ? "更新" : "保存"}
                         </button>
@@ -2026,6 +2441,7 @@ export function OpenProjectModal({
                     {tplFormError && (
                       <p
                         role="alert"
+                        aria-live="assertive"
                         data-testid="project-hub-tpl-error"
                         className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
                       >
@@ -2040,15 +2456,16 @@ export function OpenProjectModal({
             {hubNotice && (
               <div
                 role="status"
+                aria-live="polite"
                 data-testid="project-hub-notice"
-                className="mx-3.5 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-[3px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] px-2.5 py-1 text-[10.5px] text-[var(--text-primary)]"
+                className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-[3px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] sm:mx-3.5"
               >
-                <span>{hubNotice}</span>
+                <span className="min-w-0 break-words">{hubNotice}</span>
                 <button
                   type="button"
                   aria-label="通知を閉じる"
                   onClick={() => setHubNotice(null)}
-                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -2059,14 +2476,14 @@ export function OpenProjectModal({
             {lastOpenedEntry && !searchQuery.trim() && filter.kind !== "series" && (
               <div
                 data-testid="project-hub-last-opened-banner"
-                className="mx-3.5 mt-2.5 flex shrink-0 items-center justify-between gap-3 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-3 py-2"
+                className="mx-3 mt-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-3 py-2 sm:mx-3.5 sm:gap-3"
               >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex shrink-0 items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)]">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)]">
                     <Sparkles className="h-3 w-3" />
                     前回の作品
                   </span>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
                         {lastOpenedEntry.title}
@@ -2097,7 +2514,7 @@ export function OpenProjectModal({
                   data-testid="project-hub-resume-last-btn"
                   disabled={busy}
                   onClick={() => void handleOpenProjectPath(lastOpenedEntry.path)}
-                  className="h-[26px] shrink-0 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="h-[26px] shrink-0 whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   続きから開く
                 </button>
@@ -2164,7 +2581,7 @@ export function OpenProjectModal({
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)]"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-3">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                         <div className="min-w-0 flex-1">
                           {/* Title + Series/Episode/Deliverable Badges Row */}
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -2284,9 +2701,9 @@ export function OpenProjectModal({
                               <Clock className="h-3 w-3" />
                               {formatProjectModifiedLabel(item.modifiedAt)}
                             </span>
-                            {itemTags.map((tag) => (
+                            {withOccurrenceKeys(itemTags).map(({ value: tag, key: tagKey }) => (
                               <span
-                                key={tag}
+                                key={tagKey}
                                 data-testid="project-hub-card-tag"
                                 className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0 text-[10px] font-medium text-[var(--tone-blue-fg)]"
                               >
@@ -2317,7 +2734,7 @@ export function OpenProjectModal({
                           </div>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
                           <button
                             type="button"
                             data-testid="project-hub-pin-btn"
@@ -2387,18 +2804,23 @@ export function OpenProjectModal({
                               }
                             }}
                             placeholder="用途タグを入力（例: 縦型 / 進行中）"
-                            className="h-[24px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                            className="h-[24px] min-w-[140px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                           />
                           <button
                             type="button"
                             data-testid="project-hub-tag-add-btn"
                             onClick={() => handleAddTag(item, newTagDraft)}
-                            className="h-[24px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                            className="h-[24px] rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             追加
                           </button>
                           {tagError && (
-                            <span className="text-[10px] text-[var(--status-warn)]">
+                            <span
+                              role="alert"
+                              aria-live="assertive"
+                              data-testid="project-hub-tag-error"
+                              className="text-[10px] text-[var(--btn-danger-fg)]"
+                            >
                               {tagError}
                             </span>
                           )}
@@ -2452,7 +2874,7 @@ export function OpenProjectModal({
                                       : false,
                                 })
                               }
-                              className="h-[24px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                              className="h-[24px] rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                             >
                               所属を保存
                             </button>
@@ -2468,11 +2890,11 @@ export function OpenProjectModal({
         </div>
 
         {/* Footer Info Bar */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-1.5 text-[10px] text-[var(--text-muted)]">
-          <span>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-1.5 text-[10px] text-[var(--text-muted)] sm:px-4">
+          <span className="min-w-0">
             シリーズの各話は固有IDで紐づくため、話順変更や改名でも中身は入れ替わりません。単発動画はシリーズ登録不要です。
           </span>
-          <span className="shrink-0">Esc で閉じる</span>
+          <span className="shrink-0 whitespace-nowrap">Esc で閉じる</span>
         </div>
       </div>
     </div>
