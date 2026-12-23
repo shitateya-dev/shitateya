@@ -417,7 +417,10 @@ pub fn tokenize_subtitle_for_karaoke(
         })
         .collect();
 
-    let total_weight: f64 = weights.iter().sum::<f64>().max(drafts.len() as f64);
+    // Every weight is already clamped to a positive range, so the plain sum is the exact
+    // denominator: flooring it at the token count would starve earlier tokens whenever the
+    // total weight is below the token count (punctuation-heavy lines or small custom weights).
+    let total_weight: f64 = weights.iter().sum::<f64>().max(f64::EPSILON);
     let mut cursor_weight = 0.0_f64;
     let total_drafts = drafts.len();
 
