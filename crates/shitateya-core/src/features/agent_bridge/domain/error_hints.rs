@@ -180,14 +180,24 @@ pub fn format_missing_id_hint<S: AsRef<str>>(
 }
 
 fn format_number(value: f64) -> String {
-    if value.fract() == 0.0 && value.abs() < 1e15 {
+    let value = if value == 0.0 { 0.0 } else { value };
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    let abs = value.abs();
+    if abs > 0.0 && !(1e-4..1e15).contains(&abs) {
+        return format!("{value:e}");
+    }
+    if value.fract() == 0.0 {
         format!("{value:.0}")
     } else {
         let formatted = format!("{value:.4}");
-        formatted
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string()
+        let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+        if trimmed == "-0" {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
     }
 }
 
@@ -206,7 +216,11 @@ pub fn format_out_of_range_hint(
         .map(|u| format!(" {u}"))
         .unwrap_or_default();
 
-    let (low, high) = if min <= max { (min, max) } else { (max, min) };
+    let (low, high) = if min.is_nan() || max.is_nan() || min <= max {
+        (min, max)
+    } else {
+        (max, min)
+    };
     let low_str = format_number(low);
     let high_str = format_number(high);
 
@@ -217,6 +231,12 @@ pub fn format_out_of_range_hint(
     }
 
     let actual_str = format_number(actual);
+    if !low.is_finite() || !high.is_finite() {
+        return format!(
+            "パラメータ '{field_name}' の値 {actual_str}{unit_suffix} は許容範囲外です。許容範囲: [{low_str}, {high_str}]{unit_suffix}（境界値に非有限値が含まれるため推奨補正値を算出できません）"
+        );
+    }
+
     let clamped = actual.clamp(low, high);
     let clamped_str = format_number(clamped);
 

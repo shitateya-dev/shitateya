@@ -62,7 +62,11 @@ pub struct PreflightReport {
 }
 
 impl PreflightReport {
-    pub fn from_issues(issues: Vec<PreflightIssue>) -> Self {
+    pub fn from_issues(mut issues: Vec<PreflightIssue>) -> Self {
+        issues.sort_by_key(|issue| match issue.severity {
+            PreflightSeverity::Error => 0u8,
+            PreflightSeverity::Warning => 1u8,
+        });
         let error_count = issues
             .iter()
             .filter(|issue| issue.severity == PreflightSeverity::Error)
@@ -245,11 +249,16 @@ where
     let mut issues = Vec::new();
     let mut emitted_keys: HashSet<(PreflightIssueCode, String)> = HashSet::new();
 
-    let source_durations: HashMap<&str, u32> = project
-        .media_pool
-        .iter()
-        .filter_map(|asset| asset.duration_ms.map(|dur| (asset.path.as_str(), dur)))
-        .collect();
+    let mut source_durations: HashMap<&str, u32> = HashMap::new();
+    for asset in &project.media_pool {
+        if let Some(dur) = asset.duration_ms {
+            let trimmed = asset.path.trim();
+            source_durations
+                .entry(trimmed)
+                .and_modify(|existing| *existing = (*existing).min(dur))
+                .or_insert(dur);
+        }
+    }
 
     check_missing_assets(project, &mut asset_exists, &mut emitted_keys, &mut issues);
     check_clip_ranges_and_visibility(project, &source_durations, &mut emitted_keys, &mut issues);
@@ -385,7 +394,7 @@ fn check_clip_ranges_and_visibility(
                 );
             } else if let Some(source_duration_ms) = clip
                 .source_duration_ms
-                .or_else(|| source_durations.get(clip.source_path.as_str()).copied())
+                .or_else(|| source_durations.get(clip.source_path.trim()).copied())
             {
                 let consumed_source_ms =
                     (f64::from(clip.duration_ms) * clip.speed).ceil().max(0.0) as u64;
@@ -394,6 +403,23 @@ fn check_clip_ranges_and_visibility(
                 if required_end_ms > u64::from(source_duration_ms) {
                     let available_ms =
                         u64::from(source_duration_ms).saturating_sub(u64::from(clip.source_in_ms));
+                    let max_duration_ms = max_safe_clip_duration_ms(available_ms, clip.speed);
+                    let suggestion_ja = if available_ms == 0 {
+                        format!(
+                            "source_in_ms（現在 {}ms）を元素材の長さ（{}ms）未満へ下げてください。",
+                            clip.source_in_ms, source_duration_ms
+                        )
+                    } else if max_duration_ms == 0 {
+                        format!(
+                            "再生速度（speed={}）を下げるか、source_in_ms を下げてください。",
+                            clip.speed
+                        )
+                    } else {
+                        format!(
+                            "source_in_ms を下げるか、duration_ms を {}ms 以下へ短縮してください。",
+                            max_duration_ms
+                        )
+                    };
                     push_unique_issue(
                         issues,
                         emitted,
@@ -402,18 +428,16 @@ fn check_clip_ranges_and_visibility(
                             code: PreflightIssueCode::TrimExceedsSource,
                             target_id: clip.id.clone(),
                             message_ja: format!(
-                                "クリップ '{}' ({}) の切り出し終端（{}ms）が元素材の長さ（{}ms）を超えています（source_in_ms={}, duration_ms={}）。",
+                                "クリップ '{}' ({}) の切り出し終端（{}ms）が元素材の長さ（{}ms）を超えています（source_in_ms={}, duration_ms={}, speed={}）。",
                                 clip.name,
                                 clip.id,
                                 required_end_ms,
                                 source_duration_ms,
                                 clip.source_in_ms,
-                                clip.duration_ms
+                                clip.duration_ms,
+                                clip.speed
                             ),
-                            suggestion_ja: format!(
-                                "source_in_ms を下げるか、duration_ms を {}ms 以下へ短縮してください。",
-                                available_ms
-                            ),
+                            suggestion_ja,
                             font_resolution: None,
                         },
                     );
@@ -603,6 +627,30 @@ fn check_subtitle_tracks(
     }
 }
 
+fn max_safe_clip_duration_ms(available_source_ms: u64, speed: f64) -> u64 {
+    if available_source_ms == 0 || !speed.is_finite() || speed <= 0.0 {
+        return 0;
+    }
+    let raw = (available_source_ms as f64 / speed).floor();
+    if !raw.is_finite() || raw <= 0.0 {
+        return 0;
+    }
+    let mut candidate = raw.min(f64::from(u32::MAX)) as u64;
+    // Step down if IEEE-754 rounding makes ceil(candidate * speed) exceed available_source_ms.
+    while candidate > 0 && ((candidate as f64) * speed).ceil().max(0.0) as u64 > available_source_ms
+    {
+        candidate -= 1;
+    }
+    candidate
+}
+
+fn is_clip_time_and_speed_valid(clip: &PreflightClip) -> bool {
+    clip.duration_ms > 0
+        && clip.start_ms.checked_add(clip.duration_ms).is_some()
+        && clip.speed.is_finite()
+        && clip.speed > 0.0
+}
+
 fn check_audible_audio(
     project: &PreflightProject,
     emitted: &mut HashSet<(PreflightIssueCode, String)>,
@@ -618,40 +666,45 @@ fn check_audible_audio(
     });
 
     let mut total_audio_clips = 0usize;
+    let mut invalid_audio_clips = 0usize;
     let mut has_audible_clip = false;
 
     for track in &project.tracks {
         if track.kind.is_audio() {
             total_audio_clips += track.clips.len();
-            if track.muted || (any_solo && !track.solo) {
-                continue;
-            }
+            let track_audible = !track.muted && (!any_solo || track.solo);
             for clip in &track.clips {
+                let valid = is_clip_time_and_speed_valid(clip);
+                if !valid {
+                    invalid_audio_clips += 1;
+                    continue;
+                }
+                if !track_audible {
+                    continue;
+                }
                 let gain_db = track.volume_db + clip.volume_db;
-                if !clip.muted
-                    && clip.duration_ms > 0
-                    && gain_db.is_finite()
-                    && gain_db > MIN_AUDIBLE_GAIN_DB
-                {
+                if !clip.muted && gain_db.is_finite() && gain_db > MIN_AUDIBLE_GAIN_DB {
                     has_audible_clip = true;
                     break;
                 }
             }
         } else if track.kind == PreflightTrackKind::Video {
+            let track_audible = track.visible && !track.muted && (!any_solo || track.solo);
             for clip in &track.clips {
                 if !clip.has_embedded_audio {
                     continue;
                 }
                 total_audio_clips += 1;
-                if !track.visible || track.muted || (any_solo && !track.solo) {
+                let valid = is_clip_time_and_speed_valid(clip);
+                if !valid {
+                    invalid_audio_clips += 1;
+                    continue;
+                }
+                if !track_audible {
                     continue;
                 }
                 let gain_db = track.volume_db + clip.volume_db;
-                if !clip.muted
-                    && clip.duration_ms > 0
-                    && gain_db.is_finite()
-                    && gain_db > MIN_AUDIBLE_GAIN_DB
-                {
+                if !clip.muted && gain_db.is_finite() && gain_db > MIN_AUDIBLE_GAIN_DB {
                     has_audible_clip = true;
                     break;
                 }
@@ -664,19 +717,34 @@ fn check_audible_audio(
     }
 
     if !has_audible_clip {
-        let message_ja = if total_audio_clips == 0 {
-            "タイムラインに再生可能な音声クリップが 1 件も配置されていないため、無音の動画になります。"
-                .to_string()
+        let (message_ja, suggestion_ja) = if total_audio_clips == 0 {
+            (
+                "タイムラインに再生可能な音声クリップが 1 件も配置されていないため、無音の動画になります。"
+                    .to_string(),
+                "BGM・ナレーション・効果音などの音声クリップを音声トラックへ追加するか、意図的な無音動画であればこのまま書き出してください。"
+                    .to_string(),
+            )
+        } else if invalid_audio_clips == total_audio_clips {
+            (
+                "配置されている音声クリップの時間範囲または再生速度が不正なため、再生可能な音声がありません。"
+                    .to_string(),
+                "音声クリップおよび付属音声付き映像クリップの duration_ms（1ms 以上）・開始時刻＋尺・再生速度（正の有限値）を修正してください。"
+                    .to_string(),
+            )
+        } else if invalid_audio_clips > 0 {
+            (
+                "すべての音声クリップが不正な時間範囲／再生速度、またはミュート／ソロ除外／非表示／極小音量の状態のため、無音の動画になります。"
+                    .to_string(),
+                "時間範囲・再生速度の修正とあわせ、音声トラック・映像トラックおよびクリップのミュート・ソロ・表示設定・音量（volume_db > -60 dB）を見直してください。"
+                    .to_string(),
+            )
         } else {
-            "すべての音声トラックまたは音声クリップがミュート／ソロ除外／非表示／極小音量の状態のため、無音の動画になります。"
-                .to_string()
-        };
-        let suggestion_ja = if total_audio_clips == 0 {
-            "BGM・ナレーション・効果音などの音声クリップを音声トラックへ追加するか、意図的な無音動画であればこのまま書き出してください。"
-                .to_string()
-        } else {
-            "音声トラック・映像トラックおよびクリップのミュート・ソロ・表示設定を見直し、音量（volume_db）が -60 dB を上回るよう調整してください。"
-                .to_string()
+            (
+                "すべての音声トラックまたは音声クリップがミュート／ソロ除外／非表示／極小音量の状態のため、無音の動画になります。"
+                    .to_string(),
+                "音声トラック・映像トラックおよびクリップのミュート・ソロ・表示設定を見直し、音量（volume_db）が -60 dB を上回るよう調整してください。"
+                    .to_string(),
+            )
         };
 
         push_unique_issue(
@@ -696,16 +764,23 @@ fn check_audible_audio(
 
 fn format_preflight_missing_glyphs(missing_glyphs: &[char]) -> String {
     const MAX_DISPLAY: usize = 16;
-    let shown: Vec<String> = missing_glyphs
+    let mut seen = HashSet::with_capacity(missing_glyphs.len());
+    let mut unique: Vec<char> = Vec::with_capacity(missing_glyphs.len());
+    for &ch in missing_glyphs {
+        if seen.insert(ch) {
+            unique.push(ch);
+        }
+    }
+    let shown: Vec<String> = unique
         .iter()
         .take(MAX_DISPLAY)
         .map(|&ch| format!("{ch} (U+{:04X})", u32::from(ch)))
         .collect();
-    if missing_glyphs.len() > MAX_DISPLAY {
+    if unique.len() > MAX_DISPLAY {
         format!(
             "{} ほか {} 文字",
             shown.join(", "),
-            missing_glyphs.len() - MAX_DISPLAY
+            unique.len() - MAX_DISPLAY
         )
     } else {
         shown.join(", ")

@@ -51,14 +51,51 @@ pub fn parse_mcp_message(raw: &str) -> Result<ParsedMcpMessage, Value> {
         ));
     };
 
-    let id = obj.get("id").cloned();
+    let id = match obj.get("id") {
+        None => None,
+        Some(val @ (Value::Null | Value::String(_) | Value::Number(_))) => Some(val.clone()),
+        Some(_) => {
+            return Err(jsonrpc_error(
+                Value::Null,
+                -32600,
+                "Invalid Request: 'id' must be a string, number, or null",
+            ));
+        }
+    };
+    let err_id = id.clone().unwrap_or(Value::Null);
+
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(jsonrpc_error(
+            err_id,
+            -32600,
+            "Invalid Request: 'jsonrpc' must be strictly \"2.0\"",
+        ));
+    }
+
     let Some(method) = obj.get("method").and_then(Value::as_str) else {
         return Err(jsonrpc_error(
-            id.unwrap_or(Value::Null),
+            err_id,
             -32600,
             "Invalid Request: missing string 'method'",
         ));
     };
+    if method.trim().is_empty() {
+        return Err(jsonrpc_error(
+            err_id,
+            -32600,
+            "Invalid Request: 'method' must not be empty",
+        ));
+    }
+
+    if let Some(params_val) = obj.get("params") {
+        if !params_val.is_object() && !params_val.is_array() {
+            return Err(jsonrpc_error(
+                err_id,
+                -32600,
+                "Invalid Request: 'params' must be an object or array when present",
+            ));
+        }
+    }
 
     let kind = match method {
         "initialize" => McpRequestKind::Initialize,
