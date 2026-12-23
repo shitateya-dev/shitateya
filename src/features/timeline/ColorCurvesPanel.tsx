@@ -601,6 +601,7 @@ export function haveColorCurvesChanged(a: ColorCurvesSpec, b: ColorCurvesSpec): 
 }
 
 interface ActiveCurveDrag {
+  clipScopeKey: string | undefined;
   pointerId: number;
   kind: ColorCurveKind;
   index: number;
@@ -682,6 +683,11 @@ export function ColorCurvesPanel({
   const onRedoRef = useRef(onRedo);
   const lastEmittedRef = useRef<ColorCurvesSpec | null>(null);
   const prevClipScopeRef = useRef<string | undefined>(clipScopeKey);
+  const clipScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  clipScopeKeyRef.current = clipScopeKey;
+  const scopeEpochRef = useRef(0);
+  const pointXDraftScopeRef = useRef<string | undefined>(clipScopeKey);
+  const pointYDraftScopeRef = useRef<string | undefined>(clipScopeKey);
   const latestLocalPastRef = useRef(localPast);
   const latestLocalFutureRef = useRef(localFuture);
   const latestSlotARef = useRef(slotA);
@@ -905,6 +911,7 @@ export function ColorCurvesPanel({
     if (!drag) return;
     dragStateRef.current = null;
     clearAbortListeners();
+    latestSelectedIdxRef.current = null;
     setDraftSpec(null);
     setSelectedPointIndex(null);
     clearPointDraftsAndErrors();
@@ -919,7 +926,21 @@ export function ColorCurvesPanel({
     prevClipScopeRef.current = clipScopeKey;
 
     if (scopeChanged) {
+      scopeEpochRef.current += 1;
+      pointXDraftScopeRef.current = clipScopeKey;
+      pointYDraftScopeRef.current = clipScopeKey;
       cancelActiveDragRef.current();
+      latestSelectedIdxRef.current = null;
+      latestLocalPastRef.current = [];
+      latestLocalFutureRef.current = [];
+      latestSlotARef.current = null;
+      latestSlotBRef.current = null;
+      latestActiveSlotRef.current = null;
+      latestNameDraftRef.current = "";
+      latestNoteDraftRef.current = "";
+      latestAppliedSearchRef.current = "";
+      latestExportJsonRef.current = "";
+      latestImportJsonRef.current = "";
       setSelectedPointIndex(null);
       clearPointDraftsAndErrors();
       setLocalPast([]);
@@ -1051,6 +1072,10 @@ export function ColorCurvesPanel({
   const finishActiveDrag = (pointerId: number) => {
     const drag = dragStateRef.current;
     if (!drag || !matchesActivePointerId(drag.pointerId, pointerId)) return;
+    if (drag.clipScopeKey !== clipScopeKeyRef.current) {
+      cancelActiveDragRef.current();
+      return;
+    }
     dragStateRef.current = null;
     clearAbortListeners();
     setDraftSpec(null);
@@ -1059,6 +1084,7 @@ export function ColorCurvesPanel({
     if (haveColorCurvesChanged(drag.startSpec, drag.latestSpec)) {
       const ok = commitSpecRef.current(drag.latestSpec);
       if (!ok) {
+        latestSelectedIdxRef.current = null;
         setSelectedPointIndex(null);
         clearPointDraftsAndErrors();
       }
@@ -1111,6 +1137,10 @@ export function ColorCurvesPanel({
       const drag = dragStateRef.current;
       const svg = svgRef.current;
       if (!drag || !svg || !matchesActivePointerId(drag.pointerId, event.pointerId)) return;
+      if (drag.clipScopeKey !== clipScopeKeyRef.current) {
+        cancelActiveDragRef.current();
+        return;
+      }
       const currentPoints = drag.latestSpec[drag.kind];
       if (drag.index < 0 || drag.index >= currentPoints.length) return;
       const isPeriodic = isPeriodicHueCurve(drag.kind);
@@ -1579,12 +1609,26 @@ export function ColorCurvesPanel({
         });
         return;
       }
+      const startScopeKey = clipScopeKeyRef.current;
+      const startEpoch = scopeEpochRef.current;
       try {
         await clipboard.writeText(text);
-        if (!mountedRef.current) return;
+        if (
+          !mountedRef.current ||
+          clipScopeKeyRef.current !== startScopeKey ||
+          scopeEpochRef.current !== startEpoch
+        ) {
+          return;
+        }
         setExchangeFeedback({ kind: "ok", text: "共有データをクリップボードへ複製しました。" });
       } catch {
-        if (!mountedRef.current) return;
+        if (
+          !mountedRef.current ||
+          clipScopeKeyRef.current !== startScopeKey ||
+          scopeEpochRef.current !== startEpoch
+        ) {
+          return;
+        }
         setExchangeFeedback({
           kind: "error",
           text: "クリップボードへ複製できませんでした。下の欄から選択してコピーしてください。",
@@ -1699,6 +1743,10 @@ export function ColorCurvesPanel({
   };
 
   const commitPointAxis = (axis: "x" | "y", rawDraft: string): boolean => {
+    const draftScopeRef = axis === "x" ? pointXDraftScopeRef : pointYDraftScopeRef;
+    if (draftScopeRef.current !== clipScopeKeyRef.current) {
+      return false;
+    }
     const idx = latestSelectedIdxRef.current;
     const kind = latestActiveKindRef.current;
     const points = specRef.current[kind];
@@ -1794,6 +1842,19 @@ export function ColorCurvesPanel({
     if (revertingRef.current) return;
     const draft = axis === "x" ? latestPointXDraftRef.current : latestPointYDraftRef.current;
     if (draft === null) return;
+    const draftScopeRef = axis === "x" ? pointXDraftScopeRef : pointYDraftScopeRef;
+    if (draftScopeRef.current !== clipScopeKeyRef.current) {
+      if (axis === "x") {
+        latestPointXDraftRef.current = null;
+        setPointXDraft(null);
+        setPointXError(null);
+      } else {
+        latestPointYDraftRef.current = null;
+        setPointYDraft(null);
+        setPointYError(null);
+      }
+      return;
+    }
     const ok = commitPointAxis(axis, draft);
     if (!ok) {
       if (axis === "x") {
@@ -1860,6 +1921,7 @@ export function ColorCurvesPanel({
       [activeKind]: nextPoints,
     };
     dragStateRef.current = {
+      clipScopeKey: clipScopeKeyRef.current,
       pointerId: event.pointerId,
       kind: activeKind,
       index: insertedIdx,
@@ -1880,6 +1942,7 @@ export function ColorCurvesPanel({
     event.stopPropagation();
     const startSpec = specRef.current;
     dragStateRef.current = {
+      clipScopeKey: clipScopeKeyRef.current,
       pointerId: event.pointerId,
       kind: activeKind,
       index,
@@ -2411,11 +2474,13 @@ export function ColorCurvesPanel({
                   aria-invalid={pointXError ? "true" : undefined}
                   aria-describedby={pointXError ? ids.ptXErr : undefined}
                   onFocus={() => {
+                    pointXDraftScopeRef.current = clipScopeKeyRef.current;
                     focusedFieldRef.current = "ptX";
                     setFocusedField("ptX");
                   }}
                   onChange={(e) => {
                     const nextVal = e.currentTarget.value;
+                    pointXDraftScopeRef.current = clipScopeKeyRef.current;
                     latestPointXDraftRef.current = nextVal;
                     setPointXDraft(nextVal);
                     if (pointXError) setPointXError(null);
@@ -2442,11 +2507,13 @@ export function ColorCurvesPanel({
                   aria-invalid={pointYError ? "true" : undefined}
                   aria-describedby={pointYError ? ids.ptYErr : undefined}
                   onFocus={() => {
+                    pointYDraftScopeRef.current = clipScopeKeyRef.current;
                     focusedFieldRef.current = "ptY";
                     setFocusedField("ptY");
                   }}
                   onChange={(e) => {
                     const nextVal = e.currentTarget.value;
+                    pointYDraftScopeRef.current = clipScopeKeyRef.current;
                     latestPointYDraftRef.current = nextVal;
                     setPointYDraft(nextVal);
                     if (pointYError) setPointYError(null);

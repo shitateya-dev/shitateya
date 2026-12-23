@@ -712,9 +712,16 @@ export function ColorWheelsPanel({
   const colorNodeGraphStore = useColorNodeGraphStore();
   const filmLookStore = useFilmLookStore();
   const colorCurvesStore = useColorCurvesStore();
-  const projectScopeId = studio.project?.id ?? "default";
+  const projectScopeId =
+    typeof studio.project?.id === "string" && studio.project.id.trim().length > 0
+      ? studio.project.id.trim()
+      : "default";
   const selectedClipId = selectedClip?.id ?? "";
-  const currentScopeKey = `${projectScopeId}::${selectedClipId}`;
+  const selectedClipTrackId = selectedClip
+    ? ((studio.timeline?.tracks ?? []).find((t) => t.clips.some((c) => c.id === selectedClip.id))
+        ?.id ?? "")
+    : "";
+  const currentScopeKey = JSON.stringify([projectScopeId, selectedClipTrackId, selectedClipId]);
   const mountedRef = useRef(true);
   const asyncTokenRef = useRef(0);
   const batchApplyingRef = useRef(false);
@@ -722,7 +729,7 @@ export function ColorWheelsPanel({
   const currentScopeKeyRef = useRef(currentScopeKey);
   currentScopeKeyRef.current = currentScopeKey;
   const projectScopeIdRef = useRef(projectScopeId);
-  const selectedClipIdRef = useRef(selectedClipId);
+  const prevCurrentScopeKeyRef = useRef(currentScopeKey);
   const pasteMaskHasAny = hasAnyGradePasteMaskSelected(powerGradesStore.pasteMask);
   const pasteMaskSummary = formatUnifiedMaskSummary(powerGradesStore.pasteMask);
 
@@ -737,7 +744,7 @@ export function ColorWheelsPanel({
   useEffect(() => {
     if (projectScopeIdRef.current !== projectScopeId) {
       projectScopeIdRef.current = projectScopeId;
-      selectedClipIdRef.current = selectedClipId;
+      prevCurrentScopeKeyRef.current = currentScopeKey;
       asyncTokenRef.current += 1;
       wheelCommitSeqRef.current = {};
       setWheelsByClip({});
@@ -747,15 +754,15 @@ export function ColorWheelsPanel({
       setPowerGradesImportError(null);
       return;
     }
-    if (selectedClipIdRef.current !== selectedClipId) {
-      selectedClipIdRef.current = selectedClipId;
+    if (prevCurrentScopeKeyRef.current !== currentScopeKey) {
+      prevCurrentScopeKeyRef.current = currentScopeKey;
       asyncTokenRef.current += 1;
       setStatusNote(null);
       setPanelError(null);
       setPowerGradesFeedback(null);
       setPowerGradesImportError(null);
     }
-  }, [projectScopeId, selectedClipId]);
+  }, [projectScopeId, currentScopeKey]);
 
   const showSuccess = (text: string, targetScopeKey = currentScopeKeyRef.current) => {
     if (!mountedRef.current) return;
@@ -2332,6 +2339,7 @@ export function ColorWheelsPanel({
             spec={activeClipColorCurves}
             disabled={!selectedClip}
             nodeBypassed={activeClipNodeSummary.hslBypassed}
+            clipScopeKey={currentScopeKey}
             onChange={handleColorCurvesChange}
             onApplyPreset={handleApplyColorCurvesPreset}
             onResetCurve={handleResetColorCurveKind}
