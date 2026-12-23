@@ -722,6 +722,10 @@ export function interpolateVariationColors(
     const itemB = mapB.get(itemA.swatch.swatchId) ?? itemA;
     if (itemA.swatch.locked) {
       lockedProtectedCount += 1;
+      // プレビューで示した解決色と保存スナップショットの色を完全一致させる
+      if (itemA.hex !== itemA.swatch.baseHex) {
+        overrides[itemA.swatch.swatchId] = itemA.hex;
+      }
       return {
         swatchId: itemA.swatch.swatchId,
         name: itemA.swatch.name,
@@ -1392,10 +1396,17 @@ export function validateCharacterPalettes(raw: unknown): ValidationResult<CelCha
       });
     }
 
+    if (!variations.some((v) => v.kind === "base")) {
+      return {
+        ok: false,
+        error: `「${charName}」には基準バリエーション（kind: "base"）が 1 件以上必要です。`,
+      };
+    }
+
     const activeVarId =
       typeof rawPal.activeVariationId === "string" && seenVarIds.has(rawPal.activeVariationId)
         ? rawPal.activeVariationId
-        : variations[0].variationId;
+        : (variations.find((v) => v.kind === "base")?.variationId ?? variations[0].variationId);
 
     palettes.push({
       paletteId: rawPal.paletteId,
@@ -1604,6 +1615,7 @@ export function exportPaletteMarkdown(
   const resolved = resolvePaletteVariation(palette, variationId);
   const warnings = evaluatePairContrastWarnings(resolved);
   const warnBySwatch = new Map(warnings.map((w) => [w.swatchId, w]));
+  const byId = new Map(resolved.swatches.map((s) => [s.swatch.swatchId, s]));
   const existingSet = new Set(existingTimesheetCellKeys);
 
   const lines: string[] = [
@@ -1613,18 +1625,22 @@ export function exportPaletteMarkdown(
     `- 保護（ロック）部位数: ${resolved.lockedProtectedCount}`,
     `- コントラスト警告件数: ${warnings.length}`,
     "",
-    "| 部位 | 基準色 | 適用色 | 不透明度 | ロック | ΔE | 連動セル | 警告 |",
-    "| :--- | :---: | :---: | :---: | :---: | :---: | :--- | :--- |",
+    "| 部位 | 基準色 | 適用色 | 不透明度 | ロック | ΔE | 対比比 | 連動セル | 警告 |",
+    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :--- |",
   ];
   for (const item of resolved.swatches) {
     const warn = warnBySwatch.get(item.swatch.swatchId);
+    const basePair = item.swatch.shadowOfSwatchId ? byId.get(item.swatch.shadowOfSwatchId) : null;
+    const contrastCell = basePair
+      ? `${computeWcagContrastRatio(item.effectiveHex, basePair.effectiveHex).toFixed(2)}:1`
+      : "-";
     const cells = item.swatch.linkedCells
       .map((k) => (existingSet.has(k) ? k : `${k}(未登録)`))
       .join(", ");
     lines.push(
       `| ${escapeMdCell(item.swatch.name)} | ${item.swatch.baseHex} | ${item.hex} | ${Math.round(
         item.swatch.opacity * 100,
-      )}% | ${item.swatch.locked ? "保護" : "可"} | ${item.deltaEFromBase.toFixed(1)} | ${escapeMdCell(
+      )}% | ${item.swatch.locked ? "保護" : "可"} | ${item.deltaEFromBase.toFixed(1)} | ${contrastCell} | ${escapeMdCell(
         cells || "なし",
       )} | ${warn ? escapeMdCell(warn.reason) : "OK"} |`,
     );

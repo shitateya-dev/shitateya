@@ -45,7 +45,7 @@ import {
 } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import { saveXdtsSession, XDTS_SESSION_STORAGE_KEY } from "../timesheet/xdtsSession";
-import { CelPaletteStudioPanel } from "./CelPaletteStudioPanel";
+import { CelPaletteStudioPanel, type PaletteExternalFeedback } from "./CelPaletteStudioPanel";
 import { buildCellColorMap, resolvePaletteVariation } from "./celPaletteEngine";
 import {
   celPaletteActions,
@@ -385,6 +385,14 @@ export function CelTimesheetStudioModal({
   const normProjectId = normalizePaletteProjectId(projectId);
   const [activeTab, setActiveTab] = useState<"timesheet" | "palette">("timesheet");
   const paletteState = useCelPaletteState(normProjectId);
+  const [paletteExtFeedback, setPaletteExtFeedback] = useState<PaletteExternalFeedback | null>(
+    null,
+  );
+  const paletteFeedbackSeqRef = useRef(0);
+  const emitPaletteFeedback = useCallback((tone: "ok" | "error", message: string) => {
+    paletteFeedbackSeqRef.current += 1;
+    setPaletteExtFeedback({ seq: paletteFeedbackSeqRef.current, tone, message });
+  }, []);
   const uid = useId();
   const editStartId = `${uid}-edit-start`;
   const editStartErrId = `${uid}-edit-start-err`;
@@ -796,10 +804,9 @@ export function CelTimesheetStudioModal({
     runLockedSync("undo", activeTab === "palette" ? "palette" : "sheet", () => {
       if (activeTab === "palette") {
         const res = celPaletteActions.undo(normProjectId);
-        setFeedback(
-          res.ok
-            ? { tone: "ok", message: "パレット操作を元に戻しました" }
-            : { tone: "error", message: res.error ?? "これ以上元に戻せません" },
+        emitPaletteFeedback(
+          res.ok ? "ok" : "error",
+          res.ok ? "パレット操作を元に戻しました" : (res.error ?? "これ以上元に戻せません"),
         );
         return;
       }
@@ -811,16 +818,15 @@ export function CelTimesheetStudioModal({
           : { tone: "error", message: res.error ?? "これ以上元に戻せません" },
       );
     });
-  }, [activeTab, clearEditorDrafts, normProjectId, runLockedSync]);
+  }, [activeTab, clearEditorDrafts, emitPaletteFeedback, normProjectId, runLockedSync]);
 
   const handleRedo = useCallback(() => {
     runLockedSync("redo", activeTab === "palette" ? "palette" : "sheet", () => {
       if (activeTab === "palette") {
         const res = celPaletteActions.redo(normProjectId);
-        setFeedback(
-          res.ok
-            ? { tone: "ok", message: "パレット操作をやり直しました" }
-            : { tone: "error", message: res.error ?? "やり直す操作がありません" },
+        emitPaletteFeedback(
+          res.ok ? "ok" : "error",
+          res.ok ? "パレット操作をやり直しました" : (res.error ?? "やり直す操作がありません"),
         );
         return;
       }
@@ -832,7 +838,7 @@ export function CelTimesheetStudioModal({
           : { tone: "error", message: res.error ?? "やり直す操作がありません" },
       );
     });
-  }, [activeTab, clearEditorDrafts, normProjectId, runLockedSync]);
+  }, [activeTab, clearEditorDrafts, emitPaletteFeedback, normProjectId, runLockedSync]);
 
   // Capture-phase Undo/Redo shortcut handler (repeat 保護＋二重発火防止)
   useEffect(() => {
@@ -1644,10 +1650,11 @@ export function CelTimesheetStudioModal({
     if (activeTab === "palette") {
       runLockedSync("reset", "palette", () => {
         const res = celPaletteActions.resetProjectPalette(normProjectId);
-        setFeedback(
+        emitPaletteFeedback(
+          res.ok ? "ok" : "error",
           res.ok
-            ? { tone: "ok", message: "現在の作品の連動パレットを初期状態に戻しました" }
-            : { tone: "error", message: res.error ?? "初期化できませんでした" },
+            ? "現在の作品の連動パレットを初期状態に戻しました"
+            : (res.error ?? "初期化できませんでした"),
         );
       });
       return;
@@ -2064,6 +2071,7 @@ export function CelTimesheetStudioModal({
             onKeyDown={guardButtonKeyDown}
             onClick={() => {
               setActiveTab("timesheet");
+              setPaletteExtFeedback(null);
               setFeedback(null);
             }}
             className={`inline-flex items-center gap-1 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium ${
@@ -2082,7 +2090,12 @@ export function CelTimesheetStudioModal({
             aria-selected={activeTab === "palette"}
             onKeyDown={guardButtonKeyDown}
             onClick={() => {
+              setRecipesOpen(false);
+              setShareOpen(false);
+              syncDrawerStack("recipes", false);
+              syncDrawerStack("share", false);
               setActiveTab("palette");
+              setPaletteExtFeedback(null);
               setFeedback(null);
             }}
             className={`inline-flex items-center gap-1 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium ${
@@ -2105,6 +2118,7 @@ export function CelTimesheetStudioModal({
             projectId={normProjectId}
             existingCellKeys={existingCellKeys}
             cellDisplayLabels={cellDisplayLabels}
+            externalFeedback={paletteExtFeedback}
           />
         ) : (
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 text-[11px] lg:flex-row">

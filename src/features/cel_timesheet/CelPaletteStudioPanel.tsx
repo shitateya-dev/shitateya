@@ -28,6 +28,8 @@ import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   buildCellColorMap,
   type CelCharacterPalette,
+  computeDeltaE76,
+  computeWcagContrastRatio,
   evaluatePairContrastWarnings,
   exportPaletteCsv,
   exportPaletteMarkdown,
@@ -55,12 +57,20 @@ const OPAQUE_DISABLED_BTN =
 type ShareFormat = "json" | "gpl" | "csv" | "markdown";
 type AuxDrawerId = "add-char" | "rename-char" | "delete-char" | "add-swatch" | "add-var" | "share";
 
+export interface PaletteExternalFeedback {
+  readonly seq: number;
+  readonly tone: "ok" | "error";
+  readonly message: string;
+}
+
 export interface CelPaletteStudioPanelProps {
   readonly projectId?: string | null;
   /** 現在のタイムシートに存在する全セルキー一覧（正規化済み照合用） */
   readonly existingCellKeys: readonly string[];
   /** セルキー -> 表示名（人間に読めるラベル） */
   readonly cellDisplayLabels: Readonly<Record<string, string>>;
+  /** ヘッダ共通の元に戻す/やり直す/初期化から届く通知・エラー（単一 role="alert" 集約用） */
+  readonly externalFeedback?: PaletteExternalFeedback | null;
 }
 
 interface PendingDownload {
@@ -216,6 +226,7 @@ export function CelPaletteStudioPanel({
   projectId,
   existingCellKeys,
   cellDisplayLabels,
+  externalFeedback,
 }: CelPaletteStudioPanelProps) {
   const normProjectId = normalizePaletteProjectId(projectId);
   const store = useCelPaletteState(normProjectId);
@@ -240,6 +251,7 @@ export function CelPaletteStudioPanel({
   const [charNameDraft, setCharNameDraft] = useState("");
   const [swatchNameDraft, setSwatchNameDraft] = useState("");
   const [swatchHexDraft, setSwatchHexDraft] = useState("#6C8CD5");
+  const [swatchOpacityDraft, setSwatchOpacityDraft] = useState("100");
   const [swatchCellsDraft, setSwatchCellsDraft] = useState("");
   const [swatchShadowOfDraft, setSwatchShadowOfDraft] = useState("");
   const [varNameDraft, setVarNameDraft] = useState("");
@@ -252,6 +264,7 @@ export function CelPaletteStudioPanel({
   // Inline swatch draft map for strict editing
   const [editingSwatchId, setEditingSwatchId] = useState<string | null>(null);
   const [inlineHexDraft, setInlineHexDraft] = useState("");
+  const [inlineOpacityDraft, setInlineOpacityDraft] = useState("100");
   const [inlineCellsDraft, setInlineCellsDraft] = useState("");
   const [inlineNameDraft, setInlineNameDraft] = useState("");
 
@@ -283,18 +296,57 @@ export function CelPaletteStudioPanel({
   }, []);
 
   const clearAllTransient = useCallback(() => {
+    readerTokenRef.current += 1;
+    if (activeReaderRef.current) {
+      try {
+        activeReaderRef.current.abort();
+      } catch {
+        // ignore
+      }
+      activeReaderRef.current = null;
+    }
     setDrawerStack([]);
     setEditingSwatchId(null);
     setCharNameDraft("");
     setSwatchNameDraft("");
+    setSwatchHexDraft("#6C8CD5");
+    setSwatchOpacityDraft("100");
     setSwatchCellsDraft("");
     setSwatchShadowOfDraft("");
     setVarNameDraft("");
+    setVarHueDraft("0");
+    setVarSatDraft("1");
+    setVarLumDraft("0.9");
+    setVarTintDraft("#3B82F6");
+    setVarStrengthDraft("0.2");
+    setInlineNameDraft("");
+    setInlineHexDraft("");
+    setInlineOpacityDraft("100");
+    setInlineCellsDraft("");
+    setInterpFromId("sunset");
+    setInterpToId("night");
+    setInterpPercent(50);
+    setInterpName("黄昏（補間）");
     setShareText("");
     setAlertMessage(null);
     setStatusMessage(null);
     setCompareVariationId("daylight");
   }, []);
+
+  // Forward header Undo/Redo/Reset feedback into the single alert/status banner
+  const lastExtSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!externalFeedback) return;
+    if (lastExtSeqRef.current === externalFeedback.seq) return;
+    lastExtSeqRef.current = externalFeedback.seq;
+    if (externalFeedback.tone === "error") {
+      setStatusMessage(null);
+      setAlertMessage(externalFeedback.message);
+    } else {
+      setAlertMessage(null);
+      setStatusMessage(externalFeedback.message);
+    }
+  }, [externalFeedback]);
 
   // Lifecycle cleanup for StrictMode & unmount
   useEffect(() => {
@@ -425,6 +477,36 @@ export function CelPaletteStudioPanel({
     () => resolvePaletteVariation(activePalette, compareVariationId),
     [activePalette, compareVariationId],
   );
+  const abMetrics = useMemo(() => {
+    const compareMap = new Map(resolvedCompare.swatches.map((s) => [s.swatch.swatchId, s]));
+    let sumDeltaE = 0;
+    let maxDeltaE = 0;
+    let count = 0;
+    let minContrast: number | null = null;
+    for (const itemB of resolvedActive.swatches) {
+      const itemA = compareMap.get(itemB.swatch.swatchId);
+      if (itemA) {
+        const de = computeDeltaE76(itemA.effectiveHex, itemB.effectiveHex);
+        sumDeltaE += de;
+        if (de > maxDeltaE) maxDeltaE = de;
+        count += 1;
+      }
+      if (itemB.swatch.shadowOfSwatchId) {
+        const base = resolvedActive.swatches.find(
+          (s) => s.swatch.swatchId === itemB.swatch.shadowOfSwatchId,
+        );
+        if (base) {
+          const ratio = computeWcagContrastRatio(itemB.effectiveHex, base.effectiveHex);
+          if (minContrast === null || ratio < minContrast) minContrast = ratio;
+        }
+      }
+    }
+    return {
+      avgDeltaE: count > 0 ? sumDeltaE / count : 0,
+      maxDeltaE,
+      minPairContrast: minContrast,
+    };
+  }, [resolvedActive, resolvedCompare]);
   const contrastWarnings = useMemo(
     () => evaluatePairContrastWarnings(resolvedActive),
     [resolvedActive],
@@ -539,31 +621,36 @@ export function CelPaletteStudioPanel({
     setEditingSwatchId(item.swatch.swatchId);
     setInlineNameDraft(item.swatch.name);
     setInlineHexDraft(item.hex);
+    setInlineOpacityDraft(String(Math.round(item.swatch.opacity * 100)));
     setInlineCellsDraft(item.swatch.linkedCells.join(", "));
   };
 
   const handleCommitInlineEdit = (swatchId: string) => {
     runLocked(() => {
-      const isBase = resolvedActive.variation.kind === "base";
-      const metaRes = celPaletteActions.updateSwatch(normProjectId, swatchId, {
-        name: inlineNameDraft,
-        linkedCellsText: inlineCellsDraft,
-        ...(isBase ? { baseHex: inlineHexDraft } : {}),
-      });
-      if (!applyResult(metaRes)) return;
-      if (!isBase) {
-        const ovRes = celPaletteActions.setVariationOverride(
-          normProjectId,
-          activePalette.activeVariationId,
-          swatchId,
-          inlineHexDraft,
-        );
-        if (!applyResult(ovRes)) return;
+      const opPercent = Number(inlineOpacityDraft.trim());
+      if (
+        !inlineOpacityDraft.trim() ||
+        !Number.isFinite(opPercent) ||
+        opPercent < 0 ||
+        opPercent > 100
+      ) {
+        setStatusMessage(null);
+        setAlertMessage("不透明度は 0〜100% の数値で入力してください。");
+        return;
       }
-      setEditingSwatchId(null);
-      setStatusMessage(
-        isBase ? "基準色・連動セルを更新しました。" : "上書き色・連動セルを更新しました。",
+      const res = celPaletteActions.updateSwatchInlineAtomic(
+        normProjectId,
+        activePalette.activeVariationId,
+        swatchId,
+        {
+          name: inlineNameDraft,
+          hex: inlineHexDraft,
+          opacity: opPercent / 100,
+          linkedCellsText: inlineCellsDraft,
+        },
       );
+      if (!applyResult(res)) return;
+      setEditingSwatchId(null);
     });
   };
 
@@ -613,14 +700,27 @@ export function CelPaletteStudioPanel({
 
   const handleAddSwatch = () => {
     runLocked(() => {
+      const opPercent = Number(swatchOpacityDraft.trim());
+      if (
+        !swatchOpacityDraft.trim() ||
+        !Number.isFinite(opPercent) ||
+        opPercent < 0 ||
+        opPercent > 100
+      ) {
+        setStatusMessage(null);
+        setAlertMessage("不透明度は 0〜100% の数値で入力してください。");
+        return;
+      }
       const res = celPaletteActions.addSwatch(normProjectId, {
         name: swatchNameDraft,
         baseHex: swatchHexDraft,
+        opacity: opPercent / 100,
         linkedCellsText: swatchCellsDraft,
         shadowOfSwatchId: swatchShadowOfDraft || null,
       });
       if (applyResult(res, "部位スウォッチを追加しました。")) {
         setSwatchNameDraft("");
+        setSwatchOpacityDraft("100");
         setSwatchCellsDraft("");
         setSwatchShadowOfDraft("");
         closeTopDrawer();
@@ -944,6 +1044,7 @@ export function CelPaletteStudioPanel({
             <button
               type="button"
               data-testid="cel-palette-char-confirm-btn"
+              onKeyDown={guardButtonKeyDown}
               onClick={topDrawer === "add-char" ? handleAddCharacter : handleRenameCharacter}
               className="rounded-[2px] bg-[var(--accent-focus)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-on-solid)]"
             >
@@ -968,6 +1069,7 @@ export function CelPaletteStudioPanel({
               <button
                 type="button"
                 data-testid="cel-palette-delete-char-confirm"
+                onKeyDown={guardButtonKeyDown}
                 onClick={handleDeleteCharacter}
                 className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-semibold text-[var(--btn-danger-fg)]"
               >
@@ -1060,6 +1162,7 @@ export function CelPaletteStudioPanel({
                 type="button"
                 data-testid="cel-palette-import-btn"
                 disabled={shareFormat === "csv" || shareFormat === "markdown"}
+                onKeyDown={guardButtonKeyDown}
                 onClick={() => handleImportText(shareText, shareFormat)}
                 className={`inline-flex items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${OPAQUE_DISABLED_BTN}`}
               >
@@ -1178,6 +1281,7 @@ export function CelPaletteStudioPanel({
                 placeholder="色相 (-180〜180)"
                 value={varHueDraft}
                 onChange={(e) => setVarHueDraft(e.target.value)}
+                onKeyDown={(e) => guardInputKeyDown(e, handleAddVariation, closeTopDrawer)}
                 className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums text-[var(--text-primary)]"
               />
               <input
@@ -1186,6 +1290,7 @@ export function CelPaletteStudioPanel({
                 placeholder="彩度 (0〜2.5)"
                 value={varSatDraft}
                 onChange={(e) => setVarSatDraft(e.target.value)}
+                onKeyDown={(e) => guardInputKeyDown(e, handleAddVariation, closeTopDrawer)}
                 className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums text-[var(--text-primary)]"
               />
               <input
@@ -1194,6 +1299,7 @@ export function CelPaletteStudioPanel({
                 placeholder="輝度 (0〜2.0)"
                 value={varLumDraft}
                 onChange={(e) => setVarLumDraft(e.target.value)}
+                onKeyDown={(e) => guardInputKeyDown(e, handleAddVariation, closeTopDrawer)}
                 className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums text-[var(--text-primary)]"
               />
               <input
@@ -1202,6 +1308,7 @@ export function CelPaletteStudioPanel({
                 placeholder="#3B82F6"
                 value={varTintDraft}
                 onChange={(e) => setVarTintDraft(e.target.value)}
+                onKeyDown={(e) => guardInputKeyDown(e, handleAddVariation, closeTopDrawer)}
                 className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 font-mono text-[10px] text-[var(--text-primary)]"
               />
               <input
@@ -1210,6 +1317,7 @@ export function CelPaletteStudioPanel({
                 placeholder="強度 (0〜1.0)"
                 value={varStrengthDraft}
                 onChange={(e) => setVarStrengthDraft(e.target.value)}
+                onKeyDown={(e) => guardInputKeyDown(e, handleAddVariation, closeTopDrawer)}
                 className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums text-[var(--text-primary)]"
               />
             </div>
@@ -1217,6 +1325,7 @@ export function CelPaletteStudioPanel({
               <button
                 type="button"
                 data-testid="cel-palette-var-confirm-btn"
+                onKeyDown={guardButtonKeyDown}
                 onClick={handleAddVariation}
                 className="rounded-[2px] bg-[var(--accent-focus)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-on-solid)]"
               >
@@ -1237,7 +1346,18 @@ export function CelPaletteStudioPanel({
       {/* A/B Split Preview (stacks cleanly on mobile 390px) */}
       <div className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-[var(--text-primary)]">A/B 分割プレビュー比較</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-[var(--text-primary)]">A/B 分割プレビュー比較</span>
+            <span
+              data-testid="cel-palette-ab-metrics"
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              平均 ΔE {abMetrics.avgDeltaE.toFixed(1)} / 最大 ΔE {abMetrics.maxDeltaE.toFixed(1)}
+              {abMetrics.minPairContrast !== null
+                ? ` / 最小ペア比 ${abMetrics.minPairContrast.toFixed(2)}:1`
+                : ""}
+            </span>
+          </div>
           <div className="flex items-center gap-1.5 text-[10px]">
             <label htmlFor="cel-pal-compare-select" className="text-[var(--text-secondary)]">
               比較元 A:
@@ -1351,6 +1471,12 @@ export function CelPaletteStudioPanel({
           >
             {interpPercent}%
           </span>
+          <span
+            data-testid="cel-palette-interp-locked-count"
+            className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+          >
+            保護（ロック）: {interpPreview.lockedProtectedCount} 部位
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {interpPreview.swatches.map((s) => (
@@ -1380,6 +1506,7 @@ export function CelPaletteStudioPanel({
           <button
             type="button"
             data-testid="cel-palette-interp-save-btn"
+            onKeyDown={guardButtonKeyDown}
             onClick={handleSaveInterpolation}
             className="rounded-[2px] bg-[var(--accent-focus)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
           >
@@ -1430,6 +1557,16 @@ export function CelPaletteStudioPanel({
             />
             <input
               type="text"
+              data-testid="cel-palette-new-swatch-opacity"
+              aria-label="新しい部位の不透明度（%）"
+              placeholder="不透明度 0〜100 (%)"
+              value={swatchOpacityDraft}
+              onChange={(e) => setSwatchOpacityDraft(e.target.value)}
+              onKeyDown={(e) => guardInputKeyDown(e, handleAddSwatch, closeTopDrawer)}
+              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums text-[var(--text-primary)]"
+            />
+            <input
+              type="text"
               aria-label="新しい部位の連動セル"
               placeholder="連動セル（例：E_open, B1）"
               value={swatchCellsDraft}
@@ -1454,6 +1591,7 @@ export function CelPaletteStudioPanel({
               <button
                 type="button"
                 data-testid="cel-palette-new-swatch-confirm"
+                onKeyDown={guardButtonKeyDown}
                 onClick={handleAddSwatch}
                 className="rounded-[2px] bg-[var(--accent-focus)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-on-solid)]"
               >
@@ -1650,6 +1788,22 @@ export function CelPaletteStudioPanel({
                     />
                     <input
                       type="text"
+                      data-testid={`cel-palette-inline-opacity-${swatch.swatchId}`}
+                      aria-label="不透明度（%）"
+                      placeholder="100"
+                      value={inlineOpacityDraft}
+                      onChange={(e) => setInlineOpacityDraft(e.target.value)}
+                      onKeyDown={(e) =>
+                        guardInputKeyDown(
+                          e,
+                          () => handleCommitInlineEdit(swatch.swatchId),
+                          () => setEditingSwatchId(null),
+                        )
+                      }
+                      className="w-[52px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-center text-[10px] tabular-nums text-[var(--text-primary)]"
+                    />
+                    <input
+                      type="text"
                       aria-label="連動セル"
                       placeholder="連動セル（カンマ区切り）"
                       value={inlineCellsDraft}
@@ -1666,6 +1820,7 @@ export function CelPaletteStudioPanel({
                     <button
                       type="button"
                       data-testid={`cel-palette-inline-save-${swatch.swatchId}`}
+                      onKeyDown={guardButtonKeyDown}
                       onClick={() => handleCommitInlineEdit(swatch.swatchId)}
                       className="rounded-[2px] bg-[var(--accent-focus)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)]"
                     >

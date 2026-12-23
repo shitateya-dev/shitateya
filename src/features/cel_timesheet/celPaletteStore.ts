@@ -19,6 +19,7 @@ import {
   normalizeHexColor,
   normalizeOpacity,
   parseGplPalette,
+  resolvePaletteVariation,
   validateCharacterPalettes,
   validateSafePaletteJsonRaw,
 } from "./celPaletteEngine";
@@ -812,6 +813,98 @@ export const celPaletteActions = {
     });
   },
 
+  /** 部位メタ＋（基準バリエーションなら基準色／非基準なら実際に変化した場合のみ手動上書き色）を単一 Undo で原子更新 */
+  updateSwatchInlineAtomic(
+    projectId: string | null | undefined,
+    variationId: string,
+    swatchId: string,
+    input: {
+      readonly name: string;
+      readonly hex: string;
+      readonly opacity: number;
+      readonly linkedCellsText: string;
+    },
+  ): PaletteActionResult {
+    return updateActivePalette(projectId, (pal) => {
+      const idx = pal.swatches.findIndex((s) => s.swatchId === swatchId);
+      if (idx < 0) return { ok: false, error: "対象の部位スウォッチが見つかりません。" };
+      const target = pal.swatches[idx];
+      if (target.locked) {
+        return {
+          ok: false,
+          error: `「${target.name}」はロック保護中のため編集できません。先にロックを解除してください。`,
+        };
+      }
+      if (hasControlChars(input.name)) {
+        return { ok: false, error: "部位名に制御文字は使用できません。" };
+      }
+      const name = input.name.trim();
+      if (!name || name.length > MAX_SWATCH_NAME_LEN) {
+        return { ok: false, error: `部位名は 1〜${MAX_SWATCH_NAME_LEN} 文字で入力してください。` };
+      }
+      const normHex = normalizeHexColor(input.hex);
+      if (!normHex) {
+        return { ok: false, error: "色は #RRGGBB 形式で入力してください。" };
+      }
+      const opacity = normalizeOpacity(input.opacity);
+      if (opacity === null) {
+        return { ok: false, error: "不透明度は 0〜100% の範囲で指定してください。" };
+      }
+      const cellsRes = normalizeCellLinksInput(input.linkedCellsText);
+      if (!cellsRes.ok) return { ok: false, error: cellsRes.error };
+
+      const vIdx = pal.variations.findIndex((v) => v.variationId === variationId);
+      if (vIdx < 0) return { ok: false, error: "対象のバリエーションが見つかりません。" };
+      const variation = pal.variations[vIdx];
+      const isBase = variation.kind === "base";
+
+      const prevResolved =
+        resolvePaletteVariation(pal, variation.variationId).swatches.find(
+          (s) => s.swatch.swatchId === swatchId,
+        )?.hex ?? target.baseHex;
+      const hexChanged = normHex !== prevResolved;
+      const metaUnchanged =
+        name === target.name &&
+        opacity === target.opacity &&
+        cellsRes.data.length === target.linkedCells.length &&
+        cellsRes.data.every((c, i) => c === target.linkedCells[i]);
+
+      if (metaUnchanged && !hexChanged) {
+        return { ok: true, next: pal };
+      }
+
+      const nextSwatches = [...pal.swatches];
+      nextSwatches[idx] = {
+        ...target,
+        name,
+        baseHex: isBase && hexChanged ? normHex : target.baseHex,
+        opacity,
+        linkedCells: cellsRes.data,
+      };
+
+      const nextVariations = [...pal.variations];
+      if (!isBase && hexChanged) {
+        nextVariations[vIdx] = {
+          ...variation,
+          overrides: { ...variation.overrides, [swatchId]: normHex },
+        };
+      }
+
+      return {
+        ok: true,
+        next: { ...pal, swatches: nextSwatches, variations: nextVariations },
+        result: {
+          ok: true,
+          summary: isBase
+            ? "基準色・不透明度・連動セルを更新しました。"
+            : hexChanged
+              ? "手動上書き色・不透明度・連動セルを更新しました。"
+              : "部位名・不透明度・連動セルを更新しました（自動生成色を維持）。",
+        },
+      };
+    });
+  },
+
   deleteCustomVariation(
     projectId: string | null | undefined,
     variationId: string,
@@ -819,13 +912,17 @@ export const celPaletteActions = {
     return updateActivePalette(projectId, (pal) => {
       const target = pal.variations.find((v) => v.variationId === variationId);
       if (!target) return { ok: false, error: "削除対象のバリエーションが見つかりません。" };
-      if (target.builtIn) {
-        return { ok: false, error: "既定バリエーションは削除できません。" };
+      if (target.builtIn || target.kind === "base") {
+        return { ok: false, error: "既定または基準バリエーションは削除できません。" };
+      }
+      if (pal.variations.length <= 1) {
+        return { ok: false, error: "最後のバリエーションは削除できません。" };
       }
       const nextVariations = pal.variations.filter((v) => v.variationId !== variationId);
       const nextActive = nextVariations.some((v) => v.variationId === pal.activeVariationId)
         ? pal.activeVariationId
-        : "daylight";
+        : (nextVariations.find((v) => v.kind === "base")?.variationId ??
+          nextVariations[0].variationId);
       return {
         ok: true,
         next: { ...pal, variations: nextVariations, activeVariationId: nextActive },
@@ -889,6 +986,20 @@ export const celPaletteActions = {
           });
           addedCount += 1;
         }
+      }
+
+      if (updatedCount === 0 && addedCount === 0) {
+        return {
+          ok: true,
+          next: pal,
+          result: {
+            ok: true,
+            updatedCount: 0,
+            addedCount: 0,
+            protectedCount,
+            summary: `.gpl 取込完了: 変更なし（保護スキップ ${protectedCount}）`,
+          },
+        };
       }
 
       return {

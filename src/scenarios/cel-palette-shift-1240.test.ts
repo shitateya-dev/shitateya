@@ -871,43 +871,6 @@ describe("Issue #1240: キャラクター連動色パレット＆時間帯カラ
     });
     expect(harness.container.querySelectorAll('[role="alert"]').length).toBe(0);
 
-    // Blob URL 猶予解放とアンマウント回収
-    vi.useFakeTimers();
-    const createUrlSpy = vi.fn(() => "blob:test-palette-url");
-    const revokeUrlSpy = vi.fn();
-    const origUrl = globalThis.URL;
-    (globalThis as Record<string, unknown>).URL = {
-      createObjectURL: createUrlSpy,
-      revokeObjectURL: revokeUrlSpy,
-    };
-    try {
-      await act(async () => {
-        harness?.root.render(
-          createElement(CelPaletteStudioPanel, {
-            projectId: "proj-blob",
-            existingCellKeys: ["B1"],
-            cellDisplayLabels: { B1: "体: 立ち姿A" },
-          }),
-        );
-      });
-      await act(async () => {
-        harness?.container.querySelector('[data-testid="cel-palette-share-toggle"]')?.click();
-      });
-      await act(async () => {
-        harness?.container
-          .querySelector('[data-testid="cel-palette-export-download-btn"]')
-          ?.click();
-      });
-      expect(createUrlSpy).toHaveBeenCalledTimes(1);
-      expect(revokeUrlSpy).toHaveBeenCalledTimes(0);
-      await act(async () => {
-        vi.advanceTimersByTime(1000);
-      });
-      expect(revokeUrlSpy).toHaveBeenCalledWith("blob:test-palette-url");
-    } finally {
-      (globalThis as Record<string, unknown>).URL = origUrl;
-    }
-
     // 静的テーマ・UI規約検査
     const themeCss = readFileSync(resolve(REPO_ROOT, "src/styles/theme.css"), "utf8");
     const definedVars = new Set([...themeCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
@@ -925,6 +888,208 @@ describe("Issue #1240: キャラクター連動色パレット＆時間帯カラ
       for (const m of src.matchAll(/var\((--[a-z0-9-]+)\)/gi)) {
         expect(definedVars.has(m[1]), `${relPath} uses undefined CSS var ${m[1]}`).toBe(true);
       }
+    }
+  });
+
+  it("S6: 独立監査回帰（base必須/削除防御・ヘッダ障害alert・非基準原子編集・補間ロック保持・ノード上限/非有限数・Blobアンマウント回収）", async () => {
+    // 1. kind:"base" 無しの JSON パック拒否 & base バリエーション削除拒否
+    const noBasePack = JSON.stringify({
+      schema: CEL_PALETTE_PACK_SCHEMA,
+      version: 1,
+      palettes: [
+        {
+          ...createDefaultCharacterPalettes()[0],
+          variations: [
+            {
+              variationId: "custom_only",
+              name: "独自のみ",
+              kind: "custom",
+              builtIn: false,
+              note: "",
+              transform: {
+                hueShiftDeg: 0,
+                saturationFactor: 1,
+                luminanceFactor: 1,
+                tintHex: "#FFFFFF",
+                tintStrength: 0,
+              },
+              overrides: {},
+            },
+          ],
+          activeVariationId: "custom_only",
+        },
+      ],
+    });
+    expect(importPalettePackJson(noBasePack).ok).toBe(false);
+    expect(celPaletteActions.deleteCustomVariation("proj-s6", "daylight").ok).toBe(false);
+
+    // 2. JSON ノード数上限超過（> 10,000）および非有限数値（1e309）拒否
+    const tooManyNodes = `[${"0,".repeat(10_005)}0]`;
+    expect(validateSafePaletteJsonRaw(tooManyNodes).ok).toBe(false);
+    expect(validateSafePaletteJsonRaw('{"x":1e309}').ok).toBe(false);
+    expect(validateSafePaletteJsonRaw('{"\\ud83d\\ude00":1,"😀":2}').ok).toBe(false);
+
+    // 3. .gpl 全件ロック時は no-op（Undo 積上げなし）
+    const gplUndoBefore = getCelPaletteState("proj-gpl-lock").undoCount;
+    const gplAllLocked = celPaletteActions.applyGplImport(
+      "proj-gpl-lock",
+      "GIMP Palette\nName: L\nColumns: 1\n255 0 0\t線画\n",
+    );
+    expect(gplAllLocked.ok).toBe(true);
+    expect(gplAllLocked.protectedCount).toBe(1);
+    expect(getCelPaletteState("proj-gpl-lock").undoCount).toBe(gplUndoBefore);
+
+    // 4. 補間プレビューと保存後スナップショットでロック+上書き色が完全一致
+    expect(
+      celPaletteActions.setVariationOverride(
+        "proj-interp-lock",
+        "sunset",
+        "sw_cloth_main",
+        "#AA3322",
+      ).ok,
+    ).toBe(true);
+    expect(celPaletteActions.toggleSwatchLock("proj-interp-lock", "sw_cloth_main").ok).toBe(true);
+    const palIL = getCelPaletteState("proj-interp-lock").palettes[0];
+    const interpPrev = interpolateVariationColors(palIL, "sunset", "night", 0.5);
+    expect(interpPrev.lockedProtectedCount).toBe(2);
+    expect(interpPrev.swatches.find((s) => s.swatchId === "sw_cloth_main")?.hex).toBe("#AA3322");
+    expect(
+      celPaletteActions.saveInterpolationSnapshot(
+        "proj-interp-lock",
+        "sunset",
+        "night",
+        0.5,
+        "ロック保持補間",
+      ).ok,
+    ).toBe(true);
+    const savedState = getCelPaletteState("proj-interp-lock").palettes[0];
+    const resolvedSaved = resolvePaletteVariation(savedState, savedState.activeVariationId);
+    expect(resolvedSaved.swatches.find((s) => s.swatch.swatchId === "sw_cloth_main")?.hex).toBe(
+      "#AA3322",
+    );
+
+    // 5. 非基準バリエーション原子インライン編集: 不正 HEX で部位名が部分確定しない + HEX 未変更で手動上書き化せず 1 段 Undo
+    celPaletteActions.selectVariation("proj-atomic", "sunset");
+    const undoBeforeAtomic = getCelPaletteState("proj-atomic").undoCount;
+    const partialFail = celPaletteActions.updateSwatchInlineAtomic(
+      "proj-atomic",
+      "sunset",
+      "sw_hair_base",
+      {
+        name: "改名されるべきでない",
+        hex: "#ZZZ",
+        opacity: 0.8,
+        linkedCellsText: "E_open",
+      },
+    );
+    expect(partialFail.ok).toBe(false);
+    expect(
+      getCelPaletteState("proj-atomic").palettes[0].swatches.find(
+        (s) => s.swatchId === "sw_hair_base",
+      )?.name,
+    ).toBe("髪ベース");
+    expect(getCelPaletteState("proj-atomic").undoCount).toBe(undoBeforeAtomic);
+
+    const sunsetHairHex =
+      resolvePaletteVariation(
+        getCelPaletteState("proj-atomic").palettes[0],
+        "sunset",
+      ).swatches.find((s) => s.swatch.swatchId === "sw_hair_base")?.hex ?? "#3A5A8C";
+    const metaOnly = celPaletteActions.updateSwatchInlineAtomic(
+      "proj-atomic",
+      "sunset",
+      "sw_hair_base",
+      {
+        name: "髪ベース改",
+        hex: sunsetHairHex,
+        opacity: 0.85,
+        linkedCellsText: "E_open",
+      },
+    );
+    expect(metaOnly.ok).toBe(true);
+    expect(getCelPaletteState("proj-atomic").undoCount).toBe(undoBeforeAtomic + 1);
+    const afterMeta = resolvePaletteVariation(
+      getCelPaletteState("proj-atomic").palettes[0],
+      "sunset",
+    );
+    expect(afterMeta.swatches.find((s) => s.swatch.swatchId === "sw_hair_base")?.isOverride).toBe(
+      false,
+    );
+
+    // 6. Markdown にコントラスト比列（対比比）が含まれる
+    const mdOut = exportPaletteMarkdown(getCelPaletteState("proj-atomic").palettes[0], "daylight", [
+      "E_open",
+    ]);
+    expect(mdOut).toContain("対比比");
+    expect(mdOut).toMatch(/\d+\.\d+:1/);
+
+    // 7. DOM: ヘッダ Reset/Undo のストレージ障害がパレット単一 role="alert" に表示 & 要素存在 & Blob アンマウント回収
+    harness = installDom();
+    await act(async () => {
+      harness?.root.render(
+        createElement(CelTimesheetStudioModal, {
+          open: true,
+          onClose: () => {},
+          projectId: "proj-hdr-err",
+        }),
+      );
+    });
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-tab-palette"]')?.click();
+    });
+    expect(
+      harness.container.querySelector('[data-testid="cel-palette-ab-metrics"]'),
+    ).not.toBeNull();
+    expect(
+      harness.container.querySelector('[data-testid="cel-palette-interp-locked-count"]'),
+    ).not.toBeNull();
+
+    // ストレージ障害でヘッダ「初期状態に戻す」失敗 → cel-palette-alert に必ず 1 件表示
+    harness.storage.throwOnSet = true;
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-reset-btn"]')?.click();
+    });
+    harness.storage.throwOnSet = false;
+    const alerts = harness.container.querySelectorAll('[role="alert"]');
+    expect(alerts.length).toBe(1);
+    expect(alerts[0].getAttribute("data-testid")).toBe("cel-palette-alert");
+
+    // Blob URL: 猶予解放＆アンマウント即時回収
+    vi.useFakeTimers();
+    const createUrlSpy = vi.fn(() => "blob:test-palette-url");
+    const revokeUrlSpy = vi.fn();
+    const origUrl = globalThis.URL;
+    (globalThis as Record<string, unknown>).URL = {
+      createObjectURL: createUrlSpy,
+      revokeObjectURL: revokeUrlSpy,
+    };
+    try {
+      await act(async () => {
+        harness?.root.render(
+          createElement(CelPaletteStudioPanel, {
+            projectId: "proj-blob-unmount",
+            existingCellKeys: ["B1"],
+            cellDisplayLabels: { B1: "体: 立ち姿A" },
+          }),
+        );
+      });
+      await act(async () => {
+        harness?.container.querySelector('[data-testid="cel-palette-share-toggle"]')?.click();
+      });
+      await act(async () => {
+        harness?.container
+          .querySelector('[data-testid="cel-palette-export-download-btn"]')
+          ?.click();
+      });
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(revokeUrlSpy).toHaveBeenCalledTimes(0);
+      await act(async () => {
+        harness?.root.unmount();
+      });
+      expect(revokeUrlSpy).toHaveBeenCalledWith("blob:test-palette-url");
+      harness = null;
+    } finally {
+      (globalThis as Record<string, unknown>).URL = origUrl;
     }
   });
 });
