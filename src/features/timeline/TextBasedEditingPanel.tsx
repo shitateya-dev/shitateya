@@ -286,18 +286,47 @@ export function TextBasedEditingPanel({
     [subtitleTracks, activeSubtitleTrackId],
   );
 
+  const editableTargetEndMs = useMemo(() => {
+    if (!timeline) return 0;
+    const protectedSet = new Set<string>([...lockedTrackIds, ...projectState.excludedTrackIds]);
+    let maxEnd = 0;
+    for (const track of timeline.tracks) {
+      if (protectedSet.has(track.id)) continue;
+      if (
+        track.kind === "subtitle" &&
+        (!projectState.syncSubtitles || track.id !== activeSubtitleTrackId)
+      ) {
+        continue;
+      }
+      for (const clip of track.clips) {
+        const end = Math.max(0, clip.startMs) + Math.max(0, clip.durationMs);
+        if (end > maxEnd) maxEnd = end;
+      }
+      for (const cue of track.subtitleCues) {
+        if (cue.endMs > maxEnd) maxEnd = cue.endMs;
+      }
+    }
+    return maxEnd;
+  }, [
+    timeline,
+    lockedTrackIds,
+    projectState.excludedTrackIds,
+    projectState.syncSubtitles,
+    activeSubtitleTrackId,
+  ]);
+
   const timelineDoc = useMemo(() => {
     const cues = activeSubtitleTrack?.subtitleCues ?? [];
     return buildTranscriptDocument(cues, {
       sourceKind: "timeline",
       subtitleTrackId: activeSubtitleTrack?.id ?? null,
-      timelineDurationMs: timeline?.totalDurationMs ?? 0,
+      timelineDurationMs: editableTargetEndMs,
       longPauseThresholdMs: projectState.longPauseThresholdMs,
       customFillers: projectState.customFillers,
     });
   }, [
     activeSubtitleTrack,
-    timeline?.totalDurationMs,
+    editableTargetEndMs,
     projectState.longPauseThresholdMs,
     projectState.customFillers,
   ]);
@@ -395,7 +424,7 @@ export function TextBasedEditingPanel({
     const parsed = buildTranscriptFromSubtitleText(pasteText, {
       format: "auto",
       subtitleTrackId: activeSubtitleTrackId,
-      timelineDurationMs: timeline?.totalDurationMs ?? 0,
+      timelineDurationMs: editableTargetEndMs,
       longPauseThresholdMs: projectState.longPauseThresholdMs,
       customFillers: projectState.customFillers,
     });
@@ -415,7 +444,7 @@ export function TextBasedEditingPanel({
   }, [
     pasteText,
     activeSubtitleTrackId,
-    timeline?.totalDurationMs,
+    editableTargetEndMs,
     projectState.longPauseThresholdMs,
     projectState.customFillers,
     projectId,
@@ -555,7 +584,7 @@ export function TextBasedEditingPanel({
         return;
       }
 
-      textBasedEditingActions.recordAppliedEdit(
+      const persistRes = textBasedEditingActions.recordAppliedEdit(
         projectId,
         {
           beforeSnapshot,
@@ -570,10 +599,17 @@ export function TextBasedEditingPanel({
       );
       setPastedDoc(null);
       setSourceMode("timeline");
-      setFeedback({
-        tone: "ok",
-        message: `タイムラインへ適用しました（発話 ${plan.cutSpeechCount} 件・沈黙 ${plan.cutSilenceCount} 件カット / 並替 ${plan.reorderedCount} 件 / -${(plan.savedMs / 1000).toFixed(1)}秒）`,
-      });
+      setFeedback(
+        persistRes.ok
+          ? {
+              tone: "ok",
+              message: `タイムラインへ適用しました（発話 ${plan.cutSpeechCount} 件・沈黙 ${plan.cutSilenceCount} 件カット / 並替 ${plan.reorderedCount} 件 / -${(plan.savedMs / 1000).toFixed(1)}秒）`,
+            }
+          : {
+              tone: "warn",
+              message: `タイムラインへ適用しました（取り消し履歴は保持済み）。設定保存警告: ${persistRes.error}`,
+            },
+      );
     } catch (err) {
       if (!mountedRef.current) return;
       setFeedback({
@@ -599,10 +635,20 @@ export function TextBasedEditingPanel({
     setBusy(true);
     try {
       const targetSnapshot = checked.entry.beforeSnapshot;
+      const changedTrackIds = timeline.tracks
+        .filter((track) => {
+          const targetTrack = targetSnapshot.tracks.find((t) => t.id === track.id);
+          if (!targetTrack) return false;
+          return (
+            JSON.stringify(track.clips) !== JSON.stringify(targetTrack.clips) ||
+            JSON.stringify(track.subtitleCues) !== JSON.stringify(targetTrack.subtitleCues)
+          );
+        })
+        .map((t) => t.id);
       const result = await studio.applyTextBasedTimelineEdit({
         nextTimeline: targetSnapshot,
         previousTimeline: timeline,
-        updatedTrackIds: timeline.tracks.map((t) => t.id),
+        updatedTrackIds: changedTrackIds,
         summary: "文字編集を取り消して復元",
       });
       if (!mountedRef.current) return;
@@ -612,6 +658,12 @@ export function TextBasedEditingPanel({
       }
       textBasedEditingActions.commitUndo(projectId, result.timeline.revision);
       setFeedback({ tone: "ok", message: "適用前のタイムラインへ復元しました。" });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setFeedback({
+        tone: "error",
+        message: err instanceof Error ? err.message : "復元中にエラーが発生しました。",
+      });
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
@@ -631,10 +683,20 @@ export function TextBasedEditingPanel({
     setBusy(true);
     try {
       const targetSnapshot = checked.entry.afterSnapshot;
+      const changedTrackIds = timeline.tracks
+        .filter((track) => {
+          const targetTrack = targetSnapshot.tracks.find((t) => t.id === track.id);
+          if (!targetTrack) return false;
+          return (
+            JSON.stringify(track.clips) !== JSON.stringify(targetTrack.clips) ||
+            JSON.stringify(track.subtitleCues) !== JSON.stringify(targetTrack.subtitleCues)
+          );
+        })
+        .map((t) => t.id);
       const result = await studio.applyTextBasedTimelineEdit({
         nextTimeline: targetSnapshot,
         previousTimeline: timeline,
-        updatedTrackIds: timeline.tracks.map((t) => t.id),
+        updatedTrackIds: changedTrackIds,
         summary: "文字編集をやり直し",
       });
       if (!mountedRef.current) return;
@@ -644,6 +706,12 @@ export function TextBasedEditingPanel({
       }
       textBasedEditingActions.commitRedo(projectId, result.timeline.revision);
       setFeedback({ tone: "ok", message: "テキストベース編集を再適用しました。" });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setFeedback({
+        tone: "error",
+        message: err instanceof Error ? err.message : "やり直し中にエラーが発生しました。",
+      });
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
@@ -705,20 +773,27 @@ export function TextBasedEditingPanel({
       return;
     }
     setImportJsonError(null);
-    textBasedEditingActions.setLongPauseThresholdMs(
+    const applyRes = textBasedEditingActions.applyImportedPlan(
       projectId,
-      parsed.data.longPauseThresholdMs,
+      {
+        longPauseThresholdMs: parsed.data.longPauseThresholdMs,
+        cutBlockIds: parsed.data.cutBlockIds,
+        speechOrderIds: parsed.data.speechOrderIds,
+        excludedTrackIds: parsed.data.excludedTrackIds,
+        syncSubtitles: parsed.data.syncSubtitles,
+      },
       storage,
     );
-    textBasedEditingActions.setCutBlockIds(projectId, parsed.data.cutBlockIds, storage);
-    textBasedEditingActions.setSpeechOrderIds(projectId, parsed.data.speechOrderIds, storage);
-    textBasedEditingActions.setSyncSubtitles(projectId, parsed.data.syncSubtitles, storage);
+    if (!applyRes.ok) {
+      persistOrReport(applyRes);
+      return;
+    }
     setShareOpen(false);
     setFeedback({
       tone: "ok",
-      message: `編集計画 JSON を読み込みました（カット ${parsed.data.cutBlockIds.length} 件）`,
+      message: `編集計画 JSON を読み込みました（カット ${parsed.data.cutBlockIds.length} 件・保護除外 ${parsed.data.excludedTrackIds.length} トラック）`,
     });
-  }, [timeline, activeDoc.blocks, importJsonDraft, projectId, storage]);
+  }, [timeline, activeDoc.blocks, importJsonDraft, projectId, storage, persistOrReport]);
 
   const onEnterGuard = (ev: KeyboardEvent<HTMLElement>, action: () => void) => {
     if (ev.key !== "Enter" || ev.repeat || isImeComposingStudioKey(ev)) return;
@@ -849,7 +924,9 @@ export function TextBasedEditingPanel({
             className="font-mono text-[11px] font-semibold text-[var(--text-primary)]"
           >
             {plan
-              ? `${formatShortDurationLabel(plan.beforeTargetEndMs)} → ${formatShortDurationLabel(plan.editedTracksEndMs)} / -${(plan.savedMs / 1000).toFixed(1)}秒`
+              ? plan.beforeTargetEndMs === 0 && activeDoc.totalSourceDurationMs > 0
+                ? `${formatShortDurationLabel(activeDoc.totalSourceDurationMs)} → ${formatShortDurationLabel(plan.editedTracksEndMs)} / -${(plan.segmentSavedMs / 1000).toFixed(1)}秒`
+                : `${formatShortDurationLabel(plan.beforeTargetEndMs)} → ${formatShortDurationLabel(plan.editedTracksEndMs)} / -${(plan.savedMs / 1000).toFixed(1)}秒`
               : "00:00.0 → 00:00.0 / -0.0秒"}
           </span>
           {plan && (
@@ -938,7 +1015,10 @@ export function TextBasedEditingPanel({
           <button
             type="button"
             aria-label="通知を閉じる"
-            onClick={() => setFeedback(null)}
+            onClick={() => {
+              setFeedback(null);
+              textBasedEditingActions.clearStorageError();
+            }}
             className="shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3 w-3" />

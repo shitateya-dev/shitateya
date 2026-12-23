@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createBrowserStudioClient } from "../app/studioClient";
 import type { StudioClient } from "../app/studioTypes";
 import { DEFAULT_SUBTITLE_STYLE } from "../app/studioTypes";
 import {
@@ -544,6 +545,7 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
     const FakeIFrame = class extends TestElement {};
     testWin = Object.assign(new TestWindow(), {
       document: testDoc,
+      location: { search: "" },
       HTMLElement: TestElement,
       HTMLIFrameElement: FakeIFrame,
       SVGElement: TestElement,
@@ -630,7 +632,7 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
     }
   });
 
-  it("シナリオ 2: リップル削除＋並べ替えによる V1/A1/S1 厳密同期・sourceInMs/keyframe再計算・ロックトラック保護・全削除拒否", () => {
+  it("シナリオ 2: リップル削除＋並べ替えによる V1/A1/S1 厳密同期・sourceInMs/keyframe再計算・ロックトラック保護・全削除拒否", async () => {
     const timeline = makeSampleTimeline("proj-1231", 5);
     const subCues = timeline.tracks.find((t) => t.id === "s1")!.subtitleCues;
     const doc = buildTranscriptDocument(subCues, {
@@ -691,6 +693,187 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
     // Aux marker warning surfaced
     expect(plan.warnings.some((w) => w.includes("マーカー"))).toBe(true);
     expect(plan.warnings.some((w) => w.includes("A2 BGM"))).toBe(true);
+
+    // Verify monotonic non-overlapping frame boundaries on 30fps non-integer slices (0..150, 150..310, 310..460)
+    const nonIntTimeline = makeSampleTimeline("proj-frames", 1);
+    const v1Track = nonIntTimeline.tracks.find((t) => t.id === "v1");
+    const s1Track = nonIntTimeline.tracks.find((t) => t.id === "s1");
+    if (v1Track && s1Track) {
+      v1Track.clips = [
+        makeClip("nf_v1", "A", "/m/a.mp4", 0, 1000, 0, {
+          startFrame: 0,
+          durationFrames: 30,
+          sourceInFrame: 0,
+        }),
+      ];
+      s1Track.subtitleCues = [
+        makeCue("f1", 0, 150, "one"),
+        makeCue("f2", 150, 310, "two"),
+        makeCue("f3", 310, 460, "three"),
+      ];
+      const fDoc = buildTranscriptDocument(s1Track.subtitleCues, {
+        sourceKind: "timeline",
+        subtitleTrackId: "s1",
+        timelineDurationMs: 460,
+      });
+      const fPlan = planTextBasedTimelineEdit(nonIntTimeline, fDoc, {
+        cutBlockIds: [],
+        speechOrderIds: ["sp_f1", "sp_f2", "sp_f3"],
+        lockedTrackIds: ["a2"],
+      });
+      const fv1 = fPlan.nextTimeline.tracks.find((t) => t.id === "v1")?.clips ?? [];
+      expect(fv1).toHaveLength(4); // 3 speech slices + 1 preserved trailing clip tail (460..1000ms)
+      for (let i = 1; i < fv1.length; i += 1) {
+        const prevEnd = (fv1[i - 1].startFrame ?? 0) + (fv1[i - 1].durationFrames ?? 0);
+        expect(fv1[i].startFrame ?? 0).toBeGreaterThanOrEqual(prevEnd);
+      }
+    }
+
+    // Real createBrowserStudioClient() bridge path + native undoStack/redoStack integration (P0)
+    const browserClient = createBrowserStudioClient();
+    const bProj = await browserClient.createProject({
+      name: "Browser Text Edit Test",
+      canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#000000" },
+    });
+    const bTrack = await browserClient.getTimeline(bProj.id);
+    const bSubTrack = bTrack.tracks.find((t) => t.kind === "subtitle");
+    expect(bSubTrack).toBeDefined();
+    if (bSubTrack) {
+      await browserClient.upsertSubtitleCue({
+        projectId: bProj.id,
+        trackId: bSubTrack.id,
+        cue: makeCue("bc1", 0, 1000, "えーと、テスト1"),
+      });
+      await browserClient.upsertSubtitleCue({
+        projectId: bProj.id,
+        trackId: bSubTrack.id,
+        cue: makeCue("bc2", 1500, 3000, "テスト2"),
+      });
+      const beforeApply = await browserClient.getTimeline(bProj.id);
+      const bDoc = buildTranscriptDocument(
+        beforeApply.tracks.find((t) => t.id === bSubTrack.id)?.subtitleCues ?? [],
+        { sourceKind: "timeline", subtitleTrackId: bSubTrack.id, timelineDurationMs: 3000 },
+      );
+      const bPlan = planTextBasedTimelineEdit(beforeApply, bDoc, {
+        cutBlockIds: ["sp_bc1"],
+        targetSubtitleTrackId: bSubTrack.id,
+      });
+      const bRes = await executeTextBasedTimelineEditOnClient({
+        client: browserClient,
+        projectId: bProj.id,
+        input: {
+          nextTimeline: bPlan.nextTimeline,
+          previousTimeline: beforeApply,
+          updatedTrackIds: [bSubTrack.id],
+          summary: "browser cut",
+        },
+      });
+      expect(bRes.ok).toBe(true);
+      const projAfter = await browserClient.getProject(bProj.id);
+      expect(projAfter.canUndo).toBe(true);
+      expect(projAfter.canRedo).toBe(false);
+      await browserClient.undoProject(bProj.id);
+      const tlUndone = await browserClient.getTimeline(bProj.id);
+      expect(tlUndone.tracks.find((t) => t.id === bSubTrack.id)?.subtitleCues).toHaveLength(2);
+    }
+
+    // 2-step consecutive Undo -> Redo revision chain (P1 #4)
+    textBasedEditingActions.resetAll({ clearStorage: true, storage });
+    const rev5 = makeSampleTimeline("proj-chain", 5);
+    const rev6 = { ...rev5, revision: 6 };
+    const rev7 = { ...rev5, revision: 7 };
+    textBasedEditingActions.recordAppliedEdit(
+      "proj-chain",
+      {
+        beforeSnapshot: rev5,
+        afterSnapshot: rev6,
+        appliedRevision: 6,
+        summaryLabel: "step1",
+        savedMs: 1000,
+        cutBlockIds: ["sp_c1"],
+        speechOrderIds: [],
+      },
+      storage,
+    );
+    textBasedEditingActions.recordAppliedEdit(
+      "proj-chain",
+      {
+        beforeSnapshot: rev6,
+        afterSnapshot: rev7,
+        appliedRevision: 7,
+        summaryLabel: "step2",
+        savedMs: 500,
+        cutBlockIds: ["sp_c2"],
+        speechOrderIds: [],
+      },
+      storage,
+    );
+    expect(textBasedEditingActions.peekUndo("proj-chain", 7).ok).toBe(true);
+    textBasedEditingActions.commitUndo("proj-chain", 8);
+    expect(textBasedEditingActions.peekUndo("proj-chain", 8).ok).toBe(true);
+    textBasedEditingActions.commitUndo("proj-chain", 9);
+    expect(textBasedEditingActions.peekRedo("proj-chain", 9).ok).toBe(true);
+    textBasedEditingActions.commitRedo("proj-chain", 10);
+    expect(textBasedEditingActions.peekRedo("proj-chain", 10).ok).toBe(true);
+
+    // Storage failure during recordAppliedEdit MUST keep undoStack in memory (P1 #5)
+    storage.throwOnSet = true;
+    const savedErr = textBasedEditingActions.recordAppliedEdit(
+      "proj-persist-fail",
+      {
+        beforeSnapshot: rev5,
+        afterSnapshot: rev6,
+        appliedRevision: 6,
+        summaryLabel: "persist fail",
+        savedMs: 100,
+        cutBlockIds: ["sp_c1"],
+        speechOrderIds: [],
+      },
+      storage,
+    );
+    storage.throwOnSet = false;
+    expect(savedErr.ok).toBe(false);
+    expect(textBasedEditingActions.peekUndo("proj-persist-fail", 6).ok).toBe(true);
+
+    // Duplicate cue IDs get unique block IDs, negative/0ms rounded cues dropped (P2)
+    const edgeDoc = buildTranscriptDocument(
+      [
+        makeCue("dup", -20, -1, "ghost"),
+        makeCue("dup", 0, 500, "first"),
+        makeCue("dup", 600, 1100, "second"),
+      ],
+      { sourceKind: "timeline", subtitleTrackId: "s1", timelineDurationMs: 1100 },
+    );
+    expect(edgeDoc.blocks.filter((b) => b.kind === "speech").map((b) => b.id)).toEqual([
+      "sp_dup",
+      "sp_dup_2",
+    ]);
+
+    // Empty validBlockIds rejects unknown IDs (P2)
+    expect(
+      parseTextEditPlanJson(
+        JSON.stringify({
+          version: 1,
+          projectId: "proj-1231",
+          revision: 5,
+          longPauseThresholdMs: 600,
+          cutBlockIds: ["sp_ghost"],
+          speechOrderIds: [],
+          excludedTrackIds: [],
+          syncSubtitles: true,
+          summary: {
+            beforeTargetEndMs: 0,
+            editedTracksEndMs: 0,
+            savedMs: 0,
+            cutSpeechCount: 0,
+            cutSilenceCount: 0,
+            reorderedCount: 0,
+          },
+          keptSegments: [],
+        }),
+        { projectId: "proj-1231", revision: 5, validBlockIds: new Set<string>() },
+      ).ok,
+    ).toBe(false);
 
     // All-speech-cut guard strictly rejects
     const deleteAllPlan = planTextBasedTimelineEdit(timeline, doc, {
@@ -777,6 +960,8 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
     expect(failed.ok).toBe(false);
     if (!failed.ok) {
       expect(failed.rolledBack).toBe(true);
+      expect(failed.timeline).toBeDefined();
+      expect(failed.timeline?.revision).toBe(stateSnap.revision);
     }
     // Verify V1 clip was restored after rollback
     expect(stateSnap.tracks.find((t) => t.id === "v1")!.clips.map((c) => c.id)).toEqual([
@@ -909,6 +1094,29 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
         validBlockIds,
       }).ok,
     ).toBe(false);
+    // Negative timestamp & endMs <= startMs JSON rejection
+    const negObj = JSON.parse(json) as {
+      keptSegments: Array<{ sourceStartMs: number; sourceEndMs: number }>;
+    };
+    if (negObj.keptSegments[0]) {
+      negObj.keptSegments[0].sourceStartMs = -10;
+      expect(
+        parseTextEditPlanJson(JSON.stringify(negObj), {
+          projectId: "proj-1231",
+          revision: 5,
+          validBlockIds,
+        }).ok,
+      ).toBe(false);
+      negObj.keptSegments[0].sourceStartMs = 2000;
+      negObj.keptSegments[0].sourceEndMs = 2000;
+      expect(
+        parseTextEditPlanJson(JSON.stringify(negObj), {
+          projectId: "proj-1231",
+          revision: 5,
+          validBlockIds,
+        }).ok,
+      ).toBe(false);
+    }
   });
 
   it("シナリオ 5: 実 DOM（React 19 StrictMode）操作・ロックトラック自動連携・IME/LIFO Escape・URL解放・テーマ規約", async () => {
@@ -983,6 +1191,17 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
       setInputValue(mustQuery(container, '[data-testid="textedit-search-input"]'), "");
     });
 
+    // Reorder c3 before c2 with locked long BGM (A2 = 12000ms) -> must NOT inject 2000ms BGM gap!
+    await act(async () => {
+      mustQuery(container, '[data-testid="textedit-move-up-sp_c3"]').click();
+    });
+    expect(mustQuery(container, '[data-testid="textedit-duration-preview"]').textContent).toContain(
+      "00:10.0 → 00:10.0",
+    );
+    await act(async () => {
+      mustQuery(container, '[data-testid="textedit-clear-selections-btn"]').click();
+    });
+
     // Bulk select fillers ("えーと" in c1 only, NOT "あの人" in c2!) and long pauses
     await act(async () => {
       mustQuery(container, '[data-testid="textedit-select-fillers-btn"]').click();
@@ -1040,6 +1259,16 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
       ),
     ).toBe("true");
 
+    // e.repeat Enter must NOT submit custom filler
+    await act(async () => {
+      const fillerInput = mustQuery(container, '[data-testid="textedit-custom-filler-input"]');
+      setInputValue(fillerInput, "連打語");
+      fireReactProp(fillerInput, "onKeyDown", { key: "Enter", repeat: true });
+    });
+    expect(mustQuery(container, '[data-testid="textedit-custom-filler-input"]').value).toBe(
+      "連打語",
+    );
+
     // IME Enter must NOT submit custom filler
     await act(async () => {
       const fillerInput = mustQuery(container, '[data-testid="textedit-custom-filler-input"]');
@@ -1057,7 +1286,7 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
     expect(container.querySelector('[data-testid="textedit-settings-drawer"]')).toBeNull();
     expect(hasActiveModalEscapeHandler()).toBe(false);
 
-    // Open share drawer & verify URL.revokeObjectURL called on JSON export
+    // Open share drawer, test JSON import applies excludedTrackIds atomically & URL.revokeObjectURL called on export
     const origCreate = URL.createObjectURL;
     const origRevoke = URL.revokeObjectURL;
     const revokeSpy = vi.fn();
@@ -1071,6 +1300,38 @@ describe("Issue #1231: テキストベース動画編集シナリオ", () => {
         mustQuery(container, '[data-testid="textedit-export-json-btn"]').click();
       });
       expect(revokeSpy).toHaveBeenCalledWith("blob:test-plan");
+
+      const importPayload = JSON.stringify({
+        version: 1,
+        projectId: "proj-1231",
+        revision: timeline.revision,
+        longPauseThresholdMs: 700,
+        cutBlockIds: [],
+        speechOrderIds: [],
+        excludedTrackIds: ["a1"],
+        syncSubtitles: true,
+        summary: {
+          beforeTargetEndMs: 10000,
+          editedTracksEndMs: 10000,
+          savedMs: 0,
+          cutSpeechCount: 0,
+          cutSilenceCount: 0,
+          reorderedCount: 0,
+        },
+        keptSegments: [],
+      });
+      await act(async () => {
+        setInputValue(
+          mustQuery(container, '[data-testid="textedit-import-json-textarea"]'),
+          importPayload,
+        );
+      });
+      await act(async () => {
+        mustQuery(container, '[data-testid="textedit-import-json-btn"]').click();
+      });
+      expect(mustQuery(container, '[data-testid="textedit-warnings"]').textContent).toContain(
+        "A1 音声",
+      );
     } finally {
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;

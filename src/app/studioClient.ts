@@ -4575,10 +4575,21 @@ export function createBrowserStudioClient(options?: {
     replaceBrowserTimeline(projectId, nextTimeline, summary) {
       const record = projects.get(projectId);
       if (!record) return null;
+      record.undoStack.push({
+        snapshot: deepClone(record.snapshot),
+        timeline: deepClone(record.timeline),
+      });
+      if (record.undoStack.length > 50) {
+        record.undoStack.shift();
+      }
+      record.redoStack = [];
       const cloned = deepClone(nextTimeline);
       cloned.totalDurationMs = computeTotalDurationMs(cloned.tracks);
       cloned.revision = Math.max(record.timeline.revision + 1, cloned.revision);
       record.timeline = cloned;
+      record.snapshot.canUndo = record.undoStack.length > 0;
+      record.snapshot.canRedo = false;
+      record.snapshot.updatedAt = nowIso();
       trackActiveProject(projectId);
       const event: AgentSyncEventDto = {
         projectId,

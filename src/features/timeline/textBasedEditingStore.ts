@@ -264,7 +264,10 @@ export function resolveProjectTextEditState(
   projectId: string | null | undefined,
 ): ProjectTextBasedEditingState {
   const key = resolveProjectKey(projectId);
-  return snapshot.byProjectId[key] ?? EMPTY_PROJECT_TEXT_EDIT_STATE;
+  if (!Object.hasOwn(snapshot.byProjectId, key)) {
+    return EMPTY_PROJECT_TEXT_EDIT_STATE;
+  }
+  return snapshot.byProjectId[key];
 }
 
 export const textBasedEditingActions = {
@@ -454,11 +457,44 @@ export const textBasedEditingActions = {
     );
   },
 
+  clearStorageError(): void {
+    if (storeSnapshot.lastStorageError === null) return;
+    storeSnapshot = { ...storeSnapshot, lastStorageError: null };
+    emitChange();
+  },
+
+  applyImportedPlan(
+    projectId: string | null | undefined,
+    imported: {
+      readonly longPauseThresholdMs: number;
+      readonly cutBlockIds: readonly string[];
+      readonly speechOrderIds: readonly string[];
+      readonly excludedTrackIds: readonly string[];
+      readonly syncSubtitles: boolean;
+    },
+    storage?: Storage | null,
+  ): { readonly ok: boolean; readonly error: string | null } {
+    const cleanIds = (ids: readonly string[]) =>
+      Array.from(new Set(ids.filter((id) => id.trim().length > 0)));
+    return updateProject(
+      projectId,
+      (curr) => ({
+        ...curr,
+        longPauseThresholdMs: clampLongPauseThresholdMs(imported.longPauseThresholdMs),
+        cutBlockIds: cleanIds(imported.cutBlockIds),
+        speechOrderIds: cleanIds(imported.speechOrderIds),
+        excludedTrackIds: cleanIds(imported.excludedTrackIds),
+        syncSubtitles: imported.syncSubtitles,
+      }),
+      { storage },
+    );
+  },
+
   recordAppliedEdit(
     projectId: string | null | undefined,
     entry: AppliedTextEditHistoryEntry,
     storage?: Storage | null,
-  ): void {
+  ): { readonly ok: boolean; readonly error: string | null } {
     const clonedEntry: AppliedTextEditHistoryEntry = {
       beforeSnapshot: deepClone(entry.beforeSnapshot),
       afterSnapshot: deepClone(entry.afterSnapshot),
@@ -468,17 +504,56 @@ export const textBasedEditingActions = {
       cutBlockIds: [...entry.cutBlockIds],
       speechOrderIds: [...entry.speechOrderIds],
     };
-    updateProject(
-      projectId,
-      (curr) => ({
-        ...curr,
-        cutBlockIds: [],
-        speechOrderIds: [],
-        undoStack: [...curr.undoStack, clonedEntry].slice(-MAX_HISTORY_ENTRIES),
-        redoStack: [],
-      }),
-      { persist: true, storage },
-    );
+    const key = resolveProjectKey(projectId);
+    const current = Object.hasOwn(storeSnapshot.byProjectId, key)
+      ? storeSnapshot.byProjectId[key]
+      : EMPTY_PROJECT_TEXT_EDIT_STATE;
+
+    // Always commit undo/redo history in memory so an already-applied timeline edit remains
+    // undoable even if localStorage fails or rejects the draft-clear write.
+    const nextEntry: ProjectTextBasedEditingState = {
+      ...current,
+      cutBlockIds: [],
+      speechOrderIds: [],
+      undoStack: [...current.undoStack, clonedEntry].slice(-MAX_HISTORY_ENTRIES),
+      redoStack: [],
+    };
+    const nextByProjectId = {
+      ...storeSnapshot.byProjectId,
+      [key]: nextEntry,
+    };
+
+    const browserStorage = getBrowserStorage(storage);
+    let storageError: string | null = null;
+    if (browserStorage) {
+      const encoded = serializeForStorage({ byProjectId: nextByProjectId, lastStorageError: null });
+      const prevEncoded = serializeForStorage(storeSnapshot);
+      const hadPrev = Object.keys(storeSnapshot.byProjectId).length > 0;
+      try {
+        browserStorage.setItem(TEXT_BASED_EDITING_STORAGE_KEY, encoded);
+        const readBack = browserStorage.getItem(TEXT_BASED_EDITING_STORAGE_KEY);
+        if (readBack !== encoded) {
+          try {
+            if (!hadPrev) browserStorage.removeItem(TEXT_BASED_EDITING_STORAGE_KEY);
+            else browserStorage.setItem(TEXT_BASED_EDITING_STORAGE_KEY, prevEncoded);
+          } catch {
+            // Keep undo history in memory regardless
+          }
+          storageError =
+            "下書きリセットの保存検証に失敗しました（適用済み履歴はメモリに保持されています）。";
+        }
+      } catch {
+        storageError =
+          "ブラウザ保存容量の制限により下書きリセットを保存できませんでした（適用済み履歴はメモリに保持されています）。";
+      }
+    }
+
+    storeSnapshot = {
+      byProjectId: nextByProjectId,
+      lastStorageError: storageError,
+    };
+    emitChange();
+    return { ok: storageError === null, error: storageError };
   },
 
   peekUndo(
@@ -511,9 +586,14 @@ export const textBasedEditingActions = {
           ...top,
           beforeSnapshot: { ...top.beforeSnapshot, revision: newRevision },
         };
+        const remainingUndo = curr.undoStack
+          .slice(0, -1)
+          .map((entry, idx, arr) =>
+            idx === arr.length - 1 ? { ...entry, appliedRevision: newRevision } : entry,
+          );
         return {
           ...curr,
-          undoStack: curr.undoStack.slice(0, -1),
+          undoStack: remainingUndo,
           redoStack: [...curr.redoStack, moved].slice(-MAX_HISTORY_ENTRIES),
         };
       },
@@ -551,9 +631,17 @@ export const textBasedEditingActions = {
           ...top,
           appliedRevision: newRevision,
         };
+        const remainingRedo = curr.redoStack.slice(0, -1).map((entry, idx, arr) =>
+          idx === arr.length - 1
+            ? {
+                ...entry,
+                beforeSnapshot: { ...entry.beforeSnapshot, revision: newRevision },
+              }
+            : entry,
+        );
         return {
           ...curr,
-          redoStack: curr.redoStack.slice(0, -1),
+          redoStack: remainingRedo,
           undoStack: [...curr.undoStack, moved].slice(-MAX_HISTORY_ENTRIES),
         };
       },

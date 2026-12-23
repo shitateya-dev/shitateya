@@ -354,20 +354,24 @@ export function buildTranscriptDocument(
         cue &&
         Number.isFinite(cue.startMs) &&
         Number.isFinite(cue.endMs) &&
-        cue.endMs > cue.startMs &&
         cue.text.trim().length > 0,
     )
-    .map((cue, idx) => ({
-      cue: {
-        ...cue,
-        id: cue.id || `cue_${idx + 1}`,
-        startMs: Math.max(0, Math.round(cue.startMs)),
-        endMs: Math.max(1, Math.round(cue.endMs)),
-        text: cue.text.trim(),
-        style: cloneSubtitleStyle(cue.style),
-      },
-      origIdx: idx,
-    }))
+    .map((cue, idx) => {
+      const startMs = Math.max(0, Math.round(cue.startMs));
+      const endMs = Math.round(cue.endMs);
+      return {
+        cue: {
+          ...cue,
+          id: cue.id || `cue_${idx + 1}`,
+          startMs,
+          endMs,
+          text: cue.text.trim(),
+          style: cloneSubtitleStyle(cue.style),
+        },
+        origIdx: idx,
+      };
+    })
+    .filter(({ cue }) => cue.endMs > cue.startMs)
     .sort((a, b) => {
       if (a.cue.startMs !== b.cue.startMs) return a.cue.startMs - b.cue.startMs;
       if (a.cue.endMs !== b.cue.endMs) return a.cue.endMs - b.cue.endMs;
@@ -375,6 +379,7 @@ export function buildTranscriptDocument(
     });
 
   const blocks: TranscriptBlock[] = [];
+  const usedSpeechIds = new Set<string>();
   let cursorMs = 0;
   let overlapNormalizedCount = 0;
   let speechCount = 0;
@@ -432,8 +437,16 @@ export function buildTranscriptDocument(
     if (hasFiller) fillerBlockCount += 1;
     speechCount += 1;
 
+    let blockId = `sp_${cue.id}`;
+    let dupSeq = 2;
+    while (usedSpeechIds.has(blockId)) {
+      blockId = `sp_${cue.id}_${dupSeq}`;
+      dupSeq += 1;
+    }
+    usedSpeechIds.add(blockId);
+
     blocks.push({
-      id: `sp_${cue.id}`,
+      id: blockId,
       kind: "speech",
       startMs,
       endMs,
@@ -961,18 +974,6 @@ export function planTextBasedTimelineEdit(
           keyframes: remappedKeyframes,
         };
 
-        // Maintain consistent frame-indexed fields for video clips with frame metadata
-        if (
-          track.kind === "video" &&
-          (clip.startFrame !== undefined || clip.durationFrames !== undefined)
-        ) {
-          clonedClip.startFrame = Math.max(0, Math.round((nextStartMs * fps) / 1000));
-          clonedClip.durationFrames = Math.max(1, Math.round((sliceDurationMs * fps) / 1000));
-          if (clip.sourceInFrame !== undefined) {
-            clonedClip.sourceInFrame = Math.max(0, Math.round((nextSourceInMs * fps) / 1000));
-          }
-        }
-
         nextClips.push(clonedClip);
       }
     }
@@ -980,6 +981,33 @@ export function planTextBasedTimelineEdit(
     nextClips.sort((a, b) =>
       a.startMs !== b.startMs ? a.startMs - b.startMs : a.id.localeCompare(b.id),
     );
+
+    // Assign monotonic non-overlapping frame spans across sorted video clips to prevent
+    // independent-rounding collisions that push V1 out of sync with A1.
+    if (track.kind === "video") {
+      let prevEndFrame = 0;
+      for (const clonedClip of nextClips) {
+        if (
+          clonedClip.startFrame === undefined &&
+          clonedClip.durationFrames === undefined &&
+          clonedClip.sourceInFrame === undefined
+        ) {
+          continue;
+        }
+        const desiredStartFrame = Math.round((clonedClip.startMs * fps) / 1000);
+        const startFrame = Math.max(prevEndFrame, desiredStartFrame);
+        const desiredEndFrame = Math.round(
+          ((clonedClip.startMs + clonedClip.durationMs) * fps) / 1000,
+        );
+        const endFrame = Math.max(startFrame + 1, desiredEndFrame);
+        clonedClip.startFrame = startFrame;
+        clonedClip.durationFrames = endFrame - startFrame;
+        if (clonedClip.sourceInFrame !== undefined) {
+          clonedClip.sourceInFrame = Math.max(0, Math.round((clonedClip.sourceInMs * fps) / 1000));
+        }
+        prevEndFrame = endFrame;
+      }
+    }
 
     const updatedTrack: TimelineTrackDto_Serialize = {
       ...deepClone(track),
@@ -1363,7 +1391,7 @@ export function parseTextEditPlanJson(
     });
   }
 
-  if (expected.validBlockIds && expected.validBlockIds.size > 0) {
+  if (expected.validBlockIds) {
     for (const id of [...cutCheck.value, ...orderCheck.value]) {
       if (!expected.validBlockIds.has(id)) {
         return {

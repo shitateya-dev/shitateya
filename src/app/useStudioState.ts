@@ -129,7 +129,11 @@ import type {
   WorkspaceModeDto,
 } from "../generated/bindings";
 import { setRuntimeMediaBaseUrl } from "./mediaUrl";
-import { createDefaultStudioClient, type ExtendedStudioClient } from "./studioClient";
+import {
+  createDefaultStudioClient,
+  type ExtendedStudioClient,
+  getStudioSessionBridgeForClient,
+} from "./studioClient";
 import {
   DEFAULT_CLIP_TRANSFORM,
   DEFAULT_SUBTITLE_STYLE,
@@ -1143,7 +1147,12 @@ export interface ApplyTextBasedTimelineEditInput {
 
 export type ApplyTextBasedTimelineEditResult =
   | { readonly ok: true; readonly timeline: TimelineSnapshotDto_Serialize }
-  | { readonly ok: false; readonly rolledBack: boolean; readonly error: string };
+  | {
+      readonly ok: false;
+      readonly rolledBack: boolean;
+      readonly error: string;
+      readonly timeline?: TimelineSnapshotDto_Serialize;
+    };
 
 async function applyTrackDiffOnClient(
   client: StudioClient,
@@ -1209,26 +1218,45 @@ export async function executeTextBasedTimelineEditOnClient(params: {
   const { client, projectId, input } = params;
   const { nextTimeline, previousTimeline, updatedTrackIds, summary } = input;
 
-  // Browser mode: atomic snapshot replacement preserving 100% of clip & timeline metadata + native Undo/Redo
-  const browserReplacer = (
-    client as StudioClient & {
-      replaceBrowserTimeline?: (
-        pid: string,
-        next: TimelineSnapshotDto_Serialize,
-        label: string,
-      ) => TimelineSnapshotDto_Serialize | null;
-    }
-  ).replaceBrowserTimeline;
+  // Browser mode: atomic snapshot replacement via session bridge (preserves 100% metadata + native Undo/Redo)
+  const bridge = getStudioSessionBridgeForClient(client as ExtendedStudioClient);
+  const browserReplacer =
+    bridge?.replaceBrowserTimeline ??
+    (
+      client as StudioClient & {
+        replaceBrowserTimeline?: (
+          pid: string,
+          next: TimelineSnapshotDto_Serialize,
+          label: string,
+        ) => TimelineSnapshotDto_Serialize | null;
+      }
+    ).replaceBrowserTimeline;
   if (typeof browserReplacer === "function") {
-    const replaced = browserReplacer.call(client, projectId, nextTimeline, summary);
-    if (!replaced) {
+    try {
+      const replaced = browserReplacer.call(
+        bridge?.replaceBrowserTimeline ? bridge : client,
+        projectId,
+        nextTimeline,
+        summary,
+      );
+      if (!replaced) {
+        return {
+          ok: false,
+          rolledBack: true,
+          error: "ブラウザタイムラインのスナップショット更新に失敗しました",
+        };
+      }
+      return { ok: true, timeline: replaced };
+    } catch (err) {
       return {
         ok: false,
         rolledBack: true,
-        error: "ブラウザタイムラインのスナップショット更新に失敗しました",
+        error:
+          err instanceof Error
+            ? err.message
+            : "ブラウザタイムラインのスナップショット更新に失敗しました",
       };
     }
-    return { ok: true, timeline: replaced };
   }
 
   // Generic / Tauri command mode: transactional track diff with automatic rollback on partial failure
@@ -1245,8 +1273,14 @@ export async function executeTextBasedTimelineEditOnClient(params: {
     const message = err instanceof Error ? err.message : "タイムライン適用中にエラーが発生しました";
     try {
       const current = await client.getTimeline(projectId);
-      await applyTrackDiffOnClient(client, projectId, current, previousTimeline, updatedTrackIds);
-      return { ok: false, rolledBack: true, error: message };
+      const restored = await applyTrackDiffOnClient(
+        client,
+        projectId,
+        current,
+        previousTimeline,
+        updatedTrackIds,
+      );
+      return { ok: false, rolledBack: true, error: message, timeline: restored };
     } catch (rollbackErr) {
       const rollbackMsg =
         rollbackErr instanceof Error ? rollbackErr.message : "ロールバック中にエラーが発生しました";
@@ -4498,6 +4532,9 @@ export function useStudioState(
       } else if (!result.rolledBack) {
         setLastError(result.error);
       } else {
+        if (result.timeline) {
+          setTimeline(result.timeline);
+        }
         setStatusMessage(`ロールバックしました: ${result.error}`);
       }
       return result;
