@@ -2,20 +2,29 @@ import {
   AlertTriangle,
   AudioLines,
   BarChart3,
+  Bookmark,
   Check,
   CheckCircle2,
   ClipboardCopy,
+  Download,
   Eye,
   FileText,
   Lock,
   Pause,
   Play,
+  Redo2,
   RefreshCw,
   RotateCcw,
+  Search,
+  Share2,
   ShieldCheck,
   SkipBack,
   SkipForward,
+  Star,
+  Trash2,
+  Undo2,
   Unlock,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -26,25 +35,53 @@ import type { WorldBibleEntry } from "../bible/worldBibleEngine";
 import {
   BLINK_STATE_META,
   BLINK_STATE_ORDER,
+  type BlinkProposalParams,
   type BlinkState,
   buildCelExposureSheet,
   buildLipsyncEvaluationReportMarkdown,
   CHANNEL_ADOPTION_LABELS,
   type ChannelAdoptionStatus,
   type CharacterMouthProfile,
+  cloneLipsyncEvalDocument,
   compareWithAndWithoutSettings,
   computeEvaluationMetrics,
   evaluateAdoptionDecision,
   formatFrameTimecode24,
   LIPSYNC_FPS,
+  type LipsyncEvalDocument,
   MOUTH_VISEME_META,
   MOUTH_VISEME_ORDER,
+  type MouthProposalParams,
   type MouthViseme,
   resolveActiveCharacterAndExpression,
   syncCharacterProfilesWithBible,
   verifyCharacterMouthIsolation,
 } from "./lipsyncEvalEngine";
 import {
+  buildLipsyncExportPayload,
+  countLipsyncTimingDiffs,
+  deleteCustomLipsyncRecipe,
+  exportLipsyncByFormat,
+  extractLipsyncTimingParams,
+  filterCelExposureRows,
+  filterLipsyncRecipes,
+  formatTimingParamsSummary,
+  importLipsyncJson,
+  LIPSYNC_CEL_FILTER_OPTIONS,
+  LIPSYNC_HISTORY_LIMIT,
+  type LipsyncCelFilter,
+  type LipsyncDuplicatePolicy,
+  type LipsyncExportFormat,
+  type LipsyncTimingParams,
+  type LipsyncTimingRecipe,
+  listAllLipsyncRecipes,
+  loadCustomLipsyncRecipes,
+  saveCustomLipsyncRecipes,
+  toggleFavoriteLipsyncRecipe,
+  upsertCustomLipsyncRecipe,
+} from "./lipsyncEvalExport";
+import {
+  LIPSYNC_EVAL_STORAGE_KEY,
   type LipsyncEvalSectionTab,
   lipsyncEvalActions,
   useLipsyncEvalState,
@@ -388,6 +425,28 @@ function CharacterFaceMonitor({
   );
 }
 
+interface CharacterHistoryBucket {
+  readonly past: readonly LipsyncEvalDocument[];
+  readonly future: readonly LipsyncEvalDocument[];
+}
+
+interface CharacterAbState {
+  readonly activeSlot: "A" | "B";
+  readonly slotA: LipsyncTimingParams;
+  readonly slotB: LipsyncTimingParams;
+}
+
+function persistDocumentSafe(doc: LipsyncEvalDocument): void {
+  if (typeof globalThis === "undefined") return;
+  const storage = (globalThis as { localStorage?: Storage }).localStorage;
+  if (!storage) return;
+  try {
+    storage.setItem(LIPSYNC_EVAL_STORAGE_KEY, JSON.stringify(doc));
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
+
 export function LipsyncEvalPanel({
   activeCutId,
   bibleEntries,
@@ -396,6 +455,44 @@ export function LipsyncEvalPanel({
 }: LipsyncEvalPanelProps) {
   const store = useLipsyncEvalState();
   const [copiedNotice, setCopiedNotice] = useState(false);
+
+  // Recipes state (persisted in localStorage with safe recovery)
+  const [recipeLoadState] = useState(() => loadCustomLipsyncRecipes());
+  const [customRecipes, setCustomRecipes] = useState<readonly LipsyncTimingRecipe[]>(
+    recipeLoadState.recipes,
+  );
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [recipeNameDraft, setRecipeNameDraft] = useState("");
+  const [recipeNoteDraft, setRecipeNoteDraft] = useState("");
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
+  const [recipeFeedback, setRecipeFeedback] = useState<{
+    readonly tone: "success" | "warning" | "danger";
+    readonly message: string;
+  } | null>(() =>
+    recipeLoadState.recovered
+      ? {
+          tone: "warning",
+          message: "破損した保存レシピを検出し、安全な初期状態へ復旧しました。",
+        }
+      : null,
+  );
+
+  // Share / Export / Import drawer state
+  const [shareOpen, setShareOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<LipsyncExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<LipsyncDuplicatePolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [shareFeedback, setShareFeedback] = useState<{
+    readonly tone: "success" | "warning" | "danger";
+    readonly message: string;
+  } | null>(null);
+
+  // Cel exposure sheet status filter
+  const [celFilter, setCelFilter] = useState<LipsyncCelFilter>("all");
+
+  // Per-character isolated Undo/Redo (max 50 steps) & A/B compare slots
+  const [historyByChar, setHistoryByChar] = useState<Record<string, CharacterHistoryBucket>>({});
+  const [abByChar, setAbByChar] = useState<Record<string, CharacterAbState>>({});
 
   const syncedCharacters = useMemo(
     () =>
@@ -496,9 +593,338 @@ export function LipsyncEvalPanel({
     }
   };
 
-  // Sample 10 key frames around current cursor for compact Cel Exposure Sheet preview
+  const activeCharId = activeCharacter.characterId;
+  const activeHistory: CharacterHistoryBucket = historyByChar[activeCharId] ?? {
+    past: [],
+    future: [],
+  };
+  const currentTimingParams = useMemo(
+    () => extractLipsyncTimingParams(effectiveDoc.mouthParams, effectiveDoc.blinkParams),
+    [effectiveDoc.mouthParams, effectiveDoc.blinkParams],
+  );
+  const activeAb: CharacterAbState = abByChar[activeCharId] ?? {
+    activeSlot: "A",
+    slotA: currentTimingParams,
+    slotB: currentTimingParams,
+  };
+  const abDiffCount = useMemo(
+    () => countLipsyncTimingDiffs(activeAb.slotA, activeAb.slotB),
+    [activeAb.slotA, activeAb.slotB],
+  );
+
+  const allRecipes = useMemo(() => listAllLipsyncRecipes(customRecipes), [customRecipes]);
+  const filteredRecipes = useMemo(
+    () => filterLipsyncRecipes(allRecipes, recipeSearchQuery),
+    [allRecipes, recipeSearchQuery],
+  );
+
+  const recordHistory = (snapshotDoc: LipsyncEvalDocument, charId: string) => {
+    const cloned = cloneLipsyncEvalDocument(snapshotDoc);
+    setHistoryByChar((prev) => {
+      const bucket = prev[charId] ?? { past: [], future: [] };
+      const nextPast = [...bucket.past, cloned].slice(-LIPSYNC_HISTORY_LIMIT);
+      return {
+        ...prev,
+        [charId]: { past: nextPast, future: [] },
+      };
+    });
+  };
+
+  const syncActiveAbSlot = (charId: string, nextParams: LipsyncTimingParams) => {
+    setAbByChar((prev) => {
+      const current = prev[charId] ?? {
+        activeSlot: "A" as const,
+        slotA: currentTimingParams,
+        slotB: currentTimingParams,
+      };
+      return {
+        ...prev,
+        [charId]:
+          current.activeSlot === "A"
+            ? { ...current, slotA: nextParams }
+            : { ...current, slotB: nextParams },
+      };
+    });
+  };
+
+  const handleUpdateMouthParams = (patch: Partial<MouthProposalParams>) => {
+    recordHistory(store.document, activeCharId);
+    const nextParams = extractLipsyncTimingParams(
+      { ...store.document.mouthParams, ...patch },
+      store.document.blinkParams,
+    );
+    syncActiveAbSlot(activeCharId, nextParams);
+    lipsyncEvalActions.updateMouthParamsAndRepropose(patch);
+  };
+
+  const handleUpdateBlinkParams = (patch: Partial<BlinkProposalParams>) => {
+    recordHistory(store.document, activeCharId);
+    const nextParams = extractLipsyncTimingParams(store.document.mouthParams, {
+      ...store.document.blinkParams,
+      ...patch,
+    });
+    syncActiveAbSlot(activeCharId, nextParams);
+    lipsyncEvalActions.updateBlinkParamsAndRepropose(patch);
+  };
+
+  const handleManualEditMouth = (frameIndex: number, viseme: MouthViseme) => {
+    recordHistory(store.document, activeCharId);
+    lipsyncEvalActions.manualEditMouth(frameIndex, viseme);
+  };
+
+  const handleManualEditBlink = (frameIndex: number, blinkState: BlinkState) => {
+    recordHistory(store.document, activeCharId);
+    lipsyncEvalActions.manualEditBlink(frameIndex, blinkState);
+  };
+
+  const handleToggleLockedHold = (frameIndex: number) => {
+    recordHistory(store.document, activeCharId);
+    lipsyncEvalActions.toggleLockedHold(frameIndex);
+  };
+
+  const handleSetMouthAdoption = (status: ChannelAdoptionStatus) => {
+    recordHistory(store.document, activeCharId);
+    lipsyncEvalActions.setMouthAdoption(status);
+  };
+
+  const handleSetBlinkAdoption = (status: ChannelAdoptionStatus) => {
+    recordHistory(store.document, activeCharId);
+    lipsyncEvalActions.setBlinkAdoption(status);
+  };
+
+  const handleApplyTimingParams = (
+    params: LipsyncTimingParams,
+    labelJa: string,
+    switchSlotTo?: "A" | "B",
+  ) => {
+    recordHistory(store.document, activeCharId);
+    setAbByChar((prev) => {
+      const current = prev[activeCharId] ?? {
+        activeSlot: "A" as const,
+        slotA: currentTimingParams,
+        slotB: currentTimingParams,
+      };
+      const slot = switchSlotTo ?? current.activeSlot;
+      if (switchSlotTo) {
+        return { ...prev, [activeCharId]: { ...current, activeSlot: switchSlotTo } };
+      }
+      return {
+        ...prev,
+        [activeCharId]:
+          slot === "A" ? { ...current, slotA: params } : { ...current, slotB: params },
+      };
+    });
+    lipsyncEvalActions.updateMouthParamsAndRepropose({
+      silenceGateThreshold: params.silenceGateThreshold,
+      vowelSensitivity: params.vowelSensitivity,
+      minHoldFrames: params.minHoldFrames,
+    });
+    lipsyncEvalActions.updateBlinkParamsAndRepropose({
+      minPauseFrames: params.minPauseFrames,
+      blinkCadenceFrames: params.blinkCadenceFrames,
+      blinkSensitivity: params.blinkSensitivity,
+    });
+    lipsyncEvalActions.setStatusBanner({
+      tone: "info",
+      message: `${labelJa}（${activeCharacter.characterNameJa}・別人物混入 0 件・手直し／止め保護を維持）。`,
+    });
+  };
+
+  const handleSwitchAbSlot = (targetSlot: "A" | "B") => {
+    if (activeAb.activeSlot === targetSlot) return;
+    const savedCurrent = activeAb;
+    const targetParams = targetSlot === "A" ? savedCurrent.slotA : savedCurrent.slotB;
+    handleApplyTimingParams(
+      targetParams,
+      `比較案を「案${targetSlot}」へ切り替えました（差分 ${countLipsyncTimingDiffs(savedCurrent.slotA, savedCurrent.slotB)}項目）`,
+      targetSlot,
+    );
+  };
+
+  const handleUndo = () => {
+    if (activeHistory.past.length === 0) return;
+    const targetDoc = cloneLipsyncEvalDocument(activeHistory.past[activeHistory.past.length - 1]);
+    const currentSnapshot = cloneLipsyncEvalDocument(store.document);
+    const nextPast = activeHistory.past.slice(0, -1);
+    const nextFuture = [currentSnapshot, ...activeHistory.future].slice(0, LIPSYNC_HISTORY_LIMIT);
+    const prevSection = store.activeSection;
+    const prevFrame = store.currentFrameIndex;
+
+    setHistoryByChar((prev) => ({
+      ...prev,
+      [activeCharId]: { past: nextPast, future: nextFuture },
+    }));
+    syncActiveAbSlot(
+      activeCharId,
+      extractLipsyncTimingParams(targetDoc.mouthParams, targetDoc.blinkParams),
+    );
+    persistDocumentSafe(targetDoc);
+    lipsyncEvalActions.resetStore(targetDoc);
+    lipsyncEvalActions.setActiveSection(prevSection);
+    lipsyncEvalActions.setCurrentFrameIndex(prevFrame);
+    lipsyncEvalActions.setStatusBanner({
+      tone: "info",
+      message: `${activeCharacter.characterNameJa}の操作を1手戻しました（残り戻せる手数 ${nextPast.length}）。`,
+    });
+  };
+
+  const handleRedo = () => {
+    if (activeHistory.future.length === 0) return;
+    const targetDoc = cloneLipsyncEvalDocument(activeHistory.future[0]);
+    const currentSnapshot = cloneLipsyncEvalDocument(store.document);
+    const nextPast = [...activeHistory.past, currentSnapshot].slice(-LIPSYNC_HISTORY_LIMIT);
+    const nextFuture = activeHistory.future.slice(1);
+    const prevSection = store.activeSection;
+    const prevFrame = store.currentFrameIndex;
+
+    setHistoryByChar((prev) => ({
+      ...prev,
+      [activeCharId]: { past: nextPast, future: nextFuture },
+    }));
+    syncActiveAbSlot(
+      activeCharId,
+      extractLipsyncTimingParams(targetDoc.mouthParams, targetDoc.blinkParams),
+    );
+    persistDocumentSafe(targetDoc);
+    lipsyncEvalActions.resetStore(targetDoc);
+    lipsyncEvalActions.setActiveSection(prevSection);
+    lipsyncEvalActions.setCurrentFrameIndex(prevFrame);
+    lipsyncEvalActions.setStatusBanner({
+      tone: "info",
+      message: `${activeCharacter.characterNameJa}の操作を1手やり直しました（残りやり直せる手数 ${nextFuture.length}）。`,
+    });
+  };
+
+  const handleResetEval = () => {
+    setHistoryByChar({});
+    setAbByChar({});
+    setCelFilter("all");
+    lipsyncEvalActions.resetStore();
+  };
+
+  const handleSaveRecipe = () => {
+    const res = upsertCustomLipsyncRecipe(customRecipes, {
+      name: recipeNameDraft,
+      note: recipeNoteDraft,
+      params: currentTimingParams,
+    });
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomLipsyncRecipes(res.recipes);
+    setRecipeNameDraft("");
+    setRecipeNoteDraft("");
+    setRecipeFeedback({
+      tone: res.adjustedCount > 0 ? "warning" : "success",
+      message: res.messageJa,
+    });
+  };
+
+  const handleToggleRecipeFavorite = (name: string) => {
+    const res = toggleFavoriteLipsyncRecipe(customRecipes, name);
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomLipsyncRecipes(res.recipes);
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
+  const handleDeleteRecipe = (name: string) => {
+    const res = deleteCustomLipsyncRecipe(customRecipes, name);
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomLipsyncRecipes(res.recipes);
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
+  const matchedSheetRows = useMemo(
+    () =>
+      filterCelExposureRows(
+        celExposureRows,
+        effectiveDoc.mouthFrames,
+        effectiveDoc.blinkFrames,
+        effectiveDoc.sample.frames,
+        celFilter,
+      ),
+    [
+      celExposureRows,
+      effectiveDoc.mouthFrames,
+      effectiveDoc.blinkFrames,
+      effectiveDoc.sample.frames,
+      celFilter,
+    ],
+  );
+
+  // When no filter is active, keep compact 10-frame window around current cursor;
+  // when filtered, show every matched frame inside a scrollable container.
   const sheetWindowStart = Math.max(0, Math.min(110, currentIdx - 3));
-  const visibleSheetRows = celExposureRows.slice(sheetWindowStart, sheetWindowStart + 10);
+  const visibleSheetRows =
+    celFilter === "all"
+      ? matchedSheetRows.slice(sheetWindowStart, sheetWindowStart + 10)
+      : matchedSheetRows;
+
+  const generateExportText = (fmt: LipsyncExportFormat) => {
+    const rowsToExport = celFilter === "all" ? celExposureRows : matchedSheetRows;
+    const payload = buildLipsyncExportPayload({
+      doc: effectiveDoc,
+      characterNameJa: activeCharacter.characterNameJa,
+      expressionNameJa: activeExpression.expressionNameJa,
+      adoptedVersionLabelJa: activeCharacter.adoptedVersionLabelJa,
+      cutCodeJa: activeCharacter.cutCodeJa,
+      activeSlotLabel: activeAb.activeSlot === "A" ? "案A" : "案B",
+      rows: rowsToExport,
+      customRecipes,
+    });
+    const text = exportLipsyncByFormat(payload, fmt);
+    setShareText(text);
+    const label = fmt === "csv" ? "CSV（UTF-8 BOM付）" : fmt === "json" ? "JSON" : "Markdown";
+    setShareFeedback({
+      tone: "success",
+      message: `${label} 形式で書き出しました（${rowsToExport.length} コマ・内部ID非露出）。`,
+    });
+  };
+
+  const handleCopyShareText = async () => {
+    if (!shareText.trim()) {
+      setShareFeedback({
+        tone: "warning",
+        message: "先に「書き出し」を押して出力を生成してください。",
+      });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+      }
+      setShareFeedback({ tone: "success", message: "出力内容をクリップボードへコピーしました。" });
+    } catch {
+      setShareFeedback({
+        tone: "warning",
+        message: "自動コピーできない環境のため、テキスト欄から選択してコピーしてください。",
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    const res = importLipsyncJson(shareText, customRecipes, importPolicy);
+    if (!res.ok) {
+      setShareFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomLipsyncRecipes(res.recipes);
+    setShareFeedback({
+      tone: res.adjustedCount > 0 || res.protectedCount > 0 ? "warning" : "success",
+      message: res.messageJa,
+    });
+  };
 
   return (
     <div
@@ -595,9 +1021,9 @@ export function LipsyncEvalPanel({
           <button
             type="button"
             data-testid="lipsync-reset-eval-btn"
-            onClick={() => lipsyncEvalActions.resetStore()}
+            onClick={handleResetEval}
             title="評価状態を初期状態へ戻す"
-            className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <RotateCcw className="h-3 w-3" />
             <span>初期化</span>
@@ -624,7 +1050,7 @@ export function LipsyncEvalPanel({
             type="button"
             onClick={() => lipsyncEvalActions.setStatusBanner(null)}
             aria-label="通知を閉じる"
-            className="shrink-0 opacity-80 hover:opacity-100"
+            className="shrink-0 rounded-[2px] p-0.5 text-current hover:bg-[var(--bg-hover)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -722,6 +1148,417 @@ export function LipsyncEvalPanel({
           </div>
         </div>
       </div>
+
+      {/* Compact Operations Bar: Undo/Redo, A/B Compare, Recipes, Share */}
+      <div
+        data-testid="lipsync-ops-bar"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subbar)] px-3 py-1.5 text-[10px]"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="lipsync-undo-btn"
+            disabled={activeHistory.past.length === 0}
+            onClick={handleUndo}
+            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+          >
+            <Undo2 className="h-3 w-3" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="lipsync-redo-btn"
+            disabled={activeHistory.future.length === 0}
+            onClick={handleRedo}
+            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+          >
+            <Redo2 className="h-3 w-3" />
+            <span>やり直す</span>
+          </button>
+          <span
+            data-testid="lipsync-history-count"
+            className="font-timecode shrink-0 whitespace-nowrap text-[var(--text-secondary)]"
+          >
+            履歴 {activeHistory.past.length}/{LIPSYNC_HISTORY_LIMIT}
+          </span>
+
+          <span className="mx-0.5 h-3.5 w-px bg-[var(--border-default)]" aria-hidden="true" />
+
+          <fieldset
+            aria-label="タイミング調整の二案比較"
+            className="m-0 flex shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+          >
+            <button
+              type="button"
+              data-testid="lipsync-ab-slot-a-btn"
+              onClick={() => handleSwitchAbSlot("A")}
+              className={`h-[18px] whitespace-nowrap rounded-[2px] px-2 font-semibold transition-colors ${
+                activeAb.activeSlot === "A"
+                  ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              案A
+            </button>
+            <button
+              type="button"
+              data-testid="lipsync-ab-slot-b-btn"
+              onClick={() => handleSwitchAbSlot("B")}
+              className={`h-[18px] whitespace-nowrap rounded-[2px] px-2 font-semibold transition-colors ${
+                activeAb.activeSlot === "B"
+                  ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              案B
+            </button>
+          </fieldset>
+          <span
+            data-testid="lipsync-ab-diff-badge"
+            className={`font-timecode shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 font-semibold ${
+              abDiffCount > 0 ? toneBadgeClass("amber") : toneBadgeClass("neutral")
+            }`}
+          >
+            差分 {abDiffCount}項目
+          </span>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="lipsync-recipes-toggle-btn"
+            aria-expanded={recipesOpen}
+            onClick={() => setRecipesOpen((prev) => !prev)}
+            className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 font-semibold ${
+              recipesOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Bookmark className="h-3 w-3" />
+            <span>定番レシピ ({allRecipes.length})</span>
+          </button>
+          <button
+            type="button"
+            data-testid="lipsync-share-toggle-btn"
+            aria-expanded={shareOpen}
+            onClick={() => setShareOpen((prev) => !prev)}
+            className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 font-semibold ${
+              shareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Share2 className="h-3 w-3" />
+            <span>検品表共有</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Timing Recipes Drawer */}
+      {recipesOpen && (
+        <div
+          data-testid="lipsync-recipes-drawer"
+          className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-[var(--text-primary)]">
+                定番タイミングレシピ（6項目・既定3種保護）
+              </span>
+              <span className="text-[var(--text-secondary)]">
+                現在値: {formatTimingParamsSummary(currentTimingParams)}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-secondary)]" />
+                <input
+                  type="text"
+                  data-testid="lipsync-recipe-search-input"
+                  aria-label="レシピ名・メモで検索"
+                  value={recipeSearchQuery}
+                  onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                  placeholder="名前・メモ検索"
+                  className="h-[24px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+              </div>
+              {recipeSearchQuery && (
+                <button
+                  type="button"
+                  data-testid="lipsync-recipe-search-clear-btn"
+                  onClick={() => setRecipeSearchQuery("")}
+                  className="h-[24px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  解除
+                </button>
+              )}
+              <span
+                data-testid="lipsync-recipe-match-count"
+                className="font-timecode whitespace-nowrap text-[var(--text-secondary)]"
+              >
+                表示 {filteredRecipes.length} / {allRecipes.length} 件
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <input
+              type="text"
+              data-testid="lipsync-recipe-name-input"
+              aria-label="保存するレシピ名"
+              value={recipeNameDraft}
+              onChange={(e) => setRecipeNameDraft(e.target.value)}
+              placeholder="新しいレシピ名（例: 朝の静かな独白）"
+              className="h-[26px] w-[210px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <input
+              type="text"
+              data-testid="lipsync-recipe-note-input"
+              aria-label="レシピのメモ"
+              value={recipeNoteDraft}
+              onChange={(e) => setRecipeNoteDraft(e.target.value)}
+              placeholder="用途メモ（任意）"
+              className="h-[26px] min-w-[180px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid="lipsync-recipe-save-btn"
+              onClick={handleSaveRecipe}
+              className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+            >
+              <Bookmark className="h-3 w-3" />
+              <span>現在値を保存</span>
+            </button>
+          </div>
+
+          {recipeFeedback && (
+            <div
+              data-testid="lipsync-recipe-feedback"
+              className={`mt-1.5 rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+                recipeFeedback.tone === "success"
+                  ? toneBadgeClass("emerald")
+                  : recipeFeedback.tone === "warning"
+                    ? toneBadgeClass("amber")
+                    : toneBadgeClass("danger")
+              }`}
+            >
+              {recipeFeedback.message}
+            </div>
+          )}
+
+          {filteredRecipes.length === 0 ? (
+            <div
+              data-testid="lipsync-recipe-empty"
+              className="mt-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-center text-[var(--text-secondary)]"
+            >
+              条件に一致するレシピはありません。「解除」で一覧へ戻れます。
+            </div>
+          ) : (
+            <div className="mt-2 grid max-h-[168px] grid-cols-1 gap-1.5 overflow-y-auto md:grid-cols-2 xl:grid-cols-3">
+              {filteredRecipes.map((recipe) => (
+                <div
+                  key={recipe.name}
+                  data-testid={`lipsync-recipe-card-${recipe.builtIn ? "builtin" : "custom"}`}
+                  className="flex flex-col justify-between gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {recipe.favorite && (
+                          <span
+                            className={`rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${toneBadgeClass("amber")}`}
+                          >
+                            ★ 固定
+                          </span>
+                        )}
+                        <span className="truncate font-semibold text-[var(--text-primary)]">
+                          {recipe.name}
+                        </span>
+                        {recipe.builtIn && (
+                          <span
+                            className={`rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${toneBadgeClass("blue")}`}
+                          >
+                            既定
+                          </span>
+                        )}
+                      </div>
+                      {recipe.note && (
+                        <div className="mt-0.5 truncate text-[var(--text-secondary)]">
+                          {recipe.note}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="font-timecode text-[10px] text-[var(--text-secondary)]">
+                    {formatTimingParamsSummary(recipe.params)}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center justify-end gap-1">
+                    {!recipe.builtIn && (
+                      <button
+                        type="button"
+                        data-testid="lipsync-recipe-fav-btn"
+                        aria-label={`${recipe.name}のお気に入りを切替`}
+                        onClick={() => handleToggleRecipeFavorite(recipe.name)}
+                        className={`flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 font-medium ${
+                          recipe.favorite
+                            ? toneBadgeClass("amber")
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className="h-3 w-3" />
+                        <span>{recipe.favorite ? "固定解除" : "お気に入り"}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="lipsync-recipe-apply-btn"
+                      onClick={() =>
+                        handleApplyTimingParams(
+                          recipe.params,
+                          `レシピ「${recipe.name}」を適用しました`,
+                        )
+                      }
+                      className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Check className="h-3 w-3" />
+                      <span>適用</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="lipsync-recipe-delete-btn"
+                      disabled={recipe.builtIn}
+                      title={
+                        recipe.builtIn
+                          ? "既定レシピは保護対象のため削除できません"
+                          : "このレシピを削除"
+                      }
+                      onClick={() => handleDeleteRecipe(recipe.name)}
+                      className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>{recipe.builtIn ? "保護" : "削除"}</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Collapsible Share / Export / Safe JSON Import Drawer */}
+      {shareOpen && (
+        <div
+          data-testid="lipsync-share-drawer"
+          className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-[var(--text-primary)]">
+                検品・セル露出表の共有（内部ID非露出）
+              </span>
+              <div
+                role="tablist"
+                aria-label="書き出し形式"
+                className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5"
+              >
+                {(
+                  [
+                    { id: "markdown", label: "Markdown" },
+                    { id: "csv", label: "CSV" },
+                    { id: "json", label: "JSON" },
+                  ] as const
+                ).map((fmt) => (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={exportFormat === fmt.id}
+                    data-testid={`lipsync-export-format-${fmt.id}`}
+                    onClick={() => setExportFormat(fmt.id)}
+                    className={`h-[18px] whitespace-nowrap rounded-[2px] px-2 font-semibold ${
+                      exportFormat === fmt.id
+                        ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {fmt.label}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center gap-1 text-[var(--text-secondary)]">
+                <span>重複時の扱い</span>
+                <select
+                  data-testid="lipsync-import-policy-select"
+                  value={importPolicy}
+                  onChange={(e) => setImportPolicy(e.target.value as LipsyncDuplicatePolicy)}
+                  className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)]"
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名追加</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="lipsync-export-generate-btn"
+                onClick={() => generateExportText(exportFormat)}
+                className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-3 w-3" />
+                <span>書き出し</span>
+              </button>
+              <button
+                type="button"
+                data-testid="lipsync-export-copy-btn"
+                onClick={() => void handleCopyShareText()}
+                className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <ClipboardCopy className="h-3 w-3" />
+                <span>コピー</span>
+              </button>
+              <button
+                type="button"
+                data-testid="lipsync-import-json-btn"
+                onClick={handleImportJson}
+                className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--bg-hover)]"
+              >
+                <Upload className="h-3 w-3" />
+                <span>JSON取り込み</span>
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            data-testid="lipsync-share-textarea"
+            aria-label="検品・セル露出表の入出力内容"
+            rows={5}
+            value={shareText}
+            onChange={(e) => setShareText(e.target.value)}
+            placeholder="「書き出し」で選択形式の検品表を生成します。JSON 形式のパックを貼り付けて「JSON取り込み」を押すとレシピを安全に取り込めます。"
+            className="mt-2 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+
+          {shareFeedback && (
+            <div
+              data-testid="lipsync-share-feedback"
+              className={`mt-1.5 rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+                shareFeedback.tone === "success"
+                  ? toneBadgeClass("emerald")
+                  : shareFeedback.tone === "warning"
+                    ? toneBadgeClass("amber")
+                    : toneBadgeClass("danger")
+              }`}
+            >
+              {shareFeedback.message}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Content Area by Section Tab */}
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3">
@@ -835,7 +1672,7 @@ export function LipsyncEvalPanel({
                   <button
                     type="button"
                     data-testid="lipsync-toggle-lock-hold-btn"
-                    onClick={() => lipsyncEvalActions.toggleLockedHold(currentIdx)}
+                    onClick={() => handleToggleLockedHold(currentIdx)}
                     className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold ${
                       currentIsLocked
                         ? toneBadgeClass("amber")
@@ -870,7 +1707,7 @@ export function LipsyncEvalPanel({
                           type="button"
                           data-testid={`lipsync-manual-mouth-${viseme}`}
                           disabled={!allowed}
-                          onClick={() => lipsyncEvalActions.manualEditMouth(currentIdx, viseme)}
+                          onClick={() => handleManualEditMouth(currentIdx, viseme)}
                           className={`h-[26px] rounded-[2px] border text-[11px] font-semibold transition-colors ${
                             selected
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
@@ -898,7 +1735,7 @@ export function LipsyncEvalPanel({
                           key={blinkState}
                           type="button"
                           data-testid={`lipsync-manual-blink-${blinkState}`}
-                          onClick={() => lipsyncEvalActions.manualEditBlink(currentIdx, blinkState)}
+                          onClick={() => handleManualEditBlink(currentIdx, blinkState)}
                           className={`h-[26px] rounded-[2px] border text-[10px] font-semibold transition-colors ${
                             selected
                               ? toneBadgeClass("purple")
@@ -953,7 +1790,7 @@ export function LipsyncEvalPanel({
                         step={0.01}
                         value={effectiveDoc.mouthParams.silenceGateThreshold}
                         onChange={(e) =>
-                          lipsyncEvalActions.updateMouthParamsAndRepropose({
+                          handleUpdateMouthParams({
                             silenceGateThreshold: Number(e.target.value),
                           })
                         }
@@ -972,7 +1809,7 @@ export function LipsyncEvalPanel({
                         step={0.1}
                         value={effectiveDoc.mouthParams.vowelSensitivity}
                         onChange={(e) =>
-                          lipsyncEvalActions.updateMouthParamsAndRepropose({
+                          handleUpdateMouthParams({
                             vowelSensitivity: Number(e.target.value),
                           })
                         }
@@ -991,7 +1828,7 @@ export function LipsyncEvalPanel({
                         step={1}
                         value={effectiveDoc.mouthParams.minHoldFrames}
                         onChange={(e) =>
-                          lipsyncEvalActions.updateMouthParamsAndRepropose({
+                          handleUpdateMouthParams({
                             minHoldFrames: Number(e.target.value),
                           })
                         }
@@ -1004,7 +1841,7 @@ export function LipsyncEvalPanel({
                     <button
                       type="button"
                       data-testid="lipsync-repropose-mouth-btn"
-                      onClick={() => lipsyncEvalActions.updateMouthParamsAndRepropose({})}
+                      onClick={() => handleUpdateMouthParams({})}
                       className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <RefreshCw className="h-3 w-3" />
@@ -1015,7 +1852,7 @@ export function LipsyncEvalPanel({
                       <button
                         type="button"
                         data-testid="lipsync-adopt-mouth-btn"
-                        onClick={() => lipsyncEvalActions.setMouthAdoption("adopted")}
+                        onClick={() => handleSetMouthAdoption("adopted")}
                         className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold ${
                           effectiveDoc.mouthAdoption === "adopted"
                             ? toneBadgeClass("emerald")
@@ -1028,7 +1865,7 @@ export function LipsyncEvalPanel({
                       <button
                         type="button"
                         data-testid="lipsync-reject-mouth-btn"
-                        onClick={() => lipsyncEvalActions.setMouthAdoption("rejected")}
+                        onClick={() => handleSetMouthAdoption("rejected")}
                         className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold ${
                           effectiveDoc.mouthAdoption === "rejected"
                             ? toneBadgeClass("danger")
@@ -1077,7 +1914,7 @@ export function LipsyncEvalPanel({
                         step={1}
                         value={effectiveDoc.blinkParams.minPauseFrames}
                         onChange={(e) =>
-                          lipsyncEvalActions.updateBlinkParamsAndRepropose({
+                          handleUpdateBlinkParams({
                             minPauseFrames: Number(e.target.value),
                           })
                         }
@@ -1096,7 +1933,7 @@ export function LipsyncEvalPanel({
                         step={2}
                         value={effectiveDoc.blinkParams.blinkCadenceFrames}
                         onChange={(e) =>
-                          lipsyncEvalActions.updateBlinkParamsAndRepropose({
+                          handleUpdateBlinkParams({
                             blinkCadenceFrames: Number(e.target.value),
                           })
                         }
@@ -1115,7 +1952,7 @@ export function LipsyncEvalPanel({
                         step={0.1}
                         value={effectiveDoc.blinkParams.blinkSensitivity}
                         onChange={(e) =>
-                          lipsyncEvalActions.updateBlinkParamsAndRepropose({
+                          handleUpdateBlinkParams({
                             blinkSensitivity: Number(e.target.value),
                           })
                         }
@@ -1128,7 +1965,7 @@ export function LipsyncEvalPanel({
                     <button
                       type="button"
                       data-testid="lipsync-repropose-blink-btn"
-                      onClick={() => lipsyncEvalActions.updateBlinkParamsAndRepropose({})}
+                      onClick={() => handleUpdateBlinkParams({})}
                       className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <RefreshCw className="h-3 w-3" />
@@ -1139,7 +1976,7 @@ export function LipsyncEvalPanel({
                       <button
                         type="button"
                         data-testid="lipsync-adopt-blink-btn"
-                        onClick={() => lipsyncEvalActions.setBlinkAdoption("adopted")}
+                        onClick={() => handleSetBlinkAdoption("adopted")}
                         className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold ${
                           effectiveDoc.blinkAdoption === "adopted"
                             ? toneBadgeClass("emerald")
@@ -1152,7 +1989,7 @@ export function LipsyncEvalPanel({
                       <button
                         type="button"
                         data-testid="lipsync-reject-blink-btn"
-                        onClick={() => lipsyncEvalActions.setBlinkAdoption("rejected")}
+                        onClick={() => handleSetBlinkAdoption("rejected")}
                         className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold ${
                           effectiveDoc.blinkAdoption === "rejected"
                             ? toneBadgeClass("danger")
@@ -1308,7 +2145,7 @@ export function LipsyncEvalPanel({
                   <span className="font-semibold text-[var(--text-primary)]">
                     セル露出指定変換プレビュー（採用チャネル＋手直し／手決め止めのみ変換）
                   </span>
-                  <div className="flex items-center gap-2 font-timecode text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center gap-2 font-timecode text-[var(--text-secondary)]">
                     <span data-testid="lipsync-applied-mouth-count">
                       口セル変換: {appliedMouthCelCount}/120
                     </span>
@@ -1317,7 +2154,52 @@ export function LipsyncEvalPanel({
                     </span>
                   </div>
                 </div>
-                <div className="overflow-x-auto">
+                <div
+                  data-testid="lipsync-cel-filter-bar"
+                  className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-[10px]"
+                >
+                  <div className="flex flex-wrap items-center gap-1">
+                    {LIPSYNC_CEL_FILTER_OPTIONS.map((opt) => {
+                      const active = celFilter === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          data-testid={`lipsync-cel-filter-${opt.value}`}
+                          aria-pressed={active}
+                          onClick={() => setCelFilter(opt.value)}
+                          className={`h-[22px] whitespace-nowrap rounded-[2px] border px-2 font-medium transition-colors ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--tone-blue-fg)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {opt.labelJa}
+                        </button>
+                      );
+                    })}
+                    {celFilter !== "all" && (
+                      <button
+                        type="button"
+                        data-testid="lipsync-cel-filter-clear-btn"
+                        onClick={() => setCelFilter("all")}
+                        className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        解除
+                      </button>
+                    )}
+                  </div>
+                  <span
+                    data-testid="lipsync-cel-filter-count"
+                    className="font-timecode whitespace-nowrap text-[var(--text-secondary)]"
+                  >
+                    表示 {matchedSheetRows.length} / {celExposureRows.length} コマ
+                    {celFilter === "all" ? "（カーソル付近10コマ）" : ""}
+                  </span>
+                </div>
+                <div
+                  className={`overflow-x-auto ${celFilter === "all" ? "" : "max-h-[260px] overflow-y-auto"}`}
+                >
                   <table className="w-full border-collapse text-left text-[10px]">
                     <thead>
                       <tr className="border-b border-[var(--border-default)] text-[var(--text-secondary)]">
@@ -1329,44 +2211,61 @@ export function LipsyncEvalPanel({
                       </tr>
                     </thead>
                     <tbody>
-                      {visibleSheetRows.map((row) => (
-                        <tr
-                          key={row.frameIndex}
-                          onClick={() => lipsyncEvalActions.setCurrentFrameIndex(row.frameIndex)}
-                          className={`cursor-pointer border-b border-[var(--border-subtle)] ${
-                            row.frameIndex === currentIdx
-                              ? "bg-[var(--accent-tint)]"
-                              : "hover:bg-[var(--bg-hover)]"
-                          }`}
-                        >
-                          <td className="font-timecode px-1.5 py-1 font-semibold">
-                            {row.frameNumber}F
-                          </td>
-                          <td className="font-timecode px-1.5 py-1 text-[var(--text-secondary)]">
-                            {row.timecodeJa}
-                          </td>
-                          <td className="px-1.5 py-1 font-medium">
-                            {row.mouthCelLabelJa ?? (
-                              <span className="text-[var(--text-muted)]">未適用（未採用）</span>
-                            )}
-                          </td>
-                          <td className="px-1.5 py-1 font-medium">
-                            {row.eyeCelLabelJa ?? (
-                              <span className="text-[var(--text-muted)]">未適用（未採用）</span>
-                            )}
-                          </td>
-                          <td className="px-1.5 py-1 text-[var(--text-secondary)]">
-                            {row.isLockedHold
-                              ? "手決め止め保護"
-                              : row.mouthSource === "manual_edit" || row.eyeSource === "manual_edit"
-                                ? "手動修正保護"
-                                : row.mouthSource === "adopted_proposal" ||
-                                    row.eyeSource === "adopted_proposal"
-                                  ? "採用候補を変換"
-                                  : "待機"}
+                      {visibleSheetRows.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={5}
+                            data-testid="lipsync-cel-empty-state"
+                            className="px-2 py-4 text-center text-[var(--text-secondary)]"
+                          >
+                            該当するコマはありません。「解除」で全コマ表示に戻れます。
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        visibleSheetRows.map((row) => (
+                          <tr
+                            key={row.frameIndex}
+                            onClick={() => lipsyncEvalActions.setCurrentFrameIndex(row.frameIndex)}
+                            className={`cursor-pointer border-b border-[var(--border-subtle)] ${
+                              row.frameIndex === currentIdx
+                                ? "bg-[var(--accent-tint)]"
+                                : "hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <td className="font-timecode px-1.5 py-1 font-semibold">
+                              {row.frameNumber}F
+                            </td>
+                            <td className="font-timecode px-1.5 py-1 text-[var(--text-secondary)]">
+                              {row.timecodeJa}
+                            </td>
+                            <td className="px-1.5 py-1 font-medium">
+                              {row.mouthCelLabelJa ?? (
+                                <span className="text-[var(--text-secondary)]">
+                                  未適用（未採用）
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-1.5 py-1 font-medium">
+                              {row.eyeCelLabelJa ?? (
+                                <span className="text-[var(--text-secondary)]">
+                                  未適用（未採用）
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-1.5 py-1 text-[var(--text-secondary)]">
+                              {row.isLockedHold
+                                ? "手決め止め保護"
+                                : row.mouthSource === "manual_edit" ||
+                                    row.eyeSource === "manual_edit"
+                                  ? "手動修正保護"
+                                  : row.mouthSource === "adopted_proposal" ||
+                                      row.eyeSource === "adopted_proposal"
+                                    ? "採用候補を変換"
+                                    : "待機"}
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
