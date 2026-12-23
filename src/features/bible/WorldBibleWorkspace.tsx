@@ -3,6 +3,7 @@ import {
   BookOpen,
   CalendarClock,
   Clapperboard,
+  Download,
   GitBranch,
   GitPullRequest,
   Library,
@@ -42,10 +43,12 @@ import {
 } from "./storyTimelineEngine";
 import { storyTimelineActions, useStoryTimelineState } from "./storyTimelineStore";
 import { WorldBibleEditor } from "./WorldBibleEditor";
+import { WorldBibleExchangeModal } from "./WorldBibleExchangeModal";
 import { WorldBibleSidebar } from "./WorldBibleSidebar";
 import { WorldGraphPanel } from "./WorldGraphPanel";
 import { WorldStageMapPanel } from "./WorldStageMapPanel";
 import {
+  collectWorldBibleTags,
   countMissingSamplesForEntry,
   countWorldBibleEntriesByKind,
   detectDuplicateBibleEntryTitles,
@@ -143,6 +146,7 @@ export function WorldBibleWorkspace({
   );
 
   const [tabOverride, setTabOverride] = useState<WorldBibleWorkspaceTab | null>(initialTab ?? null);
+  const [exchangeOpen, setExchangeOpen] = useState(false);
   const activeTab: WorldBibleWorkspaceTab = tabOverride ?? castingState.activeTab;
 
   const handleSwitchTab = useCallback((tab: WorldBibleWorkspaceTab) => {
@@ -224,12 +228,18 @@ export function WorldBibleWorkspace({
     [allVisibleEntries],
   );
 
+  const availableTags = useMemo(
+    () => collectWorldBibleTags(allVisibleEntries),
+    [allVisibleEntries],
+  );
+
   const filteredEntries = useMemo(
     () =>
       filterWorldBibleEntries(bibleState.entries, {
         context: effectiveContext,
         scopeFilter: bibleState.scopeFilter,
         kindFilter: bibleState.kindFilter,
+        tagFilter: bibleState.tagFilter,
         searchText: bibleState.searchText,
         onlyWithMissingSamples: bibleState.onlyWithMissingSamples,
         libraryEntries: libraryState.entries,
@@ -240,6 +250,7 @@ export function WorldBibleWorkspace({
       bibleState.onlyWithMissingSamples,
       bibleState.scopeFilter,
       bibleState.searchText,
+      bibleState.tagFilter,
       effectiveContext,
       libraryState.entries,
     ],
@@ -731,19 +742,30 @@ export function WorldBibleWorkspace({
           </div>
 
           {activeTab === "articles" && (
-            <button
-              type="button"
-              data-testid="world-bible-toolbar-add-btn"
-              onClick={() =>
-                handleCreateEntry(
-                  bibleState.kindFilter !== "all" ? bibleState.kindFilter : "character",
-                )
-              }
-              className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            >
-              <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
-              <span>設定を追加</span>
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid="world-bible-exchange-btn"
+                onClick={() => setExchangeOpen(true)}
+                className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>入出力</span>
+              </button>
+              <button
+                type="button"
+                data-testid="world-bible-toolbar-add-btn"
+                onClick={() =>
+                  handleCreateEntry(
+                    bibleState.kindFilter !== "all" ? bibleState.kindFilter : "character",
+                  )
+                }
+                className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>設定を追加</span>
+              </button>
+            </>
           )}
 
           {onOpenAssetLibrary && (
@@ -859,6 +881,9 @@ export function WorldBibleWorkspace({
             missingEntryCount={missingEntryCount}
             scopeFilter={bibleState.scopeFilter}
             kindFilter={bibleState.kindFilter}
+            tagFilter={bibleState.tagFilter}
+            availableTags={availableTags}
+            selectedEntryIds={bibleState.selectedEntryIds}
             searchText={bibleState.searchText}
             onlyWithMissingSamples={bibleState.onlyWithMissingSamples}
             libraryEntries={libraryState.entries}
@@ -866,6 +891,15 @@ export function WorldBibleWorkspace({
             onSelectEntry={(id) => worldBibleActions.selectEntry(id)}
             onChangeScopeFilter={(scope) => worldBibleActions.setScopeFilter(scope)}
             onChangeKindFilter={(kind) => worldBibleActions.setKindFilter(kind)}
+            onChangeTagFilter={(tag) => worldBibleActions.setTagFilter(tag)}
+            onToggleEntrySelection={(id) => worldBibleActions.toggleEntrySelection(id)}
+            onSelectAllVisible={(ids) => worldBibleActions.selectAllEntries(ids)}
+            onClearSelection={() => worldBibleActions.clearEntrySelection()}
+            onBulkSetScope={(ids, scope) => worldBibleActions.bulkSetScope(ids, scope)}
+            onBulkAddTag={(ids, tag) => worldBibleActions.bulkAddTag(ids, tag)}
+            onBulkRemoveTag={(ids, tag) => worldBibleActions.bulkRemoveTag(ids, tag)}
+            onBulkDuplicate={(ids) => worldBibleActions.bulkDuplicateEntries(ids)}
+            onBulkRemove={(ids) => worldBibleActions.bulkRemoveEntries(ids)}
             onChangeSearchText={(text) => worldBibleActions.setSearchText(text)}
             onToggleOnlyMissing={() =>
               worldBibleActions.setOnlyWithMissingSamples(!bibleState.onlyWithMissingSamples)
@@ -919,6 +953,17 @@ export function WorldBibleWorkspace({
           />
         </div>
       )}
+
+      <WorldBibleExchangeModal
+        open={exchangeOpen}
+        allEntries={allVisibleEntries}
+        filteredEntries={filteredEntries}
+        documentTitle={
+          effectiveContext.seriesTitle || effectiveContext.projectTitle || "設定資料仕様書"
+        }
+        onClose={() => setExchangeOpen(false)}
+        onImportJson={(rawJson, policy) => worldBibleActions.importEntriesFromJson(rawJson, policy)}
+      />
     </div>
   );
 }
