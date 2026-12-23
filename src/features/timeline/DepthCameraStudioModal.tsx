@@ -25,11 +25,12 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   blurFocusedTextEntryInModal,
   createDualBackdropCloseGuard,
 } from "../../app/modalFocusGuards";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel } from "../../app/timecode";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
@@ -66,6 +67,8 @@ import {
   exportDepthCameraMarkdown,
   importDepthCameraJson,
   loadDepthCameraPresets,
+  MAX_DEPTH_CAMERA_MEMO_LENGTH,
+  MAX_DEPTH_CAMERA_NAME_LENGTH,
   persistDepthCameraPresets,
   pushDepthCameraHistory,
   redoDepthCameraHistory,
@@ -84,6 +87,68 @@ export interface DepthCameraStudioModalProps {
   studio: StudioStateController;
   open: boolean;
   onClose: () => void;
+}
+
+const MAX_PRESET_NAME_BYTES = 192;
+const MAX_PRESET_MEMO_BYTES = 640;
+const MAX_SHARE_JSON_BYTES = 512 * 1024;
+const BLOB_REVOKE_DELAY_MS = 1000;
+const utf8Encoder = new TextEncoder();
+
+function getUtf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
+
+function hasDisallowedControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      (code >= 0x80 && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasDisallowedControlCharInJson(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+  depth = 0,
+): boolean {
+  if (depth > 64) return true;
+  if (typeof value === "string") return hasDisallowedControlChar(value);
+  if (!value || typeof value !== "object") return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (hasDisallowedControlCharInJson(item, seen, depth + 1)) return true;
+    }
+    return false;
+  }
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (hasDisallowedControlChar(key)) return true;
+    if (hasDisallowedControlCharInJson(entry, seen, depth + 1)) return true;
+  }
+  return false;
+}
+
+function isSelectElementFocused(): boolean {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement as { tagName?: string } | null;
+  return active?.tagName?.toUpperCase() === "SELECT";
+}
+
+function nextOccurrenceKey(counts: Map<string, number>, rawKey: string): string {
+  const count = (counts.get(rawKey) ?? 0) + 1;
+  counts.set(rawKey, count);
+  return `${rawKey}__${count}`;
 }
 
 interface TimelineVideoClipEntry {
@@ -212,15 +277,78 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
   const [shareText, setShareText] = useState("");
   const [shareFormat, setShareFormat] = useState<"md" | "csv" | "json">("json");
   const [toolFeedback, setToolFeedback] = useState<{
-    readonly tone: "ok" | "warn";
+    readonly tone: "ok" | "warn" | "error";
     readonly text: string;
   } | null>(null);
   const lastTrackedSnapshotRef = useRef<DepthCameraSnapshot | null>(null);
   const skipHistoryRef = useRef(false);
   const modalRootRef = useRef<HTMLDivElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const scopeEpochRef = useRef(0);
+  const copyInFlightRef = useRef(false);
+  const actionLocksRef = useRef({
+    save: false,
+    delete: false,
+    export: false,
+    copy: false,
+    import: false,
+  });
+  const feedbackTimerRef = useRef<number | null>(null);
+  const pendingRevokeRef = useRef<Map<string, number>>(new Map());
+  const escapeHoldConsumedRef = useRef(false);
+  const wasSliderDraggingRef = useRef(false);
+  const sliderNormalEndRef = useRef(true);
   const sliderDrafts = useStudioRangeSliderDrafts();
-  const { cancelActive: cancelSliderDrag, isAnyDragging: isSliderDragging } = sliderDrafts;
+  const { cancelActive: rawCancelSliderDrag, isAnyDragging: isSliderDragging } = sliderDrafts;
+  const cancelSliderDrag = useMemo(
+    () => (expectedPointerId?: number, suppressTrailingChanges?: boolean) => {
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+      return rawCancelSliderDrag(expectedPointerId, suppressTrailingChanges);
+    },
+    [rawCancelSliderDrag],
+  );
+  const bindTrackedRange = (
+    key: string,
+    originValue: number,
+    onCommit: (nextValue: number) => void,
+  ) => {
+    const binding = sliderDrafts.bindRange(key, originValue, undefined, (nextVal) => {
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+      if (Number.isFinite(nextVal)) {
+        onCommit(nextVal);
+      }
+    });
+    return {
+      ...binding,
+      onPointerDown: (event: React.PointerEvent<HTMLInputElement>) => {
+        if (event.button === 0) {
+          wasSliderDraggingRef.current = true;
+          sliderNormalEndRef.current = false;
+        }
+        binding.onPointerDown(event);
+      },
+      onPointerUp: (event: React.PointerEvent<HTMLInputElement>) => {
+        wasSliderDraggingRef.current = false;
+        sliderNormalEndRef.current = true;
+        binding.onPointerUp(event);
+      },
+      onPointerCancel: (event: React.PointerEvent<HTMLInputElement>) => {
+        wasSliderDraggingRef.current = false;
+        sliderNormalEndRef.current = true;
+        binding.onPointerCancel(event);
+      },
+      onLostPointerCapture: (event: React.PointerEvent<HTMLInputElement>) => {
+        wasSliderDraggingRef.current = false;
+        sliderNormalEndRef.current = true;
+        binding.onLostPointerCapture(event);
+      },
+    };
+  };
   const projectId = studio.project?.id ?? null;
   const playheadRef = useRef(studio.playheadMs);
   playheadRef.current = studio.playheadMs;
@@ -525,24 +653,79 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const isClosingRef = useRef(false);
+  const clearFeedbackTimer = useCallback(() => {
+    if (feedbackTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+  }, []);
+  const showFeedback = useCallback(
+    (tone: "ok" | "warn" | "error", text: string) => {
+      clearFeedbackTimer();
+      setToolFeedback({ tone, text });
+    },
+    [clearFeedbackTimer],
+  );
+  const runWithSyncLock = (key: keyof typeof actionLocksRef.current, fn: () => void): boolean => {
+    if (actionLocksRef.current[key]) return false;
+    actionLocksRef.current[key] = true;
+    queueMicrotask(() => {
+      actionLocksRef.current[key] = false;
+    });
+    fn();
+    return true;
+  };
   const backdropGuardRef = useRef<ReturnType<typeof createDualBackdropCloseGuard> | null>(null);
   if (!backdropGuardRef.current) {
     backdropGuardRef.current = createDualBackdropCloseGuard({
-      isBusy: () => isClosingRef.current,
+      isBusy: () => isClosingRef.current || copyInFlightRef.current,
       onClose: () => {
-        if (isClosingRef.current) return;
+        if (isClosingRef.current || copyInFlightRef.current) return;
         isClosingRef.current = true;
         onCloseRef.current();
       },
     });
   }
 
+  useEffect(() => {
+    mountedRef.current = true;
+    const revokeMap = pendingRevokeRef.current;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      if (feedbackTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+      for (const [url, timerId] of revokeMap.entries()) {
+        if (typeof window !== "undefined") window.clearTimeout(timerId);
+        try {
+          if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+            URL.revokeObjectURL(url);
+          }
+        } catch {
+          // 既に解放済みの URL 例外は無視
+        }
+      }
+      revokeMap.clear();
+    };
+  }, []);
+
   const prevGuardKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const key = `${open ? "1" : "0"}:${projectId ?? ""}`;
     if (prevGuardKeyRef.current !== key) {
       prevGuardKeyRef.current = key;
+      scopeEpochRef.current += 1;
       isClosingRef.current = false;
+      copyInFlightRef.current = false;
+      escapeHoldConsumedRef.current = false;
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+      if (feedbackTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
       backdropGuardRef.current?.reset();
     }
     return () => {
@@ -551,20 +734,89 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
   }, [open, projectId]);
 
   useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onCaptureKeyUp = (event: Event) => {
+      if ((event as KeyboardEvent).key === "Escape") {
+        escapeHoldConsumedRef.current = false;
+        if (!isSliderDragging()) {
+          wasSliderDraggingRef.current = false;
+          sliderNormalEndRef.current = true;
+        }
+      }
+    };
+    const onWindowBlur = () => {
+      escapeHoldConsumedRef.current = false;
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+    };
+    const onWindowPointerEnd = () => {
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        escapeHoldConsumedRef.current = false;
+        wasSliderDraggingRef.current = false;
+        sliderNormalEndRef.current = true;
+      }
+    };
+    window.addEventListener("keyup", onCaptureKeyUp, true);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("pointerup", onWindowPointerEnd, true);
+    window.addEventListener("pointercancel", onWindowPointerEnd, true);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      window.removeEventListener("keyup", onCaptureKeyUp, true);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("pointerup", onWindowPointerEnd, true);
+      window.removeEventListener("pointercancel", onWindowPointerEnd, true);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [open, isSliderDragging]);
+
+  const sliderDraftActive = isSliderDragging();
+  useEffect(() => {
+    if (wasSliderDraggingRef.current && !sliderNormalEndRef.current && !sliderDraftActive) {
+      wasSliderDraggingRef.current = false;
+      sliderNormalEndRef.current = true;
+      escapeHoldConsumedRef.current = true;
+    }
+  }, [sliderDraftActive]);
+
+  useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
+      if (escapeHoldConsumedRef.current) return;
+      if (isSelectElementFocused()) return;
+      if (copyInFlightRef.current) {
+        escapeHoldConsumedRef.current = true;
+        showFeedback("warn", "コピー処理中のため、完了するまで画面を閉じられません。");
+        return;
+      }
       if (isSliderDragging()) {
+        escapeHoldConsumedRef.current = true;
         cancelSliderDrag(undefined, true);
         return;
       }
+      if (wasSliderDraggingRef.current && !sliderNormalEndRef.current) {
+        wasSliderDraggingRef.current = false;
+        sliderNormalEndRef.current = true;
+        escapeHoldConsumedRef.current = true;
+        return;
+      }
       if (blurFocusedTextEntryInModal(modalRootRef.current)) {
+        escapeHoldConsumedRef.current = true;
         return;
       }
       if (isClosingRef.current) return;
       isClosingRef.current = true;
       onCloseRef.current();
     });
-  }, [cancelSliderDrag, isSliderDragging, open]);
+  }, [cancelSliderDrag, isSliderDragging, open, showFeedback]);
 
   if (!open) return null;
 
@@ -591,7 +843,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     if (!res.snapshot) return;
     setHistoryState(res.history);
     applySnapshotToStore(res.snapshot, true);
-    setToolFeedback({ tone: "ok", text: "1つ前のカメラ・ピント設定へ戻しました。" });
+    showFeedback("ok", "1つ前のカメラ・ピント設定へ戻しました。");
   };
 
   const handleRedoHistory = () => {
@@ -603,7 +855,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     if (!res.snapshot) return;
     setHistoryState(res.history);
     applySnapshotToStore(res.snapshot, true);
-    setToolFeedback({ tone: "ok", text: "取り消したカメラ・ピント設定をやり直しました。" });
+    showFeedback("ok", "取り消したカメラ・ピント設定をやり直しました。");
   };
 
   const handleRecordAbSlot = (label: "A" | "B") => {
@@ -614,13 +866,13 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     const slot = captureDepthCameraAbSlot(label, snapshot);
     if (label === "A") setSlotA(slot);
     else setSlotB(slot);
-    setToolFeedback({ tone: "ok", text: `演出案${label}を記録しました。` });
+    showFeedback("ok", `演出案${label}を記録しました。`);
   };
 
   const handleApplyAbSlot = (slot: DepthCameraAbSlot | null) => {
     if (!slot) return;
     applySnapshotToStore(slot.snapshot, false);
-    setToolFeedback({ tone: "ok", text: `演出案${slot.label}へ切り替えました。` });
+    showFeedback("ok", `演出案${slot.label}へ切り替えました。`);
   };
 
   const updateAndPersistPresets = (next: readonly DepthCameraPresetRecord[]) => {
@@ -629,21 +881,64 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
   };
 
   const handleSaveCustomPreset = () => {
-    const result = saveDepthCameraPreset(customPresets, {
-      name: presetNameInput,
-      memo: presetMemoInput,
-      camera: depthState.camera,
-      clipPlanes: effectiveClipPlanes,
-      orderedLayers,
+    runWithSyncLock("save", () => {
+      if (hasDisallowedControlChar(presetNameInput)) {
+        showFeedback("error", "設定名に制御文字や改行区切り文字は使用できません。");
+        return;
+      }
+      if (hasDisallowedControlChar(presetMemoInput)) {
+        showFeedback("error", "用途メモに制御文字や改行区切り文字は使用できません。");
+        return;
+      }
+      const trimmedName = presetNameInput.trim();
+      if (!trimmedName) {
+        showFeedback("error", "設定名を入力してください。");
+        return;
+      }
+      if (Array.from(trimmedName).length > MAX_DEPTH_CAMERA_NAME_LENGTH) {
+        showFeedback(
+          "error",
+          `設定名は ${MAX_DEPTH_CAMERA_NAME_LENGTH} 文字以内で入力してください。`,
+        );
+        return;
+      }
+      if (getUtf8ByteLength(trimmedName) > MAX_PRESET_NAME_BYTES) {
+        showFeedback(
+          "error",
+          `設定名は UTF-8 で ${MAX_PRESET_NAME_BYTES} バイト以内にしてください。`,
+        );
+        return;
+      }
+      if (Array.from(presetMemoInput.trim()).length > MAX_DEPTH_CAMERA_MEMO_LENGTH) {
+        showFeedback(
+          "error",
+          `用途メモは ${MAX_DEPTH_CAMERA_MEMO_LENGTH} 文字以内で入力してください。`,
+        );
+        return;
+      }
+      if (getUtf8ByteLength(presetMemoInput.trim()) > MAX_PRESET_MEMO_BYTES) {
+        showFeedback(
+          "error",
+          `用途メモは UTF-8 で ${MAX_PRESET_MEMO_BYTES} バイト以内にしてください。`,
+        );
+        return;
+      }
+      const result = saveDepthCameraPreset(customPresets, {
+        name: presetNameInput,
+        memo: presetMemoInput,
+        camera: depthState.camera,
+        clipPlanes: effectiveClipPlanes,
+        orderedLayers,
+      });
+      if (!result.ok) {
+        showFeedback("error", result.message);
+        return;
+      }
+      updateAndPersistPresets(result.presets);
+      setPresetNameInput("");
+      setPresetMemoInput("");
+      showFeedback("ok", result.message);
     });
-    if (!result.ok) {
-      setToolFeedback({ tone: "warn", text: result.message });
-      return;
-    }
-    updateAndPersistPresets(result.presets);
-    setPresetNameInput("");
-    setPresetMemoInput("");
-    setToolFeedback({ tone: "ok", text: result.message });
   };
 
   const handleApplyCustomPreset = (preset: DepthCameraPresetRecord) => {
@@ -652,7 +947,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
       orderedLayers.map((layer) => layer.id),
     );
     applySnapshotToStore(snapshot, false);
-    setToolFeedback({ tone: "ok", text: `独自カメラ設定「${preset.name}」を適用しました。` });
+    showFeedback("ok", `独自カメラ設定「${preset.name}」を適用しました。`);
   };
 
   const handleToggleFavorite = (presetId: string) => {
@@ -660,97 +955,177 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
   };
 
   const handleDeleteCustomPreset = (presetId: string) => {
-    const res = deleteDepthCameraPreset(customPresets, presetId);
-    if (!res.ok) {
-      setToolFeedback({ tone: "warn", text: res.message });
+    runWithSyncLock("delete", () => {
+      const res = deleteDepthCameraPreset(customPresets, presetId);
+      if (!res.ok) {
+        showFeedback("error", res.message);
+        return;
+      }
+      updateAndPersistPresets(res.presets);
+      showFeedback("ok", res.message);
+    });
+  };
+
+  const scheduleRevokeObjectUrl = (url: string) => {
+    if (typeof window === "undefined") {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // 既に解放済みの例外は無視
+      }
       return;
     }
-    updateAndPersistPresets(res.presets);
-    setToolFeedback({ tone: "ok", text: res.message });
+    const timerId = window.setTimeout(() => {
+      pendingRevokeRef.current.delete(url);
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // 既に解放済みの例外は無視
+      }
+    }, BLOB_REVOKE_DELAY_MS);
+    pendingRevokeRef.current.set(url, timerId);
   };
 
   const handleRunExport = (format: "md" | "csv" | "json", shouldDownload: boolean) => {
-    setShareFormat(format);
-    const res =
-      format === "md"
-        ? exportDepthCameraMarkdown(
-            depthState.camera,
-            effectiveClipPlanes,
-            orderedLayers,
-            customPresets,
-          )
-        : format === "csv"
-          ? exportDepthCameraCsv(
+    runWithSyncLock("export", () => {
+      setShareFormat(format);
+      const res =
+        format === "md"
+          ? exportDepthCameraMarkdown(
               depthState.camera,
               effectiveClipPlanes,
               orderedLayers,
               customPresets,
             )
-          : exportDepthCameraJson(customPresets);
-    if (!res.ok) {
-      setToolFeedback({ tone: "warn", text: res.message });
+          : format === "csv"
+            ? exportDepthCameraCsv(
+                depthState.camera,
+                effectiveClipPlanes,
+                orderedLayers,
+                customPresets,
+              )
+            : exportDepthCameraJson(customPresets);
+      if (!res.ok) {
+        showFeedback("error", res.message);
+        return;
+      }
+      setShareText(res.content);
+      showFeedback("ok", res.message);
+      if (shouldDownload && typeof document !== "undefined" && typeof URL !== "undefined") {
+        let createdUrl: string | null = null;
+        try {
+          if (typeof URL.createObjectURL !== "function") {
+            throw new Error("createObjectURL unavailable");
+          }
+          const mime =
+            format === "csv"
+              ? "text/csv;charset=utf-8"
+              : format === "md"
+                ? "text/markdown;charset=utf-8"
+                : "application/json;charset=utf-8";
+          const blob = new Blob([res.content], { type: mime });
+          createdUrl = URL.createObjectURL(blob);
+          const anchor = document.createElement("a");
+          anchor.href = createdUrl;
+          anchor.download = res.filename;
+          anchor.click();
+          scheduleRevokeObjectUrl(createdUrl);
+          createdUrl = null;
+        } catch {
+          if (createdUrl) {
+            scheduleRevokeObjectUrl(createdUrl);
+          }
+          showFeedback("error", "ファイル保存に失敗しました。コピーをご利用ください。");
+        }
+      }
+    });
+  };
+
+  const handleCopyShareText = async () => {
+    if (actionLocksRef.current.copy || copyInFlightRef.current) return;
+    actionLocksRef.current.copy = true;
+    queueMicrotask(() => {
+      actionLocksRef.current.copy = false;
+    });
+    clearFeedbackTimer();
+    if (!shareText.trim()) {
+      showFeedback("warn", "先に MD表 / CSV表 / JSON のいずれかを生成してください。");
       return;
     }
-    setShareText(res.content);
-    setToolFeedback({ tone: "ok", text: res.message });
-    if (shouldDownload && typeof document !== "undefined" && typeof URL !== "undefined") {
-      try {
-        const mime =
-          format === "csv"
-            ? "text/csv;charset=utf-8"
-            : format === "md"
-              ? "text/markdown;charset=utf-8"
-              : "application/json;charset=utf-8";
-        const blob = new Blob([res.content], { type: mime });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = res.filename;
-        anchor.click();
-        URL.revokeObjectURL(url);
-      } catch {
-        setToolFeedback({
-          tone: "warn",
-          text: "ファイル保存に失敗しました。コピーをご利用ください。",
-        });
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clipboard || typeof clipboard.writeText !== "function") {
+      showFeedback("error", "コピーに失敗しました。テキスト欄から直接コピーしてください。");
+      return;
+    }
+    const epoch = scopeEpochRef.current;
+    copyInFlightRef.current = true;
+    try {
+      await clipboard.writeText(shareText);
+      if (!mountedRef.current || !openRef.current || scopeEpochRef.current !== epoch) return;
+      showFeedback("ok", "出力内容をクリップボードへコピーしました。");
+      feedbackTimerRef.current = window.setTimeout(() => {
+        feedbackTimerRef.current = null;
+        if (!mountedRef.current || !openRef.current || scopeEpochRef.current !== epoch) return;
+        setToolFeedback((prev) =>
+          prev?.tone === "ok" && prev.text === "出力内容をクリップボードへコピーしました。"
+            ? null
+            : prev,
+        );
+      }, 2400);
+    } catch {
+      if (!mountedRef.current || !openRef.current || scopeEpochRef.current !== epoch) return;
+      showFeedback("error", "コピーに失敗しました。テキスト欄から直接コピーしてください。");
+    } finally {
+      if (scopeEpochRef.current === epoch) {
+        copyInFlightRef.current = false;
       }
     }
   };
 
-  const handleCopyShareText = async () => {
-    if (!shareText.trim()) {
-      setToolFeedback({
-        tone: "warn",
-        text: "先に MD表 / CSV表 / JSON のいずれかを生成してください。",
-      });
-      return;
-    }
-    try {
-      await navigator.clipboard?.writeText(shareText);
-      setToolFeedback({ tone: "ok", text: "出力内容をクリップボードへコピーしました。" });
-    } catch {
-      setToolFeedback({
-        tone: "warn",
-        text: "コピーに失敗しました。テキスト欄から直接コピーしてください。",
-      });
-    }
-  };
-
   const handleImportJson = () => {
-    if (!shareText.trim()) {
-      setToolFeedback({
-        tone: "warn",
-        text: "取り込む JSON テキストを入力欄へ貼り付けてください。",
-      });
-      return;
-    }
-    const res = importDepthCameraJson(shareText, customPresets, conflictPolicy);
-    if (!res.ok) {
-      setToolFeedback({ tone: "warn", text: res.message });
-      return;
-    }
-    updateAndPersistPresets(res.presets);
-    setToolFeedback({ tone: "ok", text: res.message });
+    runWithSyncLock("import", () => {
+      if (!shareText.trim()) {
+        showFeedback("error", "取り込む JSON テキストを入力欄へ貼り付けてください。");
+        return;
+      }
+      if (getUtf8ByteLength(shareText) > MAX_SHARE_JSON_BYTES) {
+        showFeedback(
+          "error",
+          `JSON の容量が上限（${Math.round(MAX_SHARE_JSON_BYTES / 1024)} KB）を超えています。`,
+        );
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(shareText);
+      } catch {
+        showFeedback("error", "JSON の形式が正しくありません。内容を確認してください。");
+        return;
+      }
+      if (hasDisallowedControlCharInJson(parsed)) {
+        showFeedback(
+          "error",
+          "JSON のキーまたは文字列値に制御文字が含まれているため取り込めません。",
+        );
+        return;
+      }
+      const res = importDepthCameraJson(shareText, customPresets, conflictPolicy);
+      if (!res.ok) {
+        showFeedback("error", res.message);
+        return;
+      }
+      if (res.added + res.overwritten + res.renamed === 0) {
+        showFeedback(
+          "error",
+          res.rejected > 0 || res.skipped > 0
+            ? `取り込まれた設定は 0 件でした（${res.message}）。下書きは保持しています。`
+            : "取り込み対象の設定が 0 件のため変更しませんでした。下書きは保持しています。",
+        );
+        return;
+      }
+      updateAndPersistPresets(res.presets);
+      showFeedback(res.rejected > 0 || res.sanitizedCount > 0 ? "warn" : "ok", res.message);
+    });
   };
 
   const activePlaneCount = Object.values(depthState.clipPlanes).filter((p) => p.enabled).length;
@@ -790,6 +1165,13 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
           depthZ: effectiveClipPlanes[d.id]?.depthZ ?? d.depthZ,
         }))
   ).sort((a, b) => a.depthZ - b.depthZ);
+
+  const diagramPlaneKeys = new Map<string, number>();
+  const videoEntryKeys = new Map<string, number>();
+  const filteredPresetKeys = new Map<string, number>();
+  const cameraKfKeys = new Map<string, number>();
+  const focusKfKeys = new Map<string, number>();
+  const focusTargetOptionKeys = new Map<string, number>();
 
   return (
     <div
@@ -871,6 +1253,10 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
               data-testid="depth-modal-close-btn"
               aria-label="多層カメラスタジオを閉じる"
               onClick={() => {
+                if (copyInFlightRef.current) {
+                  showFeedback("warn", "コピー処理中のため、完了するまで画面を閉じられません。");
+                  return;
+                }
                 if (isClosingRef.current) return;
                 isClosingRef.current = true;
                 onCloseRef.current();
@@ -990,13 +1376,15 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
 
         {toolFeedback && (
           <p
-            role="status"
+            role={toolFeedback.tone === "ok" ? "status" : "alert"}
             data-testid="depth-tool-feedback"
-            aria-live="polite"
+            aria-live={toolFeedback.tone === "ok" ? "polite" : "assertive"}
             className={`border-b border-[var(--border-subtle)] px-4 py-1 text-[10px] ${
               toolFeedback.tone === "ok"
                 ? "bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
-                : "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : toolFeedback.tone === "error"
+                  ? "bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
             }`}
           >
             {toolFeedback.text}
@@ -1015,6 +1403,13 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                 aria-label="独自カメラ設定名"
                 placeholder="設定名（例: 引き寄り二段視差）"
                 value={presetNameInput}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleSaveCustomPreset();
+                  }
+                }}
                 onChange={(e) => setPresetNameInput(e.target.value)}
                 className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
               />
@@ -1024,6 +1419,13 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                 aria-label="独自カメラ設定メモ"
                 placeholder="用途メモ（任意）"
                 value={presetMemoInput}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleSaveCustomPreset();
+                  }
+                }}
                 onChange={(e) => setPresetMemoInput(e.target.value)}
                 className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
               />
@@ -1078,7 +1480,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
               <div className="grid max-h-36 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
                 {filteredPresets.map((preset) => (
                   <div
-                    key={preset.id}
+                    key={nextOccurrenceKey(filteredPresetKeys, preset.id)}
                     data-testid="depth-custom-preset-card"
                     className="flex min-w-0 items-center gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5"
                   >
@@ -1251,7 +1653,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                       : ["__demo_bg__", "__demo_subject__", "__demo_fg__"],
                   )
                 }
-                className="flex items-center gap-1 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2.5 py-1 text-[10.5px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--tone-blue-bg-hover)]"
+                className="flex items-center gap-1 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--tone-blue-bg-hover)]"
               >
                 <Layers className="h-3.5 w-3.5" />
                 <span>前景・人物・背景を自動配置</span>
@@ -1262,7 +1664,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                 onClick={() =>
                   depthCameraStoreActions.applyLateralParallaxPreset(durationMs, subjectClipId)
                 }
-                className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
                 <Sparkles className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
                 <span>横移動で視差をつける</span>
@@ -1277,7 +1679,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                     backgroundClipId,
                   )
                 }
-                className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
                 <Focus className="h-3.5 w-3.5 text-[var(--status-ok)]" />
                 <span>人物寄り→遠景へピント移動</span>
@@ -1348,25 +1750,27 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                   step={50}
                   value={Math.min(durationMs, Math.max(0, studio.playheadMs))}
                   onChange={(e) => {
-                    const next = Number(e.target.value);
+                    const raw = e.target.value.trim();
+                    if (raw === "") return;
+                    const next = Number(raw);
                     if (Number.isFinite(next)) {
                       studio.setPlayheadMs(Math.max(0, Math.min(durationMs, next)));
                     }
                   }}
                   className="h-1.5 min-w-0 flex-1 accent-[var(--accent-focus)]"
                 />
-                <span className="shrink-0 text-[10.5px] font-medium text-[var(--text-primary)] tabular-nums">
+                <span className="shrink-0 text-[11px] font-medium text-[var(--text-primary)] tabular-nums">
                   {formatRulerLabel(studio.playheadMs)} / {formatRulerLabel(durationMs)}
                 </span>
               </div>
 
               {/* 上面奥行き図（カメラ・合焦帯・各面の Z 位置） */}
               <div className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2">
-                <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-[var(--text-secondary)]">
                   <span className="font-semibold text-[var(--text-primary)]">
                     上面奥行きマップ（左: 奥の背景 → 右: 手前の前景・カメラ）
                   </span>
-                  <span>緑帯＝ピントが合う範囲</span>
+                  <span className="shrink-0 whitespace-nowrap">緑帯＝ピントが合う範囲</span>
                 </div>
                 <svg
                   viewBox="0 0 520 132"
@@ -1442,7 +1846,10 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                     const halfPill = pillW / 2;
                     const clampedX = Math.max(halfPill + 4, Math.min(520 - halfPill - 4, x));
                     return (
-                      <g key={plane.key} data-testid={`depth-map-plane-${idx}`}>
+                      <g
+                        key={nextOccurrenceKey(diagramPlaneKeys, plane.key)}
+                        data-testid={`depth-map-plane-${idx}`}
+                      >
                         <line
                           x1={x}
                           y1={24}
@@ -1526,7 +1933,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
               {/* タブ 1: 奥行き配置 */}
               {activeControlTab === "layers" && (
                 <>
-                  <p className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                  <p className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
                     前景・人物・背景に異なる奥行き距離を割り当てると、1
                     台のカメラを動かすだけで手前ほど大きく動く視差と自然な遮蔽・ボケが得られます。
                   </p>
@@ -1544,7 +1951,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         const depthVal = plane?.enabled ? plane.depthZ : null;
                         return (
                           <button
-                            key={entry.clip.id}
+                            key={nextOccurrenceKey(videoEntryKeys, entry.clip.id)}
                             type="button"
                             data-testid={`depth-layer-row-${entry.trackOrder}`}
                             onClick={() => depthCameraStoreActions.selectClip(entry.clip.id)}
@@ -1579,7 +1986,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         <span className="truncate font-semibold text-[var(--text-primary)]">
                           選択素材: {selectedEntry.displayName}
                         </span>
-                        <label className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)]">
+                        <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
                           <input
                             type="checkbox"
                             checked={Boolean(depthState.clipPlanes[selectedEntry.clip.id]?.enabled)}
@@ -1651,10 +2058,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                                     max={3.2}
                                     step={0.1}
                                     value={depthZVal}
-                                    {...sliderDrafts.bindRange(
+                                    {...bindTrackedRange(
                                       `plane.${clipId}.depthZ`,
                                       committedPlane.depthZ,
-                                      undefined,
                                       (nextVal) =>
                                         depthCameraStoreActions.setClipPlane(clipId, {
                                           depthZ: nextVal,
@@ -1678,10 +2084,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                                       max={3.0}
                                       step={0.05}
                                       value={scaleVal}
-                                      {...sliderDrafts.bindRange(
+                                      {...bindTrackedRange(
                                         `plane.${clipId}.scale`,
                                         committedPlane.scale,
-                                        undefined,
                                         (nextVal) =>
                                           depthCameraStoreActions.setClipPlane(clipId, {
                                             scale: nextVal,
@@ -1703,10 +2108,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                                       max={2}
                                       step={0.05}
                                       value={offsetXVal}
-                                      {...sliderDrafts.bindRange(
+                                      {...bindTrackedRange(
                                         `plane.${clipId}.offsetX`,
                                         committedPlane.offsetX,
-                                        undefined,
                                         (nextVal) =>
                                           depthCameraStoreActions.setClipPlane(clipId, {
                                             offsetX: nextVal,
@@ -1720,7 +2124,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                             );
                           })()}
 
-                          <label className="flex items-center gap-2 text-[10.5px] text-[var(--text-secondary)]">
+                          <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
                             <input
                               type="checkbox"
                               checked={
@@ -1770,29 +2174,24 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                             max={max}
                             step={step}
                             value={displayVal}
-                            {...sliderDrafts.bindRange(
-                              `cam.pos.${axis}`,
-                              committedVal,
-                              undefined,
-                              (val) => {
-                                const latestCam = getDepthCameraState().camera;
-                                const nextPos: [number, number, number] = [
-                                  ...latestCam.cameraPosition,
-                                ];
-                                const nextTarget: [number, number, number] = [
-                                  ...latestCam.cameraTarget,
-                                ];
-                                nextPos[axis] = val;
-                                if (axis === 0 || axis === 1) {
-                                  nextTarget[axis] = val;
-                                }
-                                depthCameraStoreActions.updateCamera({
-                                  enabled: true,
-                                  cameraPosition: nextPos,
-                                  cameraTarget: nextTarget,
-                                });
-                              },
-                            )}
+                            {...bindTrackedRange(`cam.pos.${axis}`, committedVal, (val) => {
+                              const latestCam = getDepthCameraState().camera;
+                              const nextPos: [number, number, number] = [
+                                ...latestCam.cameraPosition,
+                              ];
+                              const nextTarget: [number, number, number] = [
+                                ...latestCam.cameraTarget,
+                              ];
+                              nextPos[axis] = val;
+                              if (axis === 0 || axis === 1) {
+                                nextTarget[axis] = val;
+                              }
+                              depthCameraStoreActions.updateCamera({
+                                enabled: true,
+                                cameraPosition: nextPos,
+                                cameraTarget: nextTarget,
+                              });
+                            })}
                             className="w-full accent-[var(--accent-focus)]"
                           />
                         </label>
@@ -1812,14 +2211,10 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         max={85}
                         step={1}
                         value={draftCamera.cameraFovYDeg}
-                        {...sliderDrafts.bindRange(
-                          "cam.fov",
-                          depthState.camera.cameraFovYDeg,
-                          undefined,
-                          (val) =>
-                            depthCameraStoreActions.updateCamera({
-                              cameraFovYDeg: val,
-                            }),
+                        {...bindTrackedRange("cam.fov", depthState.camera.cameraFovYDeg, (val) =>
+                          depthCameraStoreActions.updateCamera({
+                            cameraFovYDeg: val,
+                          }),
                         )}
                         className="w-full accent-[var(--accent-focus)]"
                       />
@@ -1860,7 +2255,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                       <div className="space-y-1">
                         {depthState.camera.cameraKeyframes.map((kf) => (
                           <div
-                            key={kf.timeMs}
+                            key={nextOccurrenceKey(cameraKfKeys, String(kf.timeMs))}
                             className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px] tabular-nums"
                           >
                             <button
@@ -1880,7 +2275,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                               onClick={() =>
                                 depthCameraStoreActions.removeCameraKeyframe(kf.timeMs)
                               }
-                              className="text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                              className="text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)]"
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -1900,7 +2295,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                       <span className="font-semibold text-[var(--text-primary)]">
                         被写界深度（ピントとボケ）
                       </span>
-                      <label className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-primary)]">
+                      <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-primary)]">
                         <input
                           type="checkbox"
                           data-testid="depth-dof-enabled-checkbox"
@@ -1957,7 +2352,10 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                                 label: demo.displayName,
                               }))
                           ).map((item) => (
-                            <option key={item.id} value={item.id}>
+                            <option
+                              key={nextOccurrenceKey(focusTargetOptionKeys, item.id)}
+                              value={item.id}
+                            >
                               {item.label}（距離 {(planeDepths[item.id] ?? 5.0).toFixed(1)}）
                             </option>
                           ))}
@@ -1978,10 +2376,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         max={14.0}
                         step={0.1}
                         value={draftCamera.dofFocusDistance}
-                        {...sliderDrafts.bindRange(
+                        {...bindTrackedRange(
                           "dof.distance",
                           depthState.camera.dofFocusDistance,
-                          undefined,
                           (val) =>
                             depthCameraStoreActions.updateCamera({
                               dofFocusMode: "manual",
@@ -2006,10 +2403,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                           max={4.0}
                           step={0.05}
                           value={draftCamera.dofFocusRange}
-                          {...sliderDrafts.bindRange(
+                          {...bindTrackedRange(
                             "dof.range",
                             depthState.camera.dofFocusRange,
-                            undefined,
                             (val) =>
                               depthCameraStoreActions.updateCamera({
                                 dofFocusRange: val,
@@ -2032,14 +2428,10 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                           max={20}
                           step={0.5}
                           value={draftCamera.dofBlurRadius}
-                          {...sliderDrafts.bindRange(
-                            "dof.blur",
-                            depthState.camera.dofBlurRadius,
-                            undefined,
-                            (val) =>
-                              depthCameraStoreActions.updateCamera({
-                                dofBlurRadius: val,
-                              }),
+                          {...bindTrackedRange("dof.blur", depthState.camera.dofBlurRadius, (val) =>
+                            depthCameraStoreActions.updateCamera({
+                              dofBlurRadius: val,
+                            }),
                           )}
                           className="w-full accent-[var(--accent-focus)]"
                         />
@@ -2092,7 +2484,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                             : `距離 ${kf.focusDistance.toFixed(1)}`;
                           return (
                             <div
-                              key={kf.timeMs}
+                              key={nextOccurrenceKey(focusKfKeys, String(kf.timeMs))}
                               className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px] tabular-nums"
                             >
                               <button
@@ -2112,7 +2504,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                                 onClick={() =>
                                   depthCameraStoreActions.removeFocusKeyframe(kf.timeMs)
                                 }
-                                className="text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                                className="text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)]"
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
