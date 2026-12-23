@@ -269,16 +269,16 @@ export function ToneCurveEditor({
     };
   }, [cleanupWindowFallback]);
 
-  // Cancel active drag cleanly if controlledCurve changes externally
-  const prevControlledCurveRef = useRef(controlledCurve);
+  // Cancel active drag cleanly if curve changes externally (controlled or uncontrolled)
+  const prevCurveRef = useRef(curve);
   useEffect(() => {
-    if (prevControlledCurveRef.current !== controlledCurve) {
-      prevControlledCurveRef.current = controlledCurve;
+    if (prevCurveRef.current !== curve) {
+      prevCurveRef.current = curve;
       if (dragControllerRef.current?.isDragging()) {
         dragControllerRef.current.cancel();
       }
     }
-  }, [controlledCurve]);
+  }, [curve]);
 
   const committedActivePoints = curve[activeChannel];
   const activePoints = draftPoints ?? committedActivePoints;
@@ -357,7 +357,7 @@ export function ToneCurveEditor({
   };
 
   const handleSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || dragControllerRef.current?.isDragging()) return;
     // Ignore if initiated directly on an existing control point handle
     if ((e.target as Element | null)?.getAttribute("data-curve-point") !== null) {
       return;
@@ -374,7 +374,7 @@ export function ToneCurveEditor({
   };
 
   const handlePointPointerDown = (e: ReactPointerEvent<SVGCircleElement>, index: number) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || dragControllerRef.current?.isDragging()) return;
     e.stopPropagation();
     const ctrl = dragControllerRef.current;
     if (!ctrl) return;

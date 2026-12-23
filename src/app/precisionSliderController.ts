@@ -62,7 +62,7 @@ export interface SliderInteractionConfig {
   onChange: (next: number) => void;
   onCommit?: (next: number) => void;
   onReleaseScrub?: (pointerId: number, captured: boolean) => void;
-  onForceCancel?: () => void;
+  onReleaseRange?: () => void;
 }
 
 interface ScrubSession {
@@ -195,20 +195,48 @@ export function createSliderInteractionController(initialConfig: SliderInteracti
     return true;
   };
 
-  const cancelRange = (pointerId?: number): boolean => {
+  const cancelRange = (pointerId?: number, terminal = true): boolean => {
     const session = rangeSession;
-    if (!session || session.cancelled) return false;
+    if (!session) return false;
     if (pointerId !== undefined && !matchesActivePointerId(session.pointerId, pointerId)) {
       return false;
     }
-    session.cancelled = true;
+    if (session.cancelled) {
+      if (terminal) {
+        rangeSession = null;
+        const cleanup = session.cleanupAbort;
+        session.cleanupAbort = null;
+        finishAbortCleanup(cleanup);
+        config.onReleaseRange?.();
+        return true;
+      }
+      return false;
+    }
     const cleanup = session.cleanupAbort;
     session.cleanupAbort = null;
-    finishAbortCleanup(cleanup);
+    if (terminal) {
+      // pointercancel / window blur / dispose 等は以降の pointerup が来ないため即座に破棄する
+      rangeSession = null;
+      finishAbortCleanup(cleanup);
+      config.onReleaseRange?.();
+    } else {
+      // Escape 時はボタンを押したまま発生し得る後続 change を抑止しつつ pointerup まで保持する
+      session.cancelled = true;
+      finishAbortCleanup(cleanup);
+    }
     if (!areSliderValuesEqual(session.lastVal, session.startVal)) {
       session.lastVal = session.startVal;
       config.onChange(session.startVal);
     }
+    return true;
+  };
+
+  const clearCancelledRange = (): boolean => {
+    if (!rangeSession?.cancelled) return false;
+    const cleanup = rangeSession.cleanupAbort;
+    rangeSession = null;
+    finishAbortCleanup(cleanup);
+    config.onReleaseRange?.();
     return true;
   };
 
@@ -217,14 +245,15 @@ export function createSliderInteractionController(initialConfig: SliderInteracti
       const prevCleanup = rangeSession.cleanupAbort;
       rangeSession = null;
       finishAbortCleanup(prevCleanup);
+      config.onReleaseRange?.();
     }
     if (scrubSession) {
       cancelScrub();
     }
     keyboardPendingCommit = null;
     const cleanupAbort = attachActiveDragAbortListeners({
-      onCancel: () => {
-        cancelRange(pointerId);
+      onCancel: (reason) => {
+        cancelRange(pointerId, reason === "blur");
       },
     });
     rangeSession = {
@@ -261,6 +290,7 @@ export function createSliderInteractionController(initialConfig: SliderInteracti
     const cleanup = session.cleanupAbort;
     session.cleanupAbort = null;
     finishAbortCleanup(cleanup);
+    config.onReleaseRange?.();
     if (!session.cancelled && !areSliderValuesEqual(session.lastVal, session.startVal)) {
       config.onCommit?.(session.lastVal);
       return true;
@@ -325,6 +355,7 @@ export function createSliderInteractionController(initialConfig: SliderInteracti
       const r = rangeSession;
       rangeSession = null;
       finishAbortCleanup(r.cleanupAbort);
+      config.onReleaseRange?.();
     }
     keyboardPendingCommit = null;
     editSession = { active: false, settled: true, startVal: 0 };
@@ -348,8 +379,7 @@ export function createSliderInteractionController(initialConfig: SliderInteracti
   const dispose = (): void => {
     if (scrubSession) cancelScrub();
     if (rangeSession) {
-      cancelRange();
-      rangeSession = null;
+      cancelRange(undefined, true);
     }
     keyboardPendingCommit = null;
     editSession = { active: false, settled: true, startVal: 0 };
@@ -368,6 +398,7 @@ export function createSliderInteractionController(initialConfig: SliderInteracti
     updateRange,
     endRange,
     cancelRange,
+    clearCancelledRange,
     handleRangeKeyUp,
     flushKeyboardCommit,
     beginEdit,

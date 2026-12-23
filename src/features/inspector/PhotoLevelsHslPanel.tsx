@@ -911,10 +911,18 @@ export function PhotoLevelsHslPanel({
   const hsl = controlledHsl ?? localHsl;
   const latestLevelsRef = useRef(levels);
   latestLevelsRef.current = levels;
+  const latestHslRef = useRef(hsl);
+  latestHslRef.current = hsl;
+  const activeHslBandRef = useRef(activeHslBand);
+  activeHslBandRef.current = activeHslBand;
   const latestControlledLevelsRef = useRef(controlledLevels);
   latestControlledLevelsRef.current = controlledLevels;
+  const latestControlledHslRef = useRef(controlledHsl);
+  latestControlledHslRef.current = controlledHsl;
   const latestOnLevelsChangeRef = useRef(onLevelsChange);
   latestOnLevelsChangeRef.current = onLevelsChange;
+  const latestOnHslChangeRef = useRef(onHslChange);
+  latestOnHslChangeRef.current = onHslChange;
 
   const inputTrackRef = useRef<SVGSVGElement>(null);
   const outputTrackRef = useRef<SVGSVGElement>(null);
@@ -934,6 +942,7 @@ export function PhotoLevelsHslPanel({
 
   const commitLevels = (next: LevelsState) => {
     if (areLevelsStatesEqual(next, latestLevelsRef.current)) return;
+    latestLevelsRef.current = next;
     if (!latestControlledLevelsRef.current) {
       setLocalLevels(next);
     }
@@ -941,11 +950,12 @@ export function PhotoLevelsHslPanel({
   };
 
   const commitHsl = (next: HslMixerState) => {
-    if (areHslMixerStatesEqual(next, hsl)) return;
-    if (!controlledHsl) {
+    if (areHslMixerStatesEqual(next, latestHslRef.current)) return;
+    latestHslRef.current = next;
+    if (!latestControlledHslRef.current) {
       setLocalHsl(next);
     }
-    onHslChange?.(next);
+    latestOnHslChangeRef.current?.(next);
   };
 
   const dragControllerRef = useRef<ReturnType<typeof createLevelsDragController> | null>(null);
@@ -1903,7 +1913,11 @@ export function PhotoLevelsHslPanel({
             precision={0}
             bipolar
             disabled={disabled}
-            onChange={(next) => commitHsl(updateHslBand(hsl, activeHslBand, { hue: next }))}
+            onChange={(next) =>
+              commitHsl(
+                updateHslBand(latestHslRef.current, activeHslBandRef.current, { hue: next }),
+              )
+            }
           />
           <InspectorSlider
             label="彩度 (Saturation)"
@@ -1915,7 +1929,13 @@ export function PhotoLevelsHslPanel({
             precision={0}
             bipolar
             disabled={disabled}
-            onChange={(next) => commitHsl(updateHslBand(hsl, activeHslBand, { saturation: next }))}
+            onChange={(next) =>
+              commitHsl(
+                updateHslBand(latestHslRef.current, activeHslBandRef.current, {
+                  saturation: next,
+                }),
+              )
+            }
           />
           <InspectorSlider
             label="輝度 (Lightness)"
@@ -1927,7 +1947,13 @@ export function PhotoLevelsHslPanel({
             precision={0}
             bipolar
             disabled={disabled}
-            onChange={(next) => commitHsl(updateHslBand(hsl, activeHslBand, { lightness: next }))}
+            onChange={(next) =>
+              commitHsl(
+                updateHslBand(latestHslRef.current, activeHslBandRef.current, {
+                  lightness: next,
+                }),
+              )
+            }
           />
         </div>
       </section>

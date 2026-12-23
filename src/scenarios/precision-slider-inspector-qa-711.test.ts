@@ -152,6 +152,7 @@ describe("Issue #711: 共用スライダー・トーンカーブ・カラーホ�
     try {
       const onChange = vi.fn();
       const onCommit = vi.fn();
+      const onReleaseRange = vi.fn();
       const ctrl = precisionSliderController.createSliderInteractionController({
         min: -3,
         max: 3,
@@ -159,6 +160,7 @@ describe("Issue #711: 共用スライダー・トーンカーブ・カラーホ�
         precision: 1,
         onChange,
         onCommit,
+        onReleaseRange,
       });
 
       // Step <= 0 never returns NaN
@@ -265,6 +267,59 @@ describe("Issue #711: 共用スライダー・トーンカーブ・カラーホ�
       ctrl.updateRange(0.5);
       ctrl.endRange(22);
       expect(onCommit).toHaveBeenCalledTimes(0);
+
+      // Blocking #1/#2/#3 regression:
+      // - wrong pointerId endRange/cancelRange must NOT fire onReleaseRange
+      // - terminal pointercancel / window blur clears session immediately & fires onReleaseRange
+      // - subsequent keyboard updateRange works immediately (not wedged by cancelled: true)
+      onChange.mockClear();
+      onCommit.mockClear();
+      onReleaseRange.mockClear();
+      ctrl.startRange(25, 0);
+      ctrl.updateRange(1.2);
+      expect(ctrl.endRange(99)).toBe(false);
+      expect(ctrl.cancelRange(99, true)).toBe(false);
+      expect(onReleaseRange).toHaveBeenCalledTimes(0);
+      expect(ctrl.cancelRange(25, true)).toBe(true);
+      expect(onReleaseRange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenLastCalledWith(0);
+      expect(onCommit).toHaveBeenCalledTimes(0);
+      // Keyboard arrow immediately after pointercancel MUST work
+      onChange.mockClear();
+      expect(ctrl.updateRange(0.3)).toBe(true);
+      expect(onChange).toHaveBeenLastCalledWith(0.3);
+      ctrl.handleRangeKeyUp("ArrowRight");
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onCommit).toHaveBeenCalledWith(0.3);
+
+      // Window blur terminal abort clears range session & calls onReleaseRange
+      onChange.mockClear();
+      onCommit.mockClear();
+      onReleaseRange.mockClear();
+      ctrl.startRange(26, 0);
+      ctrl.updateRange(1.4);
+      mockWin.dispatch("blur", {});
+      expect(onReleaseRange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenLastCalledWith(0);
+      expect(onCommit).toHaveBeenCalledTimes(0);
+      expect(ctrl.updateRange(0.4)).toBe(true);
+      ctrl.handleRangeKeyUp("ArrowRight");
+      expect(onCommit).toHaveBeenCalledWith(0.4);
+
+      // Escape non-terminal abort swallows trailing change, then clearCancelledRange unblocks keys
+      onChange.mockClear();
+      onCommit.mockClear();
+      onReleaseRange.mockClear();
+      ctrl.startRange(27, 0);
+      ctrl.updateRange(1.1);
+      expect(invokeTopModalEscapeHandler()).toBe(true);
+      expect(onChange).toHaveBeenLastCalledWith(0);
+      expect(ctrl.updateRange(2.2)).toBe(false);
+      expect(ctrl.clearCancelledRange()).toBe(true);
+      expect(onReleaseRange).toHaveBeenCalledTimes(1);
+      expect(ctrl.updateRange(0.5)).toBe(true);
+      ctrl.handleRangeKeyUp("ArrowRight");
+      expect(onCommit).toHaveBeenCalledWith(0.5);
 
       // Unrelated keyUp (Tab/Shift/Alt/Escape) produces 0 commits
       onChange.mockClear();
@@ -514,6 +569,29 @@ describe("Issue #711: 共用スライダー・トーンカーブ・カラーホ�
       ctrl.end(6);
       expect(onCommit).toHaveBeenCalledTimes(1);
       expect(onCommit).toHaveBeenCalledWith({ x: 0, y: 0, luma: -0.3 });
+
+      // Blocking #1/#2/#3 regression on luma slider:
+      onDraft.mockClear();
+      onCommit.mockClear();
+      onRelease.mockClear();
+      ctrl.startLuma(7, startVec);
+      ctrl.updateLuma(0.5);
+      expect(ctrl.end(99)).toBe(false);
+      expect(ctrl.cancel(99, true)).toBe(false);
+      expect(onRelease).toHaveBeenCalledTimes(0);
+      expect(ctrl.cancel(7, true)).toBe(true);
+      expect(onRelease).toHaveBeenCalledTimes(1);
+      expect(onRelease).toHaveBeenCalledWith("luma", 7, false);
+      expect(onCommit).toHaveBeenCalledTimes(0);
+
+      // Keyboard luma works immediately after terminal cancel AND return-to-origin clears pending
+      onDraft.mockClear();
+      onCommit.mockClear();
+      expect(ctrl.updateLuma(0.2, startVec)).toBe(true);
+      expect(ctrl.updateLuma(0, startVec)).toBe(false);
+      expect(onDraft).toHaveBeenLastCalledWith(null);
+      expect(ctrl.flushKeyboardLuma()).toBe(false);
+      expect(onCommit).toHaveBeenCalledTimes(0);
     } finally {
       unregisterModal();
       vi.unstubAllGlobals();

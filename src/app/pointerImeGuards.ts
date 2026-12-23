@@ -93,8 +93,10 @@ export function matchesActivePointerId(
   return activePointerId === null || activePointerId === eventPointerId;
 }
 
+export type DragAbortReason = "escape" | "blur";
+
 export interface ActiveDragAbortListenerOptions {
-  readonly onCancel: () => void;
+  readonly onCancel: (reason: DragAbortReason) => void;
   /**
    * 既定 `true`。`useStudioShortcuts` が登録したアプリ内モーダルの LIFO `Escape` スタックに
    * 優先登録し、ドラッグ中／数値入力中の `Escape` でモーダル閉鎖を先取りする。
@@ -132,13 +134,13 @@ export function attachActiveDragAbortListeners(
     }
   };
 
-  const triggerCancel = () => {
+  const triggerCancel = (reason: DragAbortReason) => {
     if (settled) return;
     settled = true;
     // onCancel が cleanup を呼ばない／遅延する／例外を投げても
     // 次の Escape で背後モーダルが閉じられるよう先に同期解除する。
     detachAll();
-    options.onCancel();
+    options.onCancel(reason);
   };
 
   const handleKeyDown = (event: KeyboardEvent) => {
@@ -146,15 +148,15 @@ export function attachActiveDragAbortListeners(
     if (isImeComposingKeyEvent(event)) return;
     event.preventDefault();
     event.stopPropagation();
-    triggerCancel();
+    triggerCancel("escape");
   };
 
   const handleBlur = () => {
-    triggerCancel();
+    triggerCancel("blur");
   };
 
   if (options.preemptModalEscape !== false) {
-    unregisterModalEscape = registerModalEscapeHandler(triggerCancel);
+    unregisterModalEscape = registerModalEscapeHandler(() => triggerCancel("escape"));
   }
   window.addEventListener("keydown", handleKeyDown, true);
   window.addEventListener("blur", handleBlur);

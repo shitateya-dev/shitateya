@@ -51,6 +51,7 @@ export function InspectorSlider({
   const inputRef = useRef<HTMLInputElement>(null);
   const labelButtonRef = useRef<HTMLButtonElement>(null);
   const editOpenedAtRef = useRef<number>(0);
+  const skipNextValueDblClickRef = useRef(false);
   const windowFallbackCleanupRef = useRef<(() => void) | null>(null);
   const rangeFallbackCleanupRef = useRef<(() => void) | null>(null);
 
@@ -85,6 +86,9 @@ export function InspectorSlider({
           releasePointerCaptureSafely(labelButtonRef.current, pointerId);
         }
       },
+      onReleaseRange: () => {
+        cleanupRangeFallback();
+      },
     });
   }
   controllerRef.current.updateConfig({
@@ -99,6 +103,9 @@ export function InspectorSlider({
       if (captured) {
         releasePointerCaptureSafely(labelButtonRef.current, pointerId);
       }
+    },
+    onReleaseRange: () => {
+      cleanupRangeFallback();
     },
   });
 
@@ -170,11 +177,15 @@ export function InspectorSlider({
       const onWinCancel = (ev: PointerEvent) => {
         ctrl.cancelScrub(ev.pointerId);
       };
-      window.addEventListener("pointermove", onWinMove);
+      if (!captured) {
+        window.addEventListener("pointermove", onWinMove);
+      }
       window.addEventListener("pointerup", onWinUp);
       window.addEventListener("pointercancel", onWinCancel);
       windowFallbackCleanupRef.current = () => {
-        window.removeEventListener("pointermove", onWinMove);
+        if (!captured) {
+          window.removeEventListener("pointermove", onWinMove);
+        }
         window.removeEventListener("pointerup", onWinUp);
         window.removeEventListener("pointercancel", onWinCancel);
       };
@@ -202,12 +213,10 @@ export function InspectorSlider({
     cleanupRangeFallback();
     if (typeof window !== "undefined") {
       const onWinUp = (ev: PointerEvent) => {
-        cleanupRangeFallback();
         ctrl.endRange(ev.pointerId);
       };
       const onWinCancel = (ev: PointerEvent) => {
-        cleanupRangeFallback();
-        ctrl.cancelRange(ev.pointerId);
+        ctrl.cancelRange(ev.pointerId, true);
       };
       window.addEventListener("pointerup", onWinUp);
       window.addEventListener("pointercancel", onWinCancel);
@@ -286,15 +295,23 @@ export function InspectorSlider({
               disabled={disabled}
               onClick={(e) => {
                 if (e.detail >= 2) {
+                  skipNextValueDblClickRef.current = true;
                   handleReset();
                   return;
                 }
+                skipNextValueDblClickRef.current = false;
                 editOpenedAtRef.current = Date.now();
                 controllerRef.current?.beginEdit(value);
                 setDraftText(value.toFixed(precision));
                 setEditing(true);
               }}
-              onDoubleClick={handleReset}
+              onDoubleClick={() => {
+                if (skipNextValueDblClickRef.current) {
+                  skipNextValueDblClickRef.current = false;
+                  return;
+                }
+                handleReset();
+              }}
               title="クリックで数値直接入力 (Enter 確定) / ダブルクリックで 0 リセット"
               aria-label={`${label} 数値 (${formatNumber(value)}${unit})`}
               className="min-w-[46px] rounded-[2px] border border-transparent px-1 py-0 text-right text-[11px] tabular-nums text-[var(--text-primary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -358,21 +375,32 @@ export function InspectorSlider({
             controllerRef.current?.updateRange(parsed);
           }}
           onPointerUp={(e) => {
-            cleanupRangeFallback();
             controllerRef.current?.endRange(e.pointerId);
           }}
           onPointerCancel={(e) => {
-            cleanupRangeFallback();
-            controllerRef.current?.cancelRange(e.pointerId);
+            controllerRef.current?.cancelRange(e.pointerId, true);
           }}
           onKeyDown={(e) => {
             if (isImeComposingKeyEvent(e)) return;
+            if (
+              e.key === "ArrowLeft" ||
+              e.key === "ArrowRight" ||
+              e.key === "ArrowUp" ||
+              e.key === "ArrowDown" ||
+              e.key === "Home" ||
+              e.key === "End" ||
+              e.key === "PageUp" ||
+              e.key === "PageDown"
+            ) {
+              controllerRef.current?.clearCancelledRange();
+            }
           }}
           onKeyUp={(e) => {
             if (isImeComposingKeyEvent(e)) return;
             controllerRef.current?.handleRangeKeyUp(e.key);
           }}
           onBlur={() => {
+            controllerRef.current?.clearCancelledRange();
             controllerRef.current?.flushKeyboardCommit();
           }}
           onDoubleClick={handleReset}

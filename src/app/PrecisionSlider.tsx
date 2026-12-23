@@ -60,6 +60,7 @@ export function PrecisionSlider({
   const numericInputRef = useRef<HTMLInputElement>(null);
   const labelButtonRef = useRef<HTMLButtonElement>(null);
   const editOpenedAtRef = useRef<number>(0);
+  const skipNextValueDblClickRef = useRef(false);
   const windowFallbackCleanupRef = useRef<(() => void) | null>(null);
   const rangeFallbackCleanupRef = useRef<(() => void) | null>(null);
 
@@ -94,6 +95,9 @@ export function PrecisionSlider({
           releasePointerCaptureSafely(labelButtonRef.current, pointerId);
         }
       },
+      onReleaseRange: () => {
+        cleanupRangeFallback();
+      },
     });
   }
   controllerRef.current.updateConfig({
@@ -108,6 +112,9 @@ export function PrecisionSlider({
       if (captured) {
         releasePointerCaptureSafely(labelButtonRef.current, pointerId);
       }
+    },
+    onReleaseRange: () => {
+      cleanupRangeFallback();
     },
   });
 
@@ -176,11 +183,15 @@ export function PrecisionSlider({
       const onWinCancel = (ev: PointerEvent) => {
         ctrl.cancelScrub(ev.pointerId);
       };
-      window.addEventListener("pointermove", onWinMove);
+      if (!captured) {
+        window.addEventListener("pointermove", onWinMove);
+      }
       window.addEventListener("pointerup", onWinUp);
       window.addEventListener("pointercancel", onWinCancel);
       windowFallbackCleanupRef.current = () => {
-        window.removeEventListener("pointermove", onWinMove);
+        if (!captured) {
+          window.removeEventListener("pointermove", onWinMove);
+        }
         window.removeEventListener("pointerup", onWinUp);
         window.removeEventListener("pointercancel", onWinCancel);
       };
@@ -208,12 +219,10 @@ export function PrecisionSlider({
     cleanupRangeFallback();
     if (typeof window !== "undefined") {
       const onWinUp = (ev: PointerEvent) => {
-        cleanupRangeFallback();
         ctrl.endRange(ev.pointerId);
       };
       const onWinCancel = (ev: PointerEvent) => {
-        cleanupRangeFallback();
-        ctrl.cancelRange(ev.pointerId);
+        ctrl.cancelRange(ev.pointerId, true);
       };
       window.addEventListener("pointerup", onWinUp);
       window.addEventListener("pointercancel", onWinCancel);
@@ -292,15 +301,23 @@ export function PrecisionSlider({
               disabled={disabled}
               onClick={(e) => {
                 if (e.detail >= 2) {
+                  skipNextValueDblClickRef.current = true;
                   handleReset();
                   return;
                 }
+                skipNextValueDblClickRef.current = false;
                 editOpenedAtRef.current = Date.now();
                 controllerRef.current?.beginEdit(value);
                 setDraftText(value.toFixed(precision));
                 setEditing(true);
               }}
-              onDoubleClick={handleReset}
+              onDoubleClick={() => {
+                if (skipNextValueDblClickRef.current) {
+                  skipNextValueDblClickRef.current = false;
+                  return;
+                }
+                handleReset();
+              }}
               title="クリックで直接入力 / ダブルクリックでリセット"
               className="min-w-[46px] rounded-[2px] px-1 py-0 text-right text-[11px] tabular-nums text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
             >
@@ -359,21 +376,32 @@ export function PrecisionSlider({
             controllerRef.current?.updateRange(parsed);
           }}
           onPointerUp={(e) => {
-            cleanupRangeFallback();
             controllerRef.current?.endRange(e.pointerId);
           }}
           onPointerCancel={(e) => {
-            cleanupRangeFallback();
-            controllerRef.current?.cancelRange(e.pointerId);
+            controllerRef.current?.cancelRange(e.pointerId, true);
           }}
           onKeyDown={(e) => {
             if (isImeComposingKeyEvent(e)) return;
+            if (
+              e.key === "ArrowLeft" ||
+              e.key === "ArrowRight" ||
+              e.key === "ArrowUp" ||
+              e.key === "ArrowDown" ||
+              e.key === "Home" ||
+              e.key === "End" ||
+              e.key === "PageUp" ||
+              e.key === "PageDown"
+            ) {
+              controllerRef.current?.clearCancelledRange();
+            }
           }}
           onKeyUp={(e) => {
             if (isImeComposingKeyEvent(e)) return;
             controllerRef.current?.handleRangeKeyUp(e.key);
           }}
           onBlur={() => {
+            controllerRef.current?.clearCancelledRange();
             controllerRef.current?.flushKeyboardCommit();
           }}
           onDoubleClick={handleReset}
