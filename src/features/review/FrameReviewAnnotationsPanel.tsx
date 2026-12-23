@@ -4,6 +4,7 @@ import {
   CheckCheck,
   Circle,
   Download,
+  Edit3,
   Image as ImageIcon,
   Layers,
   MapPin,
@@ -58,6 +59,7 @@ import {
 import {
   frameReviewStoreActions,
   getActiveFrameReviewBucket,
+  getFrameReviewStoreSnapshot,
   useFrameReviewStore,
 } from "./frameReviewStore";
 
@@ -164,9 +166,17 @@ export function FrameReviewAnnotationsPanel({
   const [importText, setImportText] = useState("");
   const [importMode, setImportMode] = useState<FrameReviewImportMode>("replace");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editBody, setEditBody] = useState("");
+  const [editAssignee, setEditAssignee] = useState("");
+  const [editVersion, setEditVersion] = useState("");
+  const [editPriority, setEditPriority] = useState<FrameReviewPriority>("medium");
 
   // Track created blob URLs & revoke timers for deterministic cleanup on unmount
+  const isMountedRef = useRef(true);
   const submitLockRef = useRef(false);
+  const lastInitializedPendingShapeRef = useRef<typeof store.pendingShape>(null);
   const blobCleanupsRef = useRef<Set<{ url: string; timer: ReturnType<typeof setTimeout> }>>(
     new Set(),
   );
@@ -193,8 +203,10 @@ export function FrameReviewAnnotationsPanel({
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const cleanups = blobCleanupsRef.current;
     return () => {
+      isMountedRef.current = false;
       for (const entry of cleanups) {
         clearTimeout(entry.timer);
         URL.revokeObjectURL(entry.url);
@@ -214,37 +226,41 @@ export function FrameReviewAnnotationsPanel({
       setImportOpen(false);
       setImportText("");
       setConfirmDeleteId(null);
+      setEditingId(null);
+      lastInitializedPendingShapeRef.current = null;
     }
   }, [projectId]);
 
-  // Sync draft frame bounds whenever a new pending shape is drawn on the overlay
+  // Initialize draft fields ONLY when a new pending shape is created — never overwrite user edits on playhead seek
   useEffect(() => {
-    if (store.pendingShape) {
-      const f = store.pendingStartFrame ?? currentFrame;
-      setDraftStartFrame(String(f));
-      setDraftEndFrame(String(f));
-      setDraftAuthor(store.defaultAuthor);
-      setDraftAssignee(store.defaultAssignee);
-      setDraftVersion(store.defaultVersionTag);
-      setDraftPriority(store.defaultPriority);
+    if (!store.pendingShape) {
+      lastInitializedPendingShapeRef.current = null;
+      return;
     }
-  }, [
-    currentFrame,
-    store.defaultAssignee,
-    store.defaultAuthor,
-    store.defaultPriority,
-    store.defaultVersionTag,
-    store.pendingShape,
-    store.pendingStartFrame,
-  ]);
+    if (lastInitializedPendingShapeRef.current === store.pendingShape) {
+      return;
+    }
+    lastInitializedPendingShapeRef.current = store.pendingShape;
+    const latest = getFrameReviewStoreSnapshot();
+    const f = latest.pendingStartFrame ?? currentFrame;
+    setDraftStartFrame(String(f));
+    setDraftEndFrame(String(f));
+    setDraftAuthor(latest.defaultAuthor);
+    setDraftAssignee(latest.defaultAssignee);
+    setDraftVersion(latest.defaultVersionTag);
+    setDraftPriority(latest.defaultPriority);
+  }, [currentFrame, store.pendingShape]);
 
-  // LIFO Escape handling: pending draft -> import drawer -> delete confirm -> panel close (overlay layout)
+  // LIFO Escape handling: pending draft -> edit form -> import drawer -> delete confirm -> panel close (overlay layout)
   useEffect(() => {
     if (!open) return;
     if (store.pendingShape) {
       return registerModalEscapeHandler(() => {
         frameReviewStoreActions.setPendingShape(null, null);
       });
+    }
+    if (editingId) {
+      return registerModalEscapeHandler(() => setEditingId(null));
     }
     if (importOpen) {
       return registerModalEscapeHandler(() => setImportOpen(false));
@@ -256,7 +272,7 @@ export function FrameReviewAnnotationsPanel({
       return registerModalEscapeHandler(() => onClose());
     }
     return undefined;
-  }, [confirmDeleteId, importOpen, layout, onClose, open, store.pendingShape]);
+  }, [confirmDeleteId, editingId, importOpen, layout, onClose, open, store.pendingShape]);
 
   const versionTags = useMemo(() => listUniqueVersionTags(annotations), [annotations]);
   const filteredAnnotations = useMemo(
@@ -269,7 +285,8 @@ export function FrameReviewAnnotationsPanel({
   );
 
   const handleCreateSubmit = () => {
-    if (!store.pendingShape || store.busy || submitLockRef.current) return;
+    const latest = getFrameReviewStoreSnapshot();
+    if (!latest.pendingShape || latest.busy || submitLockRef.current) return;
     const startFrame = parseStrictFrameDraft(draftStartFrame);
     const endFrame = parseStrictFrameDraft(draftEndFrame);
     if (startFrame === null || endFrame === null) {
@@ -286,8 +303,8 @@ export function FrameReviewAnnotationsPanel({
         {
           startFrame,
           endFrame,
-          shape: store.pendingShape,
-          colorToken: store.activeColorToken,
+          shape: latest.pendingShape,
+          colorToken: latest.activeColorToken,
           title: draftTitle,
           body: draftBody,
           author: draftAuthor,
@@ -307,8 +324,35 @@ export function FrameReviewAnnotationsPanel({
     }
   };
 
+  const handleStartEdit = (ann: FrameReviewAnnotation) => {
+    setEditingId(ann.id);
+    setEditTitle(ann.title);
+    setEditBody(ann.body);
+    setEditAssignee(ann.assignee);
+    setEditVersion(ann.versionTag);
+    setEditPriority(ann.priority);
+  };
+
+  const handleSaveEdit = (annId: string) => {
+    const res = frameReviewStoreActions.updateAnnotationContent(
+      annId,
+      {
+        title: editTitle,
+        body: editBody,
+        assignee: editAssignee,
+        versionTag: editVersion,
+        priority: editPriority,
+      },
+      rate,
+      projectId,
+    );
+    if (res.ok) {
+      setEditingId(null);
+    }
+  };
+
   const handleExportPng = async () => {
-    if (store.busy) return;
+    if (getFrameReviewStoreSnapshot().busy) return;
     frameReviewStoreActions.setBusy(true);
     try {
       const res = await renderAnnotatedFramePngBlob({
@@ -319,6 +363,7 @@ export function FrameReviewAnnotationsPanel({
         rate,
         annotations,
       });
+      if (!isMountedRef.current) return;
       if (!res.ok || !res.value) {
         frameReviewStoreActions.setError(res.error ?? "PNG 書き出しに失敗しました。");
         return;
@@ -967,6 +1012,18 @@ export function FrameReviewAnnotationsPanel({
                       </select>
                       <button
                         type="button"
+                        data-testid={`frame-review-edit-toggle-${ann.id}`}
+                        aria-label={`注釈 #${ann.pinNumber} を編集`}
+                        onClick={() =>
+                          editingId === ann.id ? setEditingId(null) : handleStartEdit(ann)
+                        }
+                        className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                        <span>編集</span>
+                      </button>
+                      <button
+                        type="button"
                         data-testid={`frame-review-reply-toggle-${ann.id}`}
                         onClick={() =>
                           setExpandedReplyId((prev) => (prev === ann.id ? null : ann.id))
@@ -1011,6 +1068,77 @@ export function FrameReviewAnnotationsPanel({
                       </button>
                     )}
                   </div>
+
+                  {/* Inline Content Edit Form */}
+                  {editingId === ann.id && (
+                    <div
+                      data-testid={`frame-review-edit-form-${ann.id}`}
+                      className="mt-1.5 flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-1.5"
+                    >
+                      <input
+                        type="text"
+                        data-testid={`frame-review-edit-title-${ann.id}`}
+                        maxLength={FRAME_REVIEW_MAX_TITLE_LEN}
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                      />
+                      <textarea
+                        data-testid={`frame-review-edit-body-${ann.id}`}
+                        rows={2}
+                        maxLength={FRAME_REVIEW_MAX_BODY_LEN}
+                        value={editBody}
+                        onChange={(e) => setEditBody(e.target.value)}
+                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] text-[var(--text-primary)]"
+                      />
+                      <div className="grid grid-cols-3 gap-1">
+                        <input
+                          type="text"
+                          aria-label="担当者"
+                          maxLength={FRAME_REVIEW_MAX_META_LEN}
+                          value={editAssignee}
+                          onChange={(e) => setEditAssignee(e.target.value)}
+                          className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)]"
+                        />
+                        <input
+                          type="text"
+                          aria-label="版タグ"
+                          maxLength={FRAME_REVIEW_MAX_VERSION_LEN}
+                          value={editVersion}
+                          onChange={(e) => setEditVersion(e.target.value)}
+                          className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)]"
+                        />
+                        <select
+                          aria-label="優先度"
+                          value={editPriority}
+                          onChange={(e) => setEditPriority(e.target.value as FrameReviewPriority)}
+                          className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
+                        >
+                          <option value="high">高</option>
+                          <option value="medium">中</option>
+                          <option value="low">低</option>
+                        </select>
+                      </div>
+                      <div className="flex justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)]"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`frame-review-edit-save-${ann.id}`}
+                          disabled={store.busy}
+                          onClick={() => handleSaveEdit(ann.id)}
+                          className="h-[22px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-canvas)] disabled:text-[var(--text-muted)]"
+                        >
+                          更新
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Thread Replies */}
                   {isRepliesExpanded && (

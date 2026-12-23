@@ -2978,11 +2978,21 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const handleGetFrameReviewMediaSource = useCallback((): FrameReviewMediaSource => {
     if (segmentVideoActive) {
       const activeVideo = activeVideoSlot === "a" ? videoSlotARef.current : videoSlotBRef.current;
-      if (activeVideo && activeVideo.readyState >= 2) {
+      if (
+        activeVideo &&
+        activeVideo.readyState >= 2 &&
+        activeVideo.videoWidth > 0 &&
+        activeVideo.videoHeight > 0
+      ) {
         return { kind: "video", element: activeVideo };
       }
     }
-    if (useTauriFrameImage && frameImageRef.current?.complete) {
+    if (
+      useTauriFrameImage &&
+      frameImageRef.current?.complete &&
+      frameImageRef.current.naturalWidth > 0 &&
+      frameImageRef.current.naturalHeight > 0
+    ) {
       return { kind: "image", element: frameImageRef.current };
     }
     if (canvasRef.current && canvasRef.current.width > 0 && canvasRef.current.height > 0) {
@@ -3372,7 +3382,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           title={`現在位置のコマ番号（0始まり / ${timeline.fps}fps）`}
           className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--text-secondary)] tabular-nums"
         >
-          {frameIndexForTimeMs(studio.playheadMs, timeline.fps)} コマ
+          {currentReviewFrame} コマ
         </span>
         {!isDualCompact && (
           <>

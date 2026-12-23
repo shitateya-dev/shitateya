@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import {
-  exportFrameReviewJson,
+  FRAME_REVIEW_MAX_ANNOTATIONS,
   FRAME_REVIEW_MAX_BODY_LEN,
   FRAME_REVIEW_MAX_META_LEN,
   FRAME_REVIEW_MAX_ONION_SKIN_RADIUS,
@@ -19,6 +19,7 @@ import {
   type FrameReviewTimelineRate,
   type FrameReviewTool,
   parseAndValidateFrameReviewPack,
+  serializeFrameReviewStoragePack,
   validateDraftInput,
 } from "./frameReviewEngine";
 
@@ -244,7 +245,18 @@ function persistBucketWithRollback(
     };
   }
 
-  const serialized = exportFrameReviewJson(bucket.annotations, bucket.nextPinNumber, rate);
+  const serialized = serializeFrameReviewStoragePack(
+    bucket.annotations,
+    bucket.nextPinNumber,
+    rate,
+  );
+  const preflight = parseAndValidateFrameReviewPack(serialized);
+  if (!preflight.ok) {
+    return {
+      ok: false,
+      error: `保存データの上限または整合性検査を超えたため、変更を保存せず巻き戻しました（${preflight.error ?? "形式不正"}）。`,
+    };
+  }
   const restorePrev = () => {
     try {
       if (hadPrev && prevRaw !== null) {
@@ -513,6 +525,11 @@ export const frameReviewStoreActions = {
     }
     const key = projectId !== undefined ? normalizeProjectKey(projectId) : state.activeProjectKey;
     const { bucket: prevBucket } = ensureBucketLoaded(key);
+    if (prevBucket.annotations.length >= FRAME_REVIEW_MAX_ANNOTATIONS) {
+      const error = `注釈件数が上限（${FRAME_REVIEW_MAX_ANNOTATIONS} 件）に達しているため追加できません。`;
+      updateState({ ...state, errorMessage: error });
+      return { ok: false, error };
+    }
     const now = new Date().toISOString();
     const valid = validation.value;
     const pinNumber = prevBucket.nextPinNumber;
@@ -562,6 +579,9 @@ export const frameReviewStoreActions = {
     rate?: FrameReviewTimelineRate | null,
     projectId?: string | null,
   ): FrameReviewMutationResult<true> {
+    if (state.busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後にもう一度お試しください。" };
+    }
     const key = projectId !== undefined ? normalizeProjectKey(projectId) : state.activeProjectKey;
     const { bucket: prevBucket } = ensureBucketLoaded(key);
     const target = prevBucket.annotations.find((item) => item.id === annotationId);
@@ -586,6 +606,9 @@ export const frameReviewStoreActions = {
     rate?: FrameReviewTimelineRate | null,
     projectId?: string | null,
   ): FrameReviewMutationResult<true> {
+    if (state.busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後にもう一度お試しください。" };
+    }
     const key = projectId !== undefined ? normalizeProjectKey(projectId) : state.activeProjectKey;
     const { bucket: prevBucket } = ensureBucketLoaded(key);
     const target = prevBucket.annotations.find((item) => item.id === annotationId);
@@ -642,6 +665,9 @@ export const frameReviewStoreActions = {
     rate?: FrameReviewTimelineRate | null,
     projectId?: string | null,
   ): FrameReviewMutationResult<FrameReviewReply> {
+    if (state.busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後にもう一度お試しください。" };
+    }
     const body = bodyRaw.trim();
     if (!body) {
       const error = "返信内容を入力してください。";
@@ -698,6 +724,9 @@ export const frameReviewStoreActions = {
     rate?: FrameReviewTimelineRate | null,
     projectId?: string | null,
   ): FrameReviewMutationResult<true> {
+    if (state.busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後にもう一度お試しください。" };
+    }
     const key = projectId !== undefined ? normalizeProjectKey(projectId) : state.activeProjectKey;
     const { bucket: prevBucket } = ensureBucketLoaded(key);
     const target = prevBucket.annotations.find((item) => item.id === annotationId);
@@ -723,6 +752,9 @@ export const frameReviewStoreActions = {
     rate?: FrameReviewTimelineRate | null,
     projectId?: string | null,
   ): FrameReviewMutationResult<number> {
+    if (state.busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後にもう一度お試しください。" };
+    }
     const key = projectId !== undefined ? normalizeProjectKey(projectId) : state.activeProjectKey;
     const { bucket: prevBucket } = ensureBucketLoaded(key);
     const idSet = new Set(targetIds);
@@ -757,6 +789,9 @@ export const frameReviewStoreActions = {
     rate?: FrameReviewTimelineRate | null,
     projectId?: string | null,
   ): FrameReviewMutationResult<number> {
+    if (state.busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後にもう一度お試しください。" };
+    }
     const validated = parseAndValidateFrameReviewPack(rawJson);
     if (!validated.ok || !validated.value) {
       updateState({ ...state, errorMessage: validated.error ?? "JSON の検証に失敗しました。" });
@@ -777,6 +812,11 @@ export const frameReviewStoreActions = {
         pack.annotations.reduce((max, a) => Math.max(max, a.pinNumber + 1), 1),
       );
     } else {
+      if (prevBucket.annotations.length + pack.annotations.length > FRAME_REVIEW_MAX_ANNOTATIONS) {
+        const error = `マージ後の注釈件数が上限（${FRAME_REVIEW_MAX_ANNOTATIONS} 件）を超えるため取り込みを中止しました。`;
+        updateState({ ...state, errorMessage: error });
+        return { ok: false, error };
+      }
       const existingIds = new Set(prevBucket.annotations.map((a) => a.id));
       for (const incoming of pack.annotations) {
         if (existingIds.has(incoming.id)) {
@@ -827,6 +867,9 @@ export const frameReviewStoreActions = {
     rate?: FrameReviewTimelineRate | null,
     projectId?: string | null,
   ): FrameReviewMutationResult<true> {
+    if (state.busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後にもう一度お試しください。" };
+    }
     const key = projectId !== undefined ? normalizeProjectKey(projectId) : state.activeProjectKey;
     const { bucket: prevBucket } = ensureBucketLoaded(key);
     if (prevBucket.past.length === 0) return { ok: false, error: "取り消す履歴がありません。" };
@@ -850,6 +893,9 @@ export const frameReviewStoreActions = {
     rate?: FrameReviewTimelineRate | null,
     projectId?: string | null,
   ): FrameReviewMutationResult<true> {
+    if (state.busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後にもう一度お試しください。" };
+    }
     const key = projectId !== undefined ? normalizeProjectKey(projectId) : state.activeProjectKey;
     const { bucket: prevBucket } = ensureBucketLoaded(key);
     if (prevBucket.future.length === 0) return { ok: false, error: "やり直す履歴がありません。" };

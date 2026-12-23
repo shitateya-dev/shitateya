@@ -319,12 +319,15 @@ export function stripControlChars(text: string, allowNewlines: boolean): string 
 export function redactLocalPaths(text: string): string {
   if (!text) return "";
   return text
-    .replace(/file:\/\/[^\s"'<>|)\]]+/gi, "[ローカルパス除去]")
-    .replace(/\\\\[A-Za-z0-9._-]+\\[^\s"'<>|)\]]+/g, "[ローカルパス除去]")
-    .replace(/[A-Za-z]:\\(?:[^\\\s"'<>|)\]]+\\)*[^\\\s"'<>|)\]]*/g, "[ローカルパス除去]")
+    .replace(/file:\/\/[^\s"'<>|)\]、。，．」』）]+/gi, "[ローカルパス除去]")
+    .replace(/\\\\[A-Za-z0-9._-]+\\[^\s"'<>|)\]、。，．」』）]+/g, "[ローカルパス除去]")
     .replace(
-      /(^|[\s([{"'=:;,])\/(?:Users|home|private\/var|var\/folders|tmp|opt|etc|mnt|media|Volumes)\/[^\s"'<>|)\]]+/g,
-      "$1[ローカルパス除去]",
+      /[A-Za-z]:(?:\\|\/)(?:[^\\\s"'<>|)\]、。，．」』）]+(?:\\|\/))*[^\\\s"'<>|)\]、。，．」』）]*/g,
+      "[ローカルパス除去]",
+    )
+    .replace(
+      /\/(?:Users|home|private\/var|var\/folders|tmp|opt|etc|mnt|media|Volumes)\/[^\s"'<>|)\]、。，．」』）]+/g,
+      "[ローカルパス除去]",
     );
 }
 
@@ -345,29 +348,34 @@ function perpendicularDistance(
   );
 }
 
-function simplifyDouglasPeuckerRecursive(
+/** Iterative Douglas-Peucker simplification (safe against call-stack overflow on long strokes). */
+function simplifyDouglasPeuckerIterative(
   points: readonly NormalizedPoint[],
   epsilon: number,
   keep: Uint8Array,
-  startIdx: number,
-  endIdx: number,
 ): void {
-  if (endIdx - startIdx <= 1) return;
-  let maxDist = -1;
-  let splitIdx = -1;
-  const start = points[startIdx];
-  const end = points[endIdx];
-  for (let i = startIdx + 1; i < endIdx; i += 1) {
-    const dist = perpendicularDistance(points[i], start, end);
-    if (dist > maxDist) {
-      maxDist = dist;
-      splitIdx = i;
+  const stack: Array<readonly [number, number]> = [[0, points.length - 1]];
+  while (stack.length > 0) {
+    const pair = stack.pop();
+    if (!pair) continue;
+    const [startIdx, endIdx] = pair;
+    if (endIdx - startIdx <= 1) continue;
+    let maxDist = -1;
+    let splitIdx = -1;
+    const start = points[startIdx];
+    const end = points[endIdx];
+    for (let i = startIdx + 1; i < endIdx; i += 1) {
+      const dist = perpendicularDistance(points[i], start, end);
+      if (dist > maxDist) {
+        maxDist = dist;
+        splitIdx = i;
+      }
     }
-  }
-  if (maxDist > epsilon && splitIdx > startIdx && splitIdx < endIdx) {
-    keep[splitIdx] = 1;
-    simplifyDouglasPeuckerRecursive(points, epsilon, keep, startIdx, splitIdx);
-    simplifyDouglasPeuckerRecursive(points, epsilon, keep, splitIdx, endIdx);
+    if (maxDist > epsilon && splitIdx > startIdx && splitIdx < endIdx) {
+      keep[splitIdx] = 1;
+      stack.push([startIdx, splitIdx]);
+      stack.push([splitIdx, endIdx]);
+    }
   }
 }
 
@@ -411,7 +419,7 @@ export function simplifyFreehandPoints(
     const keep = new Uint8Array(cleaned.length);
     keep[0] = 1;
     keep[cleaned.length - 1] = 1;
-    simplifyDouglasPeuckerRecursive(cleaned, safeEpsilon, keep, 0, cleaned.length - 1);
+    simplifyDouglasPeuckerIterative(cleaned, safeEpsilon, keep);
     simplified = cleaned.filter((_, i) => keep[i] === 1);
   } else {
     simplified = cleaned;
@@ -518,7 +526,7 @@ export function validateStrictShape(raw: unknown): FrameReviewValidationResult<F
     if (obj.w <= 0 || obj.h <= 0) {
       return { ok: false, error: "矩形・楕円の幅・高さは正の値である必要があります。" };
     }
-    if (obj.x + obj.w > 1 + 1e-6 || obj.y + obj.h > 1 + 1e-6) {
+    if (obj.x + obj.w > 1 || obj.y + obj.h > 1) {
       return { ok: false, error: "矩形・楕円がフレーム境界（0..1）をはみ出しています。" };
     }
     return { ok: true, value: { kind, x: obj.x, y: obj.y, w: obj.w, h: obj.h } };
@@ -543,6 +551,13 @@ export function validateStrictShape(raw: unknown): FrameReviewValidationResult<F
         return { ok: false, error: "手描き線の座標が 0..1 の範囲外または不正です。" };
       }
       points.push({ x: p.x, y: p.y });
+    }
+    let totalLen = 0;
+    for (let i = 1; i < points.length; i += 1) {
+      totalLen += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    }
+    if (totalLen < 0.001) {
+      return { ok: false, error: "手描き線の長さがゼロ（退化線）です。" };
     }
     return { ok: true, value: { kind: "freehand", points } };
   }
@@ -732,7 +747,8 @@ function hasFormulaInjectionPrefix(raw: string): boolean {
 }
 
 export function escapeReviewCsvCell(raw: string): string {
-  const isPlainNumber = /^-?\d+(?:\.\d+)?$/.test(raw.trim());
+  // Check plain numeric strictly against untrimmed raw so leading \t/\r/-/+ are never bypassed
+  const isPlainNumber = /^-?\d+(?:\.\d+)?$/.test(raw);
   const safe = !isPlainNumber && hasFormulaInjectionPrefix(raw) ? `'${raw}` : raw;
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;
@@ -747,20 +763,52 @@ function escapeReviewMarkdownCell(raw: string): string {
     .trim();
 }
 
+function clampSanitizedText(raw: string, maxLen: number, allowNewlines: boolean): string {
+  const cleaned = sanitizeExportText(raw, allowNewlines);
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
 function buildSanitizedExportAnnotation(ann: FrameReviewAnnotation): FrameReviewAnnotation {
   return {
     ...ann,
-    title: sanitizeExportText(ann.title, false),
-    body: sanitizeExportText(ann.body, true),
-    author: sanitizeExportText(ann.author, false),
-    assignee: sanitizeExportText(ann.assignee, false),
-    versionTag: sanitizeExportText(ann.versionTag, false),
+    title: clampSanitizedText(ann.title, FRAME_REVIEW_MAX_TITLE_LEN, false) || "[ローカルパス除去]",
+    body: clampSanitizedText(ann.body, FRAME_REVIEW_MAX_BODY_LEN, true) || "[ローカルパス除去]",
+    author: clampSanitizedText(ann.author, FRAME_REVIEW_MAX_META_LEN, false) || "確認者",
+    assignee: clampSanitizedText(ann.assignee, FRAME_REVIEW_MAX_META_LEN, false) || "未割当",
+    versionTag: clampSanitizedText(ann.versionTag, FRAME_REVIEW_MAX_VERSION_LEN, false) || "v1",
     replies: ann.replies.map((reply) => ({
       ...reply,
-      author: sanitizeExportText(reply.author, false),
-      body: sanitizeExportText(reply.body, true),
+      author: clampSanitizedText(reply.author, FRAME_REVIEW_MAX_META_LEN, false) || "確認者",
+      body: clampSanitizedText(reply.body, FRAME_REVIEW_MAX_BODY_LEN, true) || "[ローカルパス除去]",
     })),
   };
+}
+
+/**
+ * Serializes annotations for INTERNAL persistence WITHOUT mutating user text
+ * via `redactLocalPaths` (which would expand text length and cause reload failure).
+ */
+export function serializeFrameReviewStoragePack(
+  annotations: readonly FrameReviewAnnotation[],
+  nextPinNumber: number,
+  rate?: FrameReviewTimelineRate | null,
+): string {
+  const { rational, dropFrame } = resolveReviewRationalFps(rate);
+  const payload: FrameReviewPackPayload = {
+    schema: FRAME_REVIEW_PACK_SCHEMA,
+    exportedAt: new Date().toISOString(),
+    fps: rational.num / rational.den,
+    fpsNum: rational.num,
+    fpsDen: rational.den,
+    dropFrameTimecode: dropFrame,
+    nextPinNumber: Math.max(
+      1,
+      nextPinNumber,
+      annotations.reduce((max, a) => Math.max(max, a.pinNumber + 1), 1),
+    ),
+    annotations,
+  };
+  return JSON.stringify(payload);
 }
 
 export function exportFrameReviewJson(
@@ -867,6 +915,12 @@ function decodeJsonStringLiteralKey(rawKeyToken: string): string | null {
  * nesting depth, and excessive node count are rejected atomically.
  */
 export function scanRawJsonSafety(rawJson: string): FrameReviewValidationResult<true> {
+  if (getUtf8ByteLength(rawJson) > FRAME_REVIEW_MAX_IMPORT_BYTES) {
+    return {
+      ok: false,
+      error: `JSON サイズが上限（1 MiB / ${FRAME_REVIEW_MAX_IMPORT_BYTES} bytes）を超えています。`,
+    };
+  }
   const len = rawJson.length;
   let i = 0;
   let nodeCount = 0;
@@ -921,14 +975,21 @@ export function scanRawJsonSafety(rawJson: string): FrameReviewValidationResult<
     }
 
     if (ch === "}" || ch === "]") {
-      stack.pop();
+      const top = stack.pop();
+      const expected = ch === "}" ? "object" : "array";
+      if (!top || top.kind !== expected) {
+        return { ok: false, error: "JSON の括弧対応が不正です。" };
+      }
       i += 1;
       continue;
     }
 
     if (ch === ",") {
       const top = stack[stack.length - 1];
-      if (top && top.kind === "object") {
+      if (!top) {
+        return { ok: false, error: "JSON のカンマ位置が不正です。" };
+      }
+      if (top.kind === "object") {
         top.expectKey = true;
       }
       i += 1;
@@ -937,9 +998,10 @@ export function scanRawJsonSafety(rawJson: string): FrameReviewValidationResult<
 
     if (ch === ":") {
       const top = stack[stack.length - 1];
-      if (top && top.kind === "object") {
-        top.expectKey = false;
+      if (top?.kind !== "object") {
+        return { ok: false, error: "JSON のコロン位置が不正です。" };
       }
+      top.expectKey = false;
       i += 1;
       continue;
     }
@@ -948,6 +1010,7 @@ export function scanRawJsonSafety(rawJson: string): FrameReviewValidationResult<
       const start = i;
       i += 1;
       let escaped = false;
+      let closed = false;
       while (i < len) {
         const sc = rawJson[i];
         if (escaped) {
@@ -962,24 +1025,28 @@ export function scanRawJsonSafety(rawJson: string): FrameReviewValidationResult<
         }
         if (sc === '"') {
           i += 1;
+          closed = true;
           break;
         }
         i += 1;
       }
+      if (!closed) {
+        return { ok: false, error: "閉じられていない JSON 文字列が含まれています。" };
+      }
       const token = rawJson.slice(start, i);
+      const decoded = decodeJsonStringLiteralKey(token);
+      if (decoded === null) {
+        return { ok: false, error: "JSON 文字列またはエスケープ形式が不正です。" };
+      }
       const top = stack[stack.length - 1];
       if (top && top.kind === "object" && top.expectKey) {
-        const decodedKey = decodeJsonStringLiteralKey(token);
-        if (decodedKey === null) {
-          return { ok: false, error: "JSON キーの形式が不正です。" };
-        }
-        if (FORBIDDEN_POLLUTION_KEYS.has(decodedKey)) {
+        if (FORBIDDEN_POLLUTION_KEYS.has(decoded)) {
           return {
             ok: false,
-            error: `セキュリティ上禁止されたキー（${decodedKey}）が含まれているため取り込めません。`,
+            error: `セキュリティ上禁止されたキー（${decoded}）が含まれているため取り込めません。`,
           };
         }
-        if (hasControlChars(decodedKey, false)) {
+        if (hasControlChars(decoded, false)) {
           return {
             ok: false,
             error: "制御文字を含むキーが含まれているため取り込めません。",
@@ -1005,6 +1072,10 @@ export function scanRawJsonSafety(rawJson: string): FrameReviewValidationResult<
         error: `JSON のノード数が上限（${FRAME_REVIEW_MAX_JSON_NODES}）を超えています。`,
       };
     }
+  }
+
+  if (stack.length !== 0) {
+    return { ok: false, error: "閉じられていない JSON オブジェクトまたは配列があります。" };
   }
 
   return { ok: true, value: true };
@@ -1236,6 +1307,7 @@ export function parseAndValidateFrameReviewPack(
   }
 
   const seenIds = new Set<string>();
+  const seenPinNumbers = new Set<number>();
   const annotations: FrameReviewAnnotation[] = [];
   let maxPin = 0;
   for (const rawAnn of obj.annotations) {
@@ -1243,6 +1315,13 @@ export function parseAndValidateFrameReviewPack(
     if (!annRes.ok || !annRes.value) {
       return { ok: false, error: annRes.error ?? "注釈レコードの検証に失敗しました。" };
     }
+    if (seenPinNumbers.has(annRes.value.pinNumber)) {
+      return {
+        ok: false,
+        error: `重複した番号ピン（#${annRes.value.pinNumber}）が含まれています。`,
+      };
+    }
+    seenPinNumbers.add(annRes.value.pinNumber);
     annotations.push(annRes.value);
     if (annRes.value.pinNumber > maxPin) maxPin = annRes.value.pinNumber;
   }

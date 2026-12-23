@@ -1,11 +1,11 @@
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  attachActiveDragWindowGuards,
   isPrimaryPointerEvent,
   tryReleasePointerCaptureSafe,
   trySetPointerCaptureSafe,
 } from "../../app/studioCanvasPointerGuards";
-import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { MonitorCanvasRect } from "../timeline/monitorTransformMath";
 import {
   type FrameReviewAnnotation,
@@ -291,14 +291,18 @@ export function FrameReviewOverlay({
   pendingShape,
   onCompleteShape,
   onSelectAnnotation,
-  onCancelPending,
+  onCancelPending: _onCancelPending,
 }: FrameReviewOverlayProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const drawSessionRef = useRef<ActiveDrawSession | null>(null);
+  const cleanupDragGuardsRef = useRef<(() => void) | null>(null);
   const [draftShape, setDraftShape] = useState<FrameReviewShape | null>(null);
   const markerIdPrefix = useId().replace(/:/g, "");
 
   const cancelActiveDraw = useCallback(() => {
+    const cleanup = cleanupDragGuardsRef.current;
+    cleanupDragGuardsRef.current = null;
+    cleanup?.();
     const session = drawSessionRef.current;
     if (session) {
       tryReleasePointerCaptureSafe(session.captureTarget, session.pointerId);
@@ -314,22 +318,6 @@ export function FrameReviewOverlay({
     }
   }, [activeTool, canvasRect.height, canvasRect.width, cancelActiveDraw, enabled]);
 
-  // Recover cleanly on window blur or Escape (LIFO modal stack)
-  useEffect(() => {
-    if (!enabled) return;
-    const onBlur = () => cancelActiveDraw();
-    window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
-  }, [cancelActiveDraw, enabled]);
-
-  useEffect(() => {
-    if (!draftShape) return;
-    return registerModalEscapeHandler(() => {
-      cancelActiveDraw();
-      onCancelPending?.();
-    });
-  }, [cancelActiveDraw, draftShape, onCancelPending]);
-
   useEffect(() => () => cancelActiveDraw(), [cancelActiveDraw]);
 
   const visibleItems = useMemo(
@@ -338,6 +326,73 @@ export function FrameReviewOverlay({
   );
 
   const drawingActive = enabled && isDrawingTool(activeTool);
+
+  const finalizeActiveDraw = useCallback(
+    (clientX?: number, clientY?: number) => {
+      const cleanup = cleanupDragGuardsRef.current;
+      cleanupDragGuardsRef.current = null;
+      cleanup?.();
+      const session = drawSessionRef.current;
+      if (!session) return;
+      const el = overlayRef.current;
+      const pt =
+        el && clientX !== undefined && clientY !== undefined
+          ? toNormalizedCoords(clientX, clientY, el)
+          : null;
+      const endPt = pt ?? { x: session.currentX, y: session.currentY };
+      const finalPoints =
+        session.tool === "freehand" && pt ? [...session.points, pt] : session.points;
+      const finalized = normalizeDrawnShape(
+        session.tool,
+        { x: session.startX, y: session.startY },
+        endPt,
+        session.tool === "freehand" ? finalPoints : undefined,
+      );
+      tryReleasePointerCaptureSafe(session.captureTarget, session.pointerId);
+      drawSessionRef.current = null;
+      setDraftShape(null);
+      if (finalized) {
+        onCompleteShape(finalized);
+      }
+    },
+    [onCompleteShape],
+  );
+
+  const updateActiveDrawPoint = useCallback((clientX: number, clientY: number) => {
+    const session = drawSessionRef.current;
+    if (!session) return;
+    const el = overlayRef.current;
+    if (!el) return;
+    const pt = toNormalizedCoords(clientX, clientY, el);
+    if (!pt) return;
+
+    if (session.tool === "freehand") {
+      const prev = session.points[session.points.length - 1];
+      if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 0.0025) {
+        session.points.push(pt);
+      }
+      const nextSession: ActiveDrawSession = {
+        ...session,
+        currentX: pt.x,
+        currentY: pt.y,
+      };
+      drawSessionRef.current = nextSession;
+      if (nextSession.points.length >= 2) {
+        setDraftShape({ kind: "freehand", points: [...nextSession.points] });
+      }
+      return;
+    }
+
+    const nextSession: ActiveDrawSession = {
+      ...session,
+      currentX: pt.x,
+      currentY: pt.y,
+    };
+    drawSessionRef.current = nextSession;
+    setDraftShape(
+      normalizeDrawnShape(nextSession.tool, { x: nextSession.startX, y: nextSession.startY }, pt),
+    );
+  }, []);
 
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -369,64 +424,69 @@ export function FrameReviewOverlay({
         points: [pt],
         captureTarget: event.currentTarget,
       };
+      // Register LIFO Escape / blur / window pointer fallbacks once per drag session.
+      // Escape cancels ONLY the active drag and never dismisses an existing pending draft form.
+      cleanupDragGuardsRef.current?.();
+      cleanupDragGuardsRef.current = attachActiveDragWindowGuards({
+        onEscapeCancel: () => cancelActiveDraw(),
+        onBlurCancel: () => cancelActiveDraw(),
+        onPointerMove: (winEvent) => {
+          const active = drawSessionRef.current;
+          if (!active || active.pointerId !== winEvent.pointerId) return;
+          updateActiveDrawPoint(winEvent.clientX, winEvent.clientY);
+        },
+        onPointerUp: (winEvent) => {
+          const active = drawSessionRef.current;
+          if (!active || active.pointerId !== winEvent.pointerId) return;
+          finalizeActiveDraw(winEvent.clientX, winEvent.clientY);
+        },
+        onPointerCancel: (winEvent) => {
+          const active = drawSessionRef.current;
+          if (!active || active.pointerId !== winEvent.pointerId) return;
+          cancelActiveDraw();
+        },
+      });
       setDraftShape(normalizeDrawnShape(activeTool, pt, pt, [pt]));
     },
-    [activeTool, drawingActive, onCompleteShape],
+    [
+      activeTool,
+      cancelActiveDraw,
+      drawingActive,
+      finalizeActiveDraw,
+      onCompleteShape,
+      updateActiveDrawPoint,
+    ],
   );
 
-  const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    const session = drawSessionRef.current;
-    if (!session || session.pointerId !== event.pointerId) return;
-    const el = overlayRef.current;
-    if (!el) return;
-    const pt = toNormalizedCoords(event.clientX, event.clientY, el);
-    if (!pt) return;
-
-    event.preventDefault();
-    const nextPoints = session.tool === "freehand" ? [...session.points, pt] : session.points;
-    const nextSession: ActiveDrawSession = {
-      ...session,
-      currentX: pt.x,
-      currentY: pt.y,
-      points: nextPoints,
-    };
-    drawSessionRef.current = nextSession;
-    setDraftShape(
-      normalizeDrawnShape(
-        nextSession.tool,
-        { x: nextSession.startX, y: nextSession.startY },
-        pt,
-        nextSession.tool === "freehand" ? nextPoints : undefined,
-      ),
-    );
-  }, []);
+  const handlePointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const session = drawSessionRef.current;
+      if (!session || session.pointerId !== event.pointerId) return;
+      event.preventDefault();
+      updateActiveDrawPoint(event.clientX, event.clientY);
+    },
+    [updateActiveDrawPoint],
+  );
 
   const handlePointerUp = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const session = drawSessionRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
-      const el = overlayRef.current;
-      const pt = el ? toNormalizedCoords(event.clientX, event.clientY, el) : null;
-      const endPt = pt ?? { x: session.currentX, y: session.currentY };
-      const finalPoints =
-        session.tool === "freehand" && pt ? [...session.points, pt] : session.points;
-      const finalized = normalizeDrawnShape(
-        session.tool,
-        { x: session.startX, y: session.startY },
-        endPt,
-        session.tool === "freehand" ? finalPoints : undefined,
-      );
-      tryReleasePointerCaptureSafe(session.captureTarget, session.pointerId);
-      drawSessionRef.current = null;
-      setDraftShape(null);
-      if (finalized) {
-        onCompleteShape(finalized);
-      }
+      finalizeActiveDraw(event.clientX, event.clientY);
     },
-    [onCompleteShape],
+    [finalizeActiveDraw],
   );
 
   const handlePointerCancel = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const session = drawSessionRef.current;
+      if (!session || session.pointerId !== event.pointerId) return;
+      cancelActiveDraw();
+    },
+    [cancelActiveDraw],
+  );
+
+  const handleLostPointerCapture = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const session = drawSessionRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
@@ -465,6 +525,7 @@ export function FrameReviewOverlay({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handleLostPointerCapture}
       className={`absolute z-[18] select-none overflow-hidden ${
         drawingActive ? "cursor-crosshair pointer-events-auto touch-none" : "pointer-events-none"
       }`}

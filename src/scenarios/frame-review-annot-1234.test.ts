@@ -13,8 +13,10 @@ import {
   exportFrameReviewCsv,
   exportFrameReviewJson,
   exportFrameReviewMarkdown,
+  FRAME_REVIEW_MAX_BODY_LEN,
   FRAME_REVIEW_MAX_FREEHAND_POINTS,
   FRAME_REVIEW_MAX_IMPORT_BYTES,
+  FRAME_REVIEW_MAX_TITLE_LEN,
   FRAME_REVIEW_PACK_SCHEMA,
   FRAME_REVIEW_UNDO_LIMIT,
   filterFrameReviewAnnotations,
@@ -26,8 +28,10 @@ import {
   playheadMsFromFrameIndex,
   redactLocalPaths,
   resolveVisibleAnnotationsAtFrame,
+  scanRawJsonSafety,
   simplifyFreehandPoints,
   validateDraftInput,
+  validateStrictShape,
 } from "../features/review/frameReviewEngine";
 import {
   FRAME_REVIEW_STORAGE_PREFIX,
@@ -308,6 +312,20 @@ describe("Issue #1234: プレビュー画面への直接フレーム注釈・空
     const msAt1800 = playheadMsFromFrameIndex(1800, dfRate);
     expect(frameIndexFromPlayheadMs(msAt1800, dfRate)).toBe(1800);
 
+    // P1 #2: ProgramMonitor の program-monitor-frame-badge が分数 FPS（29.97）でも開始フレーム 1800 と完全一致する
+    const dfTimeline = makeTimeline({
+      fps: 30,
+      fpsNum: 30_000,
+      fpsDen: 1_001,
+      dropFrameTimecode: true,
+    });
+    const dfStudio = {
+      ...makeStudioStub("proj_df", 1280, dfTimeline),
+      playheadMs: msAt1800,
+    } as unknown as StudioStateController;
+    const dfMonitorHtml = renderToStaticMarkup(createElement(ProgramMonitor, { studio: dfStudio }));
+    expect(dfMonitorHtml).toContain("1800 コマ");
+
     // 閉区間距離: [10, 15] に対し 9 -> 1, 10 -> 0, 15 -> 0, 16 -> 1, 18 -> 3
     expect(frameDistanceToRange(9, 10, 15)).toBe(1);
     expect(frameDistanceToRange(10, 10, 15)).toBe(0);
@@ -551,6 +569,104 @@ describe("Issue #1234: プレビュー画面への直接フレーム注釈・空
       getActiveFrameReviewBucket(getFrameReviewStoreSnapshot(), "proj_corrupt").annotations,
     ).toHaveLength(0);
     expect(getFrameReviewStoreSnapshot().errorMessage).toContain("破損");
+
+    // P1 #1: 文字数上限付近で C:\a を含んでも内部永続化で膨張破損せず再読込でき、外部出力でも上限内に収まる
+    frameReviewStoreActions.setActiveProject("proj_path_limit");
+    const longTitle = `${"あ".repeat(FRAME_REVIEW_MAX_TITLE_LEN - 4)}C:\\a`;
+    const longBody = `${"い".repeat(FRAME_REVIEW_MAX_BODY_LEN - 4)}C:\\b`;
+    const pathSave = frameReviewStoreActions.addAnnotation(
+      {
+        startFrame: 1,
+        endFrame: 1,
+        shape: { kind: "pin", x: 0.2, y: 0.2 },
+        colorToken: "info",
+        title: longTitle,
+        body: longBody,
+        author: "監督",
+        assignee: "担当",
+        priority: "medium",
+        versionTag: "v1",
+      },
+      rate,
+      "proj_path_limit",
+    );
+    expect(pathSave.ok).toBe(true);
+    const savedRaw = storage.data.get(`${FRAME_REVIEW_STORAGE_PREFIX}proj_path_limit`);
+    expect(savedRaw).toBeDefined();
+    expect(parseAndValidateFrameReviewPack(savedRaw ?? "").ok).toBe(true);
+    const exportedLong = exportFrameReviewJson(
+      getActiveFrameReviewBucket(getFrameReviewStoreSnapshot(), "proj_path_limit").annotations,
+      2,
+      rate,
+    );
+    expect(exportedLong).not.toContain("C:\\\\a");
+    expect(parseAndValidateFrameReviewPack(exportedLong).ok).toBe(true);
+
+    // P1 #1: ノード上限（10,000）超過の保存は書き込み前に拒否・完全ロールバック（データロス防止）
+    frameReviewStoreActions.setActiveProject("proj_node_cap");
+    const bigFreehand = {
+      kind: "freehand" as const,
+      points: Array.from({ length: 512 }, (_, i) => ({
+        x: i / 511,
+        y: 0.2 + (i % 2) * 0.1,
+      })),
+    };
+    let rejectedByCap = false;
+    for (let k = 0; k < 5; k += 1) {
+      const res = frameReviewStoreActions.addAnnotation(
+        {
+          startFrame: k,
+          endFrame: k,
+          shape: bigFreehand,
+          colorToken: "danger",
+          title: `長線 ${k}`,
+          body: "ノード上限検証",
+          author: "監督",
+          assignee: "担当",
+          priority: "low",
+          versionTag: "v1",
+        },
+        rate,
+        "proj_node_cap",
+      );
+      if (!res.ok) {
+        rejectedByCap = true;
+        break;
+      }
+    }
+    expect(rejectedByCap).toBe(true);
+    const capRaw = storage.data.get(`${FRAME_REVIEW_STORAGE_PREFIX}proj_node_cap`);
+    expect(parseAndValidateFrameReviewPack(capRaw ?? "").ok).toBe(true);
+
+    // P2 #5: updateAnnotationContent の編集と Undo/Redo、busy ガード統一確認
+    const firstId = getActiveFrameReviewBucket(getFrameReviewStoreSnapshot(), "proj_one")
+      .annotations[0]?.id;
+    expect(firstId).toBeDefined();
+    if (firstId) {
+      expect(
+        frameReviewStoreActions.updateAnnotationContent(
+          firstId,
+          { title: "編集後タイトル" },
+          rate,
+          "proj_one",
+        ).ok,
+      ).toBe(true);
+      expect(
+        getActiveFrameReviewBucket(getFrameReviewStoreSnapshot(), "proj_one").annotations[0]?.title,
+      ).toBe("編集後タイトル");
+      expect(frameReviewStoreActions.undo(rate, "proj_one").ok).toBe(true);
+      expect(
+        getActiveFrameReviewBucket(getFrameReviewStoreSnapshot(), "proj_one").annotations[0]?.title,
+      ).toBe("作品1の注釈");
+
+      frameReviewStoreActions.setBusy(true);
+      expect(
+        frameReviewStoreActions.updateAnnotationStatus(firstId, "resolved", rate, "proj_one").ok,
+      ).toBe(false);
+      expect(frameReviewStoreActions.removeAnnotation(firstId, rate, "proj_one").ok).toBe(false);
+      expect(frameReviewStoreActions.undo(rate, "proj_one").ok).toBe(false);
+      frameReviewStoreActions.setBusy(false);
+    }
   });
 
   it("シナリオ 4: 確認シート 3 形式（BOM/数式防御/パス除去）と JSON 原子再取り込み厳格防御", () => {
@@ -581,14 +697,20 @@ describe("Issue #1234: プレビュー画面への直接フレーム注釈・空
       updatedAt: "2026-12-24T00:00:00.000Z",
     };
 
-    // パス除去確認
-    const redacted = redactLocalPaths(sample.body);
+    // パス除去確認（日本語／全角記号直後、Windows スラッシュ区切り含む）
+    const redacted = redactLocalPaths(
+      `${sample.body} 場所：/Users/alice/a.mp4 「/home/bob/b.mov」 C:/Users/alice/c.mp4`,
+    );
     expect(redacted).not.toContain("/Users/alice");
+    expect(redacted).not.toContain("/home/bob");
     expect(redacted).not.toContain("C:\\work\\a.png");
+    expect(redacted).not.toContain("C:/Users/alice");
     expect(redacted).not.toContain("file:///home/bob");
 
-    // CSV: BOM・数式防御（先頭空白/改行対応・純数値維持）
+    // CSV: BOM・数式防御（先頭空白/改行/\t/\r+数値バイパス防御・純数値維持）
     expect(escapeReviewCsvCell("-12.5")).toBe("-12.5");
+    expect(escapeReviewCsvCell("\t123").startsWith("'")).toBe(true);
+    expect(escapeReviewCsvCell("\r-5").startsWith("\"'")).toBe(true);
     expect(escapeReviewCsvCell(" \n=1+1").startsWith("\"'")).toBe(true);
     const csv = exportFrameReviewCsv([sample], rate);
     expect(csv.startsWith(CSV_UTF8_BOM)).toBe(true);
@@ -639,6 +761,34 @@ describe("Issue #1234: プレビュー画面への直接フレーム注釈・空
     });
     expect(parseAndValidateFrameReviewPack(dupId).ok).toBe(false);
 
+    // P1 #6: 異なる ID でも同一 pinNumber は原子拒否
+    const dupPin = JSON.stringify({
+      ...JSON.parse(exportedJson),
+      annotations: [
+        parsedOk.value!.annotations[0],
+        { ...parsedOk.value!.annotations[0], id: "ann_other_id" },
+      ],
+    });
+    expect(parseAndValidateFrameReviewPack(dupPin).ok).toBe(false);
+
+    // P2 #1: scanRawJsonSafety 単体の異常系（括弧不一致・未閉鎖文字列・未閉鎖オブジェクト）＋退化線＋rect 境界厳格
+    expect(scanRawJsonSafety('{"a":1]').ok).toBe(false);
+    expect(scanRawJsonSafety("]").ok).toBe(false);
+    expect(scanRawJsonSafety('{"a":1').ok).toBe(false);
+    expect(scanRawJsonSafety('{"a":"unterminated').ok).toBe(false);
+    expect(
+      validateStrictShape({
+        kind: "freehand",
+        points: [
+          { x: 0.5, y: 0.5 },
+          { x: 0.5, y: 0.5 },
+        ],
+      }).ok,
+    ).toBe(false);
+    expect(validateStrictShape({ kind: "rect", x: 0.5, y: 0.2, w: 0.5000005, h: 0.2 }).ok).toBe(
+      false,
+    );
+
     // 原子性: 既存注釈がある状態で不正パックを取り込んでも 1 ビットも変わらない
     frameReviewStoreActions.setActiveProject("proj_import");
     frameReviewStoreActions.importPackJson(exportedJson, "replace", rate, "proj_import");
@@ -652,6 +802,32 @@ describe("Issue #1234: プレビュー画面への直接フレーム注釈・空
     expect(
       getActiveFrameReviewBucket(getFrameReviewStoreSnapshot(), "proj_import").annotations,
     ).toHaveLength(1);
+
+    // P2 #5: merge モード（重複 ID 拒否・別 ID の同一 pinNumber は再採番）＆空配列 replace
+    expect(
+      frameReviewStoreActions.importPackJson(exportedJson, "merge", rate, "proj_import").ok,
+    ).toBe(false);
+    const mergeOther = JSON.stringify({
+      ...JSON.parse(exportedJson),
+      annotations: [{ ...parsedOk.value!.annotations[0], id: "ann_merge_2", pinNumber: 1 }],
+    });
+    expect(
+      frameReviewStoreActions.importPackJson(mergeOther, "merge", rate, "proj_import").ok,
+    ).toBe(true);
+    const mergedAnns = getActiveFrameReviewBucket(
+      getFrameReviewStoreSnapshot(),
+      "proj_import",
+    ).annotations;
+    expect(mergedAnns).toHaveLength(2);
+    expect(new Set(mergedAnns.map((a) => a.pinNumber)).size).toBe(2);
+
+    const emptyPack = JSON.stringify({ ...JSON.parse(exportedJson), annotations: [] });
+    expect(
+      frameReviewStoreActions.importPackJson(emptyPack, "replace", rate, "proj_import").ok,
+    ).toBe(true);
+    expect(
+      getActiveFrameReviewBucket(getFrameReviewStoreSnapshot(), "proj_import").annotations,
+    ).toHaveLength(0);
   });
 
   it("シナリオ 5: レスポンシブ 3 サイズ配置とテーマトークン準拠（直色/rgba/10px未満/disabled:opacity/未定義CSS変数ゼロ）", () => {
