@@ -612,16 +612,24 @@ describe("Issue #994: ColorWheelsPanel & SmartFiltersPanel 全面 UX・安全性
     const liftWheel = mustQuery(container, '[aria-label="暗部 (Lift) カラーホイール"]');
     const liftRange = mustQuery(container, '[aria-label="暗部 (Lift) 輝度ホイール"]');
 
-    // rect.width === 0 / 非有限座標は 0 除算・NaN を起こさず無視される
+    // rect.width === 0 / 非有限座標は 0 除算・NaN・Escape 登録残留を起こさず無視される (pointerup 無しで検証)
     liftWheel.rectOverride = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
     await act(async () => {
       fireReactProp(liftWheel, "onPointerDown", { clientX: 50, clientY: 50, pointerId: 1 });
-      fireReactProp(liftWheel, "onPointerUp", { pointerId: 1 });
     });
     expect(updateSpy).not.toHaveBeenCalled();
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    expect(isStudioBlockingModalOpen({ exportModalOpen: false })).toBe(false);
+
+    liftWheel.rectOverride = { left: 0, top: 0, width: 80, height: 80, right: 80, bottom: 80 };
+    await act(async () => {
+      fireReactProp(liftWheel, "onPointerDown", { clientX: Number.NaN, clientY: 40, pointerId: 1 });
+    });
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    expect(isStudioBlockingModalOpen({ exportModalOpen: false })).toBe(false);
 
     // 副ポインター (isPrimary: false)・右クリック (button: 2) は無視される
-    liftWheel.rectOverride = { left: 0, top: 0, width: 80, height: 80, right: 80, bottom: 80 };
     await act(async () => {
       fireReactProp(liftWheel, "onPointerDown", {
         clientX: 70,
@@ -691,42 +699,90 @@ describe("Issue #994: ColorWheelsPanel & SmartFiltersPanel 全面 UX・安全性
     expect(realEsc.preventDefault).toHaveBeenCalledTimes(1);
     expect(hasActiveModalEscapeHandler()).toBe(false);
     expect(isStudioBlockingModalOpen({ exportModalOpen: false })).toBe(false);
+    // 開始ベクトル (clipB: temperature=0, shadows=0, exposure=0.2) へ復元されていること
+    expect(updateSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(updateSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+      temperature: 0,
+      shadows: 0,
+    });
 
     // 輝度スライダーの doubleClick は e.stopPropagation() され、色味 (x/y) をリセットせず luma のみ 0 にする
-    updateSpy.mockClear();
+    let liveClipB: TimelineClipDto_Serialize = { ...clipB };
+    const syncSpy = vi.fn(async (next: Record<string, unknown>) => {
+      liveClipB = {
+        ...liveClipB,
+        adjustment: next as unknown as TimelineClipDto_Serialize["adjustment"],
+      };
+    });
+    const studioLive = makeStudio("proj_994", [clipA, liveClipB], {
+      updateSelectedClipAdjustment: syncSpy,
+    });
+    await act(async () => {
+      root.render(createElement(ColorWheelsPanel, { studio: studioLive, selectedClip: liveClipB }));
+    });
     await act(async () => {
       fireReactProp(liftWheel, "onPointerDown", { clientX: 70, clientY: 40, pointerId: 10 });
       fireReactProp(liftWheel, "onPointerUp", { pointerId: 10 });
     });
-    const afterDrag = updateSpy.mock.calls.at(-1)?.[0] as
+    const afterDrag = syncSpy.mock.calls.at(-1)?.[0] as
       | { temperature?: number; shadows?: number }
       | undefined;
-    expect(Math.abs(afterDrag?.temperature ?? 0)).toBeGreaterThan(0);
+    expect(Math.abs(afterDrag?.temperature ?? 0)).toBeGreaterThan(0.05);
 
-    updateSpy.mockClear();
+    // 親が更新済み adjustment を渡して再描画しても色味が保持される
+    await act(async () => {
+      root.render(
+        createElement(ColorWheelsPanel, {
+          studio: makeStudio("proj_994", [clipA, liveClipB], {
+            updateSelectedClipAdjustment: syncSpy,
+          }),
+          selectedClip: liveClipB,
+        }),
+      );
+    });
+
+    syncSpy.mockClear();
     await act(async () => {
       liftRange.value = "0.6";
       fireReactProp(liftRange, "onChange", { target: liftRange, currentTarget: liftRange });
     });
-    const afterLuma = updateSpy.mock.calls.at(-1)?.[0] as
+    const afterLuma = syncSpy.mock.calls.at(-1)?.[0] as
       | { temperature?: number; shadows?: number }
       | undefined;
     expect(afterLuma?.shadows).toBeCloseTo(0.6, 2);
+    expect(Math.abs(afterLuma?.temperature ?? 0)).toBeGreaterThan(0.05);
+    expect(afterLuma?.temperature).toBeCloseTo(afterDrag?.temperature ?? 0, 2);
 
-    const dbl = fireReactProp(liftRange, "onDoubleClick");
-    expect(dbl.stopped).toBe(true);
-    expect(updateSpy.mock.calls.at(-1)?.[0]).toMatchObject({
-      shadows: 0,
-      temperature: afterLuma?.temperature,
+    await act(async () => {
+      root.render(
+        createElement(ColorWheelsPanel, {
+          studio: makeStudio("proj_994", [clipA, liveClipB], {
+            updateSelectedClipAdjustment: syncSpy,
+          }),
+          selectedClip: liveClipB,
+        }),
+      );
     });
 
+    let dblStopped = false;
+    await act(async () => {
+      dblStopped = fireReactProp(liftRange, "onDoubleClick").stopped;
+    });
+    expect(dblStopped).toBe(true);
+    const afterResetLuma = syncSpy.mock.calls.at(-1)?.[0] as
+      | { temperature?: number; shadows?: number }
+      | undefined;
+    expect(afterResetLuma?.shadows).toBe(0);
+    expect(Math.abs(afterResetLuma?.temperature ?? 0)).toBeGreaterThan(0.05);
+    expect(afterResetLuma?.temperature).toBeCloseTo(afterDrag?.temperature ?? 0, 2);
+
     // 非有限 range 値は無視
-    updateSpy.mockClear();
+    syncSpy.mockClear();
     await act(async () => {
       liftRange.value = "NaN";
       fireReactProp(liftRange, "onChange", { target: liftRange, currentTarget: liftRange });
     });
-    expect(updateSpy).not.toHaveBeenCalled();
+    expect(syncSpy).not.toHaveBeenCalled();
 
     // アンマウント時は Escape 残留なし
     await act(async () => {
@@ -806,8 +862,10 @@ describe("Issue #994: ColorWheelsPanel & SmartFiltersPanel 全面 UX・安全性
       container.querySelector('[data-testid="color-wheels-error"]')?.getAttribute("role"),
     ).toBe("alert");
     expect(container.querySelector('[data-testid="color-wheels-status"]')).toBeNull();
+    // 失敗後は楽観更新した wheelsByClip が直前値 (0) へロールバックされる
+    expect(Number(liftRange.value)).toBeCloseTo(0, 2);
 
-    // null 戻り値も alert で検知
+    // null 戻り値も alert で検知 + ロールバック
     const nullUpdate = vi.fn(async () => null);
     await act(async () => {
       root.render(
@@ -827,16 +885,17 @@ describe("Issue #994: ColorWheelsPanel & SmartFiltersPanel 全面 UX・安全性
     expect(
       container.querySelector('[data-testid="color-wheels-error"]')?.getAttribute("role"),
     ).toBe("alert");
+    expect(Number(liftRange.value)).toBeCloseTo(0, 2);
 
     // カラーカーブのみ変更されている状態でも上部「全戻し」が有効
     const curveClip = makeClip("c_curve", "Curve Clip", 0);
-    colorNodeGraphActions.resetClipGraph("proj_curve", "c_curve");
-    colorCurvesActions.setClipColorCurves("proj_curve", "c_curve", {
-      ...DEFAULT_COLOR_CURVES,
-      enabled: true,
-      hue_vs_hue: [{ x: 0.4, y: 0.25 }],
-    });
     await act(async () => {
+      colorNodeGraphActions.resetClipGraph("proj_curve", "c_curve");
+      colorCurvesActions.setClipColorCurves("proj_curve", "c_curve", {
+        ...DEFAULT_COLOR_CURVES,
+        enabled: true,
+        hue_vs_hue: [{ x: 0.4, y: 0.25 }],
+      });
       root.render(
         createElement(ColorWheelsPanel, {
           studio: makeStudio("proj_curve", [curveClip]),
@@ -887,7 +946,10 @@ describe("Issue #994: ColorWheelsPanel & SmartFiltersPanel 全面 UX・安全性
       await Promise.resolve();
     });
 
-    // クリーンアップ: 先に保存していたカーブを初期化
+    // クリーンアップ: 先に保存していたカーブをアンマウント後に初期化（act 警告ゼロ）
+    await act(async () => {
+      root.unmount();
+    });
     colorCurvesActions.resetClipColorCurves("proj_curve", "c_curve");
     powerGradesStoreActions.resetPowerGradesState();
   });

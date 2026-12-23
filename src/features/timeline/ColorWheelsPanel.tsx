@@ -422,6 +422,20 @@ function SingleColorWheel({
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (disabledRef.current || e.button !== 0 || e.isPrimary === false || dragRef.current) return;
+    const el = wheelRef.current;
+    if (!el || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+    const rect = el.getBoundingClientRect();
+    const radius = rect.width / 2 - 6;
+    if (
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height) ||
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      !Number.isFinite(radius) ||
+      radius <= 0
+    ) {
+      return;
+    }
     const start = { ...latestVectorRef.current };
     dragRef.current = {
       pointerId: e.pointerId,

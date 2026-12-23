@@ -235,6 +235,8 @@ export function SmartFiltersPanel({
   const [recipeState, setRecipeState] = useState<SmartFilterRecipeState>(() =>
     loadSmartFilterRecipeState(storage),
   );
+  const recipeStateRef = useRef<SmartFilterRecipeState>(recipeState);
+  recipeStateRef.current = recipeState;
   const [recipeName, setRecipeName] = useState("");
   const [recipeMemo, setRecipeMemo] = useState("");
   const [recipeQuery, setRecipeQuery] = useState("");
@@ -642,7 +644,11 @@ export function SmartFiltersPanel({
         return;
       }
       setJsonText(readResult.text);
-      const result = importSmartFilterRecipePackJson(recipeState, readResult.text, duplicateMode);
+      const result = importSmartFilterRecipePackJson(
+        recipeStateRef.current,
+        readResult.text,
+        duplicateMode,
+      );
       if (!result.ok) {
         setFeedback({ tone: "error", message: result.error ?? "取り込みに失敗しました" });
         return;
@@ -1873,9 +1879,9 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
             ),
           },
           {
-            position: rawStops[rawStops.length - 1]?.position ?? 1,
+            position: rawStops[1]?.position ?? 1,
             colorHex: normalizeSmartFilterHexColor(
-              rawStops[1]?.colorHex ?? rawStops[0]?.colorHex,
+              rawStops[1]?.colorHex,
               DEFAULT_GRADIENT_HIGHLIGHT_HEX,
             ),
           },
