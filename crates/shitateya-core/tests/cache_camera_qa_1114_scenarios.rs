@@ -418,6 +418,22 @@ fn scenario_2_segment_slice_source_in_frame_hold_tail_and_cache_boundaries() {
         assert_eq!(sliced_bad.sequence.tracks[0].clips.len(), 1);
     }
 
+    // Saturate source_in_frame when start_frame=0 triggers head_frames > 0
+    let mut seq_sat = TimelineSequence::default_studio_layout("p_sat".to_string(), 320, 180, 30);
+    let mut v_sat = empty_track("v1", TrackKind::Video);
+    let mut sat_clip = base_clip("sc", "movie.mp4", 0, 6_000);
+    sat_clip.start_frame = Some(0);
+    sat_clip.duration_frames = Some(180);
+    sat_clip.source_in_frame = Some(u64::MAX - 5);
+    v_sat.clips.push(sat_clip);
+    seq_sat.tracks = vec![v_sat];
+    let sliced_sat = slice_sequence_for_preview_segment(&seq_sat, 4_000, 6_000);
+    assert_eq!(
+        sliced_sat.sequence.tracks[0].clips[0].source_in_frame,
+        Some(u64::MAX),
+        "source_in_frame advance must saturate at u64::MAX"
+    );
+
     // 2-2: Hold-mixed keyframes crossing segment tail preserve exact curve shape (Cases A & B)
     let cases = [
         (
@@ -472,6 +488,39 @@ fn scenario_2_segment_slice_source_in_frame_hold_tail_and_cache_boundaries() {
                 },
             ],
         ),
+        (
+            "case_c_multi_in_window",
+            vec![
+                KeyframeSpec {
+                    id: "k0".to_string(),
+                    property: KeyframeProperty::PanX,
+                    time_ms: 0,
+                    value: 0.0,
+                    easing: EasingKind::Hold,
+                },
+                KeyframeSpec {
+                    id: "k1".to_string(),
+                    property: KeyframeProperty::PanX,
+                    time_ms: 2_500,
+                    value: 0.0,
+                    easing: EasingKind::Linear,
+                },
+                KeyframeSpec {
+                    id: "k2".to_string(),
+                    property: KeyframeProperty::PanX,
+                    time_ms: 3_500,
+                    value: 100.0,
+                    easing: EasingKind::EaseIn,
+                },
+                KeyframeSpec {
+                    id: "k3".to_string(),
+                    property: KeyframeProperty::PanX,
+                    time_ms: 5_500,
+                    value: 200.0,
+                    easing: EasingKind::Hold,
+                },
+            ],
+        ),
     ];
 
     for (label, kfs) in cases {
@@ -485,18 +534,23 @@ fn scenario_2_segment_slice_source_in_frame_hold_tail_and_cache_boundaries() {
         let sliced = slice_sequence_for_preview_segment(&seq_kf, 2_500, 4_000);
         let sc = &sliced.sequence.tracks[0].clips[0];
         let clip_local_start = sliced.local_range_start_ms.saturating_sub(sc.start_ms);
-        // Verify local t = 0 keyframe easing is normalized to Linear when crossing segment tail
-        let start_kf = sc
+        // Verify local tail_start keyframe easing is normalized to Linear when crossing segment tail
+        let check_t = if label == "case_c_multi_in_window" {
+            1_000
+        } else {
+            0
+        };
+        let tail_kf = sc
             .keyframes
             .iter()
-            .find(|kf| kf.property == KeyframeProperty::PanX && kf.time_ms == 0)
-            .expect("tail_start keyframe at local t=0");
+            .find(|kf| kf.property == KeyframeProperty::PanX && kf.time_ms == check_t)
+            .expect("tail_start keyframe");
         assert_eq!(
-            start_kf.easing,
+            tail_kf.easing,
             EasingKind::Linear,
             "{label}: tail_start keyframe easing must be normalized to Linear"
         );
-        for local_ms in [0_u32, 50, 500, 1_000, 1_500] {
+        for local_ms in [0_u32, 50, 250, 500, 1_000, 1_250, 1_500] {
             let expected = clip_kf
                 .evaluate_property(KeyframeProperty::PanX, 2_500 + local_ms)
                 .expect("orig eval");
@@ -705,6 +759,46 @@ fn scenario_3_depth_camera_validation_extreme_basis_and_keyframe_interpolation()
             basis.forward
         );
     }
+
+    // Multi-axis f64::MAX must preserve exact diagonal directions without overflowing m * s_len
+    let diag2 = DepthCameraBasis::from_pose(
+        EvaluatedDepthCameraPose {
+            position: [f64::MAX, f64::MAX, 0.0],
+            target: [0.0, 0.0, 0.0],
+            fov_y_deg: 45.0,
+            roll_deg: 0.0,
+        },
+        1280,
+        720,
+    );
+    assert_orthonormal_basis(diag2.right, diag2.up, diag2.forward, "diag2_basis");
+    let inv_sqrt2 = -std::f64::consts::FRAC_1_SQRT_2;
+    assert!(
+        (diag2.forward[0] - inv_sqrt2).abs() < 1e-6
+            && (diag2.forward[1] - inv_sqrt2).abs() < 1e-6
+            && diag2.forward[2].abs() < 1e-6,
+        "diag2 forward mismatch: {:?}",
+        diag2.forward
+    );
+    let diag3 = DepthCameraBasis::from_pose(
+        EvaluatedDepthCameraPose {
+            position: [f64::MAX, f64::MAX, f64::MAX],
+            target: [-f64::MAX, -f64::MAX, -f64::MAX],
+            fov_y_deg: 45.0,
+            roll_deg: 0.0,
+        },
+        1280,
+        720,
+    );
+    assert_orthonormal_basis(diag3.right, diag3.up, diag3.forward, "diag3_basis");
+    let inv_sqrt3 = -(1.0_f64 / 3.0_f64).sqrt();
+    assert!(
+        (diag3.forward[0] - inv_sqrt3).abs() < 1e-6
+            && (diag3.forward[1] - inv_sqrt3).abs() < 1e-6
+            && (diag3.forward[2] - inv_sqrt3).abs() < 1e-6,
+        "diag3 forward mismatch: {:?}",
+        diag3.forward
+    );
 
     // 3-3: Sanitize endpoints BEFORE lerp (no NaN poisoning or out-of-range pull)
     let spec_oob = DepthCameraSpec {

@@ -1658,7 +1658,40 @@ fn resample_clip_keyframes(
                             resolve_segment_easing(tail_start.easing, next_after.easing);
                         if tail_easing != EasingKind::Hold {
                             if let Some(tail_idx) = last_in_window_out_idx {
-                                out[tail_idx].easing = EasingKind::Linear;
+                                // Preserve [prev, tail_start] easing when prev was Linear and
+                                // tail_start carried the incoming easing (resolve_segment_easing).
+                                if tail_idx > 0
+                                    && out[tail_idx - 1].easing == EasingKind::Linear
+                                    && tail_start.easing != EasingKind::Linear
+                                    && tail_start.easing != EasingKind::Hold
+                                {
+                                    let prev_local_ms = out[tail_idx - 1].time_ms;
+                                    let prev_abs_ms =
+                                        window_start_local_ms.saturating_add(prev_local_ms);
+                                    let mut inserted = Vec::new();
+                                    let mut t_abs =
+                                        prev_abs_ms.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);
+                                    while t_abs < tail_start.time_ms {
+                                        if let Some(val) = clip.evaluate_property(prop, t_abs) {
+                                            inserted.push(KeyframeSpec {
+                                                id: format!("seg_kf_{prop_code}_{sample_idx}"),
+                                                property: prop,
+                                                time_ms: t_abs
+                                                    .saturating_sub(window_start_local_ms),
+                                                value: val,
+                                                easing: EasingKind::Linear,
+                                            });
+                                            sample_idx = sample_idx.saturating_add(1);
+                                        }
+                                        t_abs = t_abs.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);
+                                    }
+                                    out[tail_idx].easing = EasingKind::Linear;
+                                    if !inserted.is_empty() {
+                                        out.splice(tail_idx..tail_idx, inserted);
+                                    }
+                                } else {
+                                    out[tail_idx].easing = EasingKind::Linear;
+                                }
                             }
                             let mut t_abs =
                                 tail_start.time_ms.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);

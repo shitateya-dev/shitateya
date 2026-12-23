@@ -1313,6 +1313,9 @@ fn vec3_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 #[inline]
 fn vec3_length(v: [f64; 3]) -> f64 {
+    if v.iter().any(|c| c.is_nan()) {
+        return f64::NAN;
+    }
     let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
     if !m.is_finite() {
         return m;
@@ -1328,12 +1331,21 @@ fn vec3_length(v: [f64; 3]) -> f64 {
 
 #[inline]
 fn vec3_normalize_or(v: [f64; 3], fallback: [f64; 3]) -> [f64; 3] {
-    let len = vec3_length(v);
-    if len > 1e-10 && len.is_finite() {
-        vec3_scale(v, 1.0 / len)
-    } else {
-        fallback
+    if v.iter().any(|c| c.is_nan()) {
+        return fallback;
     }
+    let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if !m.is_finite() || m == 0.0 {
+        return fallback;
+    }
+    let sx = v[0] / m;
+    let sy = v[1] / m;
+    let sz = v[2] / m;
+    let s_len = (sx * sx + sy * sy + sz * sz).sqrt();
+    if !s_len.is_finite() || s_len == 0.0 || (m <= 1e-10 && m * s_len <= 1e-10) {
+        return fallback;
+    }
+    [sx / s_len, sy / s_len, sz / s_len]
 }
 
 fn rotate_basis_euler_deg(rx_deg: f64, ry_deg: f64, rz_deg: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
