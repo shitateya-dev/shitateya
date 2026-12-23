@@ -1,6 +1,21 @@
 import { RotateCcw } from "lucide-react";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
-import { parseClampedNumericInput } from "./colorPresets";
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
+import {
+  areSliderValuesEqual,
+  createSliderInteractionController,
+} from "../../app/precisionSliderController";
 
 export interface InspectorSliderProps {
   label: string;
@@ -34,25 +49,100 @@ export function InspectorSlider({
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const labelButtonRef = useRef<HTMLButtonElement>(null);
   const editOpenedAtRef = useRef<number>(0);
-  const scrubStartRef = useRef<{ x: number; startVal: number } | null>(null);
+  const skipNextValueDblClickRef = useRef(false);
+  const windowFallbackCleanupRef = useRef<(() => void) | null>(null);
+  const rangeFallbackCleanupRef = useRef<(() => void) | null>(null);
+
+  const cleanupWindowFallback = useCallback(() => {
+    if (windowFallbackCleanupRef.current) {
+      const fn = windowFallbackCleanupRef.current;
+      windowFallbackCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  const cleanupRangeFallback = useCallback(() => {
+    if (rangeFallbackCleanupRef.current) {
+      const fn = rangeFallbackCleanupRef.current;
+      rangeFallbackCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  const controllerRef = useRef<ReturnType<typeof createSliderInteractionController> | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createSliderInteractionController({
+      min,
+      max,
+      step,
+      precision,
+      onChange,
+      onCommit,
+      onReleaseScrub: (pointerId, captured) => {
+        cleanupWindowFallback();
+        if (captured) {
+          releasePointerCaptureSafely(labelButtonRef.current, pointerId);
+        }
+      },
+      onReleaseRange: () => {
+        cleanupRangeFallback();
+      },
+    });
+  }
+  controllerRef.current.updateConfig({
+    min,
+    max,
+    step,
+    precision,
+    onChange,
+    onCommit,
+    onReleaseScrub: (pointerId, captured) => {
+      cleanupWindowFallback();
+      if (captured) {
+        releasePointerCaptureSafely(labelButtonRef.current, pointerId);
+      }
+    },
+    onReleaseRange: () => {
+      cleanupRangeFallback();
+    },
+  });
 
   useEffect(() => {
-    if (editing && inputRef.current) {
+    if (!editing) return;
+    if (inputRef.current) {
       inputRef.current.focus();
       inputRef.current.select();
     }
+    const cleanupAbort = attachActiveDragAbortListeners({
+      onCancel: () => {
+        controllerRef.current?.cancelEdit();
+        setEditing(false);
+      },
+    });
+    return cleanupAbort;
   }, [editing]);
 
-  const clampValue = (n: number) => {
-    const clamped = Math.max(min, Math.min(max, n));
-    const rounded = Math.round(clamped / step) * step;
-    return Number(rounded.toFixed(Math.max(precision, 3)));
-  };
+  useEffect(() => {
+    if (!disabled) return;
+    cleanupWindowFallback();
+    cleanupRangeFallback();
+    controllerRef.current?.dispose();
+    setEditing(false);
+  }, [disabled, cleanupWindowFallback, cleanupRangeFallback]);
+
+  useEffect(() => {
+    return () => {
+      cleanupWindowFallback();
+      cleanupRangeFallback();
+      controllerRef.current?.dispose();
+    };
+  }, [cleanupWindowFallback, cleanupRangeFallback]);
 
   const ratio = max > min ? (value - min) / (max - min) : 0;
   const zeroRatio = max > min ? (0 - min) / (max - min) : 0.5;
-  const isModified = Math.abs(value - defaultValue) > step * 0.4;
+  const isModified = Math.abs(value - defaultValue) > (step > 0 ? step * 0.4 : 1e-6);
 
   const formatNumber = (n: number) => {
     const fixed = n.toFixed(precision);
@@ -65,41 +155,86 @@ export function InspectorSlider({
   const handleReset = () => {
     if (disabled) return;
     setEditing(false);
-    onChange(defaultValue);
-    onCommit?.(defaultValue);
+    controllerRef.current?.reset(value, defaultValue);
   };
 
-  const handleLabelPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
-    if (disabled) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    scrubStartRef.current = { x: e.clientX, startVal: value };
-  };
+  const handleLabelPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (disabled || e.button !== 0) return;
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    if (!ctrl.startScrub(e.pointerId, e.clientX, value, e.button, false)) return;
+    const captured = trySetPointerCapture(e.currentTarget, e.pointerId);
+    ctrl.setScrubCaptured(e.pointerId, captured);
 
-  const handleLabelPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
-    if (!scrubStartRef.current || disabled) return;
-    const dx = e.clientX - scrubStartRef.current.x;
-    const sensitivity = e.shiftKey ? 2.5 : e.altKey ? 0.2 : 1;
-    const span = max - min;
-    const next = clampValue(scrubStartRef.current.startVal + (dx / 160) * span * sensitivity);
-    onChange(next);
-  };
-
-  const handleLabelPointerUp = (e: PointerEvent<HTMLButtonElement>) => {
-    if (!scrubStartRef.current) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    cleanupWindowFallback();
+    if (typeof window !== "undefined") {
+      const onWinMove = (ev: PointerEvent) => {
+        ctrl.moveScrub(ev.pointerId, ev.clientX, ev.shiftKey, ev.altKey);
+      };
+      const onWinUp = (ev: PointerEvent) => {
+        ctrl.endScrub(ev.pointerId);
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        ctrl.cancelScrub(ev.pointerId);
+      };
+      if (!captured) {
+        window.addEventListener("pointermove", onWinMove);
+      }
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      windowFallbackCleanupRef.current = () => {
+        if (!captured) {
+          window.removeEventListener("pointermove", onWinMove);
+        }
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+      };
     }
-    scrubStartRef.current = null;
-    onCommit?.(value);
+  };
+
+  const handleLabelPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    controllerRef.current?.moveScrub(e.pointerId, e.clientX, e.shiftKey, e.altKey);
+  };
+
+  const handleLabelPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    controllerRef.current?.endScrub(e.pointerId);
+  };
+
+  const handleLabelPointerCancel = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    controllerRef.current?.cancelScrub(e.pointerId);
+  };
+
+  const handleRangePointerDown = (e: ReactPointerEvent<HTMLInputElement>) => {
+    if (disabled || e.button !== 0) return;
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    ctrl.startRange(e.pointerId, value);
+    cleanupRangeFallback();
+    if (typeof window !== "undefined") {
+      const onWinUp = (ev: PointerEvent) => {
+        ctrl.endRange(ev.pointerId);
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        ctrl.cancelRange(ev.pointerId, true);
+      };
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      rangeFallbackCleanupRef.current = () => {
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+      };
+    }
   };
 
   const commitText = () => {
     setEditing(false);
-    const parsed = parseClampedNumericInput(draftText, min, max, step, precision);
-    if (parsed !== null) {
-      onChange(parsed);
-      onCommit?.(parsed);
-    }
+    controllerRef.current?.commitEdit(draftText);
+  };
+
+  const cancelTextEdit = () => {
+    controllerRef.current?.cancelEdit();
+    setEditing(false);
   };
 
   const fillLeftPct = bipolar ? Math.min(zeroRatio, ratio) * 100 : 0;
@@ -109,11 +244,14 @@ export function InspectorSlider({
     <div className="group flex flex-col gap-1 py-0.5">
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <button
+          ref={labelButtonRef}
           type="button"
           disabled={disabled}
           onPointerDown={handleLabelPointerDown}
           onPointerMove={handleLabelPointerMove}
           onPointerUp={handleLabelPointerUp}
+          onPointerCancel={handleLabelPointerCancel}
+          onLostPointerCapture={handleLabelPointerCancel}
           onDoubleClick={handleReset}
           title={`${label}（左右ドラッグで微調整 / ダブルクリックで 0 リセット）`}
           className="cursor-ew-resize truncate border-0 bg-transparent p-0 text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -139,12 +277,13 @@ export function InspectorSlider({
               }}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (isImeComposingKeyEvent(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   commitText();
                 } else if (e.key === "Escape") {
                   e.preventDefault();
-                  setEditing(false);
+                  cancelTextEdit();
                 }
               }}
               aria-label={`${label} 数値入力`}
@@ -156,14 +295,23 @@ export function InspectorSlider({
               disabled={disabled}
               onClick={(e) => {
                 if (e.detail >= 2) {
+                  skipNextValueDblClickRef.current = true;
                   handleReset();
                   return;
                 }
+                skipNextValueDblClickRef.current = false;
                 editOpenedAtRef.current = Date.now();
+                controllerRef.current?.beginEdit(value);
                 setDraftText(value.toFixed(precision));
                 setEditing(true);
               }}
-              onDoubleClick={handleReset}
+              onDoubleClick={() => {
+                if (skipNextValueDblClickRef.current) {
+                  skipNextValueDblClickRef.current = false;
+                  return;
+                }
+                handleReset();
+              }}
               title="クリックで数値直接入力 (Enter 確定) / ダブルクリックで 0 リセット"
               aria-label={`${label} 数値 (${formatNumber(value)}${unit})`}
               className="min-w-[46px] rounded-[2px] border border-transparent px-1 py-0 text-right text-[11px] tabular-nums text-[var(--text-primary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -217,9 +365,44 @@ export function InspectorSlider({
           value={value}
           disabled={disabled}
           aria-label={label}
-          onChange={(e) => onChange(clampValue(Number.parseFloat(e.target.value)))}
-          onPointerUp={() => onCommit?.(value)}
-          onKeyUp={() => onCommit?.(value)}
+          onPointerDown={handleRangePointerDown}
+          onChange={(e) => {
+            const parsed = Number.parseFloat(e.target.value);
+            if (!Number.isFinite(parsed)) return;
+            if (!controllerRef.current?.isRangeDragging() && areSliderValuesEqual(parsed, value)) {
+              return;
+            }
+            controllerRef.current?.updateRange(parsed);
+          }}
+          onPointerUp={(e) => {
+            controllerRef.current?.endRange(e.pointerId);
+          }}
+          onPointerCancel={(e) => {
+            controllerRef.current?.cancelRange(e.pointerId, true);
+          }}
+          onKeyDown={(e) => {
+            if (isImeComposingKeyEvent(e)) return;
+            if (
+              e.key === "ArrowLeft" ||
+              e.key === "ArrowRight" ||
+              e.key === "ArrowUp" ||
+              e.key === "ArrowDown" ||
+              e.key === "Home" ||
+              e.key === "End" ||
+              e.key === "PageUp" ||
+              e.key === "PageDown"
+            ) {
+              controllerRef.current?.clearCancelledRange();
+            }
+          }}
+          onKeyUp={(e) => {
+            if (isImeComposingKeyEvent(e)) return;
+            controllerRef.current?.handleRangeKeyUp(e.key);
+          }}
+          onBlur={() => {
+            controllerRef.current?.clearCancelledRange();
+            controllerRef.current?.flushKeyboardCommit();
+          }}
           onDoubleClick={handleReset}
           className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />

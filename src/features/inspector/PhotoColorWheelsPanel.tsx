@@ -2,10 +2,19 @@ import { RotateCcw } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
 import type { StudioStateController } from "../../app/useStudioState";
 import {
   type ColorWheelOffsetDto,
@@ -50,6 +59,7 @@ export const ZERO_PHOTO_WHEEL_VECTOR: PhotoWheelVector = { x: 0, y: 0, luma: 0 }
 const SQRT3 = Math.sqrt(3);
 const SQRT3_HALF = SQRT3 / 2;
 const NEUTRAL_EPSILON = 0.004;
+const WHEEL_EXACT_EPSILON = 1e-6;
 
 // Calibrated 120-degree optical hue ring aligned with wheelVectorToRgbOffsetDto:
 // 0deg (12h, +y) Magenta -> 60deg (2h) Red -> 120deg (4h) Yellow
@@ -92,6 +102,256 @@ export function clampPhotoWheelPoint(x: number, y: number): { x: number; y: numb
 
 export function clampPhotoWheelLuma(luma: number): number {
   return roundTo(clamp(luma, -1, 1), 3);
+}
+
+export function areWheelVectorsEqual(a: PhotoWheelVector, b: PhotoWheelVector): boolean {
+  return (
+    Math.abs(a.x - b.x) < WHEEL_EXACT_EPSILON &&
+    Math.abs(a.y - b.y) < WHEEL_EXACT_EPSILON &&
+    Math.abs(a.luma - b.luma) < WHEEL_EXACT_EPSILON
+  );
+}
+
+export function areColorWheelsEqual(a: PhotoColorWheelsState, b: PhotoColorWheelsState): boolean {
+  return (
+    areWheelVectorsEqual(a.lift, b.lift) &&
+    areWheelVectorsEqual(a.gamma, b.gamma) &&
+    areWheelVectorsEqual(a.gain, b.gain)
+  );
+}
+
+export interface WheelDragControllerOptions {
+  onDraft: (vector: PhotoWheelVector | null) => void;
+  onCommit: (vector: PhotoWheelVector) => void;
+  onRelease?: (kind: "puck" | "luma", pointerId: number, captured: boolean) => void;
+}
+
+interface WheelDragSession {
+  kind: "puck" | "luma";
+  pointerId: number;
+  startVector: PhotoWheelVector;
+  currentVector: PhotoWheelVector;
+  captured: boolean;
+  cancelled: boolean;
+  cleanupAbort: () => void;
+}
+
+export function createWheelDragController(options: WheelDragControllerOptions) {
+  let session: WheelDragSession | null = null;
+  let keyboardPendingLuma: PhotoWheelVector | null = null;
+
+  const isDragging = () => session !== null && !session.cancelled;
+  const isLumaDragging = () => session !== null && session.kind === "luma" && !session.cancelled;
+
+  const cancel = (pointerId?: number, terminal = true): boolean => {
+    const active = session;
+    if (!active) return false;
+    if (pointerId !== undefined && !matchesActivePointerId(active.pointerId, pointerId)) {
+      return false;
+    }
+    if (active.kind === "luma") {
+      if (active.cancelled) {
+        if (terminal) {
+          session = null;
+          active.cleanupAbort();
+          options.onRelease?.("luma", active.pointerId, active.captured);
+          return true;
+        }
+        return false;
+      }
+      if (terminal) {
+        session = null;
+        active.cleanupAbort();
+        options.onRelease?.("luma", active.pointerId, active.captured);
+      } else {
+        active.cancelled = true;
+        active.cleanupAbort();
+      }
+      options.onDraft(null);
+      return true;
+    }
+    session = null;
+    active.cleanupAbort();
+    options.onRelease?.("puck", active.pointerId, active.captured);
+    options.onDraft(null);
+    return true;
+  };
+
+  const clearCancelledLuma = (): boolean => {
+    if (session?.kind !== "luma" || !session.cancelled) return false;
+    const active = session;
+    session = null;
+    active.cleanupAbort();
+    options.onRelease?.("luma", active.pointerId, active.captured);
+    return true;
+  };
+
+  const startPuck = (
+    pointerId: number,
+    startVector: PhotoWheelVector,
+    button: number,
+    captured = false,
+  ): boolean => {
+    if (button !== 0) return false;
+    if (session) {
+      session.cleanupAbort();
+      options.onRelease?.(session.kind, session.pointerId, session.captured);
+      session = null;
+      options.onDraft(null);
+    }
+    const frozen: PhotoWheelVector = { ...startVector };
+    const cleanupAbort = attachActiveDragAbortListeners({
+      onCancel: (reason) => {
+        cancel(pointerId, reason === "blur");
+      },
+    });
+    session = {
+      kind: "puck",
+      pointerId,
+      startVector: frozen,
+      currentVector: { ...frozen },
+      captured,
+      cancelled: false,
+      cleanupAbort,
+    };
+    return true;
+  };
+
+  const setPuckCaptured = (pointerId: number, captured: boolean): void => {
+    if (
+      session &&
+      session.kind === "puck" &&
+      matchesActivePointerId(session.pointerId, pointerId)
+    ) {
+      session.captured = captured;
+    }
+  };
+
+  const updatePuck = (pointerId: number, point: { x: number; y: number }): boolean => {
+    const active = session;
+    if (
+      !active ||
+      active.cancelled ||
+      active.kind !== "puck" ||
+      !matchesActivePointerId(active.pointerId, pointerId)
+    ) {
+      return false;
+    }
+    const clamped = clampPhotoWheelPoint(point.x, point.y);
+    const next: PhotoWheelVector = {
+      x: clamped.x,
+      y: clamped.y,
+      luma: active.startVector.luma,
+    };
+    if (areWheelVectorsEqual(next, active.currentVector)) return false;
+    active.currentVector = next;
+    options.onDraft(next);
+    return true;
+  };
+
+  const startLuma = (pointerId: number, startVector: PhotoWheelVector): boolean => {
+    if (session) {
+      session.cleanupAbort();
+      options.onRelease?.(session.kind, session.pointerId, session.captured);
+      session = null;
+      options.onDraft(null);
+    }
+    keyboardPendingLuma = null;
+    const frozen: PhotoWheelVector = { ...startVector };
+    const cleanupAbort = attachActiveDragAbortListeners({
+      onCancel: (reason) => {
+        cancel(pointerId, reason === "blur");
+      },
+    });
+    session = {
+      kind: "luma",
+      pointerId,
+      startVector: frozen,
+      currentVector: { ...frozen },
+      captured: false,
+      cancelled: false,
+      cleanupAbort,
+    };
+    return true;
+  };
+
+  const updateLuma = (rawLuma: number, fallbackVector?: PhotoWheelVector): boolean => {
+    const nextLuma = clampPhotoWheelLuma(rawLuma);
+    const active = session;
+    if (active && active.kind === "luma") {
+      if (active.cancelled) return false;
+      const next: PhotoWheelVector = {
+        x: active.startVector.x,
+        y: active.startVector.y,
+        luma: nextLuma,
+      };
+      if (areWheelVectorsEqual(next, active.currentVector)) return false;
+      active.currentVector = next;
+      options.onDraft(next);
+      return true;
+    }
+    if (!fallbackVector) return false;
+    const next: PhotoWheelVector = { ...fallbackVector, luma: nextLuma };
+    if (areWheelVectorsEqual(next, fallbackVector)) {
+      if (keyboardPendingLuma !== null) {
+        keyboardPendingLuma = null;
+        options.onDraft(null);
+      }
+      return false;
+    }
+    keyboardPendingLuma = next;
+    options.onDraft(next);
+    return true;
+  };
+
+  const end = (pointerId: number): boolean => {
+    const active = session;
+    if (!active || !matchesActivePointerId(active.pointerId, pointerId)) return false;
+    session = null;
+    active.cleanupAbort();
+    options.onRelease?.(active.kind, active.pointerId, active.captured);
+    options.onDraft(null);
+    if (!active.cancelled && !areWheelVectorsEqual(active.currentVector, active.startVector)) {
+      options.onCommit(active.currentVector);
+      return true;
+    }
+    return false;
+  };
+
+  const flushKeyboardLuma = (): boolean => {
+    if (!keyboardPendingLuma) return false;
+    const pending = keyboardPendingLuma;
+    keyboardPendingLuma = null;
+    options.onDraft(null);
+    options.onCommit(pending);
+    return true;
+  };
+
+  const dispose = (): void => {
+    if (session) {
+      const active = session;
+      session = null;
+      active.cleanupAbort();
+      options.onRelease?.(active.kind, active.pointerId, active.captured);
+      options.onDraft(null);
+    }
+    keyboardPendingLuma = null;
+  };
+
+  return {
+    isDragging,
+    isLumaDragging,
+    startPuck,
+    setPuckCaptured,
+    updatePuck,
+    startLuma,
+    updateLuma,
+    end,
+    cancel,
+    clearCancelledLuma,
+    flushKeyboardLuma,
+    dispose,
+  };
 }
 
 export function computePhotoWheelPointFromDrag(
@@ -257,6 +517,7 @@ function computeTintGlowRgba(offset: ColorWheelOffsetDto): string {
 interface SinglePhotoColorWheelProps {
   meta: PhotoColorWheelMeta;
   vector: PhotoWheelVector;
+  projectKey: string;
   disabled: boolean;
   onChange: (next: PhotoWheelVector) => void;
   onReset: () => void;
@@ -265,83 +526,221 @@ interface SinglePhotoColorWheelProps {
 function SinglePhotoColorWheel({
   meta,
   vector,
+  projectKey,
   disabled,
   onChange,
   onReset,
 }: SinglePhotoColorWheelProps) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const draggingRef = useRef(false);
+  const [draftVector, setDraftVector] = useState<PhotoWheelVector | null>(null);
+  const windowFallbackCleanupRef = useRef<(() => void) | null>(null);
+  const lumaFallbackCleanupRef = useRef<(() => void) | null>(null);
+  const latestOnChangeRef = useRef(onChange);
+  latestOnChangeRef.current = onChange;
 
-  const isModified = !isPhotoWheelNeutral(vector);
-  const rgbOffset = useMemo(() => wheelVectorToRgbOffsetDto(vector), [vector]);
+  const cleanupWindowFallback = useCallback(() => {
+    if (windowFallbackCleanupRef.current) {
+      const fn = windowFallbackCleanupRef.current;
+      windowFallbackCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  const cleanupLumaFallback = useCallback(() => {
+    if (lumaFallbackCleanupRef.current) {
+      const fn = lumaFallbackCleanupRef.current;
+      lumaFallbackCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  const dragControllerRef = useRef<ReturnType<typeof createWheelDragController> | null>(null);
+  if (!dragControllerRef.current) {
+    dragControllerRef.current = createWheelDragController({
+      onDraft: (nextDraft) => {
+        setDraftVector(nextDraft);
+      },
+      onCommit: (nextVec) => {
+        latestOnChangeRef.current(nextVec);
+      },
+      onRelease: (kind, pointerId, captured) => {
+        if (kind === "luma") {
+          cleanupLumaFallback();
+          return;
+        }
+        cleanupWindowFallback();
+        if (captured) {
+          releasePointerCaptureSafely(svgRef.current, pointerId);
+        }
+      },
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      cleanupWindowFallback();
+      cleanupLumaFallback();
+      dragControllerRef.current?.dispose();
+    };
+  }, [cleanupWindowFallback, cleanupLumaFallback]);
+
+  useEffect(() => {
+    if (!disabled) return;
+    cleanupWindowFallback();
+    cleanupLumaFallback();
+    dragControllerRef.current?.dispose();
+  }, [disabled, cleanupWindowFallback, cleanupLumaFallback]);
+
+  const prevProjectKeyRef = useRef(projectKey);
+  useEffect(() => {
+    if (prevProjectKeyRef.current !== projectKey) {
+      prevProjectKeyRef.current = projectKey;
+      cleanupWindowFallback();
+      cleanupLumaFallback();
+      dragControllerRef.current?.dispose();
+    }
+  }, [projectKey, cleanupWindowFallback, cleanupLumaFallback]);
+
+  const displayedVector = draftVector ?? vector;
+  const isModified = !areWheelVectorsEqual(displayedVector, ZERO_PHOTO_WHEEL_VECTOR);
+  const rgbOffset = useMemo(() => wheelVectorToRgbOffsetDto(displayedVector), [displayedVector]);
   const tintGlow = useMemo(() => computeTintGlowRgba(rgbOffset), [rgbOffset]);
 
-  const updateFromClientPos = (clientX: number, clientY: number) => {
+  const pointFromClientPos = (
+    clientX: number,
+    clientY: number,
+  ): { x: number; y: number } | null => {
     const svg = svgRef.current;
-    if (!svg || disabled) return;
-    const pt = computePhotoWheelPointFromDrag(clientX, clientY, svg.getBoundingClientRect(), 5);
-    onChange({
-      ...vector,
-      x: pt.x,
-      y: pt.y,
-    });
+    if (!svg) return null;
+    return computePhotoWheelPointFromDrag(clientX, clientY, svg.getBoundingClientRect(), 5);
   };
 
   const handlePointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (disabled || e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    draggingRef.current = true;
-    updateFromClientPos(e.clientX, e.clientY);
+    const ctrl = dragControllerRef.current;
+    if (!ctrl) return;
+    if (!ctrl.startPuck(e.pointerId, vector, e.button, false)) return;
+    const captured = trySetPointerCapture(e.currentTarget, e.pointerId);
+    ctrl.setPuckCaptured(e.pointerId, captured);
+    const pt = pointFromClientPos(e.clientX, e.clientY);
+    if (pt) ctrl.updatePuck(e.pointerId, pt);
+
+    cleanupWindowFallback();
+    if (typeof window !== "undefined") {
+      const onWinMove = (ev: PointerEvent) => {
+        if (!matchesActivePointerId(e.pointerId, ev.pointerId)) return;
+        const p = pointFromClientPos(ev.clientX, ev.clientY);
+        if (p) ctrl.updatePuck(ev.pointerId, p);
+      };
+      const onWinUp = (ev: PointerEvent) => {
+        if (!matchesActivePointerId(e.pointerId, ev.pointerId)) return;
+        ctrl.end(ev.pointerId);
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        if (!matchesActivePointerId(e.pointerId, ev.pointerId)) return;
+        ctrl.cancel(ev.pointerId);
+      };
+      if (!captured) {
+        window.addEventListener("pointermove", onWinMove);
+      }
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      windowFallbackCleanupRef.current = () => {
+        if (!captured) {
+          window.removeEventListener("pointermove", onWinMove);
+        }
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+      };
+    }
   };
 
   const handlePointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (!draggingRef.current || disabled) return;
-    updateFromClientPos(e.clientX, e.clientY);
+    if (disabled || !dragControllerRef.current?.isDragging()) return;
+    const pt = pointFromClientPos(e.clientX, e.clientY);
+    if (pt) dragControllerRef.current.updatePuck(e.pointerId, pt);
   };
 
   const handlePointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
-    draggingRef.current = false;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    dragControllerRef.current?.end(e.pointerId);
+  };
+
+  const handlePointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    dragControllerRef.current?.cancel(e.pointerId);
+  };
+
+  const handleLumaPointerDown = (e: ReactPointerEvent<HTMLInputElement>) => {
+    if (disabled || e.button !== 0) return;
+    const ctrl = dragControllerRef.current;
+    if (!ctrl) return;
+    ctrl.startLuma(e.pointerId, vector);
+    cleanupLumaFallback();
+    if (typeof window !== "undefined") {
+      const onWinUp = (ev: PointerEvent) => {
+        if (!matchesActivePointerId(e.pointerId, ev.pointerId)) return;
+        ctrl.end(ev.pointerId);
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        if (!matchesActivePointerId(e.pointerId, ev.pointerId)) return;
+        ctrl.cancel(ev.pointerId, true);
+      };
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      lumaFallbackCleanupRef.current = () => {
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+      };
+    }
+  };
+
+  const handleSafeReset = () => {
+    if (disabled) return;
+    dragControllerRef.current?.dispose();
+    if (!areWheelVectorsEqual(vector, ZERO_PHOTO_WHEEL_VECTOR)) {
+      onReset();
     }
   };
 
   const handleKeyDown = (e: ReactKeyboardEvent<SVGSVGElement>) => {
-    if (disabled) return;
+    if (disabled || isImeComposingKeyEvent(e)) return;
     const step = e.shiftKey ? 0.15 : 0.05;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       e.stopPropagation();
       const pt = clampPhotoWheelPoint(vector.x - step, vector.y);
-      onChange({ ...vector, x: pt.x, y: pt.y });
+      const next = { ...vector, x: pt.x, y: pt.y };
+      if (!areWheelVectorsEqual(next, vector)) onChange(next);
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       e.stopPropagation();
       const pt = clampPhotoWheelPoint(vector.x + step, vector.y);
-      onChange({ ...vector, x: pt.x, y: pt.y });
+      const next = { ...vector, x: pt.x, y: pt.y };
+      if (!areWheelVectorsEqual(next, vector)) onChange(next);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
       const pt = clampPhotoWheelPoint(vector.x, vector.y + step);
-      onChange({ ...vector, x: pt.x, y: pt.y });
+      const next = { ...vector, x: pt.x, y: pt.y };
+      if (!areWheelVectorsEqual(next, vector)) onChange(next);
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
       const pt = clampPhotoWheelPoint(vector.x, vector.y - step);
-      onChange({ ...vector, x: pt.x, y: pt.y });
+      const next = { ...vector, x: pt.x, y: pt.y };
+      if (!areWheelVectorsEqual(next, vector)) onChange(next);
     } else if (e.key === "0" || e.key === "Backspace" || e.key === "Delete") {
       e.preventDefault();
       e.stopPropagation();
-      onReset();
+      handleSafeReset();
     }
   };
 
   // Map normalized [-1, 1] vector onto 84x84 SVG coordinates (center 42, usable radius 32)
   const center = 42;
   const maxR = 32;
-  const puckX = Number((center + vector.x * maxR).toFixed(2));
-  const puckY = Number((center - vector.y * maxR).toFixed(2));
-  const lumaRatio = (vector.luma + 1) / 2;
+  const puckX = Number((center + displayedVector.x * maxR).toFixed(2));
+  const puckY = Number((center - displayedVector.y * maxR).toFixed(2));
+  const lumaRatio = (displayedVector.luma + 1) / 2;
 
   return (
     <div
@@ -363,7 +762,7 @@ function SinglePhotoColorWheel({
         <button
           type="button"
           disabled={disabled || !isModified}
-          onClick={onReset}
+          onClick={handleSafeReset}
           aria-label={`${meta.label} (${meta.englishLabel}) ホイールをリセット`}
           title={`${meta.label} (${meta.englishLabel}) をリセット`}
           className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] ${
@@ -392,7 +791,9 @@ function SinglePhotoColorWheel({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onDoubleClick={onReset}
+            onPointerCancel={handlePointerCancel}
+            onLostPointerCapture={handlePointerCancel}
+            onDoubleClick={handleSafeReset}
             onKeyDown={handleKeyDown}
             className={`block h-full w-full touch-none select-none outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-focus)] ${
               disabled ? "cursor-not-allowed" : "cursor-crosshair"
@@ -417,7 +818,7 @@ function SinglePhotoColorWheel({
             <line x1="42" y1="6" x2="42" y2="78" stroke="#282c35" strokeWidth="0.8" />
             <circle cx="42" cy="42" r="1.5" fill="#4f5666" />
             {/* Chroma displacement vector */}
-            {(Math.abs(vector.x) > 0.01 || Math.abs(vector.y) > 0.01) && (
+            {(Math.abs(displayedVector.x) > 0.01 || Math.abs(displayedVector.y) > 0.01) && (
               <line
                 x1="42"
                 y1="42"
@@ -464,23 +865,60 @@ function SinglePhotoColorWheel({
             min={-1}
             max={1}
             step={0.02}
-            value={vector.luma}
+            value={displayedVector.luma}
             disabled={disabled}
             aria-label={`${meta.label} (${meta.englishLabel}) 輝度`}
             title="輝度オフセット（ダブルクリックで 0 に戻す）"
-            onChange={(e) =>
-              onChange({
-                ...vector,
-                luma: clampPhotoWheelLuma(Number.parseFloat(e.target.value)),
-              })
-            }
-            onDoubleClick={() => onChange({ ...vector, luma: 0 })}
+            onPointerDown={handleLumaPointerDown}
+            onChange={(e) => {
+              const parsed = Number.parseFloat(e.target.value);
+              if (!Number.isFinite(parsed)) return;
+              dragControllerRef.current?.updateLuma(parsed, vector);
+            }}
+            onPointerUp={(e) => {
+              dragControllerRef.current?.end(e.pointerId);
+            }}
+            onPointerCancel={(e) => {
+              dragControllerRef.current?.cancel(e.pointerId, true);
+            }}
+            onKeyDown={(e) => {
+              if (isImeComposingKeyEvent(e)) return;
+              if (
+                e.key === "ArrowLeft" ||
+                e.key === "ArrowRight" ||
+                e.key === "ArrowUp" ||
+                e.key === "ArrowDown" ||
+                e.key === "Home" ||
+                e.key === "End" ||
+                e.key === "PageUp" ||
+                e.key === "PageDown"
+              ) {
+                dragControllerRef.current?.clearCancelledLuma();
+              }
+            }}
+            onKeyUp={(e) => {
+              if (isImeComposingKeyEvent(e)) return;
+              dragControllerRef.current?.flushKeyboardLuma();
+            }}
+            onBlur={() => {
+              dragControllerRef.current?.clearCancelledLuma();
+              dragControllerRef.current?.flushKeyboardLuma();
+            }}
+            onDoubleClick={() => {
+              if (disabled) return;
+              dragControllerRef.current?.dispose();
+              if (Math.abs(vector.luma) >= WHEEL_EXACT_EPSILON) {
+                onChange({ ...vector, luma: 0 });
+              }
+            }}
             className="st-range absolute inset-0 h-full w-full opacity-95"
           />
         </div>
         <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] tabular-nums">
           <span>Y</span>
-          <span className="text-[var(--text-secondary)]">{formatSigned(vector.luma, 2)}</span>
+          <span className="text-[var(--text-secondary)]">
+            {formatSigned(displayedVector.luma, 2)}
+          </span>
         </div>
       </div>
 
@@ -526,10 +964,11 @@ export function PhotoColorWheelsPanel({
     return fromColorWheelsSpecDto(effectiveProject?.colorWheels);
   }, [controlledWheels, effectiveProject?.colorWheels, localByProject, projectKey]);
 
-  const isNeutral = isPhotoColorWheelsNeutral(activeWheels);
+  const isNeutral = areColorWheelsEqual(activeWheels, createDefaultPhotoColorWheels());
   const disabled = !effectiveProject;
 
   const commitWheels = (next: PhotoColorWheelsState) => {
+    if (areColorWheelsEqual(next, activeWheels)) return;
     if (!controlledWheels) {
       setLocalByProject((prev) => ({
         ...prev,
@@ -554,10 +993,12 @@ export function PhotoColorWheelsPanel({
   };
 
   const handleWheelReset = (wheelId: PhotoColorWheelId) => {
+    if (areWheelVectorsEqual(activeWheels[wheelId], ZERO_PHOTO_WHEEL_VECTOR)) return;
     commitWheels(resetSinglePhotoColorWheel(activeWheels, wheelId));
   };
 
   const handleResetAll = () => {
+    if (isNeutral) return;
     commitWheels(createDefaultPhotoColorWheels());
   };
 
@@ -600,6 +1041,7 @@ export function PhotoColorWheelsPanel({
             key={meta.id}
             meta={meta}
             vector={activeWheels[meta.id]}
+            projectKey={projectKey}
             disabled={disabled}
             onChange={(nextVec) => handleWheelChange(meta.id, nextVec)}
             onReset={() => handleWheelReset(meta.id)}
