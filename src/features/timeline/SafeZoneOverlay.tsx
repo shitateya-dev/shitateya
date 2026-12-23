@@ -1,10 +1,15 @@
 import { EyeOff, Grid2x2, X } from "lucide-react";
-import { useId } from "react";
+import { useId, useMemo } from "react";
+import { monitorSafeZoneActions, useMonitorSafeZoneState } from "./monitorSafeZoneStore";
 import {
+  ASPECT_MASK_OPTIONS,
+  type AspectMaskId,
   type BroadcastSafeGeometry,
   type CompositionGuideGeometry,
   checkSafeZoneOverlap,
+  clampAspectMaskOpacity,
   clampSafeZoneOpacity,
+  computeAspectMaskRects,
   computeSafeZoneOverlayGeometry,
   DEFAULT_SAFE_ZONE_OPACITY,
   type GuideRect,
@@ -379,9 +384,12 @@ export function SafeZoneToolbar({
   onClearAll,
   className = "",
 }: SafeZoneToolbarProps) {
+  const safeZoneStore = useMonitorSafeZoneState();
   const safeOpacity = clampSafeZoneOpacity(opacity);
   const opacityPercent = Math.round(safeOpacity * 100);
   const activeSet = new Set(activeGuides);
+  const activeMask = safeZoneStore.aspectMask;
+  const maskOpacityPct = Math.round(clampAspectMaskOpacity(safeZoneStore.aspectMaskOpacity) * 100);
 
   return (
     <div
@@ -400,9 +408,9 @@ export function SafeZoneToolbar({
           const active = activeSet.has(option.id);
           const activeClass =
             option.category === "sns"
-              ? "border-[#e05a5a]/60 bg-[#e05a5a]/20 text-[#ffd3d3]"
+              ? "border-[var(--status-danger)] bg-[var(--bg-canvas)] text-[var(--status-danger)]"
               : option.category === "broadcast"
-                ? "border-[#d9a441]/60 bg-[#d9a441]/20 text-[#f5d58c]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] text-[var(--text-primary)]";
 
           return (
@@ -425,6 +433,50 @@ export function SafeZoneToolbar({
             </button>
           );
         })}
+      </div>
+
+      <span className="mx-0.5 h-3.5 w-[1px] bg-[var(--border-default)]" aria-hidden="true" />
+
+      <div
+        className="flex flex-wrap items-center gap-1"
+        data-testid="safe-zone-aspect-mask-controls"
+      >
+        <label className="inline-flex items-center gap-1">
+          <span className="text-[9.5px] text-[var(--text-secondary)]">比率マスク</span>
+          <select
+            aria-label="アスペクト比マスク"
+            data-testid="safe-zone-aspect-mask-select"
+            value={activeMask}
+            onChange={(e) => monitorSafeZoneActions.setAspectMask(e.target.value as AspectMaskId)}
+            className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[9.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          >
+            {ASPECT_MASK_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {activeMask !== "none" && (
+          <label className="inline-flex items-center gap-1">
+            <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+              遮蔽 {maskOpacityPct}%
+            </span>
+            <input
+              type="range"
+              min={20}
+              max={100}
+              step={5}
+              aria-label="アスペクト比マスク不透明度"
+              data-testid="safe-zone-aspect-mask-opacity"
+              value={maskOpacityPct}
+              onChange={(e) =>
+                monitorSafeZoneActions.setAspectMaskOpacity(Number(e.target.value) / 100)
+              }
+              className="st-range w-12"
+            />
+          </label>
+        )}
       </div>
 
       <span className="mx-0.5 h-3.5 w-[1px] bg-[var(--border-default)]" aria-hidden="true" />
@@ -507,7 +559,13 @@ export function SafeZoneOverlay({
     };
   });
 
-  const hasSvgContent = visible && activeGuides.length > 0;
+  const safeZoneStore = useMonitorSafeZoneState();
+  const aspectMaskGeometry = useMemo(
+    () => computeAspectMaskRects(safeZoneStore.aspectMask, geometry.width, geometry.height),
+    [safeZoneStore.aspectMask, geometry.width, geometry.height],
+  );
+  const aspectMaskOpacity = clampAspectMaskOpacity(safeZoneStore.aspectMaskOpacity);
+  const hasSvgContent = visible && (activeGuides.length > 0 || aspectMaskGeometry.bars.length > 0);
 
   return (
     <div
@@ -547,6 +605,34 @@ export function SafeZoneOverlay({
               />
             </pattern>
           </defs>
+
+          {aspectMaskGeometry.bars.length > 0 && (
+            <g
+              data-testid="safe-zone-aspect-mask-layer"
+              data-aspect-mask={aspectMaskGeometry.maskId}
+            >
+              {aspectMaskGeometry.bars.map((bar) => (
+                <rect
+                  key={`${bar.x}-${bar.y}-${bar.width}-${bar.height}`}
+                  x={bar.x}
+                  y={bar.y}
+                  width={bar.width}
+                  height={bar.height}
+                  fill={`rgba(0, 0, 0, ${aspectMaskOpacity})`}
+                />
+              ))}
+              <rect
+                x={aspectMaskGeometry.activeArea.x}
+                y={aspectMaskGeometry.activeArea.y}
+                width={aspectMaskGeometry.activeArea.width}
+                height={aspectMaskGeometry.activeArea.height}
+                fill="none"
+                stroke="rgba(255, 255, 255, 0.45)"
+                strokeWidth={baseStroke}
+                vectorEffect="non-scaling-stroke"
+              />
+            </g>
+          )}
 
           {geometry.snsZones.map((zone, zoneIndex) => (
             <SnsSafeZoneSvgLayer
