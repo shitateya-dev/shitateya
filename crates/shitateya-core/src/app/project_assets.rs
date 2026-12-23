@@ -4,7 +4,9 @@
 //! 保存・読み込み・まとめ・つなぎ直しのどれでも、同じ付け替え表を両方へ当てる。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{CoreError, ShitateyaApp, ShtProjectBundle};
 use crate::features::project::application::flows::asset_links::AssetLinkFlows;
@@ -300,6 +302,60 @@ impl ShitateyaApp {
     }
 }
 
+static SETTINGS_MANIFEST_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_SETTINGS_MANIFEST_TMP_ATTEMPTS: usize = 32;
+
+struct TempManifestGuard {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for TempManifestGuard {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_unique_manifest_temp(
+    target: &Path,
+) -> Result<(std::fs::File, TempManifestGuard), CoreError> {
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(PORTABLE_SETTINGS_MANIFEST_FILENAME);
+    let pid = std::process::id();
+    for _ in 0..MAX_SETTINGS_MANIFEST_TMP_ATTEMPTS {
+        let seq = SETTINGS_MANIFEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = target.with_file_name(format!(".{file_name}.shitateya-tmp-{pid}-{seq}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                return Ok((
+                    file,
+                    TempManifestGuard {
+                        path: tmp_path,
+                        published: false,
+                    },
+                ));
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(CoreError::Project(ProjectError::InvalidSpec(format!(
+                    "Failed to create temporary settings manifest: {err}"
+                ))));
+            }
+        }
+    }
+    Err(CoreError::Project(ProjectError::InvalidSpec(
+        "Failed to allocate a unique temporary settings manifest path".to_string(),
+    )))
+}
+
 fn write_settings_manifest_atomically(
     manifest_path: &str,
     manifest: &PortableSettingsManifest,
@@ -317,18 +373,24 @@ fn write_settings_manifest_atomically(
             "Failed to serialize settings manifest: {err}"
         )))
     })?;
-    let tmp_path = target.with_extension("json.tmp");
-    std::fs::write(&tmp_path, json).map_err(|err| {
+    let (mut file, mut guard) = create_unique_manifest_temp(target)?;
+    file.write_all(&json).map_err(|err| {
         CoreError::Project(ProjectError::InvalidSpec(format!(
             "Failed to write temporary settings manifest: {err}"
         )))
     })?;
-    if let Err(err) = std::fs::rename(&tmp_path, target) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Project(ProjectError::InvalidSpec(format!(
+    file.flush().map_err(|err| {
+        CoreError::Project(ProjectError::InvalidSpec(format!(
+            "Failed to flush temporary settings manifest: {err}"
+        )))
+    })?;
+    drop(file);
+    std::fs::rename(&guard.path, target).map_err(|err| {
+        CoreError::Project(ProjectError::InvalidSpec(format!(
             "Failed to finalize settings manifest: {err}"
-        ))));
-    }
+        )))
+    })?;
+    guard.published = true;
     Ok(())
 }
 
