@@ -103,6 +103,6 @@
 4. **未検証 `start_ms = u32::MAX` オーバーレイの飽和安全動作**：
    - `validate()` を経ずに `start_ms = u32::MAX, duration_ms = 1_000` を与えても、`end_ms() == u32::MAX`、`end_frame_index_rational > start_frame_index_rational`、`start_frame_index_rational <= completion_frame_index_rational < end_frame_index_rational` が保たれ、`evaluate_trim_path_at_frame_rational` がパニックせず `start_frame` で `raw_progress == 1.0`・`is_complete == true` となること。
 5. **極端座標・曲線・ゼロ長パス・非退行確認**：
-   - 過大有限座標（`anchors[1].x = 1e308` でキャンバス乗算が `Inf`、および `anchors = [(0.0, 0.0), (5e304, 0.0), (-5e304, 0.0)]` で `cumulative` が `Inf`）の双方で `evaluate_trim_path_at_frame_rational` が `None` を返すこと。
+   - 過大有限座標（`anchors[1].x = 1e308` でキャンバス乗算が `Inf`、および `anchors = [(0.0, 0.0), (4e304, 0.0), (-4e304, 0.0)]`・幅 `1920` で各頂点座標および各単一セグメント長は有限のまま累積加算 `cumulative` のみが `Inf` になるケース）の双方で `evaluate_trim_path_at_frame_rational` が `None` を返すこと。
    - 有限ギリギリの 2 点直線（`anchors = [(0.0, 0.0), (1e304, 0.0)]`、幅 1000・高さ 1000 で `p1.x = 1e307`）のように `cumulative` が有限に収まるケースでは `Some` を返し、`tip.x` / `tip.y` / `tip_angle_rad` がすべて有限（`NaN` なし）であること。
    - 非退行の L 字・3 次ベジェ曲線・閉パス・`trim_start_pct == trim_end_pct`、および `TrimPathOverlay` の `serde` ラウンドトリップ（省略可能フィールドなし旧 JSON 互換を含む）が保たれること。

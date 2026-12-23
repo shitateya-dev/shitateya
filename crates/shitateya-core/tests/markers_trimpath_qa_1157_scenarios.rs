@@ -314,6 +314,7 @@ fn s2_beat_detection_min_interval_extremes_and_determinism() {
 
     for (label, pcm, min_interval_ms) in [
         ("120bpm_min600", &track_120, 600_u32),
+        ("120bpm_min500", &track_120, 500_u32),
         ("120bpm_offbeat_min400", &track_120_offbeat, 400_u32),
         ("180bpm_offbeat_min250", &track_180_offbeat, 250_u32),
     ] {
@@ -699,12 +700,20 @@ fn s4_trim_path_eval_signed_zero_extreme_angles_span_and_compat() {
     ];
     assert!(evaluate_trim_path_at_frame_rational(&huge_mul, 15, fps, 1920, 1080).is_none());
 
+    // 頂点座標・各単一セグメント長は有限のまま、累積加算のみが Inf になる境界（width = 1920）
     let mut huge_cum = make_overlay();
     huge_cum.anchors = vec![
         TrimPathAnchor::corner(0.0, 0.0),
-        TrimPathAnchor::corner(1e305, 0.0),
-        TrimPathAnchor::corner(-1e305, 0.0),
+        TrimPathAnchor::corner(4e304, 0.0),
+        TrimPathAnchor::corner(-4e304, 0.0),
     ];
+    let p1 = 4e304_f64 * 1920.0;
+    let p2 = -4e304_f64 * 1920.0;
+    let seg0 = (p1 - 0.0).hypot(0.0);
+    let seg1 = (p2 - p1).hypot(0.0);
+    assert!(p1.is_finite() && p2.is_finite());
+    assert!(seg0.is_finite() && seg1.is_finite());
+    assert!((seg0 + seg1).is_infinite());
     assert!(evaluate_trim_path_at_frame_rational(&huge_cum, 15, fps, 1920, 1080).is_none());
 
     let mut near_limit = make_overlay();
