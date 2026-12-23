@@ -116,7 +116,7 @@ impl<'a> AudioDspFlows<'a> {
             ));
         }
         if let Some(win) = window {
-            validate_analysis_window(win)?;
+            win.validate()?;
         }
 
         let analysis = self.processor.analyze_audio(input_path, window)?;
@@ -193,31 +193,6 @@ fn validate_non_destructive_paths(
             "output_path must differ from input_path to preserve non-destructive editing"
                 .to_string(),
         ));
-    }
-    Ok(())
-}
-
-fn validate_analysis_window(window: AudioAnalysisWindow) -> Result<(), AudioDspError> {
-    if let Some(start) = window.start_sec {
-        if !start.is_finite() || start < 0.0 {
-            return Err(AudioDspError::InvalidConfig(format!(
-                "analysis window start_sec ({start}) must be finite and >= 0"
-            )));
-        }
-    }
-    if let Some(end) = window.end_sec {
-        if !end.is_finite() || end <= 0.0 {
-            return Err(AudioDspError::InvalidConfig(format!(
-                "analysis window end_sec ({end}) must be finite and > 0"
-            )));
-        }
-    }
-    if let (Some(start), Some(end)) = (window.start_sec, window.end_sec) {
-        if end <= start {
-            return Err(AudioDspError::InvalidConfig(format!(
-                "analysis window end_sec ({end}) must be greater than start_sec ({start})"
-            )));
-        }
     }
     Ok(())
 }

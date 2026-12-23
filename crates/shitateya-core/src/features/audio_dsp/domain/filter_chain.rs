@@ -267,16 +267,20 @@ fn build_pitch_time_filters(pt: &PitchTimeConfig, sample_rate_hz: u32) -> Vec<St
 
     let mut out = Vec::new();
     let pitch_factor = 2.0_f64.powf(pt.pitch_semitones / 12.0);
-    if pitch_active {
+    let effective_pitch_factor = if pitch_active {
         let shifted_rate = (f64::from(sample_rate_hz) * pitch_factor)
             .round()
             .max(1_000.0);
         out.push(format!("asetrate={shifted_rate:.0}"));
         out.push(format!("aresample={sample_rate_hz}"));
-    }
+        shifted_rate / f64::from(sample_rate_hz)
+    } else {
+        1.0
+    };
 
-    // Compensate duration change introduced by `asetrate` and apply requested `time_stretch`.
-    let required_atempo = pt.time_stretch / pitch_factor;
+    // Compensate actual duration change introduced by the rounded `asetrate` stage
+    // and apply the requested `time_stretch`.
+    let required_atempo = pt.time_stretch / effective_pitch_factor;
     if (required_atempo - 1.0).abs() > 1e-4 {
         append_atempo_stages(required_atempo, &mut out);
     }
@@ -286,6 +290,9 @@ fn build_pitch_time_filters(pt: &PitchTimeConfig, sample_rate_hz: u32) -> Vec<St
 /// Decomposes any positive tempo factor into chained FFmpeg `atempo` filters strictly
 /// within `[0.5, 2.0]` for universal compatibility across FFmpeg 4.x through 9.x.
 fn append_atempo_stages(mut remaining: f64, out: &mut Vec<String>) {
+    if !remaining.is_finite() || remaining <= 0.0 {
+        return;
+    }
     while remaining < 0.5 {
         out.push("atempo=0.500000".to_string());
         remaining /= 0.5;

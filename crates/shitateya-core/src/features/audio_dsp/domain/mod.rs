@@ -136,6 +136,11 @@ impl EqBand {
     }
 
     pub fn validate(&self, band_index: usize, nyquist_hz: f64) -> Result<(), AudioDspError> {
+        if !nyquist_hz.is_finite() || nyquist_hz <= 0.0 {
+            return Err(AudioDspError::InvalidConfig(format!(
+                "eq.bands[{band_index}] nyquist_hz must be finite and > 0"
+            )));
+        }
         let max_freq = MAX_EQ_FREQ_HZ.min(nyquist_hz * 0.95);
         validate_range(
             &format!("eq.bands[{band_index}].frequency_hz"),
@@ -235,6 +240,11 @@ impl ParametricEq6Band {
     }
 
     pub fn validate(&self, sample_rate_hz: u32) -> Result<(), AudioDspError> {
+        if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&sample_rate_hz) {
+            return Err(AudioDspError::InvalidConfig(format!(
+                "sample_rate_hz ({sample_rate_hz}) must be within {MIN_SAMPLE_RATE_HZ}..={MAX_SAMPLE_RATE_HZ}"
+            )));
+        }
         let expected_types = [
             EqBandType::HighPass,
             EqBandType::LowShelf,
@@ -618,32 +628,69 @@ impl AutomationCurve {
     }
 
     /// Evaluates the curve at `time_ms` using clamped piecewise linear interpolation.
+    ///
+    /// Tolerates unvalidated inputs (unsorted timestamps, duplicate timestamps, and
+    /// non-finite values): non-finite points are excluded, remaining points are ordered
+    /// stably by timestamp (keeping the last entry for duplicate timestamps), and `None`
+    /// is returned when no finite points exist.
     pub fn evaluate_at_ms(&self, time_ms: u64) -> Option<f64> {
         if !self.enabled || self.points.is_empty() {
             return None;
         }
-        let first = self.points[0];
-        if time_ms <= first.time_ms || self.points.len() == 1 {
-            return Some(first.value);
+        let fast_ok = self.points.iter().all(|pt| pt.value.is_finite())
+            && self.points.windows(2).all(|w| w[0].time_ms < w[1].time_ms);
+        if fast_ok {
+            return evaluate_sorted_finite_curve(&self.points, time_ms);
         }
-        let last = self.points[self.points.len() - 1];
-        if time_ms >= last.time_ms {
-            return Some(last.value);
+
+        let mut cleaned: Vec<AutomationPoint> = self
+            .points
+            .iter()
+            .copied()
+            .filter(|pt| pt.value.is_finite())
+            .collect();
+        if cleaned.is_empty() {
+            return None;
         }
-        for window in self.points.windows(2) {
-            let a = window[0];
-            let b = window[1];
-            if time_ms >= a.time_ms && time_ms <= b.time_ms {
-                let span = (b.time_ms - a.time_ms) as f64;
-                if span <= 0.0 {
-                    return Some(b.value);
+        cleaned.sort_by_key(|pt| pt.time_ms);
+        // Collapse duplicate timestamps keeping the latest entry.
+        let mut deduped: Vec<AutomationPoint> = Vec::with_capacity(cleaned.len());
+        for pt in cleaned {
+            if let Some(last) = deduped.last_mut() {
+                if last.time_ms == pt.time_ms {
+                    *last = pt;
+                    continue;
                 }
-                let t = (time_ms - a.time_ms) as f64 / span;
-                return Some(a.value + (b.value - a.value) * t);
             }
+            deduped.push(pt);
         }
-        Some(last.value)
+        evaluate_sorted_finite_curve(&deduped, time_ms)
     }
+}
+
+fn evaluate_sorted_finite_curve(points: &[AutomationPoint], time_ms: u64) -> Option<f64> {
+    let first = *points.first()?;
+    if time_ms <= first.time_ms || points.len() == 1 {
+        return first.value.is_finite().then_some(first.value);
+    }
+    let last = points[points.len() - 1];
+    if time_ms >= last.time_ms {
+        return last.value.is_finite().then_some(last.value);
+    }
+    for window in points.windows(2) {
+        let a = window[0];
+        let b = window[1];
+        if time_ms >= a.time_ms && time_ms <= b.time_ms {
+            let span = (b.time_ms - a.time_ms) as f64;
+            if span <= 0.0 {
+                return b.value.is_finite().then_some(b.value);
+            }
+            let t = (time_ms - a.time_ms) as f64 / span;
+            let val = a.value + (b.value - a.value) * t;
+            return val.is_finite().then_some(val);
+        }
+    }
+    last.value.is_finite().then_some(last.value)
 }
 
 /// Complete non-destructive Fairlight-grade audio DSP chain for a clip, track, or master bus.
@@ -709,12 +756,22 @@ impl AudioDspChain {
 }
 
 pub(crate) fn db_to_linear(db: f64) -> f64 {
-    10.0_f64.powf(db / 20.0)
+    if !db.is_finite() {
+        return 0.0;
+    }
+    let lin = 10.0_f64.powf(db / 20.0);
+    if lin.is_finite() {
+        lin
+    } else {
+        0.0
+    }
 }
 
 pub(crate) fn linear_to_db(linear: f64) -> f64 {
-    if linear <= 1e-6 {
+    if linear.is_nan() || linear <= 1e-6 {
         -120.0
+    } else if linear.is_infinite() {
+        120.0
     } else {
         20.0 * linear.log10()
     }
