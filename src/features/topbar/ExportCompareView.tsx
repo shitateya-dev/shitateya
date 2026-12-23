@@ -28,6 +28,7 @@ import {
   type CompareZoomLevel,
   type CustomCompareCandidateConfig,
   type CustomCropInput,
+  clampAvifSpeed,
   formatAlphaMatchRate,
   formatExactBytes,
   formatPsnrDb,
@@ -116,17 +117,22 @@ export function ExportCompareView({
 
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       generationRef.current += 1;
+      onBusyChangeRef.current?.(false);
     };
   }, []);
 
   useEffect(() => {
     onBusyChange?.(running);
   }, [onBusyChange, running]);
+
+  const normalizedAvifSpeed = clampAvifSpeed(currentAvifSpeed);
 
   const currentSignature = useMemo(
     () =>
@@ -135,6 +141,7 @@ export function ExportCompareView({
         projectRevision,
         canvasWidth,
         canvasHeight,
+        currentAvifSpeed: normalizedAvifSpeed,
         cropPreset,
         customCrop: cropPreset === "custom" ? customCrop : null,
         requireAlphaMode,
@@ -150,6 +157,7 @@ export function ExportCompareView({
       customBudgetKb,
       customCandidates,
       customCrop,
+      normalizedAvifSpeed,
       projectId,
       projectRevision,
       requireAlphaMode,

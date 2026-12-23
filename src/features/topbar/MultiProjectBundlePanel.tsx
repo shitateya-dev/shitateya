@@ -80,12 +80,15 @@ export function MultiProjectBundlePanel({
   const bundleGenRef = useRef(0);
   const extractGenRef = useRef(0);
   const mountedRef = useRef(true);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       bundleGenRef.current += 1;
       extractGenRef.current += 1;
+      onBusyChangeRef.current?.(false);
     };
   }, []);
 
@@ -93,6 +96,16 @@ export function MultiProjectBundlePanel({
   useEffect(() => {
     onBusyChange?.(anyRunning);
   }, [anyRunning, onBusyChange]);
+
+  const setExclusiveBundleFeedback = (next: BundleFeedback) => {
+    setExtractFeedback(null);
+    setBundleFeedback(next);
+  };
+
+  const setExclusiveExtractFeedback = (next: BundleFeedback) => {
+    setBundleFeedback(null);
+    setExtractFeedback(next);
+  };
 
   const handleAddProjectPathsFromDraft = () => {
     const parsed = parsePathInputList(projectPathDraft);
@@ -103,7 +116,7 @@ export function MultiProjectBundlePanel({
 
   const handleAddCurrentProject = () => {
     if (!currentProjectFilePath?.trim()) {
-      setBundleFeedback({
+      setExclusiveBundleFeedback({
         kind: "error",
         message: "現在の作品はまだファイル保存されていません。先に .sht として保存してください。",
       });
@@ -111,14 +124,14 @@ export function MultiProjectBundlePanel({
     }
     setProjectFiles((prev) => mergeUniquePaths(prev, [currentProjectFilePath]));
     if (isProjectDirty) {
-      setBundleFeedback({
+      setExclusiveBundleFeedback({
         kind: "status",
         tone: "warn",
         message:
           "現在の作品に未保存の変更があります。バンドルにはディスク上の保存済み版が同梱されます。",
       });
     } else {
-      setBundleFeedback({
+      setExclusiveBundleFeedback({
         kind: "status",
         tone: "ok",
         message: "現在の保存済み作品をバンドル対象へ追加しました。",
@@ -148,21 +161,21 @@ export function MultiProjectBundlePanel({
       : projectFiles;
     const cleanOutputDir = sanitizeSinglePath(outputDir);
     if (effectiveProjects.length === 0) {
-      setBundleFeedback({
+      setExclusiveBundleFeedback({
         kind: "error",
         message: "まとめる作品ファイル（.sht）を 1 件以上指定してください。",
       });
       return;
     }
     if (!cleanOutputDir) {
-      setBundleFeedback({
+      setExclusiveBundleFeedback({
         kind: "error",
         message: "バンドルの出力先ディレクトリを指定してください。",
       });
       return;
     }
     if (!onBundleProjects) {
-      setBundleFeedback({
+      setExclusiveBundleFeedback({
         kind: "error",
         message: "複数案の重複排除バンドルはデスクトップアプリ（Tauri）実行時のみ利用できます。",
       });
@@ -183,7 +196,7 @@ export function MultiProjectBundlePanel({
 
     const gen = ++bundleGenRef.current;
     setBundleRunning(true);
-    setBundleFeedback(null);
+    setExclusiveBundleFeedback(null);
     try {
       const report = await onBundleProjects({
         projectFiles: effectiveProjects,
@@ -193,7 +206,7 @@ export function MultiProjectBundlePanel({
       if (!mountedRef.current || gen !== bundleGenRef.current) return;
       setBundleReport(report);
       const hasWarnings = hasBundleReportWarnings(report);
-      setBundleFeedback({
+      setExclusiveBundleFeedback({
         kind: "status",
         tone: hasWarnings ? "warn" : "ok",
         message: hasWarnings
@@ -203,7 +216,7 @@ export function MultiProjectBundlePanel({
     } catch (err) {
       if (!mountedRef.current || gen !== bundleGenRef.current) return;
       const reason = err instanceof Error ? err.message : String(err);
-      setBundleFeedback({
+      setExclusiveBundleFeedback({
         kind: "error",
         message: `バンドルの書き出しに失敗しました: ${reason}`,
       });
@@ -219,21 +232,21 @@ export function MultiProjectBundlePanel({
     const cleanSource = sanitizeSinglePath(extractSourcePath);
     const cleanOut = sanitizeSinglePath(extractOutputDir);
     if (!cleanSource) {
-      setExtractFeedback({
+      setExclusiveExtractFeedback({
         kind: "error",
         message: "取り出すバンドル内の作品ファイル（.sht）パスを指定してください。",
       });
       return;
     }
     if (!cleanOut) {
-      setExtractFeedback({
+      setExclusiveExtractFeedback({
         kind: "error",
         message: "個別案件の展開先ディレクトリを指定してください。",
       });
       return;
     }
     if (!onExtractBundleProject) {
-      setExtractFeedback({
+      setExclusiveExtractFeedback({
         kind: "error",
         message:
           "バンドルからの個別案件取り出しはデスクトップアプリ（Tauri）実行時のみ利用できます。",
@@ -243,7 +256,7 @@ export function MultiProjectBundlePanel({
 
     const gen = ++extractGenRef.current;
     setExtractRunning(true);
-    setExtractFeedback(null);
+    setExclusiveExtractFeedback(null);
     try {
       const report = await onExtractBundleProject({
         bundledProjectPath: cleanSource,
@@ -252,7 +265,7 @@ export function MultiProjectBundlePanel({
       if (!mountedRef.current || gen !== extractGenRef.current) return;
       setExtractReport(report);
       const hasWarnings = hasExtractReportWarnings(report);
-      setExtractFeedback({
+      setExclusiveExtractFeedback({
         kind: "status",
         tone: hasWarnings ? "warn" : "ok",
         message: hasWarnings
@@ -262,7 +275,7 @@ export function MultiProjectBundlePanel({
     } catch (err) {
       if (!mountedRef.current || gen !== extractGenRef.current) return;
       const reason = err instanceof Error ? err.message : String(err);
-      setExtractFeedback({
+      setExclusiveExtractFeedback({
         kind: "error",
         message: `個別案件の取り出しに失敗しました: ${reason}`,
       });
@@ -577,7 +590,7 @@ export function MultiProjectBundlePanel({
                       {typeof bundleReport.dedupSavedPercent === "number" &&
                       Number.isFinite(bundleReport.dedupSavedPercent)
                         ? ` (${bundleReport.dedupSavedPercent.toFixed(1)}%)`
-                        : ""}
+                        : " (-)"}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-1">

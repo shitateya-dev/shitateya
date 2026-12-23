@@ -5,10 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
-import {
-  handleStudioPriorityShortcutKeyDown,
-  registerModalEscapeHandler,
-} from "../app/useStudioShortcuts";
+import { handleStudioPriorityShortcutKeyDown } from "../app/useStudioShortcuts";
 import type { StudioStateController } from "../app/useStudioState";
 import { ExportCompareView } from "../features/topbar/ExportCompareView";
 import {
@@ -40,6 +37,10 @@ import {
 } from "../features/topbar/exportPresetsStore";
 import { MultiProjectBundlePanel } from "../features/topbar/MultiProjectBundlePanel";
 import { createCustomRenderJob } from "../features/topbar/renderQueueEngine";
+import {
+  exportRenderQueueTemplateJson,
+  parseAndApplyQueueTemplateImport,
+} from "../features/topbar/renderQueueExchangeEngine";
 import type {
   ExportComparisonResultDto_Deserialize,
   ExtractedBundleProjectReportDto_Deserialize,
@@ -274,6 +275,7 @@ async function mountWithDom(
     setInputValue: (el: MinimalElement, value: string) => Promise<void>;
     toggleCheckbox: (el: MinimalElement, checked: boolean) => Promise<void>;
     clickEl: (el: MinimalElement) => Promise<void>;
+    rerender: (next: ReturnType<typeof createElement>) => Promise<void>;
   }) => Promise<void>,
 ): Promise<void> {
   const prevDoc = (globalThis as Record<string, unknown>).document;
@@ -357,7 +359,19 @@ async function mountWithDom(
     await act(async () => {
       root?.render(node);
     });
-    await fn({ container, doc, setInputValue: triggerReactChange, toggleCheckbox, clickEl });
+    const rerender = async (next: ReturnType<typeof createElement>) => {
+      await act(async () => {
+        root?.render(next);
+      });
+    };
+    await fn({
+      container,
+      doc,
+      setInputValue: triggerReactChange,
+      toggleCheckbox,
+      clickEl,
+      rerender,
+    });
   } finally {
     await act(async () => {
       root?.unmount();
@@ -925,24 +939,37 @@ describe("Issue #973 Slice 3: AVIF書き出し・画質×容量並列拡大比�
       "/a/2.sht",
     ]);
 
-    // 3-1. Unsaved new project & unattached IPC
+    // 3-1. Unsaved new project & unattached IPC (both bundle & extract)
     await mountWithDom(
       createElement(MultiProjectBundlePanel, {
         currentProjectFilePath: null,
         isProjectDirty: false,
       }),
-      async ({ container, clickEl }) => {
+      async ({ container, clickEl, setInputValue }) => {
         await clickEl(container.requireByTestId("multi-bundle-toggle"));
         await clickEl(container.requireByTestId("bundle-add-current-btn"));
         expect(container.findByTestId("bundle-feedback-alert")?.textContent).toContain(
           "保存されていません",
         );
+
+        await setInputValue(container.requireByTestId("bundle-project-path-input"), "/a/1.sht");
+        await setInputValue(container.requireByTestId("bundle-output-dir-input"), "/out");
+        await clickEl(container.requireByTestId("bundle-run-btn"));
+        expect(container.findByTestId("bundle-feedback-alert")?.textContent).toContain("Tauri");
+
+        await setInputValue(container.requireByTestId("extract-source-input"), "/out/a.sht");
+        await setInputValue(container.requireByTestId("extract-output-dir-input"), "/ext");
+        await clickEl(container.requireByTestId("extract-run-btn"));
+        expect(container.findByTestId("extract-feedback-alert")?.textContent).toContain("Tauri");
+        // Exclusive feedback: previous bundle alert was cleared
+        expect(container.findByTestId("bundle-feedback-alert")).toBeNull();
       },
     );
 
-    // 3-2. Dirty warning + warning-qualified completion + extract flow
+    // 3-2. Dirty warning + warning-qualified completion + null percent (-) + extract exclusivity
     const onBundle = vi.fn(async () =>
       makeBundleReport({
+        dedupSavedPercent: null,
         excludedNonRedistributable: [
           { path: "/stock/hero.png", reason: "ライセンス制限", usedByProjects: ["/work/ad_a.sht"] },
         ],
@@ -976,11 +1003,17 @@ describe("Issue #973 Slice 3: AVIF書き出し・画質×容量並列拡大比�
         expect(container.findByTestId("bundle-savings-kind")?.textContent).toContain(
           "無劣化の重複排除削減",
         );
+        expect(container.findByTestId("bundle-report")?.textContent).toContain("(-)");
         expect(container.findByTestId("bundle-warning-badge")).not.toBeNull();
         expect(container.findByTestId("bundle-excluded-list")).not.toBeNull();
         expect(container.findByTestId("bundle-missing-list")).not.toBeNull();
 
-        // Extract single project
+        // Trigger extract validation error -> clears bundle status (exclusive role="alert" vs role="status")
+        await clickEl(container.requireByTestId("extract-run-btn"));
+        expect(container.findByTestId("extract-feedback-alert")).not.toBeNull();
+        expect(container.findByTestId("bundle-feedback-status")).toBeNull();
+
+        // Extract single project succeeds -> clears extract alert
         await setInputValue(
           container.requireByTestId("extract-source-input"),
           "/delivery/bundle_v1/projects/ad_a.sht",
@@ -991,12 +1024,118 @@ describe("Issue #973 Slice 3: AVIF書き出し・画質×容量並列拡大比�
         );
         await clickEl(container.requireByTestId("extract-run-btn"));
         expect(onExtract).toHaveBeenCalledTimes(1);
+        expect(container.findByTestId("extract-feedback-alert")).toBeNull();
         expect(container.findByTestId("extract-report")?.textContent).toContain("広告案A");
       },
     );
+
+    // 3-3. Unmount during pending bundle request calls onBusyChange(false) & discards late resolve
+    const bundleBusyEvents: boolean[] = [];
+    let resolveInflightBundle!: (r: MultiProjectBundleReportDto_Deserialize) => void;
+    await mountWithDom(
+      createElement(MultiProjectBundlePanel, {
+        currentProjectFilePath: "/work/ad_a.sht",
+        isProjectDirty: false,
+        onBusyChange: (b) => bundleBusyEvents.push(b),
+        onBundleProjects: () =>
+          new Promise<MultiProjectBundleReportDto_Deserialize>((res) => {
+            resolveInflightBundle = res;
+          }),
+      }),
+      async ({ container, clickEl, setInputValue }) => {
+        await clickEl(container.requireByTestId("multi-bundle-toggle"));
+        await clickEl(container.requireByTestId("bundle-add-current-btn"));
+        await setInputValue(container.requireByTestId("bundle-output-dir-input"), "/out");
+        await clickEl(container.requireByTestId("bundle-run-btn"));
+        expect(container.findByTestId("bundle-run-btn")?.disabled).toBe(true);
+        await clickEl(container.requireByTestId("bundle-run-btn"));
+      },
+    );
+    expect(bundleBusyEvents[bundleBusyEvents.length - 1]).toBe(false);
+    await act(async () => {
+      resolveInflightBundle(makeBundleReport());
+    });
+
+    // 3-4. Render queue template JSON round-trip preserves imageQuality & avifSpeed
+    const avifJob = createCustomRenderJob({
+      projectId: "p1",
+      format: "avif",
+      outputName: "banner_q60_s2",
+      width: 1200,
+      height: 628,
+      fps: 0,
+      qualityPreset: "sns_standard",
+      loudnessLufs: null,
+      durationMs: 0,
+      imageQuality: 60,
+      avifSpeed: 2,
+    });
+    const templateJson = exportRenderQueueTemplateJson([avifJob], "2026-12-23T00:00:00.000Z");
+    const imported = parseAndApplyQueueTemplateImport(templateJson, [], {
+      projectId: "p2",
+      durationMs: 0,
+      duplicateMode: "skip",
+    });
+    expect(imported.summary.added).toBe(1);
+    expect(imported.jobs[0].format).toBe("avif");
+    expect(imported.jobs[0].imageQuality).toBe(60);
+    expect(imported.jobs[0].avifSpeed).toBe(2);
   });
 
-  it("シナリオ 4 & 5: 新規 UI のテーマ規約適合・IME 変換中 Escape 保護", async () => {
+  it("シナリオ 4 & 5: AVIF速度変更の陳腐化・アンマウントbusy解除・実ExportModalのIME/Escape LIFO・テーマ規約", async () => {
+    // 4-1. currentAvifSpeed change marks comparison stale + unmount clears busy & ignores late resolve
+    const compareBusyEvents: boolean[] = [];
+    let resolveLateCompare!: (r: ExportComparisonResultDto_Deserialize) => void;
+    let compareCalls = 0;
+    const compareFn = vi.fn(() => {
+      compareCalls += 1;
+      if (compareCalls === 1) return Promise.resolve(makeComparisonResult());
+      return new Promise<ExportComparisonResultDto_Deserialize>((res) => {
+        resolveLateCompare = res;
+      });
+    });
+
+    await mountWithDom(
+      createElement(ExportCompareView, {
+        projectId: "p1",
+        projectRevision: 1,
+        canvasWidth: 1920,
+        canvasHeight: 1080,
+        currentAvifSpeed: 6,
+        onCompare: compareFn,
+        onAdoptCandidate: () => {},
+        onBusyChange: (b) => compareBusyEvents.push(b),
+      }),
+      async ({ container, clickEl, rerender }) => {
+        await clickEl(container.requireByTestId("export-compare-toggle"));
+        await clickEl(container.requireByTestId("compare-run-btn"));
+        expect(container.findByTestId("compare-stale-banner")).toBeNull();
+
+        await rerender(
+          createElement(ExportCompareView, {
+            projectId: "p1",
+            projectRevision: 1,
+            canvasWidth: 1920,
+            canvasHeight: 1080,
+            currentAvifSpeed: 2,
+            onCompare: compareFn,
+            onAdoptCandidate: () => {},
+            onBusyChange: (b) => compareBusyEvents.push(b),
+          }),
+        );
+        expect(container.findByTestId("compare-stale-banner")).not.toBeNull();
+
+        // Start inflight request then unmount
+        await clickEl(container.requireByTestId("compare-run-btn"));
+        expect(compareBusyEvents[compareBusyEvents.length - 1]).toBe(true);
+      },
+    );
+    expect(compareBusyEvents[compareBusyEvents.length - 1]).toBe(false);
+    await act(async () => {
+      resolveLateCompare(makeComparisonResult());
+    });
+
+    // 4-2. Real static theme hygiene check
     const filesToCheck = [
       "../features/topbar/ExportCompareView.tsx",
       "../features/topbar/MultiProjectBundlePanel.tsx",
@@ -1009,55 +1148,128 @@ describe("Issue #973 Slice 3: AVIF書き出し・画質×容量並列拡大比�
       expect(src).not.toMatch(/disabled:opacity-(?:[0-9]|[1-9][0-9])(?![0-9])/);
     }
 
-    // IME composing Escape must NOT invoke modal Escape handler
+    // 5. Real mounted ExportModal: IME composing Escape ignored -> 1st Escape blurs keeping value -> 2nd Escape closes -> busy disables tabs & ignores Escape
     const client = createBrowserStudioClient();
     const project = await client.createProject({
       name: "IME確認",
       canvas: { width: 1280, height: 720, fps: 30, backgroundHex: "#141518" },
     });
-    const studio = buildMockStudio(project);
-    const handler = vi.fn();
-    const unregister = registerModalEscapeHandler(handler);
-    try {
-      const handledComposing = handleStudioPriorityShortcutKeyDown(
-        {
-          key: "Escape",
-          code: "Escape",
-          target: null,
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          isComposing: true,
-          keyCode: 229,
-          preventDefault: () => {},
-          stopImmediatePropagation: () => {},
-        },
-        studio,
-      );
-      expect(handledComposing).toBe(false);
-      expect(handler).not.toHaveBeenCalled();
+    const openChanges: boolean[] = [];
+    let resolveModalCompare!: (r: ExportComparisonResultDto_Deserialize) => void;
+    const modalStudio = buildMockStudio(project, {
+      setExportModalOpen: (next) => openChanges.push(next),
+      compareImageExportCandidates: () =>
+        new Promise<ExportComparisonResultDto_Deserialize>((res) => {
+          resolveModalCompare = res;
+        }),
+    });
 
-      const handledCommitted = handleStudioPriorityShortcutKeyDown(
-        {
-          key: "Escape",
-          code: "Escape",
-          target: null,
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          isComposing: false,
-          keyCode: 27,
-          preventDefault: () => {},
-          stopImmediatePropagation: () => {},
-        },
-        studio,
-      );
-      expect(handledCommitted).toBe(true);
-      expect(handler).toHaveBeenCalledTimes(1);
-    } finally {
-      unregister();
-    }
+    await mountWithDom(
+      createElement(ExportModal, {
+        studio: modalStudio,
+        initialTarget: "photo",
+        initialPhotoFormat: "avif",
+      }),
+      async ({ container, doc, clickEl, setInputValue }) => {
+        await clickEl(container.requireByTestId("export-compare-toggle"));
+        await clickEl(container.requireByTestId("compare-budget-custom"));
+        const kbInput = container.requireByTestId("compare-budget-custom-kb");
+        await setInputValue(kbInput, "180");
+        kbInput.focus();
+        expect(doc.activeElement).toBe(kbInput);
+
+        // IME composing Escape -> ignored (still focused, modal stays open)
+        const composingRes = handleStudioPriorityShortcutKeyDown(
+          {
+            key: "Escape",
+            code: "Escape",
+            target: kbInput as unknown as EventTarget,
+            metaKey: false,
+            ctrlKey: false,
+            shiftKey: false,
+            altKey: false,
+            isComposing: true,
+            keyCode: 229,
+            preventDefault: () => {},
+            stopImmediatePropagation: () => {},
+          },
+          modalStudio,
+        );
+        expect(composingRes).toBe(false);
+        expect(doc.activeElement).toBe(kbInput);
+        expect(openChanges).toEqual([]);
+
+        // Committed Escape #1 -> blurs input & preserves value "180"
+        await act(async () => {
+          handleStudioPriorityShortcutKeyDown(
+            {
+              key: "Escape",
+              code: "Escape",
+              target: kbInput as unknown as EventTarget,
+              metaKey: false,
+              ctrlKey: false,
+              shiftKey: false,
+              altKey: false,
+              isComposing: false,
+              keyCode: 27,
+              preventDefault: () => {},
+              stopImmediatePropagation: () => {},
+            },
+            modalStudio,
+          );
+        });
+        expect(doc.activeElement).toBe(doc.body);
+        expect(kbInput.value).toBe("180");
+        expect(openChanges).toEqual([]);
+
+        // Start compare -> top-level tabs disabled & Escape ignored while busy
+        await clickEl(container.requireByTestId("compare-run-btn"));
+        expect(container.findByTestId("export-tab-queue")?.disabled).toBe(true);
+        await act(async () => {
+          handleStudioPriorityShortcutKeyDown(
+            {
+              key: "Escape",
+              code: "Escape",
+              target: doc.body as unknown as EventTarget,
+              metaKey: false,
+              ctrlKey: false,
+              shiftKey: false,
+              altKey: false,
+              isComposing: false,
+              keyCode: 27,
+              preventDefault: () => {},
+              stopImmediatePropagation: () => {},
+            },
+            modalStudio,
+          );
+        });
+        expect(openChanges).toEqual([]);
+
+        // Resolve compare -> tabs re-enabled -> Escape closes modal
+        await act(async () => {
+          resolveModalCompare(makeComparisonResult());
+        });
+        expect(container.findByTestId("export-tab-queue")?.disabled).toBe(false);
+        await act(async () => {
+          handleStudioPriorityShortcutKeyDown(
+            {
+              key: "Escape",
+              code: "Escape",
+              target: doc.body as unknown as EventTarget,
+              metaKey: false,
+              ctrlKey: false,
+              shiftKey: false,
+              altKey: false,
+              isComposing: false,
+              keyCode: 27,
+              preventDefault: () => {},
+              stopImmediatePropagation: () => {},
+            },
+            modalStudio,
+          );
+        });
+        expect(openChanges).toEqual([false]);
+      },
+    );
   });
 });

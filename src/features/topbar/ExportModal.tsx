@@ -565,6 +565,8 @@ export function ExportModal({
     setLocalExportDiagnostic(null);
     setStagedNotice(null);
     setSnsBatchOpen(false);
+    setCompareBusy(false);
+    setBundleBusy(false);
     cancelRequestedRef.current = false;
     if (ioRangeMs?.inPointMs != null) {
       setInPointSec(Math.max(0, ioRangeMs.inPointMs / 1000));
@@ -1797,12 +1799,13 @@ export function ExportModal({
             <button
               type="button"
               data-export-tab="photo"
+              disabled={isExportRunning}
               aria-pressed={target === "photo"}
               onClick={() => setTarget("photo")}
-              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium ${
+              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-100 ${
                 target === "photo"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:text-[var(--select-fg-disabled)]"
               }`}
             >
               <ImageIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1811,12 +1814,13 @@ export function ExportModal({
             <button
               type="button"
               data-export-tab="video"
+              disabled={isExportRunning}
               aria-pressed={target === "video"}
               onClick={() => setTarget("video")}
-              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium ${
+              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-100 ${
                 target === "video"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:text-[var(--select-fg-disabled)]"
               }`}
             >
               <Film className="h-3.5 w-3.5 shrink-0" />
@@ -1826,12 +1830,13 @@ export function ExportModal({
               type="button"
               data-export-tab="queue"
               data-testid="export-tab-queue"
+              disabled={isExportRunning}
               aria-pressed={target === "queue"}
               onClick={() => setTarget("queue")}
-              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium ${
+              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-100 ${
                 target === "queue"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:text-[var(--select-fg-disabled)]"
               }`}
             >
               <ListVideo className="h-3.5 w-3.5 shrink-0" />
