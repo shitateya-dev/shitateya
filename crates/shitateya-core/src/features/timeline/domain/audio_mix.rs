@@ -227,7 +227,7 @@ pub fn db_to_linear_gain(db: f64) -> f64 {
 /// Exact stereo pan law shared with the FFmpeg pan filter (`c0 = clamp(1-pan,0,1)`, `c1 = clamp(1+pan,0,1)`).
 #[inline]
 pub fn stereo_pan_gains(pan: f64) -> (f64, f64) {
-    if pan.is_nan() || pan.abs() <= 1e-4 {
+    if !pan.is_finite() || pan.abs() <= 1e-4 {
         return (1.0, 1.0);
     }
     let clamped = pan.clamp(-1.0, 1.0);
@@ -245,7 +245,12 @@ pub fn ducking_window_linear_gain(window: &DuckingWindow, time_sec: f64) -> f64 
     if !time_sec.is_finite() {
         return 1.0;
     }
-    let linear_gain = db_to_linear_gain(window.attenuation_db);
+    let att_db = if window.attenuation_db.is_finite() {
+        window.attenuation_db.clamp(-240.0, 20.0)
+    } else {
+        0.0
+    };
+    let linear_gain = db_to_linear_gain(att_db);
     let t0 = f64::from(window.start_ms) / 1_000.0;
     let t1 = f64::from(window.end_ms) / 1_000.0;
     if time_sec >= t0 && time_sec <= t1 {
@@ -627,7 +632,8 @@ pub fn mix_audio_window(
                 let t_sec = (start_frame + offset as u64) as f64 / f64::from(AUDIO_SAMPLE_RATE);
                 for window in &track.ducking_windows {
                     let g = ducking_window_linear_gain(window, t_sec);
-                    duck_gain *= g;
+                    let next = duck_gain * g;
+                    duck_gain = if next.is_finite() { next } else { 1.0 };
                 }
                 if duck_gain < 0.9999 {
                     let att_db = 20.0 * duck_gain.max(1e-6).log10();
