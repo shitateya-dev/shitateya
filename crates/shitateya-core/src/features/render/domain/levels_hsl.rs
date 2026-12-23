@@ -226,23 +226,55 @@ impl RenderHslAdjustment {
     }
 }
 
+#[inline]
+fn finite_f32(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn finite_f64_as_f32(v: f64, fallback: f32) -> f32 {
+    let f = v as f32;
+    if f.is_finite() {
+        f
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn wrap_hue_deg(deg: f32) -> f32 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let wrapped = deg.rem_euclid(360.0);
+    if !wrapped.is_finite() || wrapped >= 360.0 {
+        0.0
+    } else {
+        wrapped
+    }
+}
+
 /// Evaluates a single sRGB channel `[0.0, 1.0]` through Photoshop-compatible Levels math.
 #[inline]
 pub fn evaluate_levels_channel(value: f32, spec: &RenderLevelsChannel) -> f32 {
-    let v = value.clamp(0.0, 1.0);
-    let in_black = (spec.in_black as f32 / 255.0).clamp(0.0, 1.0);
-    let in_white = (spec.in_white as f32 / 255.0).clamp(0.0, 1.0);
+    let v = finite_f32(value, 0.0).clamp(0.0, 1.0);
+    let in_black = (finite_f64_as_f32(spec.in_black, 0.0) / 255.0).clamp(0.0, 1.0);
+    let in_white = (finite_f64_as_f32(spec.in_white, 255.0) / 255.0).clamp(0.0, 1.0);
     let span = (in_white - in_black).max(1.0 / 255.0);
-    let normalized = ((v - in_black) / span).clamp(0.0, 1.0);
-    let gamma = (spec.gamma as f32).clamp(0.1, 10.0);
+    let normalized = finite_f32((v - in_black) / span, 0.0).clamp(0.0, 1.0);
+    let gamma = finite_f64_as_f32(spec.gamma, 1.0).clamp(0.1, 10.0);
     let gamma_applied = if normalized > 0.0 {
-        normalized.powf(1.0 / gamma)
+        finite_f32(normalized.powf(1.0 / gamma), normalized)
     } else {
         0.0
     };
-    let out_black = (spec.out_black as f32 / 255.0).clamp(0.0, 1.0);
-    let out_white = (spec.out_white as f32 / 255.0).clamp(0.0, 1.0);
-    (out_black + gamma_applied * (out_white - out_black)).clamp(0.0, 1.0)
+    let out_black = (finite_f64_as_f32(spec.out_black, 0.0) / 255.0).clamp(0.0, 1.0);
+    let out_white = (finite_f64_as_f32(spec.out_white, 255.0) / 255.0).clamp(0.0, 1.0);
+    finite_f32(out_black + gamma_applied * (out_white - out_black), 0.0).clamp(0.0, 1.0)
 }
 
 /// Evaluates an sRGB `[0.0, 1.0]` triplet through per-channel R/G/B Levels followed by master RGB Levels.
@@ -281,9 +313,9 @@ const CHROMATIC_BAND_CENTERS: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 
 /// Converts sRGB `[0.0, 1.0]` to HSL (`hue` in `[0, 360)`, `saturation` in `[0, 1]`, `lightness` in `[0, 1]`).
 #[inline]
 pub fn rgb_to_hsl(r: f32, g: f32, b: f32) -> [f32; 3] {
-    let cr = r.clamp(0.0, 1.0);
-    let cg = g.clamp(0.0, 1.0);
-    let cb = b.clamp(0.0, 1.0);
+    let cr = finite_f32(r, 0.0).clamp(0.0, 1.0);
+    let cg = finite_f32(g, 0.0).clamp(0.0, 1.0);
+    let cb = finite_f32(b, 0.0).clamp(0.0, 1.0);
     let max = cr.max(cg).max(cb);
     let min = cr.min(cg).min(cb);
     let delta = max - min;
@@ -305,16 +337,20 @@ pub fn rgb_to_hsl(r: f32, g: f32, b: f32) -> [f32; 3] {
     } else {
         ((cr - cg) / delta + 4.0) * 60.0
     };
-    let wrapped_hue = h.rem_euclid(360.0);
-    [wrapped_hue, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0)]
+    let wrapped_hue = wrap_hue_deg(h);
+    [
+        wrapped_hue,
+        finite_f32(s, 0.0).clamp(0.0, 1.0),
+        finite_f32(l, 0.0).clamp(0.0, 1.0),
+    ]
 }
 
 /// Converts HSL (`hue` in degrees, `saturation` in `[0, 1]`, `lightness` in `[0, 1]`) back to sRGB `[0.0, 1.0]`.
 #[inline]
 pub fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> [f32; 3] {
-    let h = h_deg.rem_euclid(360.0) / 360.0;
-    let cs = s.clamp(0.0, 1.0);
-    let cl = l.clamp(0.0, 1.0);
+    let h = wrap_hue_deg(h_deg) / 360.0;
+    let cs = finite_f32(s, 0.0).clamp(0.0, 1.0);
+    let cl = finite_f32(l, 0.0).clamp(0.0, 1.0);
 
     if cs <= 1e-7 {
         return [cl, cl, cl];
@@ -354,13 +390,13 @@ pub fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> [f32; 3] {
 
 #[inline]
 fn smoothstep01(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
+    let x = finite_f32(t, 0.0).clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
 
 #[inline]
 fn chromatic_band_weight(hue_deg: f32, band_idx: usize) -> f32 {
-    let h = hue_deg.rem_euclid(360.0);
+    let h = wrap_hue_deg(hue_deg);
     let count = CHROMATIC_BAND_CENTERS.len();
     let center = CHROMATIC_BAND_CENTERS[band_idx];
     let prev_center = CHROMATIC_BAND_CENTERS[(band_idx + count - 1) % count];
@@ -369,7 +405,7 @@ fn chromatic_band_weight(hue_deg: f32, band_idx: usize) -> f32 {
     let left_span = (center - prev_center).rem_euclid(360.0);
     let right_span = (next_center - center).rem_euclid(360.0);
 
-    let mut offset = (h - center + 540.0).rem_euclid(360.0) - 180.0;
+    let mut offset = wrap_hue_deg(h - center + 540.0) - 180.0;
     if (offset + 180.0).abs() <= f32::EPSILON && center == 0.0 {
         offset = 180.0;
     }
@@ -392,9 +428,9 @@ fn chromatic_band_weight(hue_deg: f32, band_idx: usize) -> f32 {
 
 /// Evaluates an sRGB `[0.0, 1.0]` triplet through Master + 8-band selective HSL grading.
 pub fn apply_hsl_srgb(rgb: [f32; 3], hsl: &RenderHslAdjustment) -> [f32; 3] {
-    let r = rgb[0].clamp(0.0, 1.0);
-    let g = rgb[1].clamp(0.0, 1.0);
-    let b = rgb[2].clamp(0.0, 1.0);
+    let r = finite_f32(rgb[0], 0.0).clamp(0.0, 1.0);
+    let g = finite_f32(rgb[1], 0.0).clamp(0.0, 1.0);
+    let b = finite_f32(rgb[2], 0.0).clamp(0.0, 1.0);
 
     if hsl.is_identity() {
         return [r, g, b];
@@ -403,9 +439,9 @@ pub fn apply_hsl_srgb(rgb: [f32; 3], hsl: &RenderHslAdjustment) -> [f32; 3] {
     let [h, s, l] = rgb_to_hsl(r, g, b);
     let chroma_mask = smoothstep01(s / 0.08);
 
-    let mut delta_hue = hsl.master.hue as f32;
-    let mut delta_sat = hsl.master.saturation as f32;
-    let mut delta_light = hsl.master.lightness as f32;
+    let mut delta_hue = finite_f64_as_f32(hsl.master.hue, 0.0);
+    let mut delta_sat = finite_f64_as_f32(hsl.master.saturation, 0.0);
+    let mut delta_light = finite_f64_as_f32(hsl.master.lightness, 0.0);
 
     if chroma_mask > 0.0 {
         let bands = [
@@ -426,29 +462,39 @@ pub fn apply_hsl_srgb(rgb: [f32; 3], hsl: &RenderHslAdjustment) -> [f32; 3] {
             if weight <= 0.0 {
                 continue;
             }
-            delta_hue += (band.hue as f32) * weight;
-            delta_sat += (band.saturation as f32) * weight;
-            delta_light += (band.lightness as f32) * weight;
+            delta_hue = finite_f32(delta_hue + finite_f64_as_f32(band.hue, 0.0) * weight, 0.0);
+            delta_sat = finite_f32(
+                delta_sat + finite_f64_as_f32(band.saturation, 0.0) * weight,
+                0.0,
+            );
+            delta_light = finite_f32(
+                delta_light + finite_f64_as_f32(band.lightness, 0.0) * weight,
+                0.0,
+            );
         }
     }
 
-    let next_h = (h + delta_hue).rem_euclid(360.0);
+    let next_h = wrap_hue_deg(h + delta_hue);
 
-    let sat_factor = (delta_sat / 100.0).clamp(-1.0, 1.0);
+    let sat_factor = finite_f32(delta_sat / 100.0, 0.0).clamp(-1.0, 1.0);
     let next_s = if sat_factor >= 0.0 {
         s + (1.0 - s) * sat_factor
     } else {
         s * (1.0 + sat_factor)
     };
 
-    let light_factor = (delta_light / 100.0).clamp(-1.0, 1.0);
+    let light_factor = finite_f32(delta_light / 100.0, 0.0).clamp(-1.0, 1.0);
     let next_l = if light_factor >= 0.0 {
         l + (1.0 - l) * light_factor
     } else {
         l * (1.0 + light_factor)
     };
 
-    hsl_to_rgb(next_h, next_s.clamp(0.0, 1.0), next_l.clamp(0.0, 1.0))
+    hsl_to_rgb(
+        next_h,
+        finite_f32(next_s, s).clamp(0.0, 1.0),
+        finite_f32(next_l, l).clamp(0.0, 1.0),
+    )
 }
 
 /// Applies non-destructive Master + 8-band selective HSL grading to a `LinearCanvas` in sRGB space.
