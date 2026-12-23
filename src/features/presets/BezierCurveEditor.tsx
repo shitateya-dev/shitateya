@@ -1,5 +1,6 @@
 import { Pause, Play, RotateCcw } from "lucide-react";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useEffect,
   useMemo,
@@ -7,10 +8,20 @@ import {
   useState,
 } from "react";
 import {
+  type ActiveDragWindowTargetLike,
+  createStudioDragSessionController,
+  type ImeKeyEventLike,
+  isImeComposingStudioKey,
+  type PointerCaptureTargetLike,
+} from "../../app/studioCanvasPointerGuards";
+import {
+  areCubicBezierCurvesEqual,
   BEZIER_EASE_IN_OUT,
+  type BezierSvgLayout,
   buildBezierCurveSvgPath,
   type CubicBezierCurve,
   clampCubicBezier,
+  cloneCubicBezier,
   createBezierSvgLayout,
   curvePointToSvg,
   detectNamedBezierId,
@@ -34,7 +45,185 @@ export interface BezierCurveEditorProps {
   defaultCurve?: CubicBezierCurve;
 }
 
-type HandleId = "p1" | "p2";
+export type BezierHandleId = "p1" | "p2";
+
+interface BezierDragOrigin {
+  readonly handle: BezierHandleId;
+  readonly curve: CubicBezierCurve;
+  readonly layout: BezierSvgLayout;
+}
+
+export interface BezierHandleDragController {
+  begin: (params: {
+    readonly pointerId: number;
+    readonly button?: number;
+    readonly handle: BezierHandleId;
+    readonly originCurve: CubicBezierCurve;
+    readonly layout: BezierSvgLayout;
+    readonly target?: PointerCaptureTargetLike | null;
+  }) => boolean;
+  updateHandle: (pointerId: number, x: number, y: number) => boolean;
+  commit: (pointerId: number) => boolean;
+  cancel: (expectedPointerId?: number) => boolean;
+  dispose: () => void;
+  isActive: () => boolean;
+  getActiveHandle: () => BezierHandleId | null;
+  getOriginCurve: () => CubicBezierCurve | null;
+}
+
+function clampHandleCoord(value: number, min: number, max: number, precision: number): number {
+  const safe = Number.isFinite(value) ? value : min;
+  return Number(Math.max(min, Math.min(max, safe)).toFixed(precision));
+}
+
+function updateBezierHandlePoint(
+  baseCurve: CubicBezierCurve,
+  handle: BezierHandleId,
+  x: number,
+  y: number,
+  precision = 3,
+): CubicBezierCurve {
+  const clampedX = clampHandleCoord(x, MIN_BEZIER_X, MAX_BEZIER_X, precision);
+  const clampedY = clampHandleCoord(y, MIN_BEZIER_Y, MAX_BEZIER_Y, precision);
+  // 未操作側の制御点は丸めずそのまま保持し、小数 3 桁値の誤変質・誤確定を防ぐ
+  return handle === "p1"
+    ? { ...baseCurve, x1: clampedX, y1: clampedY }
+    : { ...baseCurve, x2: clampedX, y2: clampedY };
+}
+
+export function createBezierHandleDragController(options: {
+  readonly windowTarget?: ActiveDragWindowTargetLike | null;
+  readonly registerModalEscape?: (onEscape: () => void) => () => void;
+  readonly onDraftChange?: (draft: CubicBezierCurve | null, handle: BezierHandleId | null) => void;
+  readonly onCommit: (next: CubicBezierCurve) => void;
+  readonly onCancel?: (origin: CubicBezierCurve) => void;
+  readonly resolveCoordsFromEvent?: (
+    event: PointerEvent,
+    layout: BezierSvgLayout,
+  ) => { x: number; y: number } | null;
+}): BezierHandleDragController {
+  const session = createStudioDragSessionController<BezierDragOrigin, CubicBezierCurve>({
+    windowTarget: options.windowTarget,
+    registerModalEscape: options.registerModalEscape,
+    hasChanged: (origin, draft) => !areCubicBezierCurvesEqual(origin.curve, draft),
+    onWindowPointerMove: options.resolveCoordsFromEvent
+      ? (event, active) => {
+          const coords = options.resolveCoordsFromEvent?.(event, active.origin.layout);
+          if (!coords) return;
+          const next = updateBezierHandlePoint(
+            active.origin.curve,
+            active.origin.handle,
+            coords.x,
+            coords.y,
+            3,
+          );
+          session.update(event.pointerId, next);
+          options.onDraftChange?.(next, active.origin.handle);
+        }
+      : undefined,
+    onCommit: (draft) => {
+      options.onDraftChange?.(null, null);
+      options.onCommit(draft);
+    },
+    onCancel: (origin) => {
+      options.onDraftChange?.(null, null);
+      options.onCancel?.(origin.curve);
+    },
+    onRestore: () => {
+      options.onDraftChange?.(null, null);
+    },
+  });
+
+  return {
+    begin({ pointerId, button, handle, originCurve, layout, target = null }) {
+      const originClone = cloneCubicBezier(originCurve);
+      const started = session.begin({
+        pointerId,
+        button,
+        origin: { handle, curve: originClone, layout },
+        initialDraft: cloneCubicBezier(originClone),
+        target,
+      });
+      if (started) {
+        options.onDraftChange?.(originClone, handle);
+      }
+      return started;
+    },
+
+    updateHandle(pointerId, x, y) {
+      const active = session.getActive();
+      if (!active || active.pointerId !== pointerId) return false;
+      const next = updateBezierHandlePoint(active.origin.curve, active.origin.handle, x, y, 3);
+      const updated = session.update(pointerId, next);
+      if (updated) {
+        options.onDraftChange?.(next, active.origin.handle);
+      }
+      return updated;
+    },
+
+    commit(pointerId) {
+      return session.commit(pointerId).committed;
+    },
+
+    cancel(expectedPointerId) {
+      return session.cancel(expectedPointerId);
+    },
+
+    dispose() {
+      session.dispose();
+    },
+
+    isActive() {
+      return session.isActive();
+    },
+
+    getActiveHandle() {
+      return session.getActive()?.origin.handle ?? null;
+    },
+
+    getOriginCurve() {
+      const active = session.getActive();
+      return active ? cloneCubicBezier(active.origin.curve) : null;
+    },
+  };
+}
+
+export function computeNextBezierHandleFromKey(params: {
+  readonly curve: CubicBezierCurve;
+  readonly handle: BezierHandleId;
+  readonly event: ImeKeyEventLike & { readonly shiftKey?: boolean };
+  readonly disabled: boolean;
+  readonly dragging: boolean;
+}): CubicBezierCurve | null {
+  if (params.disabled || params.dragging || isImeComposingStudioKey(params.event)) {
+    return null;
+  }
+  const step = params.event.shiftKey ? 0.1 : 0.02;
+  const curX = params.handle === "p1" ? params.curve.x1 : params.curve.x2;
+  const curY = params.handle === "p1" ? params.curve.y1 : params.curve.y2;
+  let nextX = curX;
+  let nextY = curY;
+
+  switch (params.event.key) {
+    case "ArrowLeft":
+      nextX = curX - step;
+      break;
+    case "ArrowRight":
+      nextX = curX + step;
+      break;
+    case "ArrowUp":
+      nextY = curY + step;
+      break;
+    case "ArrowDown":
+      nextY = curY - step;
+      break;
+    default:
+      return null;
+  }
+
+  const next = updateBezierHandlePoint(params.curve, params.handle, nextX, nextY, 3);
+  return areCubicBezierCurvesEqual(params.curve, next) ? null : next;
+}
 
 const SVG_WIDTH = 240;
 const SVG_HEIGHT = 176;
@@ -47,16 +236,80 @@ export function BezierCurveEditor({
   defaultCurve = BEZIER_EASE_IN_OUT,
 }: BezierCurveEditorProps) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const draggingHandleRef = useRef<HandleId | null>(null);
-  const [activeHandle, setActiveHandle] = useState<HandleId | null>(null);
+  const dragControllerRef = useRef<BezierHandleDragController | null>(null);
+  const lastMoveEventRef = useRef<PointerEvent | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+
+  const [draftCurve, setDraftCurve] = useState<CubicBezierCurve | null>(null);
+  const [activeHandle, setActiveHandle] = useState<BezierHandleId | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewPhase, setPreviewPhase] = useState(0.5);
 
-  const layout = useMemo(() => createBezierSvgLayout(curve, SVG_WIDTH, SVG_HEIGHT), [curve]);
-  const curvePath = useMemo(() => buildBezierCurveSvgPath(curve, layout, 64), [curve, layout]);
-  const activePresetId = useMemo(() => detectNamedBezierId(curve), [curve]);
+  const displayCurve = draftCurve ?? curve;
+  const layout = useMemo(
+    () => createBezierSvgLayout(displayCurve, SVG_WIDTH, SVG_HEIGHT),
+    [displayCurve],
+  );
+  const curvePath = useMemo(
+    () => buildBezierCurveSvgPath(displayCurve, layout, 64),
+    [displayCurve, layout],
+  );
+  const activePresetId = useMemo(() => detectNamedBezierId(displayCurve), [displayCurve]);
 
   const effectiveDurationMs = Math.max(250, Math.min(2400, durationMs ?? 700));
+
+  const pointerToCurveCoords = (
+    clientX: number,
+    clientY: number,
+    activeLayout: BezierSvgLayout,
+  ): { x: number; y: number } => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0.5, y: 0.5 };
+    const rect = svg.getBoundingClientRect();
+    const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * activeLayout.width;
+    const svgY = ((clientY - rect.top) / Math.max(1, rect.height)) * activeLayout.height;
+    return svgPointToCurve(svgX, svgY, activeLayout);
+  };
+
+  if (!dragControllerRef.current) {
+    dragControllerRef.current = createBezierHandleDragController({
+      resolveCoordsFromEvent: (event, activeLayout) => {
+        if (disabledRef.current || event === lastMoveEventRef.current) return null;
+        return pointerToCurveCoords(event.clientX, event.clientY, activeLayout);
+      },
+      onDraftChange: (nextDraft, handle) => {
+        setDraftCurve(nextDraft);
+        setActiveHandle(handle);
+      },
+      onCommit: (next) => {
+        if (disabledRef.current) return;
+        onChangeRef.current(next);
+      },
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      dragControllerRef.current?.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (disabled) {
+      dragControllerRef.current?.cancel();
+    }
+  }, [disabled]);
+
+  // 外部から別の曲線へ差し替わった場合のみ進行中ドラッグを安全に解除して新曲線を採用する
+  useEffect(() => {
+    const origin = dragControllerRef.current?.getOriginCurve();
+    if (origin && !areCubicBezierCurvesEqual(origin, curve)) {
+      dragControllerRef.current?.cancel();
+    }
+  }, [curve]);
 
   useEffect(() => {
     if (!previewPlaying || typeof window === "undefined") {
@@ -85,86 +338,104 @@ export function BezierCurveEditor({
   }, [previewPlaying, effectiveDurationMs]);
 
   const p0Svg = curvePointToSvg(0, 0, layout);
-  const p1Svg = curvePointToSvg(curve.x1, curve.y1, layout);
-  const p2Svg = curvePointToSvg(curve.x2, curve.y2, layout);
+  const p1Svg = curvePointToSvg(displayCurve.x1, displayCurve.y1, layout);
+  const p2Svg = curvePointToSvg(displayCurve.x2, displayCurve.y2, layout);
   const p3Svg = curvePointToSvg(1, 1, layout);
 
-  const previewY = evaluateCubicBezier(curve, previewPhase);
+  const previewY = evaluateCubicBezier(displayCurve, previewPhase);
   const previewDotSvg = curvePointToSvg(previewPhase, previewY, layout);
   const trackDotPercent = Math.max(0, Math.min(100, previewY * 100));
-  const curveSummaryLabel = useMemo(() => formatHumanReadableBezierSummary(curve), [curve]);
+  const curveSummaryLabel = useMemo(
+    () => formatHumanReadableBezierSummary(displayCurve),
+    [displayCurve],
+  );
 
-  const pointerToCurveCoords = (clientX: number, clientY: number): { x: number; y: number } => {
-    const svg = svgRef.current;
-    if (!svg) return { x: 0.5, y: 0.5 };
-    const rect = svg.getBoundingClientRect();
-    const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * layout.width;
-    const svgY = ((clientY - rect.top) / Math.max(1, rect.height)) * layout.height;
-    return svgPointToCurve(svgX, svgY, layout);
+  const emitIfChanged = (next: CubicBezierCurve) => {
+    if (disabled || areCubicBezierCurvesEqual(curve, next)) return;
+    onChange(next);
   };
 
-  const updateHandleCoords = (handle: HandleId, x: number, y: number) => {
-    if (disabled) return;
-    const next: CubicBezierCurve =
-      handle === "p1" ? { ...curve, x1: x, y1: y } : { ...curve, x2: x, y2: y };
-    onChange(clampCubicBezier(next, 2));
-  };
-
-  const handleControlPointerDown = (e: ReactPointerEvent<SVGCircleElement>, handle: HandleId) => {
+  const handleControlPointerDown = (
+    e: ReactPointerEvent<SVGCircleElement>,
+    handle: BezierHandleId,
+  ) => {
     if (disabled || e.button !== 0) return;
     e.stopPropagation();
-    draggingHandleRef.current = handle;
-    setActiveHandle(handle);
-    svgRef.current?.setPointerCapture(e.pointerId);
+    const started = dragControllerRef.current?.begin({
+      pointerId: e.pointerId,
+      button: e.button,
+      handle,
+      originCurve: curve,
+      layout: createBezierSvgLayout(curve, SVG_WIDTH, SVG_HEIGHT),
+      target: svgRef.current,
+    });
+    if (started) {
+      lastMoveEventRef.current = null;
+    }
   };
 
   const handleSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const handle = draggingHandleRef.current;
-    if (!handle || disabled) return;
-    const coords = pointerToCurveCoords(e.clientX, e.clientY);
-    updateHandleCoords(handle, coords.x, coords.y);
+    const controller = dragControllerRef.current;
+    if (!controller?.isActive() || disabled) return;
+    lastMoveEventRef.current = e.nativeEvent;
+    const originLayout = createBezierSvgLayout(
+      controller.getOriginCurve() ?? curve,
+      SVG_WIDTH,
+      SVG_HEIGHT,
+    );
+    const coords = pointerToCurveCoords(e.clientX, e.clientY, originLayout);
+    controller.updateHandle(e.pointerId, coords.x, coords.y);
   };
 
   const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (draggingHandleRef.current !== null) {
-      draggingHandleRef.current = null;
-      setActiveHandle(null);
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    }
+    dragControllerRef.current?.commit(e.pointerId);
+  };
+
+  const handleSvgPointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    dragControllerRef.current?.cancel(e.pointerId);
+  };
+
+  const handleSvgLostPointerCapture = (e: ReactPointerEvent<SVGSVGElement>) => {
+    dragControllerRef.current?.cancel(e.pointerId);
   };
 
   const handleNumericFieldChange = (field: keyof CubicBezierCurve, raw: string) => {
     if (disabled) return;
+    if (dragControllerRef.current?.isActive()) {
+      dragControllerRef.current.cancel();
+    }
     const parsed = Number.parseFloat(raw);
     if (!Number.isFinite(parsed)) return;
-    onChange(clampCubicBezier({ ...curve, [field]: parsed }, 3));
+    emitIfChanged(clampCubicBezier({ ...curve, [field]: parsed }, 3));
   };
 
   const handlePresetSelect = (presetId: NamedBezierCurveId) => {
     if (disabled) return;
-    onChange(getNamedBezierCurve(presetId));
+    if (dragControllerRef.current?.isActive()) {
+      dragControllerRef.current.cancel();
+    }
+    emitIfChanged(getNamedBezierCurve(presetId));
   };
 
-  const handleHandleKeyDown = (handle: HandleId, e: React.KeyboardEvent<SVGCircleElement>) => {
+  const handleResetCurve = () => {
     if (disabled) return;
-    const step = e.shiftKey ? 0.1 : 0.02;
-    const curX = handle === "p1" ? curve.x1 : curve.x2;
-    const curY = handle === "p1" ? curve.y1 : curve.y2;
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      updateHandleCoords(handle, curX - step, curY);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      updateHandleCoords(handle, curX + step, curY);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      updateHandleCoords(handle, curX, curY + step);
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      updateHandleCoords(handle, curX, curY - step);
+    if (dragControllerRef.current?.isActive()) {
+      dragControllerRef.current.cancel();
     }
+    emitIfChanged(clampCubicBezier(defaultCurve, 3));
+  };
+
+  const handleHandleKeyDown = (handle: BezierHandleId, e: ReactKeyboardEvent<SVGCircleElement>) => {
+    const next = computeNextBezierHandleFromKey({
+      curve,
+      handle,
+      event: e,
+      disabled,
+      dragging: dragControllerRef.current?.isActive() ?? false,
+    });
+    if (!next) return;
+    e.preventDefault();
+    onChange(next);
   };
 
   const unitTop = p3Svg.svgY;
@@ -204,7 +475,7 @@ export function BezierCurveEditor({
             type="button"
             disabled={disabled}
             aria-label="ベジェ曲線を初期化"
-            onClick={() => onChange(clampCubicBezier(defaultCurve, 2))}
+            onClick={handleResetCurve}
             className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5" />
@@ -221,6 +492,8 @@ export function BezierCurveEditor({
           aria-label={`3次ベジェ曲線エディタ ${curveSummaryLabel}`}
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerUp}
+          onPointerCancel={handleSvgPointerCancel}
+          onLostPointerCapture={handleSvgLostPointerCapture}
           className="block h-[176px] w-full touch-none select-none"
         >
           {/* Overshoot / Anticipation outer bands */}
@@ -342,10 +615,10 @@ export function BezierCurveEditor({
             role="slider"
             tabIndex={disabled ? -1 : 0}
             data-bezier-handle="p1"
-            aria-label={`制御点 P1 (X: ${curve.x1.toFixed(2)}, Y: ${curve.y1.toFixed(2)})`}
+            aria-label={`制御点 P1 (X: ${displayCurve.x1.toFixed(2)}, Y: ${displayCurve.y1.toFixed(2)})`}
             aria-valuemin={MIN_BEZIER_X}
             aria-valuemax={MAX_BEZIER_X}
-            aria-valuenow={curve.x1}
+            aria-valuenow={displayCurve.x1}
             cx={p1Svg.svgX}
             cy={p1Svg.svgY}
             r={activeHandle === "p1" ? 6 : 5}
@@ -356,7 +629,7 @@ export function BezierCurveEditor({
             onKeyDown={(e) => handleHandleKeyDown("p1", e)}
             className={disabled ? "cursor-not-allowed" : "cursor-grab outline-none"}
           >
-            <title>{`P1 (${curve.x1.toFixed(2)}, ${curve.y1.toFixed(2)}) ドラッグで調整`}</title>
+            <title>{`P1 (${displayCurve.x1.toFixed(2)}, ${displayCurve.y1.toFixed(2)}) ドラッグで調整`}</title>
           </circle>
 
           {/* Draggable Control Point P2 */}
@@ -364,10 +637,10 @@ export function BezierCurveEditor({
             role="slider"
             tabIndex={disabled ? -1 : 0}
             data-bezier-handle="p2"
-            aria-label={`制御点 P2 (X: ${curve.x2.toFixed(2)}, Y: ${curve.y2.toFixed(2)})`}
+            aria-label={`制御点 P2 (X: ${displayCurve.x2.toFixed(2)}, Y: ${displayCurve.y2.toFixed(2)})`}
             aria-valuemin={MIN_BEZIER_X}
             aria-valuemax={MAX_BEZIER_X}
-            aria-valuenow={curve.x2}
+            aria-valuenow={displayCurve.x2}
             cx={p2Svg.svgX}
             cy={p2Svg.svgY}
             r={activeHandle === "p2" ? 6 : 5}
@@ -378,7 +651,7 @@ export function BezierCurveEditor({
             onKeyDown={(e) => handleHandleKeyDown("p2", e)}
             className={disabled ? "cursor-not-allowed" : "cursor-grab outline-none"}
           >
-            <title>{`P2 (${curve.x2.toFixed(2)}, ${curve.y2.toFixed(2)}) ドラッグで調整`}</title>
+            <title>{`P2 (${displayCurve.x2.toFixed(2)}, ${displayCurve.y2.toFixed(2)}) ドラッグで調整`}</title>
           </circle>
         </svg>
       </div>
@@ -447,7 +720,7 @@ export function BezierCurveEditor({
               min={item.min}
               max={item.max}
               step={0.05}
-              value={Number(curve[item.key].toFixed(2))}
+              value={Number(displayCurve[item.key].toFixed(2))}
               onChange={(e) => handleNumericFieldChange(item.key, e.target.value)}
               className="min-w-[68px] flex-1 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />

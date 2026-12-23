@@ -133,6 +133,19 @@ export function cloneCubicBezier(curve: CubicBezierCurve): CubicBezierCurve {
   };
 }
 
+export function areCubicBezierCurvesEqual(
+  a: CubicBezierCurve,
+  b: CubicBezierCurve,
+  epsilon = 1e-6,
+): boolean {
+  return (
+    Math.abs(a.x1 - b.x1) <= epsilon &&
+    Math.abs(a.y1 - b.y1) <= epsilon &&
+    Math.abs(a.x2 - b.x2) <= epsilon &&
+    Math.abs(a.y2 - b.y2) <= epsilon
+  );
+}
+
 export function validateCubicBezier(curve: CubicBezierCurve): string | null {
   const entries: readonly [string, number][] = [
     ["x1", curve.x1],

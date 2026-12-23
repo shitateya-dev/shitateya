@@ -1,5 +1,7 @@
 import { BookmarkPlus, CheckCircle2, Copy, Download, Trash2, Upload } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   type CustomDeliverPreset,
   exportCustomDeliverPresetsJson,
@@ -33,6 +35,13 @@ export function CustomDeliverPresetsSection({
   const [nameDraft, setNameDraft] = useState("");
   const [shareOpen, setShareOpen] = useState(false);
   const [jsonDraft, setJsonDraft] = useState("");
+
+  useEffect(() => {
+    if (!shareOpen) return;
+    return registerModalEscapeHandler(() => {
+      setShareOpen(false);
+    });
+  }, [shareOpen]);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
   const commit = (next: CustomDeliverPreset[]) => {
@@ -135,6 +144,7 @@ export function CustomDeliverPresetsSection({
             if (feedback?.tone === "error") setFeedback(null);
           }}
           onKeyDown={(e) => {
+            if (isImeComposingStudioKey(e)) return;
             if (e.key === "Enter") {
               e.preventDefault();
               handleSave();

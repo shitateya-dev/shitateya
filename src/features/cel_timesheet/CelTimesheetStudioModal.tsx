@@ -22,6 +22,11 @@ import {
   X,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { blurFocusedTextEntryInModal } from "../../app/modalFocusGuards";
+import {
+  isImeComposingStudioKey,
+  useStudioBackdropCloseGuard,
+} from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import { saveXdtsSession } from "../timesheet/xdtsSession";
 import {
@@ -87,8 +92,10 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
     null,
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const backdropGuard = useStudioBackdropCloseGuard(open, onCloseRef);
 
   const selectedLayer =
     sheet.layers.find((l) => l.id === selected.layerId) ?? sheet.layers[0] ?? null;
@@ -118,13 +125,17 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
 
   useEffect(() => {
     if (!open) return;
-    return registerModalEscapeHandler(() => onCloseRef.current());
+    return registerModalEscapeHandler(() => {
+      if (blurFocusedTextEntryInModal(modalRef.current)) return;
+      onCloseRef.current();
+    });
   }, [open]);
 
   // Capture-phase Undo/Redo shortcut handler (prevents app timeline double-undo)
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposingStudioKey(event)) return;
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       if (event.key.toLowerCase() !== "z") return;
       if (isEditableElement(event.target)) return;
@@ -427,6 +438,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
 
   return (
     <div
+      ref={modalRef}
       role="dialog"
       aria-modal="true"
       aria-label="セル・タイムシート"
@@ -434,9 +446,12 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
-          onClose();
+          backdropGuard.onMouseDown(event);
         }
       }}
+      onPointerDown={backdropGuard.onPointerDown}
+      onPointerUp={backdropGuard.onPointerUp}
+      onPointerCancel={backdropGuard.onPointerCancel}
     >
       <div className="flex max-h-[92vh] w-full max-w-[1260px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
         {/* Header */}

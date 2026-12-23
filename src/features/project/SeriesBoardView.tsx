@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import type {
   DiscoveredProjectFileDto_Serialize,
   ProductionDeliverableKindDto,
@@ -278,6 +279,7 @@ export function SeriesBoardView({
                   value={seriesTitleDraft}
                   onChange={(e) => setSeriesTitleDraft(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeComposingStudioKey(e)) return;
                     if (e.key === "Enter") {
                       e.preventDefault();
                       void handleConfirmSeriesRename();
@@ -362,6 +364,7 @@ export function SeriesBoardView({
               value={newEpisodeTitle}
               onChange={(e) => setNewEpisodeTitle(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposingStudioKey(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   void handleConfirmAddEpisode();
@@ -424,6 +427,7 @@ export function SeriesBoardView({
                           value={episodeTitleDraft}
                           onChange={(e) => setEpisodeTitleDraft(e.target.value)}
                           onKeyDown={(e) => {
+                            if (isImeComposingStudioKey(e)) return;
                             if (e.key === "Enter") {
                               e.preventDefault();
                               void handleConfirmEpisodeRename(ep.id);

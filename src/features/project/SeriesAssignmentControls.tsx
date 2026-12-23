@@ -1,5 +1,6 @@
 import { Clapperboard, Plus, ShieldCheck } from "lucide-react";
 import { useState } from "react";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import type {
   ProductionDeliverableKindDto,
   SeriesEpisodeRecordDto,
@@ -212,6 +213,7 @@ export function SeriesAssignmentControls({
                 value={newSeriesTitle}
                 onChange={(e) => setNewSeriesTitle(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingStudioKey(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     void handleCreateSeriesConfirm();
@@ -299,6 +301,7 @@ export function SeriesAssignmentControls({
                 value={newEpisodeTitle}
                 onChange={(e) => setNewEpisodeTitle(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingStudioKey(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     void handleCreateEpisodeConfirm();
