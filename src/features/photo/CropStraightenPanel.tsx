@@ -1,16 +1,27 @@
 import {
   ArrowLeftRight,
+  BookmarkPlus,
   Check,
+  ClipboardCopy,
+  ClipboardPaste,
   Crop,
+  Download,
   Eye,
   EyeOff,
   FlipHorizontal2,
   FlipVertical2,
+  Redo2,
   RotateCcw,
   RotateCw,
+  Search,
+  Share2,
   ShieldCheck,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
 } from "lucide-react";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   createStudioDragSessionController,
   useStudioRangeSliderDrafts,
@@ -37,6 +48,26 @@ import {
   toggleCropStraightenEnabled,
   updateCropRect,
 } from "./cropStraightenEngine";
+import {
+  applyCropStraightenCoreParams,
+  areCropStraightenParamsEqual,
+  CROP_STRAIGHTEN_UNDO_LIMIT,
+  type CropStraightenCoreParams,
+  type CropStraightenImportDuplicatePolicy,
+  type CropStraightenRecipe,
+  cloneCropStraightenParams,
+  copyCropStraightenParamsToClipboard,
+  countCropStraightenParamsDiff,
+  deleteCropStraightenRecipe,
+  exportCropStraightenPackJson,
+  extractCropStraightenParams,
+  filterCropStraightenRecipes,
+  importCropStraightenPackJson,
+  loadCropStraightenRecipes,
+  readCropStraightenParamsFromClipboard,
+  saveCropStraightenRecipe,
+  toggleCropStraightenFavorite,
+} from "./cropStraightenPresetStore";
 
 export interface CropStraightenPanelProps {
   canvasWidth: number;
@@ -46,6 +77,39 @@ export interface CropStraightenPanelProps {
   onChange: (next: CropStraightenConfig) => void;
   onApply?: (config: CropStraightenConfig) => void;
   onReset?: () => void;
+  /** Optional photo/layer/project scope key to reset panel-local undo/AB state on external switch */
+  scopeKey?: string;
+}
+
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+function formatRecipeSummary(params: CropStraightenCoreParams): string {
+  const parts: string[] = [];
+  if (params.customRatio && Number.isFinite(params.customRatio)) {
+    const presetMeta = CROP_ASPECT_PRESETS.find((item) => item.id === params.aspectPreset);
+    if (presetMeta?.id.includes(":")) {
+      const [wPart, hPart] = presetMeta.id.split(":");
+      parts.push(`${hPart}:${wPart}`);
+    } else {
+      parts.push(`${params.customRatio.toFixed(2)}:1`);
+    }
+  } else {
+    parts.push(
+      CROP_ASPECT_PRESETS.find((item) => item.id === params.aspectPreset)?.label ?? "自由",
+    );
+  }
+  if (Math.abs(params.straightenDeg) >= 0.05) {
+    parts.push(formatStraightenDeg(params.straightenDeg));
+  }
+  if (params.rotate90Steps !== 0) {
+    parts.push(`回転${params.rotate90Steps * 90}°`);
+  }
+  if (params.flipHorizontal) parts.push("左右反転");
+  if (params.flipVertical) parts.push("上下反転");
+  const guideLabel = CROP_GUIDE_OVERLAYS.find((g) => g.id === params.guideOverlay)?.label;
+  if (guideLabel) parts.push(guideLabel);
+  return parts.join(" · ");
 }
 
 const STRAIGHTEN_RULER_TICKS = [-45, -30, -15, 0, 15, 30, 45] as const;
@@ -143,11 +207,75 @@ export function CropStraightenPanel({
   onChange,
   onApply,
   onReset,
+  scopeKey,
 }: CropStraightenPanelProps) {
   const sliderDrafts = useStudioRangeSliderDrafts();
   const [dragPreviewConfig, setDragPreviewConfig] = useState<CropStraightenConfig | null>(null);
-  const latestPropsRef = useRef({ config, canvasWidth, canvasHeight, onChange });
-  latestPropsRef.current = { config, canvasWidth, canvasHeight, onChange };
+  const currentParams = useMemo(() => extractCropStraightenParams(config), [config]);
+
+  // Custom composition recipes, shared clipboard, A/B compare, dedicated Undo/Redo & JSON share
+  const [recipeStore, setRecipeStore] = useState(() => loadCropStraightenRecipes());
+  const [recipeNameInput, setRecipeNameInput] = useState("");
+  const [recipeNoteInput, setRecipeNoteInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [hasClipboard, setHasClipboard] = useState(
+    () => readCropStraightenParamsFromClipboard() !== null,
+  );
+  const [undoStack, setUndoStack] = useState<CropStraightenCoreParams[]>([]);
+  const [redoStack, setRedoStack] = useState<CropStraightenCoreParams[]>([]);
+  const [slotA, setSlotA] = useState<CropStraightenCoreParams | null>(null);
+  const [slotB, setSlotB] = useState<CropStraightenCoreParams | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B">("B");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareJson, setShareJson] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] =
+    useState<CropStraightenImportDuplicatePolicy>("skip");
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const lastEmittedParamsRef = useRef<CropStraightenCoreParams>(currentParams);
+  const prevScopeRef = useRef<string | undefined>(scopeKey);
+
+  const emitConfigChange = (
+    nextConfig: CropStraightenConfig,
+    options?: { recordUndo?: boolean },
+  ) => {
+    const nextParams = extractCropStraightenParams(nextConfig);
+    lastEmittedParamsRef.current = cloneCropStraightenParams(nextParams);
+    if (options?.recordUndo !== false && !areCropStraightenParamsEqual(currentParams, nextParams)) {
+      setUndoStack((prev) => [...prev.slice(-(CROP_STRAIGHTEN_UNDO_LIMIT - 1)), currentParams]);
+      setRedoStack([]);
+    }
+    onChange(nextConfig);
+  };
+
+  const latestPropsRef = useRef({
+    config,
+    canvasWidth,
+    canvasHeight,
+    onChange,
+    emitConfigChange,
+  });
+  latestPropsRef.current = { config, canvasWidth, canvasHeight, onChange, emitConfigChange };
+
+  // Reset undo/redo and A/B slots only on external scope switch or non-echo param change
+  // (`enabled` bypass toggle stays completely independent).
+  useEffect(() => {
+    const scopeChanged = prevScopeRef.current !== scopeKey;
+    const externalChanged = !areCropStraightenParamsEqual(
+      currentParams,
+      lastEmittedParamsRef.current,
+    );
+    if (scopeChanged || externalChanged) {
+      prevScopeRef.current = scopeKey;
+      lastEmittedParamsRef.current = currentParams;
+      setUndoStack([]);
+      setRedoStack([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot("B");
+    }
+  }, [scopeKey, currentParams]);
 
   const dragOriginMetaRef = useRef<{
     startClientX: number;
@@ -170,7 +298,7 @@ export function CropStraightenPanel({
       onCommit: (draft) => {
         dragOriginMetaRef.current = null;
         setDragPreviewConfig(null);
-        latestPropsRef.current.onChange(draft);
+        latestPropsRef.current.emitConfigChange(draft);
       },
       onRestore: () => {
         dragOriginMetaRef.current = null;
@@ -236,7 +364,7 @@ export function CropStraightenPanel({
     ? undefined
     : sliderDrafts.bindRange("straightenDeg", config.straightenDeg, undefined, (nextDeg) => {
         if (Math.abs(nextDeg - config.straightenDeg) > 1e-6) {
-          onChange(setStraightenAngle(config, nextDeg, canvasWidth, canvasHeight));
+          emitConfigChange(setStraightenAngle(config, nextDeg, canvasWidth, canvasHeight));
         }
       });
 
@@ -285,22 +413,22 @@ export function CropStraightenPanel({
     ) {
       return;
     }
-    onChange(next);
+    emitConfigChange(next);
   };
 
   const handleSwapOrientation = () => {
     if (controlsDisabled) return;
-    onChange(swapCropOrientation(config, canvasWidth, canvasHeight));
+    emitConfigChange(swapCropOrientation(config, canvasWidth, canvasHeight));
   };
 
   const handleStraightenReset = () => {
     if (controlsDisabled || Math.abs(config.straightenDeg) < 1e-6) return;
-    onChange(setStraightenAngle(config, 0, canvasWidth, canvasHeight));
+    emitConfigChange(setStraightenAngle(config, 0, canvasWidth, canvasHeight));
   };
 
   const handleToggleAutoInscribed = () => {
     if (controlsDisabled) return;
-    onChange(
+    emitConfigChange(
       setAutoConstrainedInscribed(
         config,
         !config.autoConstrainedInscribed,
@@ -312,27 +440,187 @@ export function CropStraightenPanel({
 
   const handleRotate90 = (direction: "cw" | "ccw") => {
     if (controlsDisabled) return;
-    onChange(rotateCrop90(config, direction, canvasWidth, canvasHeight));
+    emitConfigChange(rotateCrop90(config, direction, canvasWidth, canvasHeight));
   };
 
   const handleFlip = (axis: "horizontal" | "vertical") => {
     if (controlsDisabled) return;
-    onChange(toggleCropFlip(config, axis));
+    emitConfigChange(toggleCropFlip(config, axis));
   };
 
   const handleGuideChange = (overlay: CropGuideOverlay) => {
     if (controlsDisabled || overlay === config.guideOverlay) return;
-    onChange(setCropGuideOverlay(config, overlay));
+    emitConfigChange(setCropGuideOverlay(config, overlay));
+  };
+
+  const handleUndo = () => {
+    if (disabled || undoStack.length === 0) return;
+    if (cropDragControllerRef.current.isActive()) cropDragControllerRef.current.cancel();
+    sliderDrafts.cancelActive();
+    const target = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-(CROP_STRAIGHTEN_UNDO_LIMIT - 1)), currentParams]);
+    emitConfigChange(applyCropStraightenCoreParams(config, target), { recordUndo: false });
+    setFeedback({ kind: "ok", text: "切り抜き・傾き操作を元に戻しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || redoStack.length === 0) return;
+    if (cropDragControllerRef.current.isActive()) cropDragControllerRef.current.cancel();
+    sliderDrafts.cancelActive();
+    const target = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-(CROP_STRAIGHTEN_UNDO_LIMIT - 1)), currentParams]);
+    emitConfigChange(applyCropStraightenCoreParams(config, target), { recordUndo: false });
+    setFeedback({ kind: "ok", text: "切り抜き・傾き操作をやり直しました。" });
+  };
+
+  const handleCopy = () => {
+    if (disabled) return;
+    copyCropStraightenParamsToClipboard(currentParams);
+    setHasClipboard(true);
+    setFeedback({ kind: "ok", text: "現在の構図・傾き設定をコピーしました。" });
+  };
+
+  const handlePaste = () => {
+    if (disabled) return;
+    const copied = readCropStraightenParamsFromClipboard();
+    if (!copied) {
+      setHasClipboard(false);
+      setFeedback({ kind: "error", text: "貼り付けできるコピー設定がありません。" });
+      return;
+    }
+    if (cropDragControllerRef.current.isActive()) cropDragControllerRef.current.cancel();
+    sliderDrafts.cancelActive();
+    emitConfigChange(applyCropStraightenCoreParams(config, copied));
+    setFeedback({ kind: "ok", text: "コピー済みの構図・傾き設定を貼り付けました。" });
+  };
+
+  const handleCaptureSlotA = () => {
+    if (disabled) return;
+    setSlotA(cloneCropStraightenParams(currentParams));
+    setSlotB(null);
+    setActiveSlot("B");
+    setFeedback({ kind: "ok", text: "現在の構図を案Aに記録しました。" });
+  };
+
+  const handleToggleAb = () => {
+    if (disabled || !slotA) return;
+    if (cropDragControllerRef.current.isActive()) cropDragControllerRef.current.cancel();
+    sliderDrafts.cancelActive();
+    if (activeSlot === "B") {
+      setSlotB(cloneCropStraightenParams(currentParams));
+      setActiveSlot("A");
+      emitConfigChange(applyCropStraightenCoreParams(config, slotA), { recordUndo: false });
+    } else {
+      const targetB = slotB ?? currentParams;
+      setActiveSlot("B");
+      emitConfigChange(applyCropStraightenCoreParams(config, targetB), { recordUndo: false });
+    }
+  };
+
+  const handleClearAb = () => {
+    setSlotA(null);
+    setSlotB(null);
+    setActiveSlot("B");
+    setFeedback({ kind: "ok", text: "比較用の案A控えを解除しました。" });
+  };
+
+  const handleSaveRecipe = () => {
+    if (disabled) return;
+    const res = saveCropStraightenRecipe(recipeStore, {
+      name: recipeNameInput,
+      note: recipeNoteInput,
+      params: currentParams,
+    });
+    if (res.error || !res.savedRecipe) {
+      setFeedback({ kind: "error", text: res.error ?? "保存に失敗しました。" });
+      return;
+    }
+    setRecipeStore(res.nextState);
+    setRecipeNameInput("");
+    setRecipeNoteInput("");
+    setFeedback({
+      kind: "ok",
+      text: res.updatedExisting
+        ? `「${res.savedRecipe.name}」を更新しました。`
+        : `「${res.savedRecipe.name}」を保存しました。`,
+    });
+  };
+
+  const handleApplyRecipe = (recipe: CropStraightenRecipe) => {
+    if (disabled) return;
+    if (cropDragControllerRef.current.isActive()) cropDragControllerRef.current.cancel();
+    sliderDrafts.cancelActive();
+    emitConfigChange(applyCropStraightenCoreParams(config, recipe.params));
+    setFeedback({ kind: "ok", text: `「${recipe.name}」を適用しました。` });
+  };
+
+  const handleToggleFavorite = (recipeId: string) => {
+    if (disabled) return;
+    setRecipeStore((prev) => toggleCropStraightenFavorite(prev, recipeId));
+  };
+
+  const handleDeleteRecipe = (recipe: CropStraightenRecipe) => {
+    if (disabled) return;
+    setRecipeStore((prev) => deleteCropStraightenRecipe(prev, recipe.id));
+    setFeedback({ kind: "ok", text: `「${recipe.name}」を削除しました。` });
+  };
+
+  const handleExportPack = () => {
+    if (disabled) return;
+    const res = exportCropStraightenPackJson(recipeStore);
+    if (res.error || !res.json) {
+      setFeedback({ kind: "error", text: res.error ?? "書き出しに失敗しました。" });
+      return;
+    }
+    setShareJson(res.json);
+    setFeedback({ kind: "ok", text: `自作構図レシピ ${res.count}件を書き出しました。` });
+  };
+
+  const handleImportPack = () => {
+    if (disabled) return;
+    const res = importCropStraightenPackJson(recipeStore, shareJson, duplicatePolicy);
+    if (res.error) {
+      setFeedback({ kind: "error", text: res.error });
+      return;
+    }
+    setRecipeStore(res.nextState);
+    setFeedback({ kind: "ok", text: res.summary });
   };
 
   const handleReset = () => {
     if (disabled || (isIdentity && !onReset)) return;
+    if (cropDragControllerRef.current.isActive()) cropDragControllerRef.current.cancel();
+    sliderDrafts.cancelActive();
+    const resetCfg = resetCropStraightenConfig(config.guideOverlay);
+    const resetParams = extractCropStraightenParams(resetCfg);
     if (onReset) {
+      lastEmittedParamsRef.current = cloneCropStraightenParams(resetParams);
+      if (!areCropStraightenParamsEqual(currentParams, resetParams)) {
+        setUndoStack((prev) => [...prev.slice(-(CROP_STRAIGHTEN_UNDO_LIMIT - 1)), currentParams]);
+        setRedoStack([]);
+      }
       onReset();
       return;
     }
-    onChange(resetCropStraightenConfig(config.guideOverlay));
+    emitConfigChange(resetCfg);
   };
+
+  const abDiffCount = useMemo(() => {
+    if (!slotA) return 0;
+    return activeSlot === "A"
+      ? slotB
+        ? countCropStraightenParamsDiff(slotA, slotB)
+        : 0
+      : countCropStraightenParamsDiff(slotA, currentParams);
+  }, [slotA, slotB, activeSlot, currentParams]);
+
+  const filteredRecipes = useMemo(
+    () => filterCropStraightenRecipes(recipeStore, searchQuery, favoritesOnly),
+    [recipeStore, searchQuery, favoritesOnly],
+  );
+  const favoriteSet = useMemo(() => new Set(recipeStore.favoriteIds), [recipeStore.favoriteIds]);
 
   const handleApply = () => {
     if (controlsDisabled || !isActive) return;
@@ -451,6 +739,210 @@ export function CropStraightenPanel({
           非破壊バイパス中 — 元キャンバス（{canvasWidth} × {canvasHeight} px）を表示しています
         </div>
       )}
+
+      {/* Quick Ops Bar: Undo / Redo / Copy / Paste / A/B Compare / JSON Share */}
+      <div
+        data-testid="crop-ops-bar"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      >
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            disabled={disabled || undoStack.length === 0}
+            data-testid="crop-undo-btn"
+            onClick={handleUndo}
+            title="直前の切り抜き・傾き操作を元に戻す"
+            className={`flex h-[22px] items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Undo2 className="h-2.5 w-2.5 shrink-0" />
+            戻す
+          </button>
+          <button
+            type="button"
+            disabled={disabled || redoStack.length === 0}
+            data-testid="crop-redo-btn"
+            onClick={handleRedo}
+            title="取り消した切り抜き・傾き操作をやり直す"
+            className={`flex h-[22px] items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Redo2 className="h-2.5 w-2.5 shrink-0" />
+            進む
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="crop-copy-btn"
+            onClick={handleCopy}
+            title="現在の構図・傾き設定をコピー"
+            className={`flex h-[22px] items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
+            コピー
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !hasClipboard}
+            data-testid="crop-paste-btn"
+            onClick={handlePaste}
+            title="コピー済みの構図・傾き設定を貼り付け"
+            className={`flex h-[22px] items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+            貼付
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="crop-ab-capture-a-btn"
+            onClick={handleCaptureSlotA}
+            className={`flex h-[22px] flex-1 items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          >
+            案A控え
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotA}
+            data-testid="crop-ab-toggle-btn"
+            aria-pressed={slotA !== null && activeSlot === "A"}
+            onClick={handleToggleAb}
+            className={`flex h-[22px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              slotA
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
+            {slotA ? (activeSlot === "A" ? "案A中" : "案B中") : "A/B"}
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="crop-share-toggle-btn"
+            aria-expanded={shareOpen}
+            onClick={() => setShareOpen((v) => !v)}
+            className={`flex h-[22px] shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              shareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            共有
+          </button>
+        </div>
+
+        {slotA && (
+          <div className="flex items-center justify-between gap-1.5">
+            <span
+              data-testid="crop-ab-diff-badge"
+              className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
+            >
+              差分 {abDiffCount}項目
+            </span>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="crop-ab-clear-btn"
+              onClick={handleClearAb}
+              className={`shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              控え解除
+            </button>
+          </div>
+        )}
+
+        {feedback && (
+          <output
+            data-testid="crop-feedback"
+            className={`block rounded-[2px] border px-1.5 py-1 text-[10px] ${
+              feedback.kind === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
+            }`}
+          >
+            {feedback.text}
+          </output>
+        )}
+
+        {shareOpen && (
+          <div
+            data-testid="crop-share-drawer"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                構図パック共有
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="crop-export-btn"
+                  onClick={handleExportPack}
+                  className={`flex items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  書出
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="crop-import-btn"
+                  onClick={handleImportPack}
+                  className={`flex items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                >
+                  <Upload className="h-2.5 w-2.5 shrink-0" />
+                  取込
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[10px] text-[var(--text-secondary)]">重複時:</span>
+              {(
+                [
+                  { id: "skip", label: "スキップ" },
+                  { id: "overwrite", label: "上書き" },
+                  { id: "rename", label: "別名追加" },
+                ] as const
+              ).map((opt) => {
+                const selected = duplicatePolicy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    data-testid={`crop-dup-policy-${opt.id}`}
+                    aria-pressed={selected}
+                    onClick={() => setDuplicatePolicy(opt.id)}
+                    className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                      selected
+                        ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    } ${DISABLED_BTN_CLASS}`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <textarea
+              data-testid="crop-share-textarea"
+              aria-label="共有構図レシピパック JSON"
+              value={shareJson}
+              disabled={disabled}
+              onChange={(e) => setShareJson(e.currentTarget.value)}
+              placeholder="書き出し結果または取り込む JSON を貼り付け"
+              rows={4}
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+        )}
+      </div>
 
       {/* Miniature Interactive Crop Frame Preview + Live Output Readout */}
       <div
@@ -794,7 +1286,7 @@ export function CropStraightenPanel({
           data-testid="crop-apply-button"
           onClick={handleApply}
           title="現在の切り抜き・傾き補正を確定"
-          className="flex h-[26px] items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          className="flex h-[26px] items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <Check className="h-3 w-3 shrink-0" />
           <span>切り抜きを適用</span>
@@ -810,6 +1302,164 @@ export function CropStraightenPanel({
           <RotateCcw className="h-3 w-3 shrink-0" />
           <span>リセット</span>
         </button>
+      </div>
+
+      {/* Custom Composition Recipes */}
+      <div
+        data-testid="crop-custom-recipes-section"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+            自作構図レシピ
+          </span>
+          <span
+            data-testid="crop-custom-count"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+          >
+            {recipeStore.recipes.length} 件
+          </span>
+        </div>
+
+        <div className="space-y-1">
+          <input
+            type="text"
+            value={recipeNameInput}
+            disabled={disabled}
+            data-testid="crop-recipe-name-input"
+            aria-label="自作構図レシピ名"
+            maxLength={48}
+            onChange={(e) => setRecipeNameInput(e.currentTarget.value)}
+            placeholder="レシピ名（例: SNS正方形サムネ）"
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+          <input
+            type="text"
+            value={recipeNoteInput}
+            disabled={disabled}
+            data-testid="crop-recipe-note-input"
+            aria-label="用途メモ"
+            maxLength={120}
+            onChange={(e) => setRecipeNoteInput(e.currentTarget.value)}
+            placeholder="用途メモ（例: 水平補正・三分割ガイド）"
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={disabled || !recipeNameInput.trim()}
+            data-testid="crop-recipe-save-btn"
+            onClick={handleSaveRecipe}
+            className={`flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+          >
+            <BookmarkPlus className="h-3 w-3 shrink-0" />
+            <span>現在の構図を保存</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <div className="relative flex-1">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-1.5 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-muted)]"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              disabled={disabled}
+              data-testid="crop-recipe-search-input"
+              aria-label="構図レシピを検索"
+              onChange={(e) => setSearchQuery(e.currentTarget.value)}
+              placeholder="名前・メモで検索"
+              className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] py-1 pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="crop-recipe-fav-filter-btn"
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly((v) => !v)}
+            className={`flex h-[24px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              favoritesOnly
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Star className="h-2.5 w-2.5 shrink-0" />
+            <span>★のみ</span>
+          </button>
+        </div>
+
+        <div data-testid="crop-recipe-list" className="space-y-1">
+          {filteredRecipes.length === 0 ? (
+            <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[10px] text-[var(--text-muted)]">
+              {recipeStore.recipes.length === 0
+                ? "保存済みの自作構図レシピはまだありません。"
+                : "条件に一致するレシピが見つかりません。"}
+            </p>
+          ) : (
+            filteredRecipes.map((recipe) => {
+              const isFav = favoriteSet.has(recipe.id);
+              return (
+                <div
+                  key={recipe.id}
+                  data-testid="crop-recipe-card"
+                  className="space-y-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+                >
+                  <div className="flex items-start justify-between gap-1">
+                    <div className="flex min-w-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        data-testid="crop-recipe-fav-btn"
+                        aria-pressed={isFav}
+                        aria-label={`${recipe.name}をお気に入りに${isFav ? "解除" : "追加"}`}
+                        onClick={() => handleToggleFavorite(recipe.id)}
+                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border ${
+                          isFav
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        } ${DISABLED_BTN_CLASS}`}
+                      >
+                        <Star className="h-2.5 w-2.5" fill={isFav ? "currentColor" : "none"} />
+                      </button>
+                      <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                        {recipe.name}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        data-testid="crop-recipe-apply-btn"
+                        onClick={() => handleApplyRecipe(recipe)}
+                        className={`h-5 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                      >
+                        適用
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        data-testid="crop-recipe-delete-btn"
+                        aria-label={`${recipe.name}を削除`}
+                        onClick={() => handleDeleteRecipe(recipe)}
+                        className={`inline-flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="font-mono text-[10px] text-[var(--text-secondary)]">
+                    {formatRecipeSummary(recipe.params)}
+                  </div>
+                  {recipe.note && (
+                    <div className="text-[10px] text-[var(--text-muted)]">{recipe.note}</div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
     </section>
   );
