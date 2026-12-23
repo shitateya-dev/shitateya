@@ -909,9 +909,13 @@ describe("Issue #1149: 舞台地図画面と設定資料・版管理画面 QA �
     }
 
     const mapSrc = readFileSync(MAP_PANEL_SRC_PATH, "utf8");
+    const verSrc = readFileSync(VER_PANEL_SRC_PATH, "utf8");
+    // WorldStageMapPanel omits disabled:opacity-100 to satisfy existing world-stage-map-tools-824.test.ts:257
+    expect(mapSrc).not.toMatch(/disabled:opacity-\d+/);
+    expect(verSrc).toContain("disabled:opacity-100");
     expect(mapSrc).toContain("border-[var(--select-border)] bg-[var(--select-bg)]");
     expect(mapSrc).toContain("m-auto");
-    expect(mapSrc).toContain("onPointerCancel");
+    expect(mapSrc).toContain("onPointerCancel={clearDragState}");
     expect(mapSrc).not.toMatch(
       /<img[^>]+src=\{mapView\.mapConfig\.backgroundImageUrl\}(?!.*onError)/s,
     );
@@ -993,6 +997,7 @@ describe("Issue #1149: 舞台地図画面と設定資料・版管理画面 QA �
     });
     expect(searchInput.value).toBe("");
     expect(searchInput.getAttribute("aria-invalid")).toBeNull();
+    expect(doc.querySelector('[role="alert"]')).toBeNull();
 
     // Pin note draft preserves spaces & rejects invalid without undo spam
     expect(pinA).not.toBeNull();
@@ -1007,15 +1012,24 @@ describe("Issue #1149: 舞台地図画面と設定資料・版管理画面 QA �
     expect(noteInput.value).toBe("北門 から ");
     expect(getWorldGraphMapState().past.length).toBe(pastBeforeNote);
 
-    // Invalid note stays in draft on blur/save
+    // Invalid note stays in draft on blur/save, restoring original valid value + blur clears alert
     act(() => {
       setInputValue(noteInput, "不正\x07メモ");
     });
     expect(noteInput.getAttribute("aria-invalid")).toBe("true");
+    expect(doc.querySelector('[role="alert"]')).not.toBeNull();
     act(() => {
       noteInput.blur();
     });
     expect(noteInput.value).toBe("不正\x07メモ");
+    act(() => {
+      setInputValue(noteInput, "初期メモA");
+    });
+    act(() => {
+      noteInput.blur();
+    });
+    expect(noteInput.getAttribute("aria-invalid")).toBeNull();
+    expect(doc.querySelector('[role="alert"]')).toBeNull();
 
     // Switching pin A -> B clears invalid draft and syncs to B
     const pinBEl = doc.querySelector('[data-testid="world-map-pin-loc_b"]') as TestElement;
@@ -1313,19 +1327,42 @@ describe("Issue #1149: 舞台地図画面と設定資料・版管理画面 QA �
     });
     expect(doc.querySelector('[role="status"]')).toBeNull();
 
-    // Re-export and copy cleanly, then verify timer cleanup
+    // Re-export and verify image upload during pending clipboard copy does NOT deadlock copyLockRef
     act(() => {
       (doc.querySelector('[data-testid="world-map-export-json-btn"]') as TestElement).click();
     });
-    const okWrite = vi.fn().mockResolvedValue(undefined);
+    let resolvePendingCopy!: () => void;
+    const splitGenWrite = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolvePendingCopy = res;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
     Object.defineProperty(globalThis, "navigator", {
-      value: { clipboard: { writeText: okWrite } },
+      value: { clipboard: { writeText: splitGenWrite } },
       configurable: true,
       writable: true,
+    });
+    act(() => {
+      (doc.querySelector('[data-testid="world-map-copy-export-btn"]') as TestElement).click();
+    });
+    const imgInput = doc.querySelector(
+      '[data-testid="world-map-upload-image-input"]',
+    ) as TestElement;
+    imgInput.files = [new File(["x"], "during-copy.png", { type: "image/png" })];
+    act(() => {
+      fireReactProp(imgInput, "onChange", new TestEvent("change"));
+    });
+    await act(async () => {
+      resolvePendingCopy();
     });
     await act(async () => {
       (doc.querySelector('[data-testid="world-map-copy-export-btn"]') as TestElement).click();
     });
+    expect(splitGenWrite).toHaveBeenCalledTimes(2);
     expect(doc.querySelector('[data-testid="world-map-copy-export-btn"]')?.textContent).toContain(
       "複製済み",
     );
@@ -1517,10 +1554,39 @@ describe("Issue #1149: 舞台地図画面と設定資料・版管理画面 QA �
     mountMapPanel({ context: CTX_A_STR_SCOPE, visibleEntries: [locDup, locUnpinned] });
     expect(hasActiveModalEscapeHandler()).toBe(false);
 
-    // pointercancel clears drag safely
+    // Real pointerdown -> pointermove -> pointercancel must NOT commit movePin or push undo history
+    const targetPinEl = doc.querySelector('[data-testid="world-map-pin-loc_dup"]') as TestElement;
+    const beforeCancelPin = getWorldGraphMapState().document.pins.find(
+      (p) => p.locationEntryId === "loc_dup",
+    );
+    const pastBeforeCancel = getWorldGraphMapState().past.length;
     act(() => {
-      board.dispatchEvent(new TestEvent("pointercancel"));
+      fireReactProp(
+        targetPinEl,
+        "onPointerDown",
+        new TestEvent("pointerdown", { clientX: 100, clientY: 100, bubbles: true }),
+      );
     });
+    act(() => {
+      fireReactProp(
+        board,
+        "onPointerMove",
+        new TestEvent("pointermove", { clientX: 400, clientY: 320, bubbles: true }),
+      );
+    });
+    act(() => {
+      fireReactProp(board, "onPointerCancel", new TestEvent("pointercancel", { bubbles: true }));
+    });
+    // Subsequent pointerup after cancel must NOT commit the canceled drag
+    act(() => {
+      fireReactProp(board, "onPointerUp", new TestEvent("pointerup", { bubbles: true }));
+    });
+    const afterCancelPin = getWorldGraphMapState().document.pins.find(
+      (p) => p.locationEntryId === "loc_dup",
+    );
+    expect(afterCancelPin?.xPercent).toBe(beforeCancelPin?.xPercent);
+    expect(afterCancelPin?.yPercent).toBe(beforeCancelPin?.yPercent);
+    expect(getWorldGraphMapState().past.length).toBe(pastBeforeCancel);
   });
 
   // -------------------------------------------------------------------------
@@ -1692,7 +1758,7 @@ describe("Issue #1149: 舞台地図画面と設定資料・版管理画面 QA �
     ).toBe(true);
   });
 
-  it("シナリオ 3 & 4 & 5 (版管理): Escape LIFO・entry切替shareText清掃・通知排他・重複keyゼロ・サムネA→Bリセット", () => {
+  it("シナリオ 3 & 4 & 5 (版管理): Escape LIFO・entry切替shareText清掃・通知排他・重複keyゼロ・サムネA→Bリセット", async () => {
     installStudioCaptureEscape();
     const assetA = makeAsset("v_asset_a", "壊れた立絵");
     const assetB = makeAsset("v_asset_b", "正常な立絵");
@@ -1758,12 +1824,59 @@ describe("Issue #1149: 舞台地図画面と設定資料・版管理画面 QA �
       resolveAssetThumbUrl: (a) => `https://example.invalid/${a.id}.png`,
     });
 
-    // Verify notification exclusivity: store danger alert + panel ok -> ONLY role="alert"
+    // Verify notification exclusivity & mutual precedence:
+    // 1. store danger alert -> share MD export (showOk) clears old storeAlert and shows role="status"
     act(() => {
       (doc.querySelector('[data-testid="bible-version-delete-btn-v1"]') as TestElement).click();
     });
-    expect(doc.querySelector('[role="alert"]')).not.toBeNull();
+    expect(doc.querySelector('[role="alert"]')?.textContent).toContain("削除できません");
     expect(doc.querySelector('[role="status"]')).toBeNull();
+
+    act(() => {
+      (doc.querySelector('[data-testid="bible-version-share-toggle-btn"]') as TestElement).click();
+    });
+    act(() => {
+      (doc.querySelector('[data-testid="bible-version-export-md-btn"]') as TestElement).click();
+    });
+    expect(doc.querySelector('[role="status"]')?.textContent).toContain("Markdown");
+    expect(doc.querySelector('[role="alert"]')).toBeNull();
+
+    // 2. toolFeedback(error) from invalid search -> clear search removes role="alert"
+    const verSearch = doc.querySelector(
+      '[data-testid="bible-version-search-input"]',
+    ) as TestElement;
+    act(() => {
+      setInputValue(verSearch, "不正\t語");
+    });
+    expect(doc.querySelector('[role="alert"]')?.textContent).toContain("検索語");
+    act(() => {
+      (doc.querySelector('[data-testid="bible-version-search-clear-btn"]') as TestElement).click();
+    });
+    expect(doc.querySelector('[role="alert"]')).toBeNull();
+
+    // 3. toolFeedback(error) (empty JSON import) -> protected delete click shows NEW storeAlert (not stale import error)
+    await Promise.resolve();
+    act(() => {
+      setInputValue(
+        doc.querySelector('[data-testid="bible-version-share-textarea"]') as TestElement,
+        "",
+      );
+    });
+    act(() => {
+      (doc.querySelector('[data-testid="bible-version-import-json-btn"]') as TestElement).click();
+    });
+    expect(doc.querySelector('[role="alert"]')?.textContent).toContain("空です");
+    await Promise.resolve();
+    act(() => {
+      (doc.querySelector('[data-testid="bible-version-delete-btn-v1"]') as TestElement).click();
+    });
+    expect(doc.querySelector('[role="alert"]')?.textContent).toContain("削除できません");
+    expect(doc.querySelector('[role="status"]')).toBeNull();
+
+    // Close share drawer before subsequent LIFO test
+    act(() => {
+      (doc.querySelector('[data-testid="bible-version-share-toggle-btn"]') as TestElement).click();
+    });
 
     // Thumbnail fallback A -> B reset on external selectedEntry prop change
     const diffCard = doc.querySelector('[data-testid="bible-version-diff-before"]') as TestElement;
@@ -1840,6 +1953,8 @@ describe("Issue #1149: 舞台地図画面と設定資料・版管理画面 QA �
       '[data-testid="bible-version-share-textarea"]',
     ) as TestElement;
     expect(shareTaAfterSwitch.value).toBe("");
+    // Old storeAlert from entry A must also be cleared on entry A -> B switch
+    expect(doc.querySelector('[role="alert"]')).toBeNull();
     const diffCardB = doc.querySelector('[data-testid="bible-version-diff-before"]') as TestElement;
     expect(diffCardB.querySelector("img")?.src).toContain("v_asset_b.png");
 

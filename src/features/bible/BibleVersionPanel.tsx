@@ -354,6 +354,8 @@ export function BibleVersionPanel({
     readonly text: string;
   } | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<VersionFieldErrorKey, string>>>({});
+  const fieldErrorsRef = useRef<Partial<Record<VersionFieldErrorKey, string>>>(fieldErrors);
+  fieldErrorsRef.current = fieldErrors;
 
   const selfMutationRef = useRef(false);
   const prevDocRef = useRef(versionState.document);
@@ -398,13 +400,25 @@ export function BibleVersionPanel({
   }, []);
 
   const showOk = useCallback((text: string) => {
+    bibleVersionActions.clearAlert();
     setToolFeedback({ tone: "ok", text });
+  }, []);
+
+  const clearFieldErrorAndFeedback = useCallback((key: VersionFieldErrorKey) => {
+    if (!(key in fieldErrorsRef.current)) return;
+    const nextErrors = { ...fieldErrorsRef.current };
+    delete nextErrors[key];
+    fieldErrorsRef.current = nextErrors;
+    setFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length === 0) {
+      setToolFeedback((prev) => (prev?.tone === "error" ? null : prev));
+    }
   }, []);
 
   const clearSearchFilter = useCallback(() => {
     setSearchQuery("");
-    setFieldError("search", null);
-  }, [setFieldError]);
+    clearFieldErrorAndFeedback("search");
+  }, [clearFieldErrorAndFeedback]);
 
   // Reset undo stack on external doc or context change
   useEffect(() => {
@@ -428,6 +442,7 @@ export function BibleVersionPanel({
       setNewScopePinned(false);
       setToolFeedback(null);
       setFieldErrors({});
+      bibleVersionActions.clearAlert();
       return;
     }
     if (selfMutationRef.current) {
@@ -459,6 +474,7 @@ export function BibleVersionPanel({
     setNewScopePinned(false);
     setToolFeedback(null);
     setFieldErrors({});
+    bibleVersionActions.clearAlert();
   }, [activeEntryId]);
 
   const tryClearFocusedSearch = useCallback((): boolean => {
@@ -718,10 +734,7 @@ export function BibleVersionPanel({
       showError(err);
       return;
     }
-    setFieldError("search", null);
-    if (toolFeedback?.tone === "error") {
-      setToolFeedback(null);
-    }
+    clearFieldErrorAndFeedback("search");
   };
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -755,6 +768,7 @@ export function BibleVersionPanel({
       return;
     }
 
+    setToolFeedback(null);
     const prevDoc = versionState.document;
     const prevLatest = revisions[revisions.length - 1];
     const rules = draftRulesText
@@ -811,6 +825,7 @@ export function BibleVersionPanel({
 
   const handleLoadPreset = (preset: BibleVersionPresetKind) => {
     if (!activeEntry || !acquireSameTickLock()) return;
+    setToolFeedback(null);
     const prevDoc = versionState.document;
     let res: ReturnType<typeof bibleVersionActions.loadScenarioPreset>;
     try {
@@ -888,6 +903,7 @@ export function BibleVersionPanel({
       return;
     }
 
+    setToolFeedback(null);
     const prevDoc = versionState.document;
     const slug = `scope_${Date.now().toString(36)}`;
     let record: ReturnType<typeof bibleVersionActions.registerAdoption>;
@@ -946,6 +962,7 @@ export function BibleVersionPanel({
       showError(errReason);
       return;
     }
+    setToolFeedback(null);
     const prevDoc = versionState.document;
     let res: ReturnType<typeof bibleVersionActions.applyRevisionToSelected>;
     try {
@@ -1452,6 +1469,7 @@ export function BibleVersionPanel({
                       }
                       onClick={() => {
                         if (!acquireSameTickLock()) return;
+                        setToolFeedback(null);
                         const prevDoc = versionState.document;
                         let result: ReturnType<typeof bibleVersionActions.deleteRevision>;
                         try {
@@ -1723,7 +1741,7 @@ export function BibleVersionPanel({
                 value={shareText}
                 onChange={(e) => {
                   setShareText(e.target.value);
-                  if (fieldErrors.shareText) setFieldError("shareText", null);
+                  if (fieldErrors.shareText) clearFieldErrorAndFeedback("shareText");
                 }}
                 placeholder="書き出した版台帳（Markdown・CSV・JSON）、または受け取った共有JSONをここへ貼り付け"
                 className={`w-full resize-y rounded-[3px] border bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${
@@ -1775,10 +1793,13 @@ export function BibleVersionPanel({
                   onChange={(e) => {
                     setDraftReason(e.target.value);
                     if (fieldErrors.draftReason) {
-                      setFieldError(
-                        "draftReason",
-                        validateOptionalSingleLine(e.target.value, "変更理由", MAX_REASON_LEN),
+                      const err = validateOptionalSingleLine(
+                        e.target.value,
+                        "変更理由",
+                        MAX_REASON_LEN,
                       );
+                      if (err) setFieldError("draftReason", err);
+                      else clearFieldErrorAndFeedback("draftReason");
                     }
                   }}
                   onKeyDown={(e) => {
@@ -1807,10 +1828,13 @@ export function BibleVersionPanel({
                     onChange={(e) => {
                       setDraftTitle(e.target.value);
                       if (fieldErrors.draftTitle) {
-                        setFieldError(
-                          "draftTitle",
-                          validateRequiredSingleLine(e.target.value, "改訂後の名称", MAX_TITLE_LEN),
+                        const err = validateRequiredSingleLine(
+                          e.target.value,
+                          "改訂後の名称",
+                          MAX_TITLE_LEN,
                         );
+                        if (err) setFieldError("draftTitle", err);
+                        else clearFieldErrorAndFeedback("draftTitle");
                       }
                     }}
                     className={`h-[28px] w-full rounded-[4px] border bg-[var(--bg-canvas)] px-2 text-[12px] text-[var(--text-primary)] focus:outline-none ${
@@ -1833,10 +1857,13 @@ export function BibleVersionPanel({
                     onChange={(e) => {
                       setDraftDisambig(e.target.value);
                       if (fieldErrors.draftDisambig) {
-                        setFieldError(
-                          "draftDisambig",
-                          validateOptionalSingleLine(e.target.value, "区別メモ", MAX_DISAMBIG_LEN),
+                        const err = validateOptionalSingleLine(
+                          e.target.value,
+                          "区別メモ",
+                          MAX_DISAMBIG_LEN,
                         );
+                        if (err) setFieldError("draftDisambig", err);
+                        else clearFieldErrorAndFeedback("draftDisambig");
                       }
                     }}
                     className={`h-[28px] w-full rounded-[4px] border bg-[var(--bg-canvas)] px-2 text-[12px] text-[var(--text-primary)] focus:outline-none ${
@@ -1861,10 +1888,13 @@ export function BibleVersionPanel({
                   onChange={(e) => {
                     setDraftSummary(e.target.value);
                     if (fieldErrors.draftSummary) {
-                      setFieldError(
-                        "draftSummary",
-                        validateOptionalMultiline(e.target.value, "要点", MAX_SUMMARY_LEN),
+                      const err = validateOptionalMultiline(
+                        e.target.value,
+                        "要点",
+                        MAX_SUMMARY_LEN,
                       );
+                      if (err) setFieldError("draftSummary", err);
+                      else clearFieldErrorAndFeedback("draftSummary");
                     }
                   }}
                   className={`w-full rounded-[4px] border bg-[var(--bg-canvas)] p-2 text-[11px] text-[var(--text-primary)] focus:outline-none ${
@@ -1889,7 +1919,9 @@ export function BibleVersionPanel({
                     onChange={(e) => {
                       setDraftRulesText(e.target.value);
                       if (fieldErrors.draftRules) {
-                        setFieldError("draftRules", validateRulesText(e.target.value));
+                        const err = validateRulesText(e.target.value);
+                        if (err) setFieldError("draftRules", err);
+                        else clearFieldErrorAndFeedback("draftRules");
                       }
                     }}
                     className={`w-full rounded-[4px] border bg-[var(--bg-canvas)] p-2 text-[11px] text-[var(--text-primary)] focus:outline-none ${
@@ -1912,10 +1944,13 @@ export function BibleVersionPanel({
                     onChange={(e) => {
                       setDraftDetails(e.target.value);
                       if (fieldErrors.draftDetails) {
-                        setFieldError(
-                          "draftDetails",
-                          validateOptionalMultiline(e.target.value, "詳細説明", MAX_DETAILS_LEN),
+                        const err = validateOptionalMultiline(
+                          e.target.value,
+                          "詳細説明",
+                          MAX_DETAILS_LEN,
                         );
+                        if (err) setFieldError("draftDetails", err);
+                        else clearFieldErrorAndFeedback("draftDetails");
                       }
                     }}
                     className={`w-full rounded-[4px] border bg-[var(--bg-canvas)] p-2 text-[11px] text-[var(--text-primary)] focus:outline-none ${
@@ -2331,10 +2366,13 @@ export function BibleVersionPanel({
                     onChange={(e) => {
                       setNewScopeTitle(e.target.value);
                       if (fieldErrors.newScopeTitle) {
-                        setFieldError(
-                          "newScopeTitle",
-                          validateRequiredSingleLine(e.target.value, "対象名", MAX_SCOPE_TITLE_LEN),
+                        const err = validateRequiredSingleLine(
+                          e.target.value,
+                          "対象名",
+                          MAX_SCOPE_TITLE_LEN,
                         );
+                        if (err) setFieldError("newScopeTitle", err);
+                        else clearFieldErrorAndFeedback("newScopeTitle");
                       }
                     }}
                     placeholder="例: 第3話 夜の駅舎"
@@ -2348,7 +2386,9 @@ export function BibleVersionPanel({
                     value={newScopeVersionId}
                     onChange={(e) => {
                       setNewScopeVersionId(e.target.value);
-                      if (fieldErrors.newScopeVersion) setFieldError("newScopeVersion", null);
+                      if (fieldErrors.newScopeVersion) {
+                        clearFieldErrorAndFeedback("newScopeVersion");
+                      }
                     }}
                     aria-label="初期採用版"
                     aria-invalid={Boolean(fieldErrors.newScopeVersion) || undefined}
@@ -2371,10 +2411,13 @@ export function BibleVersionPanel({
                     onChange={(e) => {
                       setNewScopeReason(e.target.value);
                       if (fieldErrors.newScopeReason) {
-                        setFieldError(
-                          "newScopeReason",
-                          validateOptionalSingleLine(e.target.value, "採用理由", MAX_REASON_LEN),
+                        const err = validateOptionalSingleLine(
+                          e.target.value,
+                          "採用理由",
+                          MAX_REASON_LEN,
                         );
+                        if (err) setFieldError("newScopeReason", err);
+                        else clearFieldErrorAndFeedback("newScopeReason");
                       }
                     }}
                     placeholder="採用理由（例: 公開承認済）"
@@ -2430,9 +2473,8 @@ export function BibleVersionPanel({
                       : "前版";
                     const sceneKeys = buildOccurrenceKeys(item.relatedScenes.map((s) => s.sceneId));
                     const cutKeys = buildOccurrenceKeys(item.relatedCuts.map((c) => c.clipId));
-                    const historyKeys = buildOccurrenceKeys(
-                      record.adoptionHistory.map((h) => h.id),
-                    );
+                    const reversedHistory = [...record.adoptionHistory].reverse();
+                    const historyKeys = buildOccurrenceKeys(reversedHistory.map((h) => h.id));
 
                     return (
                       <div
@@ -2569,6 +2611,7 @@ export function BibleVersionPanel({
                               data-testid={`bible-version-pin-toggle-${record.scopeId}`}
                               onClick={() => {
                                 if (!acquireSameTickLock()) return;
+                                setToolFeedback(null);
                                 const prevDoc = versionState.document;
                                 try {
                                   bibleVersionActions.setScopePinned(
@@ -2614,6 +2657,7 @@ export function BibleVersionPanel({
                                 data-testid={`bible-version-rollback-${record.scopeId}`}
                                 onClick={() => {
                                   if (!acquireSameTickLock()) return;
+                                  setToolFeedback(null);
                                   const prevDoc = versionState.document;
                                   let result: ReturnType<typeof bibleVersionActions.rollbackScope>;
                                   try {
@@ -2672,7 +2716,7 @@ export function BibleVersionPanel({
                             <div className="font-semibold text-[var(--text-secondary)]">
                               永続採用履歴（編集履歴 Undo を消去しても残ります）
                             </div>
-                            {[...record.adoptionHistory].reverse().map((h, hIdx) => (
+                            {reversedHistory.map((h, hIdx) => (
                               <div
                                 key={historyKeys[hIdx]}
                                 className="flex flex-wrap items-center gap-1.5 rounded-[3px] bg-[var(--bg-canvas)] px-2 py-1 text-[var(--text-secondary)]"
@@ -2712,14 +2756,13 @@ export function BibleVersionPanel({
                       onChange={(e) => {
                         setApplyReason(e.target.value);
                         if (fieldErrors.applyReason) {
-                          setFieldError(
-                            "applyReason",
-                            validateOptionalSingleLine(
-                              e.target.value,
-                              "反映理由メモ",
-                              MAX_REASON_LEN,
-                            ),
+                          const err = validateOptionalSingleLine(
+                            e.target.value,
+                            "反映理由メモ",
+                            MAX_REASON_LEN,
                           );
+                          if (err) setFieldError("applyReason", err);
+                          else clearFieldErrorAndFeedback("applyReason");
                         }
                       }}
                       placeholder={`反映理由メモ（任意・例: 第2話から ${impactPreview.diff.toRevision.label} を採用）`}

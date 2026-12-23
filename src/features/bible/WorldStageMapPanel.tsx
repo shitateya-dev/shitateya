@@ -296,11 +296,14 @@ export function WorldStageMapPanel({
 
   const mountedRef = useRef(true);
   const prevContextKeyRef = useRef(contextKey);
-  const asyncGenRef = useRef(0);
+  const imageGenRef = useRef(0);
+  const copyGenRef = useRef(0);
   const activeReaderRef = useRef<FileReader | null>(null);
   const copyLockRef = useRef(false);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const importLockRef = useRef(false);
+  const fieldErrorsRef = useRef<Partial<Record<MapFieldErrorKey, string>>>(fieldErrors);
+  fieldErrorsRef.current = fieldErrors;
 
   const clearCopyTimer = useCallback(() => {
     if (copyResetTimerRef.current !== null) {
@@ -346,10 +349,21 @@ export function WorldStageMapPanel({
     setPanelFeedback(null);
   }, []);
 
+  const clearFieldErrorAndFeedback = useCallback((key: MapFieldErrorKey) => {
+    if (!(key in fieldErrorsRef.current)) return;
+    const nextErrors = { ...fieldErrorsRef.current };
+    delete nextErrors[key];
+    fieldErrorsRef.current = nextErrors;
+    setFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length === 0) {
+      setPanelFeedback((prev) => (prev?.kind === "error" ? null : prev));
+    }
+  }, []);
+
   const clearSearchFilter = useCallback(() => {
     setSearchQuery("");
-    setFieldError("search", null);
-  }, [setFieldError]);
+    clearFieldErrorAndFeedback("search");
+  }, [clearFieldErrorAndFeedback]);
 
   const mapView = useMemo(
     () =>
@@ -437,7 +451,8 @@ export function WorldStageMapPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      asyncGenRef.current += 1;
+      imageGenRef.current += 1;
+      copyGenRef.current += 1;
       abortActiveReader();
       copyLockRef.current = false;
       clearCopyTimer();
@@ -448,7 +463,8 @@ export function WorldStageMapPanel({
   useEffect(() => {
     if (prevContextKeyRef.current === contextKey) return;
     prevContextKeyRef.current = contextKey;
-    asyncGenRef.current += 1;
+    imageGenRef.current += 1;
+    copyGenRef.current += 1;
     abortActiveReader();
     copyLockRef.current = false;
     importLockRef.current = false;
@@ -641,6 +657,7 @@ export function WorldStageMapPanel({
       return;
     }
     setFieldError("mapTitle", null);
+    clearFieldErrorAndFeedback("mapTitle");
     const trimmed = value.trim();
     const updated = runStoreSafely("地図タイトルの更新", () => {
       worldGraphMapActions.updateMapConfig({ mapTitle: trimmed });
@@ -648,7 +665,7 @@ export function WorldStageMapPanel({
     });
     if (updated) {
       lastStoreMapTitleRef.current = trimmed;
-      if (panelFeedback?.kind === "error") {
+      if (panelFeedback?.kind === "error" && Object.keys(fieldErrorsRef.current).length === 0) {
         clearFeedback();
       }
     }
@@ -682,10 +699,7 @@ export function WorldStageMapPanel({
       showError(err);
       return;
     }
-    setFieldError("search", null);
-    if (panelFeedback?.kind === "error") {
-      clearFeedback();
-    }
+    clearFieldErrorAndFeedback("search");
   };
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -704,7 +718,7 @@ export function WorldStageMapPanel({
       showError(err);
       return;
     }
-    setFieldError("regionNote", null);
+    clearFieldErrorAndFeedback("regionNote");
   };
 
   const commitRegionNote = useCallback(
@@ -716,7 +730,7 @@ export function WorldStageMapPanel({
         showError(err);
         return;
       }
-      setFieldError("regionNote", null);
+      clearFieldErrorAndFeedback("regionNote");
       const trimmed = regionNoteDraft.trim();
       if (trimmed === selectedPin.pin.regionNote) {
         if (notifyOnSave) {
@@ -749,6 +763,7 @@ export function WorldStageMapPanel({
     },
     [
       clearFeedback,
+      clearFieldErrorAndFeedback,
       panelFeedback?.kind,
       regionNoteDraft,
       runStoreSafely,
@@ -764,10 +779,10 @@ export function WorldStageMapPanel({
     event.target.value = "";
     if (!file) return;
 
-    // Latest-wins: abort any in-flight read and advance generation token
+    // Latest-wins: abort any in-flight read and advance image generation token only
     abortActiveReader();
-    asyncGenRef.current += 1;
-    const gen = asyncGenRef.current;
+    imageGenRef.current += 1;
+    const gen = imageGenRef.current;
 
     if (!isLikelyImageFile(file)) {
       showError("画像ファイル（PNG / JPEG / WebP / GIF 等）を選択してください。");
@@ -795,7 +810,7 @@ export function WorldStageMapPanel({
     reader.onload = () => {
       if (
         !mountedRef.current ||
-        gen !== asyncGenRef.current ||
+        gen !== imageGenRef.current ||
         activeReaderRef.current !== reader
       ) {
         return;
@@ -822,7 +837,7 @@ export function WorldStageMapPanel({
     reader.onerror = () => {
       if (
         !mountedRef.current ||
-        gen !== asyncGenRef.current ||
+        gen !== imageGenRef.current ||
         activeReaderRef.current !== reader
       ) {
         return;
@@ -834,7 +849,7 @@ export function WorldStageMapPanel({
     reader.onabort = () => {
       if (
         !mountedRef.current ||
-        gen !== asyncGenRef.current ||
+        gen !== imageGenRef.current ||
         activeReaderRef.current !== reader
       ) {
         return;
@@ -849,7 +864,7 @@ export function WorldStageMapPanel({
       if (activeReaderRef.current === reader) {
         activeReaderRef.current = null;
       }
-      if (mountedRef.current && gen === asyncGenRef.current) {
+      if (mountedRef.current && gen === imageGenRef.current) {
         showError(`背景地図画像の読み込みに失敗しました: ${formatErr(err, "読込エラー")}`);
       }
     }
@@ -878,10 +893,7 @@ export function WorldStageMapPanel({
     setSearchQuery("");
     setColorFilter("all");
     setCutsOnlyFilter(false);
-    setFieldError("search", null);
-    if (panelFeedback?.kind === "error") {
-      clearFeedback();
-    }
+    clearFieldErrorAndFeedback("search");
   };
 
   const handleGenerateExport = (format: ExportFormat) => {
@@ -920,25 +932,25 @@ export function WorldStageMapPanel({
     }
 
     copyLockRef.current = true;
-    const gen = asyncGenRef.current;
+    const gen = copyGenRef.current;
     try {
       await writeText.call(navigator.clipboard, exportOutputText);
-      if (!mountedRef.current || gen !== asyncGenRef.current) return;
+      if (!mountedRef.current || gen !== copyGenRef.current) return;
       clearCopyTimer();
       setCopiedExport(true);
       showOk("書き出し内容をクリップボードへ複製しました。");
       copyResetTimerRef.current = setTimeout(() => {
         copyResetTimerRef.current = null;
-        if (mountedRef.current && gen === asyncGenRef.current) {
+        if (mountedRef.current && gen === copyGenRef.current) {
           setCopiedExport(false);
         }
       }, COPY_RESET_MS);
     } catch {
-      if (!mountedRef.current || gen !== asyncGenRef.current) return;
+      if (!mountedRef.current || gen !== copyGenRef.current) return;
       setCopiedExport(false);
       showError("クリップボードへ複製できませんでした。下の欄から選択してコピーしてください。");
     } finally {
-      if (gen === asyncGenRef.current) {
+      if (gen === copyGenRef.current) {
         copyLockRef.current = false;
       }
     }
@@ -1234,7 +1246,7 @@ export function WorldStageMapPanel({
               data-testid="world-map-clear-image-btn"
               onClick={() => {
                 abortActiveReader();
-                asyncGenRef.current += 1;
+                imageGenRef.current += 1;
                 setBrokenBgUrl(null);
                 runStoreSafely("内蔵グリッドへの復帰", () => {
                   worldGraphMapActions.updateMapConfig({
@@ -1473,7 +1485,7 @@ export function WorldStageMapPanel({
               }}
               onPointerMove={handleBoardPointerMove}
               onPointerUp={handleBoardPointerUp}
-              onPointerCancel={handleBoardPointerUp}
+              onPointerCancel={clearDragState}
               onPointerLeave={handleBoardPointerUp}
               className="relative m-auto shrink-0 overflow-hidden rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-sm"
             >
@@ -1885,7 +1897,7 @@ export function WorldStageMapPanel({
                     onChange={(e) => {
                       setImportJsonText(e.target.value);
                       if (fieldErrors.importJson) {
-                        setFieldError("importJson", null);
+                        clearFieldErrorAndFeedback("importJson");
                       }
                     }}
                     className={`font-timecode w-full resize-y rounded-[3px] border bg-[var(--bg-canvas)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] ${

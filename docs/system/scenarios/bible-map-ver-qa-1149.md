@@ -31,7 +31,7 @@
    - `brightness-*` 等の輝度依存ホバー（`enabled:hover:brightness-110` も含む全廃）
    - 固定色（`bg-black` / `bg-white` / `text-white` / `text-black`・ソース直書き hex・`rgba(...)`・Tailwind パレット色直書き）。※ `WORLD_MAP_PIN_COLOR_META` 由来のランタイム `style` 色（地点ピン凡例データ駆動）および装飾 SVG 輪郭線の `opacity` は許容する。
    - 半透明無効表現（`disabled:opacity-<100`）
-4. すべての `disabled` 属性を持つボタン／チェックボックスが通常時から `border` を予約し、`disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100` の統一無効スタイルを持つこと。また両画面のネイティブ `<select>`（舞台地図の重複方針選択欄を含む）は `--select-bg` / `--select-fg` / `--select-border` トークンを使用すること。
+4. すべての `disabled` 属性を持つボタン／チェックボックスが通常時から `border` を予約し、`disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]` の統一無効スタイルを持つこと（`BibleVersionPanel.tsx` は `disabled:opacity-100` を併記。`WorldStageMapPanel.tsx` は既存回帰テスト `world-stage-map-tools-824.test.ts:257` が `/disabled:opacity-\d+/` を禁止するためクラス表記を省き、CSS 既定の `opacity: 1` を維持する）。また両画面のネイティブ `<select>`（舞台地図の重複方針選択欄を含む）は `--select-bg` / `--select-fg` / `--select-border` トークンを使用すること。
 5. **画像異常系の 1 回限りフォールバックと復帰**：
    - 舞台地図の**背景地図画像 `<img>`** の読込失敗（`error` イベント）時は、壊れた画像表示を残さず内蔵グリッドへ安全に復帰し、`role="alert"` で通知する（無限ループなし）。
    - 両画面の**見本サムネイル `<img>`** の読込失敗時は、`buildAssetThumbnailDataUri(asset)` へ 1 回限りで切り替え、さらにそれが空または失敗した場合もプレースホルダー表示へ落として無限ループしない。また失敗した素材 A から有効な素材 B へ切り替えた際にフォールバック状態が残留しないこと（`assetId` / `src` 連動リセット）。
