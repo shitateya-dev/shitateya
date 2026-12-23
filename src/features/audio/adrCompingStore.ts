@@ -138,7 +138,13 @@ function cloneProjectState(state: AdrProjectState): AdrProjectState {
  * - control characters (0x00..0x1F, 0x7F) inside object keys
  * - duplicate keys within the same object (after decoding `\uXXXX` escapes)
  */
-export function validateRawJsonText(rawJson: string): AdrStoreResult {
+export function validateRawJsonText(
+  rawJson: string,
+  limits?: { maxBytes?: number; maxNodes?: number; maxDepth?: number },
+): AdrStoreResult {
+  const maxBytes = limits?.maxBytes ?? MAX_ADR_JSON_BYTES;
+  const maxNodes = limits?.maxNodes ?? MAX_ADR_JSON_NODES;
+  const maxDepth = limits?.maxDepth ?? MAX_ADR_JSON_DEPTH;
   if (typeof rawJson !== "string") {
     return { ok: false, error: "JSON テキストを入力してください。" };
   }
@@ -148,10 +154,10 @@ export function validateRawJsonText(rawJson: string): AdrStoreResult {
   if (rawJson.charCodeAt(0) === 0xfeff) {
     return { ok: false, error: "先頭に BOM を含む JSON は受け付けられません。" };
   }
-  if (getUtf8ByteLength(rawJson) > MAX_ADR_JSON_BYTES) {
+  if (getUtf8ByteLength(rawJson) > maxBytes) {
     return {
       ok: false,
-      error: `JSON サイズが上限（${MAX_ADR_JSON_BYTES.toLocaleString("en-US")} bytes / 1 MiB）を超えています。`,
+      error: `JSON サイズが上限（${maxBytes.toLocaleString("en-US")} bytes）を超えています。`,
     };
   }
 
@@ -258,8 +264,8 @@ export function validateRawJsonText(rawJson: string): AdrStoreResult {
 
   const bumpNode = (): AdrStoreResult | null => {
     nodes += 1;
-    if (nodes > MAX_ADR_JSON_NODES) {
-      return { ok: false, error: `JSON の要素数が上限（${MAX_ADR_JSON_NODES}）を超えています。` };
+    if (nodes > maxNodes) {
+      return { ok: false, error: `JSON の要素数が上限（${maxNodes}）を超えています。` };
     }
     return null;
   };
@@ -271,10 +277,10 @@ export function validateRawJsonText(rawJson: string): AdrStoreResult {
     if (ch === "{") {
       const nodeErr = bumpNode();
       if (nodeErr) return nodeErr;
-      if (stack.length + 1 > MAX_ADR_JSON_DEPTH) {
+      if (stack.length + 1 > maxDepth) {
         return {
           ok: false,
-          error: `JSON のネスト深さが上限（${MAX_ADR_JSON_DEPTH}）を超えています。`,
+          error: `JSON のネスト深さが上限（${maxDepth}）を超えています。`,
         };
       }
       stack.push({ kind: "object", state: "key_or_end", keys: new Set() });
@@ -284,10 +290,10 @@ export function validateRawJsonText(rawJson: string): AdrStoreResult {
     if (ch === "[") {
       const nodeErr = bumpNode();
       if (nodeErr) return nodeErr;
-      if (stack.length + 1 > MAX_ADR_JSON_DEPTH) {
+      if (stack.length + 1 > maxDepth) {
         return {
           ok: false,
-          error: `JSON のネスト深さが上限（${MAX_ADR_JSON_DEPTH}）を超えています。`,
+          error: `JSON のネスト深さが上限（${maxDepth}）を超えています。`,
         };
       }
       stack.push({ kind: "array", state: "value_or_end" });
@@ -630,6 +636,13 @@ function validateProjectStatePayload(
       };
     }
 
+    if (validatedTakes.length === 0 && item.segments.length !== 1) {
+      return {
+        ok: false,
+        error: `キュー[${idCheck.value}] はテイク 0 件のため単一未割当区間である必要があります。`,
+      };
+    }
+
     const duration = timingCheck.value.durationMs;
     const validatedSegments: AdrCompSegment[] = [];
     const seenSegIds = new Set<string>();
@@ -651,12 +664,12 @@ function validateProjectStatePayload(
       if (
         typeof s.startMs !== "number" ||
         typeof s.endMs !== "number" ||
-        !Number.isFinite(s.startMs) ||
-        !Number.isFinite(s.endMs)
+        !Number.isInteger(s.startMs) ||
+        !Number.isInteger(s.endMs)
       ) {
         return {
           ok: false,
-          error: `キュー[${idCheck.value}] 区間[${sid.value}] の時刻が不正です。`,
+          error: `キュー[${idCheck.value}] 区間[${sid.value}] の時刻は整数で指定してください。`,
         };
       }
       if (s.startMs < 0 || s.endMs > duration || s.startMs >= s.endMs) {
@@ -818,7 +831,11 @@ function hydrateFromStorage(): void {
   }
   if (!raw) return;
 
-  const rawCheck = validateRawJsonText(raw);
+  const rawCheck = validateRawJsonText(raw, {
+    maxBytes: 10_485_760,
+    maxNodes: 500_000,
+    maxDepth: MAX_ADR_JSON_DEPTH,
+  });
   if (!rawCheck.ok) {
     recoveryNotices.__global__ = "保存済みの ADR データが破損していたため初期状態へ復旧しました。";
     return;
@@ -888,16 +905,14 @@ function persistWithRollback(
     return { ok: true, error: null };
   }
 
-  let prevRaw: string | null = null;
   let hadPrevRaw = false;
   try {
-    prevRaw = storage.getItem(ADR_COMPING_STORAGE_KEY);
-    hadPrevRaw = prevRaw !== null;
+    hadPrevRaw = storage.getItem(ADR_COMPING_STORAGE_KEY) !== null;
   } catch {
-    // Proceed conservatively assuming absent
     hadPrevRaw = false;
-    prevRaw = null;
   }
+  const hasPrevData = Object.keys(prevBuckets).length > 0;
+  const knownGoodPrevRaw = hasPrevData ? serializeAllProjects(prevBuckets) : null;
 
   const nextRaw = serializeAllProjects(nextBuckets);
   try {
@@ -907,12 +922,12 @@ function persistWithRollback(
       throw new Error("読み戻し検証で保存内容が一致しませんでした。");
     }
   } catch (err) {
-    // Full rollback of memory + history + storage
+    // Full rollback of memory + history + storage using known-good serialized prevBuckets
     buckets = prevBuckets;
     invalidateSnapshot(pid);
     try {
-      if (hadPrevRaw && prevRaw !== null) {
-        storage.setItem(ADR_COMPING_STORAGE_KEY, prevRaw);
+      if (hadPrevRaw && knownGoodPrevRaw !== null) {
+        storage.setItem(ADR_COMPING_STORAGE_KEY, knownGoodPrevRaw);
       } else {
         storage.removeItem(ADR_COMPING_STORAGE_KEY);
       }
@@ -935,17 +950,17 @@ function persistWithRollback(
 
 function getOrCreateBucket(pid: string): AdrHistoryBucket {
   hydrateFromStorage();
-  if (!buckets[pid]) {
-    buckets[pid] = {
+  return (
+    buckets[pid] ?? {
       current: cloneProjectState(DEFAULT_PROJECT_STATE),
       past: [],
       future: [],
-    };
-  }
-  return buckets[pid];
+    }
+  );
 }
 
 function commitMutation(pid: string, nextState: AdrProjectState): AdrStoreResult {
+  hydrateFromStorage();
   const prevBuckets = buckets;
   const bucket = getOrCreateBucket(pid);
   const nextPast = [...bucket.past, cloneProjectState(bucket.current)].slice(-MAX_ADR_HISTORY);
@@ -1130,7 +1145,14 @@ export const adrCompingActions = {
     if (cur.cues.length >= MAX_ADR_CUES) {
       return { ok: false, error: `キューは最大 ${MAX_ADR_CUES} 件までです。` };
     }
-    const cueId = input.id?.trim() || `ADR-${String(cur.cues.length + 1).padStart(3, "0")}`;
+    const existingIds = new Set(cur.cues.map((c) => c.id));
+    let autoNum = cur.cues.length + 1;
+    let generatedCueId = `ADR-${String(autoNum).padStart(3, "0")}`;
+    while (existingIds.has(generatedCueId)) {
+      autoNum += 1;
+      generatedCueId = `ADR-${String(autoNum).padStart(3, "0")}`;
+    }
+    const cueId = input.id?.trim() || generatedCueId;
     const idCheck = validateStringField(cueId, "キュー ID", ADR_MAX_ID_LEN, false);
     if (!idCheck.ok) return idCheck;
     if (cur.cues.some((c) => c.id === idCheck.value)) {
@@ -1514,6 +1536,7 @@ export const adrCompingActions = {
   },
 
   undo(projectId?: string | null): AdrStoreResult {
+    hydrateFromStorage();
     const pid = normalizeProjectId(projectId);
     const prevBuckets = buckets;
     const bucket = getOrCreateBucket(pid);
@@ -1531,6 +1554,7 @@ export const adrCompingActions = {
   },
 
   redo(projectId?: string | null): AdrStoreResult {
+    hydrateFromStorage();
     const pid = normalizeProjectId(projectId);
     const prevBuckets = buckets;
     const bucket = getOrCreateBucket(pid);

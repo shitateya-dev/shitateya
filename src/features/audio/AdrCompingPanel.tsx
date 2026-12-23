@@ -26,7 +26,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import {
+  hasActiveModalEscapeHandler,
+  isImeComposingKeyEvent,
+  registerModalEscapeHandler,
+} from "../../app/useStudioShortcuts";
 import {
   ADR_CUE_PRIORITIES,
   ADR_CUE_PRIORITY_LABELS,
@@ -56,6 +60,7 @@ import {
 import {
   adrCompingActions,
   exportAdrPackJson,
+  getAdrProjectSnapshot,
   importAdrPackJson,
   MAX_ADR_JSON_BYTES,
   useAdrCompingProjectState,
@@ -195,6 +200,7 @@ export function AdrCompingPanel({
   const mountedRef = useRef(true);
   const prevProjectIdRef = useRef(projectId);
   const prevActiveViewRef = useRef(activeView);
+  const prevEffectiveCueIdRef = useRef<string | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const guideStartTsRef = useRef<number | null>(null);
   const guideLastElapsedRef = useRef(0);
@@ -402,14 +408,23 @@ export function AdrCompingPanel({
     return state.cues.find((c) => c.id === selectedCueId) ?? null;
   }, [state.cues, selectedCueId]);
 
-  // If selected cue vanished (Undo/Redo/Import/Delete), stop guide & audition immediately
+  const effectiveSelectedCueId = selectedCue?.id ?? null;
+
+  // Stop guide & audition immediately whenever effective selected cue changes or vanishes
+  // (covers both explicit selection and implicit first-cue selection).
   useEffect(() => {
-    if (selectedCueId && !state.cues.some((c) => c.id === selectedCueId)) {
+    if (
+      prevEffectiveCueIdRef.current !== null &&
+      prevEffectiveCueIdRef.current !== effectiveSelectedCueId
+    ) {
       stopGuide();
       stopAudition();
+    }
+    prevEffectiveCueIdRef.current = effectiveSelectedCueId;
+    if (selectedCueId && !state.cues.some((c) => c.id === selectedCueId)) {
       setSelectedCueId(state.cues[0]?.id ?? null);
     }
-  }, [selectedCueId, state.cues, stopGuide, stopAudition]);
+  }, [effectiveSelectedCueId, selectedCueId, state.cues, stopGuide, stopAudition]);
 
   const selectedPlan = useMemo(
     () => (selectedCue ? buildCompingPlan(selectedCue) : null),
@@ -593,8 +608,15 @@ export function AdrCompingPanel({
   }, [projectId, stopGuide, stopAudition, handleResult]);
 
   const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (isImeComposingKeyEvent(e) || e.repeat) return;
+    if (isImeComposingKeyEvent(e) || e.repeat || e.altKey) return;
     if (isEditableTarget(e.target)) return;
+    if (
+      pendingDeleteCueId !== null ||
+      pendingImportJson !== null ||
+      hasActiveModalEscapeHandler()
+    ) {
+      return;
+    }
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
@@ -639,7 +661,13 @@ export function AdrCompingPanel({
   };
 
   const requestImportJson = (rawText: string) => {
-    if (state.cues.length > 0) {
+    if (rawText.trim().length === 0) {
+      setErrorMsg("JSON テキストが空です。");
+      setNoticeMsg(null);
+      return;
+    }
+    const latestCueCount = getAdrProjectSnapshot(projectId).state.cues.length;
+    if (latestCueCount > 0) {
       setPendingImportJson(rawText);
     } else {
       stopGuide();
@@ -653,7 +681,7 @@ export function AdrCompingPanel({
   };
 
   const handleConfirmImport = () => {
-    if (!pendingImportJson) return;
+    if (pendingImportJson === null) return;
     const raw = pendingImportJson;
     setPendingImportJson(null);
     stopGuide();
@@ -672,18 +700,19 @@ export function AdrCompingPanel({
       setErrorMsg(
         `ファイルサイズが上限（${MAX_ADR_JSON_BYTES.toLocaleString("en-US")} bytes / 1 MiB）を超えています。`,
       );
+      setNoticeMsg(null);
       return;
     }
     const reader = new FileReader();
     activeReaderRef.current = reader;
     reader.onload = () => {
-      if (activeReaderRef.current !== reader) return;
+      if (!mountedRef.current || activeReaderRef.current !== reader) return;
       activeReaderRef.current = null;
       const content = typeof reader.result === "string" ? reader.result : "";
       requestImportJson(content);
     };
     reader.onerror = () => {
-      if (activeReaderRef.current !== reader) return;
+      if (!mountedRef.current || activeReaderRef.current !== reader) return;
       activeReaderRef.current = null;
       setErrorMsg("ファイルの読み込みに失敗しました。");
     };
@@ -758,32 +787,32 @@ export function AdrCompingPanel({
         </div>
       </div>
 
+      {/* Single role="alert" surface visible in both collapsed (recoveryNotice) and expanded states */}
+      {displayedAlert && (
+        <div
+          role="alert"
+          data-testid="adr-comping-alert"
+          className="flex items-start justify-between gap-2 border-t border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2.5 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
+        >
+          <div className="flex min-w-0 items-start gap-1.5">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="break-words">{displayedAlert}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setErrorMsg(null);
+              adrCompingActions.dismissRecoveryNotice(projectId);
+            }}
+            className={BTN_CLASS}
+          >
+            閉じる
+          </button>
+        </div>
+      )}
+
       {open && (
         <div className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] p-2.5">
-          {/* Single role="alert" surface */}
-          {displayedAlert && (
-            <div
-              role="alert"
-              data-testid="adr-comping-alert"
-              className="flex items-start justify-between gap-2 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2.5 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
-            >
-              <div className="flex min-w-0 items-start gap-1.5">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span className="break-words">{displayedAlert}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setErrorMsg(null);
-                  adrCompingActions.dismissRecoveryNotice(projectId);
-                }}
-                className={BTN_CLASS}
-              >
-                閉じる
-              </button>
-            </div>
-          )}
-
           {!displayedAlert && noticeMsg && (
             <div
               data-testid="adr-comping-notice"
@@ -1787,7 +1816,7 @@ export function AdrCompingPanel({
           )}
 
           {/* Import Overwrite Confirmation Modal */}
-          {pendingImportJson && (
+          {pendingImportJson !== null && (
             <div
               role="dialog"
               aria-modal="true"

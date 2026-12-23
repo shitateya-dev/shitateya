@@ -594,7 +594,7 @@ export function moveCompBoundary(
   boundaryIndex: number, // index of the right segment (1..segments.length-1)
   nextMs: number,
 ): AdrValidationResult<AdrCompSegment[]> {
-  if (boundaryIndex <= 0 || boundaryIndex >= segments.length) {
+  if (!Number.isInteger(boundaryIndex) || boundaryIndex <= 0 || boundaryIndex >= segments.length) {
     return { ok: false, error: "移動可能な区間境界を指定してください。" };
   }
   if (!Number.isFinite(nextMs)) {
@@ -638,7 +638,7 @@ export function mergeCompSegmentWithNext(
   if (segments.length <= 1) {
     return { ok: false, error: "区間が 1 つ以下のため統合できません。" };
   }
-  if (index < 0 || index >= segments.length - 1) {
+  if (!Number.isInteger(index) || index < 0 || index >= segments.length - 1) {
     return { ok: false, error: "統合対象の区間インデックスが範囲外です。" };
   }
   const a = segments[index];
@@ -703,7 +703,10 @@ export function buildCompingPlan(cue: AdrCue): AdrCompingPlan {
 
       const take = seg.takeId ? (takeMap.get(seg.takeId) ?? null) : null;
       const takeDurationMs = take ? Math.max(0, take.durationMs) : 0;
-      const paddedSilenceMs = Math.max(0, segLen - takeDurationMs);
+      const paddedSilenceMs = Math.min(
+        segLen,
+        Math.max(0, seg.endMs - Math.max(seg.startMs, takeDurationMs)),
+      );
 
       planSegments.push({
         segmentId: seg.id,
@@ -969,7 +972,7 @@ export function stripLocalAbsolutePaths(input: string): string {
 }
 
 function stripLeadingBomAndControlChars(input: string, allowNewline = false): string {
-  const s = input.replace(/^\uFEFF+/, "");
+  const s = input.replace(/\uFEFF/g, "");
   let out = "";
   for (let i = 0; i < s.length; i += 1) {
     const code = s.charCodeAt(i);
