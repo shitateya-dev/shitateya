@@ -1,9 +1,14 @@
 import {
   Activity,
   ArrowLeftRight,
+  Bookmark,
   CheckCircle2,
+  ClipboardCopy,
+  ClipboardPaste,
+  Copy,
   Crop,
   Crosshair,
+  Download,
   Eye,
   EyeOff,
   Grid3x3,
@@ -12,12 +17,20 @@ import {
   Lock,
   Plus,
   Power,
+  Redo2,
   RotateCcw,
+  Save,
+  Search,
+  Share2,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Star,
   Trash2,
   Type,
+  Undo2,
+  Upload,
+  X,
   ZoomIn,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -57,6 +70,30 @@ import {
   trackPathToKeyframes,
   trackRegionAcrossFrames,
 } from "./motionTrackingMath";
+import {
+  applySettingsToAttachment,
+  applySettingsToStabilization,
+  cloneMotionTrackingSettings,
+  copyMotionTrackingSettings,
+  countMotionTrackingDiffs,
+  deleteCustomMotionTrackingRecipe,
+  detectActiveMotionTrackingRecipeName,
+  exportMotionTrackingPresetPack,
+  extractMotionTrackingSettings,
+  filterMotionTrackingRecipes,
+  getAllMotionTrackingRecipes,
+  importMotionTrackingPresetPack,
+  isSameMotionTrackingSettings,
+  loadCustomMotionTrackingRecipes,
+  MOTION_TRACKING_HISTORY_LIMIT,
+  type MotionTrackingImportPolicy,
+  type MotionTrackingRecipe,
+  type MotionTrackingRecipeSettings,
+  readMotionTrackingClipboard,
+  saveCustomMotionTrackingRecipes,
+  toggleFavoriteMotionTrackingRecipe,
+  upsertCustomMotionTrackingRecipe,
+} from "./motionTrackingPresetStore";
 
 export type MotionTrackingPanelTab = "tracking" | "stabilization";
 
@@ -115,6 +152,8 @@ export interface MotionTrackingPanelProps {
   onAnalyzeRealStabilization?: (config: StabilizationConfig) => Promise<void> | void;
   /** True while backend real-video analysis is running */
   analyzing?: boolean;
+  /** Optional clip/scope key used to isolate Undo/Redo and A/B slots on clip switch */
+  scopeKey?: string;
   disabled?: boolean;
   className?: string;
 }
@@ -301,6 +340,7 @@ export function MotionTrackingPanel({
   onAnalyzeRealMotionTrack,
   onAnalyzeRealStabilization,
   analyzing = false,
+  scopeKey,
   disabled = false,
   className = "",
 }: MotionTrackingPanelProps) {
@@ -369,6 +409,133 @@ export function MotionTrackingPanel({
   const activeStabConfig = stabilization
     ? normalizeStabilizationConfig(stabilization)
     : internalStabilization;
+
+  const currentSettings = useMemo(
+    () =>
+      extractMotionTrackingSettings({
+        region: activeRegion,
+        searchRadius,
+        matchMetric,
+        subpixelRefinement,
+        attachment: activeAttachment,
+        stabilization: activeStabConfig,
+      }),
+    [
+      activeRegion,
+      searchRadius,
+      matchMetric,
+      subpixelRefinement,
+      activeAttachment,
+      activeStabConfig,
+    ],
+  );
+  const currentSettingsSig = useMemo(() => JSON.stringify(currentSettings), [currentSettings]);
+
+  // 自作レシピ・クリップボード・A/B 比較・専用 Undo/Redo・JSON 共有状態
+  const [customRecipes, setCustomRecipes] = useState<readonly MotionTrackingRecipe[]>(() =>
+    loadCustomMotionTrackingRecipes(),
+  );
+  const [recipesOpen, setRecipesOpen] = useState<boolean>(false);
+  const [shareOpen, setShareOpen] = useState<boolean>(false);
+  const [recipeNameDraft, setRecipeNameDraft] = useState<string>("");
+  const [recipeNoteDraft, setRecipeNoteDraft] = useState<string>("");
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState<string>("");
+  const [importPolicy, setImportPolicy] = useState<MotionTrackingImportPolicy>("rename");
+  const [shareJsonText, setShareJsonText] = useState<string>("");
+  const [toolsFeedback, setToolsFeedback] = useState<{
+    readonly tone: "ok" | "warn" | "error";
+    readonly text: string;
+  } | null>(null);
+  const [hasClipboard, setHasClipboard] = useState<boolean>(
+    () => readMotionTrackingClipboard() !== null,
+  );
+  const [activeSlot, setActiveSlot] = useState<"A" | "B">("A");
+  const [slotA, setSlotA] = useState<MotionTrackingRecipeSettings>(() =>
+    cloneMotionTrackingSettings(currentSettings),
+  );
+  const [slotB, setSlotB] = useState<MotionTrackingRecipeSettings>(() =>
+    cloneMotionTrackingSettings(currentSettings),
+  );
+  const historyPastRef = useRef<MotionTrackingRecipeSettings[]>([]);
+  const historyFutureRef = useRef<MotionTrackingRecipeSettings[]>([]);
+  const [historyCounts, setHistoryCounts] = useState<{ past: number; future: number }>({
+    past: 0,
+    future: 0,
+  });
+  const lastEmittedSettingsSigRef = useRef<string | null>(null);
+  const prevExternalSettingsSigRef = useRef<string>(currentSettingsSig);
+  const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
+
+  const syncHistoryCounts = () => {
+    setHistoryCounts({
+      past: historyPastRef.current.length,
+      future: historyFutureRef.current.length,
+    });
+  };
+
+  const pushHistory = (prev: MotionTrackingRecipeSettings, next: MotionTrackingRecipeSettings) => {
+    if (isSameMotionTrackingSettings(prev, next)) return;
+    const nextPast = [...historyPastRef.current, cloneMotionTrackingSettings(prev)];
+    if (nextPast.length > MOTION_TRACKING_HISTORY_LIMIT) {
+      nextPast.splice(0, nextPast.length - MOTION_TRACKING_HISTORY_LIMIT);
+    }
+    historyPastRef.current = nextPast;
+    historyFutureRef.current = [];
+    syncHistoryCounts();
+    lastEmittedSettingsSigRef.current = JSON.stringify(next);
+  };
+
+  // クリップ切替や外部からの別値反映時に専用履歴と A/B 基準を安全に分離
+  useEffect(() => {
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    if (scopeChanged) {
+      prevScopeKeyRef.current = scopeKey;
+      prevExternalSettingsSigRef.current = currentSettingsSig;
+      lastEmittedSettingsSigRef.current = null;
+      historyPastRef.current = [];
+      historyFutureRef.current = [];
+      setHistoryCounts({ past: 0, future: 0 });
+      const snap = cloneMotionTrackingSettings(currentSettings);
+      setSlotA(snap);
+      setSlotB(snap);
+      setActiveSlot("A");
+      setToolsFeedback(null);
+      return;
+    }
+    if (currentSettingsSig === prevExternalSettingsSigRef.current) {
+      return;
+    }
+    prevExternalSettingsSigRef.current = currentSettingsSig;
+    if (lastEmittedSettingsSigRef.current === currentSettingsSig) {
+      lastEmittedSettingsSigRef.current = null;
+      return;
+    }
+    lastEmittedSettingsSigRef.current = null;
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
+    setHistoryCounts({ past: 0, future: 0 });
+    const snap = cloneMotionTrackingSettings(currentSettings);
+    setSlotA(snap);
+    setSlotB(snap);
+  }, [scopeKey, currentSettingsSig, currentSettings]);
+
+  const allRecipes = useMemo(() => getAllMotionTrackingRecipes(customRecipes), [customRecipes]);
+  const filteredRecipes = useMemo(
+    () => filterMotionTrackingRecipes(allRecipes, recipeSearchQuery),
+    [allRecipes, recipeSearchQuery],
+  );
+  const activeRecipeName = useMemo(
+    () => detectActiveMotionTrackingRecipeName(allRecipes, currentSettings),
+    [allRecipes, currentSettings],
+  );
+  const abDiffCount = useMemo(
+    () =>
+      countMotionTrackingDiffs(
+        activeSlot === "A" ? currentSettings : slotA,
+        activeSlot === "B" ? currentSettings : slotB,
+      ),
+    [activeSlot, currentSettings, slotA, slotB],
+  );
 
   if (!stabCommitTrackerRef.current) {
     stabCommitTrackerRef.current = createStabilizationCommitTracker(activeStabConfig);
@@ -508,6 +675,216 @@ export function MotionTrackingPanel({
     onTabChange?.(nextTab);
   };
 
+  const applyRecipeSettings = (
+    targetSettings: MotionTrackingRecipeSettings,
+    options?: { readonly record?: boolean; readonly label?: string },
+  ) => {
+    if (disabled) return;
+    const prev = currentSettings;
+    const record = options?.record ?? true;
+    const frameW = activeFrames[0]?.width ?? 1920;
+    const frameH = activeFrames[0]?.height ?? 1080;
+    const clampedW = Math.max(4, Math.min(frameW, targetSettings.tracking.region.width));
+    const clampedH = Math.max(4, Math.min(frameH, targetSettings.tracking.region.height));
+    const nextRegion: TrackingRegion = {
+      x: Math.max(0, Math.min(frameW - clampedW, targetSettings.tracking.region.x)),
+      y: Math.max(0, Math.min(frameH - clampedH, targetSettings.tracking.region.y)),
+      width: clampedW,
+      height: clampedH,
+    };
+    const nextAttachment = normalizeFollowAttachment(
+      applySettingsToAttachment(targetSettings, activeAttachment),
+    );
+    const nextStab = normalizeStabilizationConfig(
+      applySettingsToStabilization(targetSettings, activeStabConfig),
+    );
+    const nextNormalized = extractMotionTrackingSettings({
+      region: nextRegion,
+      searchRadius: targetSettings.tracking.searchRadius,
+      matchMetric: targetSettings.tracking.matchMetric,
+      subpixelRefinement: targetSettings.tracking.subpixelRefinement,
+      attachment: nextAttachment,
+      stabilization: nextStab,
+    });
+    if (record) {
+      pushHistory(prev, nextNormalized);
+    } else {
+      lastEmittedSettingsSigRef.current = JSON.stringify(nextNormalized);
+    }
+
+    const regionChanged = !isSameTrackingRegion(activeRegion, nextRegion);
+    const attachmentChanged = !isSameFollowAttachment(activeAttachment, nextAttachment);
+    const stabChanged = !isSameStabilizationConfig(activeStabConfig, nextStab);
+
+    if (regionChanged && !region) setInternalRegion(nextRegion);
+    if (attachmentChanged && !attachment) setInternalAttachment(nextAttachment);
+    setSearchRadius(nextNormalized.tracking.searchRadius);
+    setMatchMetric(nextNormalized.tracking.matchMetric);
+    setSubpixelRefinement(nextNormalized.tracking.subpixelRefinement);
+    setInternalTrackResult(null);
+
+    if (regionChanged) onRegionChange?.(nextRegion);
+    if (attachmentChanged) onAttachmentChange?.(nextAttachment);
+    if (stabChanged) {
+      const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
+      lastEmittedLiveStabRef.current = nextStab;
+      if (!stabilization) setInternalStabilization(nextStab);
+      onStabilizationChange?.(nextStab, nextResult);
+      stabCommitTrackerRef.current?.markCommitted(nextStab);
+      lastEmittedLiveStabRef.current = null;
+      onStabilizationCommit?.(nextStab, nextResult);
+    }
+    if (options?.label) {
+      setToolsFeedback({ tone: "ok", text: options.label });
+    }
+  };
+
+  const handleCopySettings = () => {
+    copyMotionTrackingSettings(currentSettings);
+    setHasClipboard(true);
+    setToolsFeedback({ tone: "ok", text: "設定一式（18項目）を控えにコピーしました。" });
+  };
+
+  const handlePasteSettings = () => {
+    const clip = readMotionTrackingClipboard();
+    if (!clip) {
+      setToolsFeedback({ tone: "warn", text: "貼り付ける設定の控えがありません。" });
+      return;
+    }
+    applyRecipeSettings(clip, {
+      record: true,
+      label: "控えから設定一式を貼り付けました（ON/OFF・参照先は維持）。",
+    });
+  };
+
+  const handleSwitchSlot = (targetSlot: "A" | "B") => {
+    if (disabled || targetSlot === activeSlot) return;
+    if (activeSlot === "A") {
+      setSlotA(cloneMotionTrackingSettings(currentSettings));
+    } else {
+      setSlotB(cloneMotionTrackingSettings(currentSettings));
+    }
+    setActiveSlot(targetSlot);
+    const targetSettings = targetSlot === "A" ? slotA : slotB;
+    applyRecipeSettings(targetSettings, {
+      record: false,
+      label: `案${targetSlot}へ切り替えました（バイパス状態は維持）。`,
+    });
+  };
+
+  const handleUndoSettings = () => {
+    if (disabled || historyPastRef.current.length === 0) return;
+    const prev = historyPastRef.current[historyPastRef.current.length - 1];
+    historyPastRef.current = historyPastRef.current.slice(0, -1);
+    historyFutureRef.current = [
+      cloneMotionTrackingSettings(currentSettings),
+      ...historyFutureRef.current,
+    ].slice(0, MOTION_TRACKING_HISTORY_LIMIT);
+    syncHistoryCounts();
+    applyRecipeSettings(prev, { record: false, label: "1つ前の設定へ戻しました。" });
+  };
+
+  const handleRedoSettings = () => {
+    if (disabled || historyFutureRef.current.length === 0) return;
+    const next = historyFutureRef.current[0];
+    historyFutureRef.current = historyFutureRef.current.slice(1);
+    historyPastRef.current = [
+      ...historyPastRef.current,
+      cloneMotionTrackingSettings(currentSettings),
+    ].slice(-MOTION_TRACKING_HISTORY_LIMIT);
+    syncHistoryCounts();
+    applyRecipeSettings(next, { record: false, label: "取り消した設定をやり直しました。" });
+  };
+
+  const handleSaveRecipe = () => {
+    const res = upsertCustomMotionTrackingRecipe(customRecipes, {
+      name: recipeNameDraft,
+      note: recipeNoteDraft,
+      settings: currentSettings,
+    });
+    if (!res.ok) {
+      setToolsFeedback({ tone: "warn", text: res.message });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomMotionTrackingRecipes(res.recipes);
+    setRecipeNameDraft("");
+    setRecipeNoteDraft("");
+    setToolsFeedback({
+      tone: "ok",
+      text: res.updated
+        ? `レシピ「${res.recipe.name}」を更新しました。`
+        : `レシピ「${res.recipe.name}」を保存しました。`,
+    });
+  };
+
+  const handleToggleFavoriteRecipe = (name: string) => {
+    const next = toggleFavoriteMotionTrackingRecipe(customRecipes, name);
+    setCustomRecipes(next);
+    saveCustomMotionTrackingRecipes(next);
+  };
+
+  const handleDeleteRecipe = (name: string) => {
+    const res = deleteCustomMotionTrackingRecipe(customRecipes, name);
+    if (!res.deleted) {
+      setToolsFeedback({ tone: "warn", text: "既定レシピは削除できません。" });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomMotionTrackingRecipes(res.recipes);
+    setToolsFeedback({ tone: "ok", text: `レシピ「${name}」を削除しました。` });
+  };
+
+  const handleExportPack = () => {
+    const res = exportMotionTrackingPresetPack(customRecipes);
+    if (!res.ok) {
+      setToolsFeedback({ tone: "warn", text: res.message });
+      return;
+    }
+    setShareJsonText(res.json);
+    setToolsFeedback({
+      tone: "ok",
+      text: `自作レシピ ${res.count} 件を内部IDなしで書き出しました。`,
+    });
+  };
+
+  const handleCopyShareJson = () => {
+    const res = exportMotionTrackingPresetPack(customRecipes);
+    const text = shareJsonText.trim() || (res.ok ? res.json : "");
+    if (!text) {
+      setToolsFeedback({
+        tone: "warn",
+        text: res.ok ? "コピーする JSON がありません。" : res.message,
+      });
+      return;
+    }
+    if (!shareJsonText.trim() && res.ok) setShareJsonText(res.json);
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => undefined);
+    }
+    setToolsFeedback({ tone: "ok", text: "共有用 JSON をクリップボードへコピーしました。" });
+  };
+
+  const handleImportPack = () => {
+    const res = importMotionTrackingPresetPack(shareJsonText, customRecipes, importPolicy);
+    if (!res.ok) {
+      setToolsFeedback({ tone: "error", text: res.message });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomMotionTrackingRecipes(res.recipes);
+    const s = res.summary;
+    const parts = [`追加 ${s.added}件`, `上書き ${s.overwritten}件`, `スキップ ${s.skipped}件`];
+    if (s.renamed > 0) parts.push(`別名 ${s.renamed}件`);
+    if (s.normalized > 0) parts.push(`補正 ${s.normalized}箇所`);
+    if (s.invalid > 0) parts.push(`無効 ${s.invalid}件`);
+    if (s.protectedBuiltIn > 0) parts.push(`既定保護 ${s.protectedBuiltIn}件`);
+    setToolsFeedback({
+      tone: s.invalid > 0 || s.protectedBuiltIn > 0 ? "warn" : "ok",
+      text: `取り込み完了: ${parts.join("・")}`,
+    });
+  };
+
   const updateRegion = (patch: Partial<TrackingRegion>) => {
     if (disabled) return;
     const frameW = activeFrames[0]?.width ?? 1920;
@@ -524,6 +901,15 @@ export function MotionTrackingPanel({
       height: nextHeight,
     };
     if (isSameTrackingRegion(activeRegion, next)) return;
+    const nextSnap = extractMotionTrackingSettings({
+      region: next,
+      searchRadius,
+      matchMetric,
+      subpixelRefinement,
+      attachment: activeAttachment,
+      stabilization: activeStabConfig,
+    });
+    pushHistory(currentSettings, nextSnap);
     if (!region) {
       setInternalRegion(next);
     }
@@ -535,6 +921,15 @@ export function MotionTrackingPanel({
     if (disabled) return;
     const next = normalizeFollowAttachment({ ...activeAttachment, ...patch });
     if (isSameFollowAttachment(activeAttachment, next)) return;
+    const nextSnap = extractMotionTrackingSettings({
+      region: activeRegion,
+      searchRadius,
+      matchMetric,
+      subpixelRefinement,
+      attachment: next,
+      stabilization: activeStabConfig,
+    });
+    pushHistory(currentSettings, nextSnap);
     if (!attachment) {
       setInternalAttachment(next);
     }
@@ -552,6 +947,15 @@ export function MotionTrackingPanel({
       scaleMultiplier: preset.scaleMultiplier,
     });
     if (isSameFollowAttachment(activeAttachment, next)) return;
+    const nextSnap = extractMotionTrackingSettings({
+      region: activeRegion,
+      searchRadius,
+      matchMetric,
+      subpixelRefinement,
+      attachment: next,
+      stabilization: activeStabConfig,
+    });
+    pushHistory(currentSettings, nextSnap);
     if (!attachment) {
       setInternalAttachment(next);
     }
@@ -604,6 +1008,17 @@ export function MotionTrackingPanel({
 
     const nextResult = computeStabilizationPath(activeCameraSamples, nextConfig);
     if (liveChanged) {
+      const nextSnap = extractMotionTrackingSettings({
+        region: activeRegion,
+        searchRadius,
+        matchMetric,
+        subpixelRefinement,
+        attachment: activeAttachment,
+        stabilization: nextConfig,
+      });
+      if (!isSameMotionTrackingSettings(currentSettings, nextSnap)) {
+        pushHistory(currentSettings, nextSnap);
+      }
       lastEmittedLiveStabRef.current = nextConfig;
       if (!stabilization) {
         setInternalStabilization(nextConfig);
@@ -625,6 +1040,15 @@ export function MotionTrackingPanel({
       const regionChanged = !isSameTrackingRegion(activeRegion, nextRegion);
       const attachmentChanged = !isSameFollowAttachment(activeAttachment, nextAttachment);
       const overridesChanged = activeManualOverrides.length > 0;
+      const nextSnap = extractMotionTrackingSettings({
+        region: nextRegion,
+        searchRadius: 18,
+        matchMetric: "hybrid",
+        subpixelRefinement: true,
+        attachment: nextAttachment,
+        stabilization: activeStabConfig,
+      });
+      pushHistory(currentSettings, nextSnap);
       if (regionChanged && !region) setInternalRegion(nextRegion);
       if (attachmentChanged && !attachment) setInternalAttachment(nextAttachment);
       setSearchRadius(18);
@@ -644,6 +1068,15 @@ export function MotionTrackingPanel({
     if (!liveChanged && !shouldCommit) return;
     const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
     if (liveChanged) {
+      const nextSnap = extractMotionTrackingSettings({
+        region: activeRegion,
+        searchRadius,
+        matchMetric,
+        subpixelRefinement,
+        attachment: activeAttachment,
+        stabilization: nextStab,
+      });
+      pushHistory(currentSettings, nextSnap);
       lastEmittedLiveStabRef.current = nextStab;
       if (!stabilization) setInternalStabilization(nextStab);
       onStabilizationChange?.(nextStab, nextResult);
@@ -753,6 +1186,373 @@ export function MotionTrackingPanel({
         </button>
       </div>
 
+      {/* Ops Bar: Copy / Paste / Undo / Redo / A-B Compare / Recipes / Share */}
+      <div
+        data-testid="tracking-ops-bar"
+        className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
+      >
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="tracking-copy-btn"
+            onClick={handleCopySettings}
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <ClipboardCopy className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            全項目コピー
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !hasClipboard}
+            data-testid="tracking-paste-btn"
+            onClick={handlePasteSettings}
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <ClipboardPaste className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            全項目貼付
+          </button>
+          <button
+            type="button"
+            disabled={disabled || historyCounts.past === 0}
+            data-testid="tracking-undo-btn"
+            onClick={handleUndoSettings}
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Undo2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            戻す
+          </button>
+          <button
+            type="button"
+            disabled={disabled || historyCounts.future === 0}
+            data-testid="tracking-redo-btn"
+            onClick={handleRedoSettings}
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Redo2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            やり直す
+          </button>
+        </div>
+
+        {/* 2-Slot A/B Compare */}
+        <div
+          data-testid="tracking-ab-bar"
+          className="flex items-center justify-between gap-1 pt-0.5"
+        >
+          <div className="grid flex-1 grid-cols-2 gap-1">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="tracking-ab-a-btn"
+              aria-pressed={activeSlot === "A"}
+              onClick={() => handleSwitchSlot("A")}
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                activeSlot === "A"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              {activeSlot === "A" ? "案A中" : "案A"}
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="tracking-ab-b-btn"
+              aria-pressed={activeSlot === "B"}
+              onClick={() => handleSwitchSlot("B")}
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                activeSlot === "B"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              {activeSlot === "B" ? "案B中" : "案B"}
+            </button>
+          </div>
+          <span
+            data-testid="tracking-ab-diff-badge"
+            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 font-timecode text-[10px] font-semibold ${
+              abDiffCount > 0
+                ? "border-[var(--status-warn)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+            }`}
+          >
+            差分 {abDiffCount}項目
+          </span>
+        </div>
+
+        {/* Drawer toggles */}
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="tracking-recipes-toggle"
+            aria-expanded={recipesOpen}
+            onClick={() => setRecipesOpen((prev) => !prev)}
+            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              recipesOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Bookmark className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            定番レシピ ({allRecipes.length})
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="tracking-share-toggle"
+            aria-expanded={shareOpen}
+            onClick={() => setShareOpen((prev) => !prev)}
+            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              shareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Share2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            JSON共有
+          </button>
+        </div>
+
+        {/* Custom Recipes Section */}
+        {recipesOpen ? (
+          <div
+            data-testid="tracking-recipes-section"
+            className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+          >
+            <div className="flex flex-col gap-1">
+              <input
+                type="text"
+                disabled={disabled}
+                data-testid="tracking-recipe-name-input"
+                placeholder="レシピ名（例：歩き撮り広角）"
+                value={recipeNameDraft}
+                onChange={(e) => setRecipeNameDraft(e.target.value)}
+                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              />
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  disabled={disabled}
+                  data-testid="tracking-recipe-note-input"
+                  placeholder="用途メモ（任意）"
+                  value={recipeNoteDraft}
+                  onChange={(e) => setRecipeNoteDraft(e.target.value)}
+                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                />
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="tracking-recipe-save-btn"
+                  onClick={handleSaveRecipe}
+                  className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <Save className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
+                  保存
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-1.5 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <input
+                  type="text"
+                  disabled={disabled}
+                  data-testid="tracking-recipe-search-input"
+                  placeholder="名前・メモで検索"
+                  value={recipeSearchQuery}
+                  onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                  className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                />
+              </div>
+              <span
+                data-testid="tracking-recipe-count"
+                className="shrink-0 whitespace-nowrap font-timecode text-[10px] text-[var(--text-secondary)]"
+              >
+                {filteredRecipes.length}/{allRecipes.length}件
+              </span>
+              {recipeSearchQuery ? (
+                <button
+                  type="button"
+                  data-testid="tracking-recipe-search-clear"
+                  onClick={() => setRecipeSearchQuery("")}
+                  aria-label="検索を解除"
+                  className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" strokeWidth={2} />
+                </button>
+              ) : null}
+            </div>
+
+            <div className="flex max-h-[168px] flex-col gap-1 overflow-y-auto">
+              {filteredRecipes.length === 0 ? (
+                <p className="m-0 py-2 text-center text-[10px] text-[var(--text-secondary)]">
+                  一致するレシピはありません
+                </p>
+              ) : (
+                filteredRecipes.map((recipe) => {
+                  const isActive = activeRecipeName === recipe.name;
+                  return (
+                    <div
+                      key={`${recipe.builtIn ? "bi" : "cu"}:${recipe.name}`}
+                      data-testid={`tracking-recipe-item-${recipe.name}`}
+                      className={`flex items-start justify-between gap-1 rounded-[2px] border p-1.5 ${
+                        isActive
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() =>
+                          applyRecipeSettings(recipe.settings, {
+                            record: true,
+                            label: `レシピ「${recipe.name}」を適用しました（ON/OFF・参照先は維持）。`,
+                          })
+                        }
+                        className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left disabled:cursor-not-allowed disabled:opacity-100"
+                      >
+                        <div className="flex w-full min-w-0 items-center gap-1">
+                          <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                            {recipe.name}
+                          </span>
+                          {recipe.builtIn ? (
+                            <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)]">
+                              既定
+                            </span>
+                          ) : null}
+                        </div>
+                        {recipe.note ? (
+                          <span className="line-clamp-1 w-full text-[10px] text-[var(--text-secondary)]">
+                            {recipe.note}
+                          </span>
+                        ) : null}
+                      </button>
+                      {!recipe.builtIn ? (
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-label={`${recipe.name} をお気に入り切替`}
+                            aria-pressed={recipe.favorite}
+                            onClick={() => handleToggleFavoriteRecipe(recipe.name)}
+                            className={`flex h-5 w-5 items-center justify-center rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                              recipe.favorite
+                                ? "border-[var(--status-warn)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <Star
+                              className="h-2.5 w-2.5"
+                              strokeWidth={2}
+                              fill={recipe.favorite ? "currentColor" : "none"}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-label={`${recipe.name} を削除`}
+                            onClick={() => handleDeleteRecipe(recipe.name)}
+                            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] enabled:hover:bg-[var(--btn-danger-bg)] enabled:hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                          >
+                            <Trash2 className="h-2.5 w-2.5" strokeWidth={2} />
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {/* JSON Share Section */}
+        {shareOpen ? (
+          <div
+            data-testid="tracking-share-section"
+            className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <label className="flex min-w-0 flex-1 items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
+                <span className="shrink-0 whitespace-nowrap">重複時の扱い</span>
+                <select
+                  disabled={disabled}
+                  data-testid="tracking-import-policy-select"
+                  value={importPolicy}
+                  onChange={(e) => setImportPolicy(e.target.value as MotionTrackingImportPolicy)}
+                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                >
+                  <option value="rename">別名追加</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="skip">スキップ</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="tracking-export-btn"
+                onClick={handleExportPack}
+                className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Download className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
+                書き出し
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="tracking-export-copy-btn"
+                onClick={handleCopyShareJson}
+                className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Copy className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
+                コピー
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="tracking-import-btn"
+                onClick={handleImportPack}
+                className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Upload className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
+                取り込み
+              </button>
+            </div>
+            <textarea
+              disabled={disabled}
+              data-testid="tracking-share-textarea"
+              rows={4}
+              placeholder="書き出した設定パック JSON または受け取った JSON を貼り付け"
+              value={shareJsonText}
+              onChange={(e) => setShareJsonText(e.target.value)}
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            />
+          </div>
+        ) : null}
+
+        {toolsFeedback ? (
+          <div
+            data-testid="tracking-tools-feedback"
+            role="status"
+            className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+              toolsFeedback.tone === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : toolsFeedback.tone === "warn"
+                  ? "border-[var(--status-warn)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+            }`}
+          >
+            {toolsFeedback.text}
+          </div>
+        ) : null}
+      </div>
+
       {activeTab === "tracking" ? (
         <div data-testid="tracking-tab-content" className="flex flex-col gap-2.5">
           {/* Tracking Region Box Coordinates */}
@@ -830,6 +1630,17 @@ export function MotionTrackingPanel({
               disabled={disabled}
               onChange={(val) => {
                 if (val === searchRadius) return;
+                pushHistory(
+                  currentSettings,
+                  extractMotionTrackingSettings({
+                    region: activeRegion,
+                    searchRadius: val,
+                    matchMetric,
+                    subpixelRefinement,
+                    attachment: activeAttachment,
+                    stabilization: activeStabConfig,
+                  }),
+                );
                 setSearchRadius(val);
                 setInternalTrackResult(null);
               }}
@@ -846,6 +1657,17 @@ export function MotionTrackingPanel({
                   title={opt.description}
                   onClick={() => {
                     if (matchMetric === opt.id) return;
+                    pushHistory(
+                      currentSettings,
+                      extractMotionTrackingSettings({
+                        region: activeRegion,
+                        searchRadius,
+                        matchMetric: opt.id,
+                        subpixelRefinement,
+                        attachment: activeAttachment,
+                        stabilization: activeStabConfig,
+                      }),
+                    );
                     setMatchMetric(opt.id);
                     setInternalTrackResult(null);
                   }}
@@ -865,7 +1687,19 @@ export function MotionTrackingPanel({
                 data-testid="tracking-subpixel-toggle"
                 aria-pressed={subpixelRefinement}
                 onClick={() => {
-                  setSubpixelRefinement((prev) => !prev);
+                  const nextSub = !subpixelRefinement;
+                  pushHistory(
+                    currentSettings,
+                    extractMotionTrackingSettings({
+                      region: activeRegion,
+                      searchRadius,
+                      matchMetric,
+                      subpixelRefinement: nextSub,
+                      attachment: activeAttachment,
+                      stabilization: activeStabConfig,
+                    }),
+                  );
+                  setSubpixelRefinement(nextSub);
                   setInternalTrackResult(null);
                 }}
                 className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
@@ -892,7 +1726,7 @@ export function MotionTrackingPanel({
                   attachment: activeAttachment,
                 });
               }}
-              className="flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Crosshair className="h-3 w-3 shrink-0" strokeWidth={2} />
               <span>{analyzing ? "実映像を解析中..." : "実映像から被写体追従を解析"}</span>
@@ -932,7 +1766,7 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-run-forward"
               onClick={() => handleRunTrack("forward")}
-              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <SkipForward
                 className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
@@ -1436,7 +2270,7 @@ export function MotionTrackingPanel({
             disabled={disabled || trackResult.points.length === 0}
             data-testid="tracking-bake-keyframes-button"
             onClick={handleBakeKeyframes}
-            className="flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 disabled:hover:brightness-100"
+            className="flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <KeyRound className="h-3.5 w-3.5" strokeWidth={2} />
             <span>キーフレームへ焼き付け</span>
@@ -1462,7 +2296,7 @@ export function MotionTrackingPanel({
               onClick={() => {
                 void onAnalyzeRealStabilization(activeStabConfig);
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 disabled:hover:brightness-100"
+              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Activity className="h-3.5 w-3.5" strokeWidth={2} />
               <span>{analyzing ? "実映像を解析中..." : "実映像を解析して手ブレ補正"}</span>
@@ -1595,7 +2429,7 @@ export function MotionTrackingPanel({
                 onClick={() => updateStabilization({ autoCrop: !activeStabConfig.autoCrop }, true)}
                 className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   activeStabConfig.autoCrop
-                    ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
+                    ? "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--status-ok)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
