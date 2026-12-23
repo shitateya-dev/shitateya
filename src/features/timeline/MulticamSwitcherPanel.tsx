@@ -8,7 +8,13 @@ import {
   Trash2,
   Volume2,
 } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useMemo, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import {
   type AudioSyncEstimate,
@@ -332,8 +338,12 @@ function AngleWaveformStrip({
           key={bar.id}
           style={{
             height: `${Math.round(bar.amp * 100)}%`,
-            backgroundColor: isActive ? "#ef4444" : angle.colorHex,
-            opacity: angle.waveformPeaks && angle.waveformPeaks.length > 0 ? 0.85 : 0.35,
+            backgroundColor:
+              angle.waveformPeaks && angle.waveformPeaks.length > 0
+                ? isActive
+                  ? "#ef4444"
+                  : angle.colorHex
+                : "#475569",
           }}
           className="flex-1 rounded-[1px]"
         />
@@ -360,6 +370,28 @@ export function MulticamSwitcherPanel({
   const [syncEstimates, setSyncEstimates] = useState<Record<string, AudioSyncEstimate>>({});
   const [syncSummaryMessage, setSyncSummaryMessage] = useState<string | null>(null);
   const [committedCount, setCommittedCount] = useState<number | null>(null);
+
+  const prevGroupIdRef = useRef(group.id);
+  useEffect(() => {
+    if (prevGroupIdRef.current !== group.id) {
+      prevGroupIdRef.current = group.id;
+      setSelectedSegmentStartMs(null);
+      setSyncEstimates({});
+      setSyncSummaryMessage(null);
+      setCommittedCount(null);
+    }
+  }, [group.id]);
+
+  const cutsSignature = `${group.id}:${totalDurationMs}:${group.cuts
+    .map((c) => `${c.id}:${c.angleId}:${c.startMs}`)
+    .join(",")}:${group.angles.map((a) => `${a.id}:${a.syncOffsetMs}:${a.assetId}`).join(",")}`;
+  const prevCutsKeyRef = useRef(cutsSignature);
+  useEffect(() => {
+    if (prevCutsKeyRef.current !== cutsSignature) {
+      prevCutsKeyRef.current = cutsSignature;
+      setCommittedCount(null);
+    }
+  }, [cutsSignature]);
 
   const actions = useMemo(
     () =>
@@ -433,13 +465,24 @@ export function MulticamSwitcherPanel({
     totalDurationMs > 0 ? Math.max(0, Math.min(100, (playheadMs / totalDurationMs) * 100)) : 0;
 
   const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (disabled || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
+    if (disabled || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
     if (isImeComposingStudioKey(event)) {
       return;
     }
     if (isEditableTarget(event.target)) {
+      return;
+    }
+    if (event.key === "Escape") {
+      if (selectedSegmentStartMs !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) setSelectedSegmentStartMs(null);
+      }
+      return;
+    }
+    if (event.repeat) {
       return;
     }
     const slot = resolveMulticamAngleSlotFromKey(event.key);
@@ -476,9 +519,7 @@ export function MulticamSwitcherPanel({
       aria-label="マルチカメラ 2×2 同期・ライブ切替パネル"
       tabIndex={-1}
       onKeyDown={handlePanelKeyDown}
-      className={`flex h-full min-h-0 flex-1 flex-col gap-1.5 overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] xl:gap-2 xl:p-2 ${
-        disabled ? "pointer-events-none" : ""
-      }`}
+      className="flex h-full min-h-0 flex-1 flex-col gap-1.5 overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] xl:gap-2 xl:p-2"
     >
       {/* Top Studio Header */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] pb-1">
@@ -524,9 +565,9 @@ export function MulticamSwitcherPanel({
               aria-pressed={group.audioMode === "follow_video"}
               disabled={disabled}
               onClick={() => actions.setAudioMode("follow_video")}
-              className={`border border-transparent disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              className={`inline-flex items-center gap-1 whitespace-nowrap border border-transparent px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 group.audioMode === "follow_video"
-                  ? "bg-[var(--accent-focus)]/25 font-semibold text-[var(--text-primary)]"
+                  ? "bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -539,9 +580,9 @@ export function MulticamSwitcherPanel({
               aria-pressed={group.audioMode === "lock_cam1"}
               disabled={disabled}
               onClick={() => actions.setAudioMode("lock_cam1")}
-              className={`border border-transparent disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 inline-flex items-center gap-1 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              className={`inline-flex items-center gap-1 whitespace-nowrap border border-transparent border-l-[var(--border-default)] px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 group.audioMode === "lock_cam1"
-                  ? "bg-[var(--accent-focus)]/25 font-semibold text-[var(--text-primary)]"
+                  ? "bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -571,8 +612,9 @@ export function MulticamSwitcherPanel({
 
       {syncSummaryMessage ? (
         <div
+          role="status"
           data-testid="multicam-sync-status"
-          className="flex shrink-0 items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
+          className="flex shrink-0 items-center justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
         >
           <span className="truncate">{syncSummaryMessage}</span>
           <span className="shrink-0 whitespace-nowrap font-mono text-[10px] text-[var(--text-muted)]">
@@ -581,10 +623,10 @@ export function MulticamSwitcherPanel({
         </div>
       ) : null}
 
-      {/* 2x2 Camera Angle Viewer Grid (responsive flex-1 min-h-0 so all 4 tiles fit in 1280x720) */}
+      {/* 2x2 Camera Angle Viewer Grid (1 column scrollable on narrow viewports, 2x2 on sm+) */}
       <div
         data-testid="multicam-angle-grid"
-        className="grid min-h-0 flex-1 grid-cols-2 grid-rows-2 gap-1.5 overflow-y-auto"
+        className="grid min-h-0 flex-1 grid-cols-1 auto-rows-auto gap-1.5 overflow-y-auto sm:grid-cols-2 sm:grid-rows-2 sm:auto-rows-fr"
       >
         {CAMERA_SLOTS.map((slot) => {
           const angle = angleBySlot.get(slot);
@@ -594,7 +636,7 @@ export function MulticamSwitcherPanel({
               <div
                 key={`empty-slot-${slot}`}
                 data-testid={`multicam-angle-empty-${slot}`}
-                className="flex min-h-0 flex-col items-center justify-center gap-1 rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[var(--text-muted)]"
+                className="flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[var(--text-muted)] sm:min-h-0"
               >
                 <div className="flex items-center gap-1">
                   <Camera className="h-3.5 w-3.5 shrink-0" />
@@ -644,7 +686,7 @@ export function MulticamSwitcherPanel({
               key={angle.id}
               data-testid={`multicam-angle-card-${angle.index}`}
               data-active={isActive ? "true" : "false"}
-              className={`flex min-h-0 flex-col overflow-hidden rounded-[3px] border bg-[var(--bg-panel)] transition-colors ${
+              className={`flex min-h-[72px] flex-col overflow-hidden rounded-[3px] border bg-[var(--bg-panel)] transition-colors sm:min-h-0 ${
                 isActive
                   ? "border-[var(--btn-danger-border)] shadow-[0_0_0_1px_var(--btn-danger-border)]"
                   : "border-[var(--border-default)] hover:border-[var(--accent-focus)]"
@@ -659,7 +701,7 @@ export function MulticamSwitcherPanel({
                   actions.switchAngleById(angle.id);
                   setSelectedSegmentStartMs(null);
                 }}
-                className="border border-transparent group flex min-h-0 flex-1 flex-col justify-between gap-1 bg-[var(--bg-canvas)] px-1.5 py-1 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 xl:p-2 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="group flex min-h-0 flex-1 flex-col justify-between gap-1 border border-transparent bg-[var(--bg-canvas)] px-1.5 py-1 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 xl:p-2"
               >
                 <div className="flex items-center justify-between gap-1">
                   <div className="flex min-w-0 items-center gap-1">
@@ -722,7 +764,7 @@ export function MulticamSwitcherPanel({
                         const nextId = event.target.value;
                         onAssignAngleAsset(angle.index, nextId ? nextId : null);
                       }}
-                      className="h-[18px] min-w-0 flex-1 truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                      className="h-[18px] min-w-0 flex-1 truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       {!assignedAssetInPool ? (
                         <option value={angle.assetId}>{angle.assetName}</option>
@@ -937,6 +979,7 @@ export function MulticamSwitcherPanel({
             ) : null}
             {committedCount !== null ? (
               <span
+                role="status"
                 data-testid="multicam-committed-badge"
                 className="inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-[1px] text-[10px] text-[var(--tone-emerald-fg)]"
               >
@@ -951,7 +994,7 @@ export function MulticamSwitcherPanel({
             data-testid="multicam-commit-clips-btn"
             disabled={disabled || segments.length === 0}
             onClick={handleCommitClips}
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)]/20 px-2.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/35 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             タイムラインへ確定配置
           </button>
