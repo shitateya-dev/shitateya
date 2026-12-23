@@ -4605,10 +4605,15 @@ fn new_track(id: &str, name: &str, kind: TrackKind) -> TimelineTrack {
     }
 }
 
-pub(crate) fn is_still_image_path(path: &str) -> bool {
-    path.rsplit('.')
-        .next()
-        .is_some_and(|ext| DEFAULT_STILL_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+/// Returns `true` when `path` points to a supported still image file
+/// (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, or `.tiff`).
+pub fn is_still_image_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let Some((stem, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty() && DEFAULT_STILL_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
 }
 
 fn even_px(val: u32) -> u32 {
