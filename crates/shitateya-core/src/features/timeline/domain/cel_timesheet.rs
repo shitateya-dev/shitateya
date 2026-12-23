@@ -74,7 +74,14 @@ pub fn map_output_frame_to_source_frame(
             "Speed factor must be a finite positive number".to_string(),
         ));
     }
-    let raw = (f64::from(output_frame) * speed_factor).floor();
+    let product = f64::from(output_frame) * speed_factor;
+    let nearest = product.round();
+    let tol = 1e-12 * product.abs().max(1.0);
+    let raw = if (nearest - product).abs() <= tol {
+        nearest
+    } else {
+        product.floor()
+    };
     let clamped = raw.clamp(0.0, f64::from(total_frames - 1)) as u32;
     Ok(clamped)
 }
@@ -98,6 +105,14 @@ impl CelTimesheetSpec {
                     "Duplicate timesheet layer id '{}'",
                     layer.id
                 )));
+            }
+            for (cell_key, asset_path) in &layer.cells {
+                if cell_key.trim().is_empty() || asset_path.trim().is_empty() {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Cell key and asset path must not be empty on layer '{}'",
+                        layer.name
+                    )));
+                }
             }
             let mut occupied_end = 0u32;
             let mut runs = layer.exposures.clone();
@@ -234,12 +249,14 @@ impl CelTimesheetSpec {
             ))
         })?;
         let next_start = i64::from(run.start_frame) + i64::from(delta_frames);
-        if next_start < 0 {
-            return Err(TimelineError::InvalidSpec(
-                "Shifted start_frame cannot be negative".to_string(),
-            ));
-        }
-        run.start_frame = next_start as u32;
+        let next_start = u32::try_from(next_start).map_err(|_| {
+            TimelineError::InvalidSpec(if next_start < 0 {
+                "Shifted start_frame cannot be negative".to_string()
+            } else {
+                "Shifted start_frame overflows u32".to_string()
+            })
+        })?;
+        run.start_frame = next_start;
         candidate.validate()?;
         *self = candidate;
         Ok(())
