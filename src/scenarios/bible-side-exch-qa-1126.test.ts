@@ -154,6 +154,16 @@ class TestElement extends TestNode {
   attributes = new Map<string, string>();
   style: Record<string, string> = {};
   value = "";
+  private _defaultValue = "";
+  get defaultValue(): string {
+    return this._defaultValue;
+  }
+  set defaultValue(v: string) {
+    this._defaultValue = String(v);
+    if (this.tagName === "TEXTAREA" && this.value === "") {
+      this.value = this._defaultValue;
+    }
+  }
   checked = false;
   disabled = false;
   readOnly = false;
@@ -619,6 +629,8 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
       if (desc) Object.defineProperty(globalThis, k, desc);
       else delete (globalThis as Record<string, unknown>)[k];
     }
+    expect(consoleErrors.filter((e) => e.toLowerCase().includes("not wrapped in act"))).toEqual([]);
+    expect(consoleErrors.filter((e) => e.toLowerCase().includes("same key"))).toEqual([]);
   });
 
   it("シナリオ 1: サイドバー検索欄（200/201文字・制御文字・複合通知・空白・外部空化・capture Escape・IME）と一括タグ・排他通知・重複キー非再マウント・非ホバー区別", async () => {
@@ -732,6 +744,30 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
     expect(currentSearch).toBe("アオイテスト");
     expect(mustQuery(container, '[role="alert"]').textContent).toContain("制御文字");
 
+    // 5b. 非空の検索語を制御文字のみへ置き換えて "" になっても警告が消えない（bug #3 回帰）
+    currentSearch = "アオイ";
+    await rerender();
+    await act(async () => {
+      typeValue(searchInput, "\u0007");
+    });
+    await rerender();
+    expect(currentSearch).toBe("");
+    expect(mustQuery(container, '[role="alert"]').textContent).toContain("制御文字");
+
+    // 5c. 検索クリアボタン・通知閉じるボタン
+    await act(async () => {
+      mustQuery(container, '[aria-label="通知を閉じる"]').click();
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    currentSearch = "港";
+    await rerender();
+    await act(async () => {
+      mustQuery(container, '[aria-label="検索語をクリア"]').click();
+    });
+    await rerender();
+    expect(currentSearch).toBe("");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
     // 6. 空白のみは role="status"（aria-invalid は付けない）
     await act(async () => {
       typeValue(searchInput, "   ");
@@ -770,7 +806,10 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
 
       // 通常の Escape -> クリア＋後続 capture ハンドラ抑止
       downstreamCapture.mockClear();
-      const escRes = dispatchWindowKey(win, searchInput, "Escape");
+      let escRes!: ReturnType<typeof dispatchWindowKey>;
+      await act(async () => {
+        escRes = dispatchWindowKey(win, searchInput, "Escape");
+      });
       await rerender();
       expect(currentSearch).toBe("");
       expect(escRes.stoppedImmediate).toBe(true);
@@ -778,7 +817,10 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
 
       // 空時の Escape -> 遮断せず委譲
       downstreamCapture.mockClear();
-      const emptyEsc = dispatchWindowKey(win, searchInput, "Escape");
+      let emptyEsc!: ReturnType<typeof dispatchWindowKey>;
+      await act(async () => {
+        emptyEsc = dispatchWindowKey(win, searchInput, "Escape");
+      });
       expect(emptyEsc.stoppedImmediate).toBe(false);
       expect(downstreamCapture).toHaveBeenCalledTimes(1);
     } finally {
@@ -825,9 +867,76 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
     expect(bulkRemoveSpy).not.toHaveBeenCalled();
     expect(mustQuery(container, '[role="alert"]').textContent).toContain("制御文字");
 
+    // 空白のみタグ拒否＋下書き保持＋コールバック不発
+    await act(async () => {
+      typeValue(bulkTagInput, "   ");
+    });
+    await act(async () => {
+      addTagBtn.click();
+    });
+    expect(bulkAddSpy).not.toHaveBeenCalled();
+    expect(bulkTagInput.value).toBe("   ");
+    expect(mustQuery(container, '[role="alert"]').textContent).toContain("タグ");
+
+    // bulkTagInput capture Escape（IME/repeat 抑止・非空クリア＆抑止・空時委譲）
+    bulkTagInput.focus();
+    const bulkDownstream = vi.fn();
+    win.addEventListener("keydown", bulkDownstream, true);
+    try {
+      dispatchWindowKey(win, bulkTagInput, "Escape", { isComposing: true });
+      expect(bulkTagInput.value).toBe("   ");
+      dispatchWindowKey(win, bulkTagInput, "Escape", { keyCode: 229 });
+      expect(bulkTagInput.value).toBe("   ");
+      dispatchWindowKey(win, bulkTagInput, "Escape", { repeat: true });
+      expect(bulkTagInput.value).toBe("   ");
+
+      bulkDownstream.mockClear();
+      let tagEsc!: ReturnType<typeof dispatchWindowKey>;
+      await act(async () => {
+        tagEsc = dispatchWindowKey(win, bulkTagInput, "Escape");
+      });
+      expect(tagEsc.stoppedImmediate).toBe(true);
+      expect(bulkDownstream).not.toHaveBeenCalled();
+      expect(bulkTagInput.value).toBe("");
+
+      bulkDownstream.mockClear();
+      let emptyTagEsc!: ReturnType<typeof dispatchWindowKey>;
+      await act(async () => {
+        emptyTagEsc = dispatchWindowKey(win, bulkTagInput, "Escape");
+      });
+      expect(emptyTagEsc.stoppedImmediate).toBe(false);
+      expect(bulkDownstream).toHaveBeenCalledTimes(1);
+    } finally {
+      win.removeEventListener("keydown", bulkDownstream, true);
+    }
+
+    // 正常一括追加・削除（コールバック発火・下書きクリア・role="status" 排他）
+    await act(async () => {
+      typeValue(bulkTagInput, "採用");
+    });
+    await act(async () => {
+      addTagBtn.click();
+    });
+    expect(bulkAddSpy).toHaveBeenCalledWith(currentSelectedIds, "採用");
+    expect(bulkTagInput.value).toBe("");
+    expect(mustQuery(container, '[role="status"]').textContent).toContain("採用");
+    assertExclusiveNotifications(container);
+
+    await act(async () => {
+      typeValue(bulkTagInput, "不要");
+    });
+    await act(async () => {
+      removeTagBtn.click();
+    });
+    expect(bulkRemoveSpy).toHaveBeenCalledWith(currentSelectedIds, "不要");
+    expect(bulkTagInput.value).toBe("");
+    expect(mustQuery(container, '[role="status"]').textContent).toContain("不要");
+    assertExclusiveNotifications(container);
+
     // selectedEntryIds が空になったら bulkTag 由来通知が消去される
     currentSelectedIds = [];
     await rerender();
+    expect(container.querySelector('[role="status"]')).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
     // 10. 単発作品のシリーズ共通切替ボタンは disabled・予約 border・理由 title
@@ -857,8 +966,18 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
     const missingOnBtn = mustQuery(container, '[data-testid="world-bible-missing-filter-btn"]');
     expect(stripHover(missingOnBtn.className)).not.toBe(offBase);
 
-    // 12. 重複 entryId / 重複 availableTags が渡っても React 重複キー警告 0 件
-    consoleErrors = [];
+    // 12. 重複 entryId / 重複 availableTags でも React 重複キー警告 0 件 ＆ 一意先頭要素は非再マウント
+    await renderSidebar({
+      filteredEntries: [entries[0], entries[1]],
+      availableTags: [
+        { tag: "第1章", count: 1 },
+        { tag: "背景", count: 1 },
+      ],
+    });
+    const firstItemBefore = mustQuery(
+      container,
+      `[data-testid="world-bible-entry-item-${entries[0].entryId}"]`,
+    );
     await renderSidebar({
       filteredEntries: [entries[0], entries[0], entries[1]],
       availableTags: [
@@ -867,8 +986,11 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
         { tag: "背景", count: 1 },
       ],
     });
-    expect(consoleErrors.filter((e) => e.toLowerCase().includes("same key"))).toEqual([]);
-    expect(consoleErrors.filter((e) => e.toLowerCase().includes("not wrapped in act"))).toEqual([]);
+    const firstItemAfter = mustQuery(
+      container,
+      `[data-testid="world-bible-entry-item-${entries[0].entryId}"]`,
+    );
+    expect(firstItemAfter).toBe(firstItemBefore);
   });
 
   it("シナリオ 2: 入出力モーダルの LIFO Escape・busy 中貫通防止・背景クリック厳密ガード・open:false とアンマウント清掃分離", async () => {
@@ -879,12 +1001,19 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
     const onClose = vi.fn();
 
     let resolveCopy!: () => void;
-    const writeText = vi.fn(
-      () =>
-        new Promise<void>((res) => {
+    let rejectCopy!: (err: unknown) => void;
+    let copyCall = 0;
+    const writeText = vi.fn(() => {
+      copyCall += 1;
+      if (copyCall === 1) {
+        return new Promise<void>((res) => {
           resolveCopy = res;
-        }),
-    );
+        });
+      }
+      return new Promise<void>((_res, rej) => {
+        rejectCopy = rej;
+      });
+    });
     const origClipboard = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
     Object.defineProperty(globalThis.navigator, "clipboard", {
       value: { writeText },
@@ -986,14 +1115,34 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
       });
       expect(writeText).toHaveBeenCalledTimes(1);
 
-      // 保存後にモーダルを閉じても保留中 Blob URL は即座には revoke されない
+      // busy 中は背景 mousedown/mouseup でも閉じない
+      const busyModalEl = mustQuery(container, '[data-testid="world-bible-exchange-modal"]');
+      await act(async () => {
+        fireReactProp(busyModalEl, "onMouseDown", {
+          button: 0,
+          target: busyModalEl,
+          currentTarget: busyModalEl,
+        });
+        fireReactProp(busyModalEl, "onMouseUp", {
+          button: 0,
+          target: busyModalEl,
+          currentTarget: busyModalEl,
+        });
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // importText 入力済みで保存後にモーダルを閉じても保留中 Blob URL は即座には revoke されない
+      await act(async () => {
+        typeValue(textarea, '{"entries":[{"kind":"character","title":"下書き保持"}]}');
+      });
       await act(async () => {
         mustQuery(container, '[data-testid="world-bible-export-save-btn"]').click();
       });
       expect(createdUrls).toHaveLength(1);
       expect(revokedUrls).toHaveLength(0);
 
-      // open: true -> false（常時マウント閉鎖）: 遅延コピー resolve は汚染せず、Blob URL タイマーは生き残る
+      // 同一 root のまま open: true -> false -> true（常時マウント再オープン）:
+      // 遅延 resolve は非汚染、exportText クリア、importText 保持、コピー非ロック・非「コピー済み」、Escape 再登録
       await renderModal(false);
       expect(revokedUrls).toHaveLength(0);
       await act(async () => {
@@ -1001,18 +1150,57 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
         await Promise.resolve();
       });
 
-      // アンマウントで保留中 Blob URL が 1 回だけ即時解放される
-      await act(async () => {
-        root.unmount();
-      });
-      expect(revokedUrls).toEqual([createdUrls[0]]);
-      vi.advanceTimersByTime(2000);
-      expect(revokedUrls).toEqual([createdUrls[0]]); // 二重 revoke なし
-
-      // 新ルートで再検証: 背景クリック厳密ガード & 非 busy 時 Escape LIFO
-      root = createRoot(container as unknown as Element);
-      onClose.mockClear();
       await renderModal(true);
+      expect(mustQuery(container, '[data-testid="world-bible-export-preview"]').value).toBe("");
+      expect(mustQuery(container, '[data-testid="world-bible-import-textarea"]').value).toBe(
+        '{"entries":[{"kind":"character","title":"下書き保持"}]}',
+      );
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      const reopenedCopyBtn = mustQuery(container, '[data-testid="world-bible-export-copy-btn"]');
+      expect(reopenedCopyBtn.disabled).toBe(false);
+      expect(reopenedCopyBtn.textContent).toBe("コピー");
+
+      // 遅延 reject 経路も同一 root の再オープンを汚染しない
+      await act(async () => {
+        mustQuery(container, '[data-testid="world-bible-export-md-btn"]').click();
+      });
+      await act(async () => {
+        reopenedCopyBtn.click();
+      });
+      await renderModal(false);
+      await act(async () => {
+        rejectCopy(new Error("late failure"));
+        await Promise.resolve();
+      });
+      await renderModal(true);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(mustQuery(container, '[data-testid="world-bible-export-copy-btn"]').disabled).toBe(
+        false,
+      );
+
+      // <select> フォーカス中 Escape はモーダルを閉じない
+      const policySelect = mustQuery(container, '[data-testid="world-bible-import-policy-select"]');
+      handleStudioPriorityShortcutKeyDown(
+        {
+          key: "Escape",
+          code: "Escape",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: policySelect as unknown as EventTarget,
+          preventDefault() {},
+        },
+        studio,
+      );
+      expect(onClose).not.toHaveBeenCalled();
+
+      // 非空 importText / exportText を保持したまま背景ガード＆window blur 検証
+      await act(async () => {
+        mustQuery(container, '[data-testid="world-bible-export-md-btn"]').click();
+      });
+      onClose.mockClear();
       const modal2 = mustQuery(container, '[data-testid="world-bible-exchange-modal"]');
       const card2 = modal2.children[0];
 
@@ -1046,7 +1234,23 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
       });
       expect(onClose).not.toHaveBeenCalled();
 
-      // 背景 mousedown -> window blur -> 背景 mouseup -> 閉じない（フラグのみリセット）
+      // 背景 mousedown -> pointercancel -> 背景 mouseup -> 閉じない
+      await act(async () => {
+        fireReactProp(modal2, "onMouseDown", {
+          button: 0,
+          target: modal2,
+          currentTarget: modal2,
+        });
+        win.dispatchEvent({ type: "pointercancel" });
+        fireReactProp(modal2, "onMouseUp", {
+          button: 0,
+          target: modal2,
+          currentTarget: modal2,
+        });
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // 背景 mousedown -> window blur -> 背景 mouseup -> 閉じない（フラグのみリセット・非空入力保持）
       await act(async () => {
         fireReactProp(modal2, "onMouseDown", {
           button: 0,
@@ -1061,6 +1265,12 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
         });
       });
       expect(onClose).not.toHaveBeenCalled();
+      expect(mustQuery(container, '[data-testid="world-bible-import-textarea"]').value).toBe(
+        '{"entries":[{"kind":"character","title":"下書き保持"}]}',
+      );
+      expect(mustQuery(container, '[data-testid="world-bible-export-preview"]').value).toContain(
+        "主人公 アオイ",
+      );
 
       // 正規の背景左クリック -> 閉じる
       await act(async () => {
@@ -1100,6 +1310,14 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
       expect(lowerEscape).not.toHaveBeenCalled();
 
       await renderModal(false);
+      // アンマウントで保留中 Blob URL が 1 回だけ即時解放される（二重 revoke なし）
+      await act(async () => {
+        root.unmount();
+      });
+      expect(revokedUrls).toEqual([createdUrls[0]]);
+      vi.advanceTimersByTime(2000);
+      expect(revokedUrls).toEqual([createdUrls[0]]);
+      root = createRoot(container as unknown as Element);
     } finally {
       unregisterLower();
       URL.createObjectURL = origCreateObjectURL;
@@ -1140,6 +1358,16 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
         );
       });
 
+      // 0. プレビュー未生成時のコピー・保存は role="alert"
+      await act(async () => {
+        mustQuery(container, '[data-testid="world-bible-export-copy-btn"]').click();
+      });
+      expect(mustQuery(container, '[role="alert"]').textContent).toContain("先に書き出し");
+      await act(async () => {
+        mustQuery(container, '[data-testid="world-bible-export-save-btn"]').click();
+      });
+      expect(mustQuery(container, '[role="alert"]').textContent).toContain("先に書き出し");
+
       // 1. 同一範囲再押下でプレビュー維持、別範囲切替で消去＋role="status"
       await act(async () => {
         mustQuery(container, '[data-testid="world-bible-export-md-btn"]').click();
@@ -1172,7 +1400,16 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
       expect(mustQuery(container, '[role="alert"]').textContent).toContain("コピー");
       expect(container.querySelector('[role="status"]')).toBeNull();
 
-      // 3. writeText reject 時も role="alert"
+      // 3. writeText が関数でない環境・reject 時の双方で role="alert"
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: { writeText: "not-a-function" },
+        configurable: true,
+      });
+      await act(async () => {
+        mustQuery(container, '[data-testid="world-bible-export-copy-btn"]').click();
+      });
+      expect(mustQuery(container, '[role="alert"]').textContent).toContain("コピー");
+
       Object.defineProperty(globalThis.navigator, "clipboard", {
         value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
         configurable: true,
@@ -1182,6 +1419,85 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
       });
       expect(mustQuery(container, '[role="alert"]').textContent).toContain("コピー");
       assertExclusiveNotifications(container);
+
+      // 3b. コピー成功後 2000ms 自動リセットと、再コピー時の旧タイマー清掃（早消し防止）
+      vi.useFakeTimers();
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: { writeText: vi.fn().mockResolvedValue(undefined) },
+        configurable: true,
+      });
+      await act(async () => {
+        mustQuery(container, '[data-testid="world-bible-export-copy-btn"]').click();
+        await Promise.resolve();
+      });
+      expect(mustQuery(container, '[data-testid="world-bible-export-copy-btn"]').textContent).toBe(
+        "コピー済み",
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      await act(async () => {
+        mustQuery(container, '[data-testid="world-bible-export-copy-btn"]').click();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(mustQuery(container, '[data-testid="world-bible-export-copy-btn"]').textContent).toBe(
+        "コピー済み",
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(mustQuery(container, '[data-testid="world-bible-export-copy-btn"]').textContent).toBe(
+        "コピー",
+      );
+      vi.useRealTimers();
+
+      // 3c. 保存処理: 通常時 anchor body 追加と除去、createObjectURL 失敗、click 失敗時の即時 revokeObjectURL
+      const origCreate = URL.createObjectURL;
+      const origRevoke = URL.revokeObjectURL;
+      const origAnchorHook = doc.onAnchorCreated;
+      const revokedLog: string[] = [];
+      let bodyChildDuringClick = false;
+      let throwOnClick = false;
+      try {
+        URL.createObjectURL = vi.fn(() => "blob:ok-1");
+        URL.revokeObjectURL = vi.fn((u: string) => {
+          revokedLog.push(u);
+        });
+        doc.onAnchorCreated = (el) => {
+          el.onAnchorClick = () => {
+            bodyChildDuringClick = doc.body.contains(el);
+            if (throwOnClick) throw new Error("click fail");
+          };
+        };
+        await act(async () => {
+          mustQuery(container, '[data-testid="world-bible-export-save-btn"]').click();
+        });
+        expect(bodyChildDuringClick).toBe(true);
+        expect(doc.body.querySelectorAll("a")).toHaveLength(0);
+
+        throwOnClick = true;
+        await act(async () => {
+          mustQuery(container, '[data-testid="world-bible-export-save-btn"]').click();
+        });
+        expect(revokedLog).toContain("blob:ok-1");
+        expect(doc.body.querySelectorAll("a")).toHaveLength(0);
+        expect(mustQuery(container, '[role="alert"]').textContent).toContain("保存に失敗");
+
+        URL.createObjectURL = vi.fn(() => {
+          throw new Error("boom");
+        });
+        await act(async () => {
+          mustQuery(container, '[data-testid="world-bible-export-save-btn"]').click();
+        });
+        expect(mustQuery(container, '[role="alert"]').textContent).toContain("保存に失敗");
+      } finally {
+        URL.createObjectURL = origCreate;
+        URL.revokeObjectURL = origRevoke;
+        doc.onAnchorCreated = origAnchorHook;
+      }
 
       // 4. テキスト直接取り込み: 制御文字拒否・CRLF 許可・5,242,880/5,242,881 UTF-8 境界・全件スキップ role="alert"
       const importArea = mustQuery(container, '[data-testid="world-bible-import-textarea"]');
@@ -1304,6 +1620,195 @@ describe("Issue #1126: WorldBibleSidebar + WorldBibleExchangeModal 全面 UX・�
       expect(importArea.value).toBe("");
       expect(importArea.getAttribute("aria-invalid")).toBe("true");
       expect(mustQuery(container, '[role="alert"]').textContent).toContain("JSON");
+
+      // 5b. 5,242,881 バイト超ファイル事前拒否・FileReader onerror / onabort / 非文字列 result
+      await act(async () => {
+        typeValue(importArea, '{"entries":[{"title":"OLD"}]}');
+      });
+      fileInput.files = [{ name: "huge.json", size: 5 * 1024 * 1024 + 1 }];
+      await act(async () => {
+        fireReactProp(fileInput, "onChange", { currentTarget: fileInput, target: fileInput });
+        await Promise.resolve();
+      });
+      expect(importArea.value).toBe("");
+      expect(importArea.getAttribute("aria-invalid")).toBe("true");
+      expect(mustQuery(container, '[role="alert"]').textContent).toContain("5 MB");
+
+      for (const mode of ["error", "abort", "nonstring"] as const) {
+        await act(async () => {
+          typeValue(importArea, '{"entries":[{"title":"OLD"}]}');
+        });
+        class FailingReader {
+          result: unknown = new ArrayBuffer(4);
+          onload: (() => void) | null = null;
+          onerror: (() => void) | null = null;
+          onabort: (() => void) | null = null;
+          readAsText() {
+            if (mode === "error") this.onerror?.();
+            else if (mode === "abort") this.onabort?.();
+            else this.onload?.();
+          }
+        }
+        globalThis.FileReader = FailingReader as unknown as typeof FileReader;
+        fileInput.files = [{ name: `${mode}.json`, size: 12 }];
+        await act(async () => {
+          fireReactProp(fileInput, "onChange", { currentTarget: fileInput, target: fileInput });
+          await Promise.resolve();
+        });
+        expect(importArea.value).toBe("");
+        expect(importArea.getAttribute("aria-invalid")).toBe("true");
+        expect(mustQuery(container, '[role="alert"]').textContent).toContain("読み込");
+      }
+
+      // 5c. ファイル読込中 busy ロック（ボタン disabled・textarea readOnly・Escape 遮断・閉鎖後遅延解決の非汚染）
+      let finishFileRead!: (text: string) => void;
+      const lowerDuringRead = vi.fn();
+      const onCloseDuringRead = vi.fn();
+      const renderWithClose = async (open: boolean, entryList: readonly WorldBibleEntry[]) => {
+        await act(async () => {
+          root.render(
+            createElement(WorldBibleExchangeModal, {
+              open,
+              allEntries: entryList,
+              filteredEntries: entryList,
+              documentTitle: "検証仕様書",
+              onClose: onCloseDuringRead,
+              onImportJson,
+            }),
+          );
+        });
+      };
+      // Register lower Escape handler BEFORE opening the modal so LIFO order is [lower, modal]
+      await renderWithClose(false, entries);
+      const unregLowerRead = registerModalEscapeHandler(lowerDuringRead);
+      try {
+        await renderWithClose(true, entries);
+        const fInput = mustQuery(container, '[data-testid="world-bible-import-file-input"]');
+        fInput.files = [
+          {
+            name: "slow.json",
+            size: 32,
+            text: () =>
+              new Promise<string>((res) => {
+                finishFileRead = res;
+              }),
+          },
+        ];
+        await act(async () => {
+          fireReactProp(fInput, "onChange", { currentTarget: fInput, target: fInput });
+        });
+        expect(mustQuery(container, '[data-testid="world-bible-import-file-btn"]').disabled).toBe(
+          true,
+        );
+        expect(mustQuery(container, '[data-testid="world-bible-import-run-btn"]').disabled).toBe(
+          true,
+        );
+        expect(mustQuery(container, '[data-testid="world-bible-import-textarea"]').readOnly).toBe(
+          true,
+        );
+        handleStudioPriorityShortcutKeyDown(
+          {
+            key: "Escape",
+            code: "Escape",
+            metaKey: false,
+            ctrlKey: false,
+            shiftKey: false,
+            altKey: false,
+            target: mustQuery(
+              container,
+              '[data-testid="world-bible-import-textarea"]',
+            ) as unknown as EventTarget,
+            preventDefault() {},
+          },
+          createFakeStudio(),
+        );
+        expect(onCloseDuringRead).not.toHaveBeenCalled();
+        expect(lowerDuringRead).not.toHaveBeenCalled();
+
+        await renderWithClose(false, entries);
+        await act(async () => {
+          finishFileRead('{"entries":[{"kind":"character","title":"遅延汚染"}]}');
+          await Promise.resolve();
+        });
+        await renderWithClose(true, entries);
+        expect(mustQuery(container, '[data-testid="world-bible-import-textarea"]').value).toBe("");
+        expect(mustQuery(container, '[data-testid="world-bible-import-file-btn"]').disabled).toBe(
+          false,
+        );
+
+        // 5d. 空/空白直接取込・不正ルート構造・onImportJson 例外・result.ok===false・正常追加成功・0件書き出し警告
+        const area2 = mustQuery(container, '[data-testid="world-bible-import-textarea"]');
+        const run2 = mustQuery(container, '[data-testid="world-bible-import-run-btn"]');
+
+        await act(async () => {
+          typeValue(area2, "   ");
+        });
+        await act(async () => {
+          run2.click();
+        });
+        expect(area2.getAttribute("aria-invalid")).toBe("true");
+        expect(mustQuery(container, '[role="alert"]').textContent).toContain("空");
+
+        await act(async () => {
+          typeValue(area2, '{"foo": 1}');
+        });
+        await act(async () => {
+          run2.click();
+        });
+        expect(area2.getAttribute("aria-invalid")).toBe("true");
+        expect(mustQuery(container, '[role="alert"]').textContent).toContain("entries");
+
+        onImportJson.mockImplementationOnce(() => {
+          throw new Error("boom");
+        });
+        await act(async () => {
+          typeValue(area2, '{"entries":[{"kind":"character","title":"A"}]}');
+        });
+        await act(async () => {
+          run2.click();
+        });
+        expect(area2.getAttribute("aria-invalid")).toBe("true");
+        expect(mustQuery(container, '[role="alert"]').textContent).toContain("エラー");
+
+        onImportJson.mockReturnValueOnce({
+          ok: false,
+          entries,
+          addedCount: 0,
+          updatedCount: 0,
+          skippedCount: 0,
+          invalidCount: 1,
+          error: "検証失敗",
+        });
+        await act(async () => {
+          run2.click();
+        });
+        expect(area2.getAttribute("aria-invalid")).toBe("true");
+        expect(mustQuery(container, '[role="alert"]').textContent).toContain("検証失敗");
+
+        onImportJson.mockReturnValueOnce({
+          ok: true,
+          entries,
+          addedCount: 2,
+          updatedCount: 0,
+          skippedCount: 0,
+          invalidCount: 0,
+        });
+        await act(async () => {
+          run2.click();
+        });
+        expect(area2.getAttribute("aria-invalid")).not.toBe("true");
+        expect(mustQuery(container, '[role="status"]').textContent).toContain("追加 2 件");
+        assertExclusiveNotifications(container);
+
+        // 0 件書き出しは role="alert"
+        await renderWithClose(true, []);
+        await act(async () => {
+          mustQuery(container, '[data-testid="world-bible-export-md-btn"]').click();
+        });
+        expect(mustQuery(container, '[role="alert"]').textContent).toContain("ありません");
+      } finally {
+        unregLowerRead();
+      }
     } finally {
       globalThis.FileReader = origFileReader;
       if (origClipboard) Object.defineProperty(globalThis.navigator, "clipboard", origClipboard);

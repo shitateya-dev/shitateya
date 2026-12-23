@@ -199,11 +199,19 @@ export function WorldBibleSidebar({
   bulkTagDraftRef.current = bulkTagDraft;
   const onChangeSearchTextRef = useRef(onChangeSearchText);
   onChangeSearchTextRef.current = onChangeSearchText;
+  const preserveEmptySearchNoticeRef = useRef(false);
 
-  // Clear stale search-origin notices when searchText becomes empty externally or via Backspace.
+  // Clear stale search-origin notices when searchText becomes empty externally or via Backspace,
+  // while preserving a control-character alert that itself stripped the search text to "".
   useEffect(() => {
     if (searchText.length === 0) {
+      if (preserveEmptySearchNoticeRef.current) {
+        preserveEmptySearchNoticeRef.current = false;
+        return;
+      }
       setNotice((prev) => (prev?.source === "search" ? null : prev));
+    } else {
+      preserveEmptySearchNoticeRef.current = false;
     }
   }, [searchText]);
 
@@ -226,6 +234,7 @@ export function WorldBibleSidebar({
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation?.();
+        preserveEmptySearchNoticeRef.current = false;
         setNotice((prev) => (prev?.source === "search" ? null : prev));
         onChangeSearchTextRef.current("");
         return;
@@ -251,30 +260,36 @@ export function WorldBibleSidebar({
       const finalText = exceeded ? sanitized.slice(0, MAX_SEARCH_LENGTH) : sanitized;
 
       if (hadControl && exceeded) {
+        preserveEmptySearchNoticeRef.current = false;
         setNotice({
           source: "search",
           tone: "alert",
           text: `検索語に制御文字が含まれており除去しました。また ${MAX_SEARCH_LENGTH} 文字の上限を超えたため切り詰めました。`,
         });
       } else if (hadControl) {
+        preserveEmptySearchNoticeRef.current =
+          finalText.length === 0 && searchTextRef.current.length > 0;
         setNotice({
           source: "search",
           tone: "alert",
           text: "検索語に制御文字は入力できません（自動除去しました）。",
         });
       } else if (exceeded) {
+        preserveEmptySearchNoticeRef.current = false;
         setNotice({
           source: "search",
           tone: "alert",
           text: `検索語は ${MAX_SEARCH_LENGTH} 文字以内で入力してください（${MAX_SEARCH_LENGTH} 文字に切り詰めました）。`,
         });
       } else if (finalText.length > 0 && finalText.trim().length === 0) {
+        preserveEmptySearchNoticeRef.current = false;
         setNotice({
           source: "search",
           tone: "status",
           text: "空白のみの検索条件です（絞り込みには適用されません）。",
         });
       } else {
+        preserveEmptySearchNoticeRef.current = false;
         setNotice((prev) => (prev?.source === "search" ? null : prev));
       }
 
@@ -284,6 +299,7 @@ export function WorldBibleSidebar({
   );
 
   const handleClearSearch = useCallback(() => {
+    preserveEmptySearchNoticeRef.current = false;
     setNotice((prev) => (prev?.source === "search" ? null : prev));
     onChangeSearchText("");
   }, [onChangeSearchText]);
