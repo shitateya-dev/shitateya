@@ -1103,3 +1103,205 @@ export function buildSampleStudioPlate(
     background: { width, height, data: bg },
   };
 }
+
+/** Keying parameters excluding preview-only `viewMode` */
+export type KeyerParams = Omit<KeyerConfig, "viewMode">;
+
+export interface KeyerDiffField {
+  readonly key: keyof KeyerParams;
+  readonly label: string;
+  readonly from: string;
+  readonly to: string;
+}
+
+const KEYER_FLOAT_EPSILON = 1e-6;
+
+export function pickKeyerParams(config: Partial<KeyerConfig> | null | undefined): KeyerParams {
+  const normalized = normalizeKeyerConfig(config);
+  const { viewMode: _ignoredViewMode, ...params } = normalized;
+  return params;
+}
+
+export function applyKeyerParamsPreservingView(
+  current: KeyerConfig,
+  incoming: Partial<KeyerParams> | Partial<KeyerConfig>,
+): KeyerConfig {
+  const currentNorm = normalizeKeyerConfig(current);
+  const incomingParams = pickKeyerParams(incoming);
+  return normalizeKeyerConfig({
+    ...incomingParams,
+    viewMode: currentNorm.viewMode,
+  });
+}
+
+function numbersDiffer(a: number, b: number): boolean {
+  return Math.abs(a - b) > KEYER_FLOAT_EPSILON;
+}
+
+function formatLumaModeLabel(mode: LumaKeyMode): string {
+  if (mode === "white") return "白背景抜き";
+  if (mode === "band") return "帯域指定";
+  return "黒背景抜き";
+}
+
+function formatRatioPercent(ratio: number): string {
+  return `${Math.round(clamp01(ratio) * 100)}%`;
+}
+
+export function diffKeyerConfigFields(a: KeyerConfig, b: KeyerConfig): KeyerDiffField[] {
+  const normA = pickKeyerParams(a);
+  const normB = pickKeyerParams(b);
+  const diffs: KeyerDiffField[] = [];
+
+  if (normA.enabled !== normB.enabled) {
+    diffs.push({
+      key: "enabled",
+      label: "有効状態",
+      from: normA.enabled ? "ON" : "OFF",
+      to: normB.enabled ? "ON" : "OFF",
+    });
+  }
+
+  if (normA.mode !== normB.mode) {
+    diffs.push({
+      key: "mode",
+      label: "方式",
+      from: normA.mode === "chroma" ? "クロマキー" : "ルマキー",
+      to: normB.mode === "chroma" ? "クロマキー" : "ルマキー",
+    });
+  } else if (normA.mode === "chroma") {
+    if (normA.keyColorHex !== normB.keyColorHex) {
+      diffs.push({
+        key: "keyColorHex",
+        label: "キー色",
+        from: normA.keyColorHex.toUpperCase(),
+        to: normB.keyColorHex.toUpperCase(),
+      });
+    }
+    if (numbersDiffer(normA.similarity, normB.similarity)) {
+      diffs.push({
+        key: "similarity",
+        label: "色の許容幅",
+        from: normA.similarity.toFixed(2),
+        to: normB.similarity.toFixed(2),
+      });
+    }
+    if (numbersDiffer(normA.smoothness, normB.smoothness)) {
+      diffs.push({
+        key: "smoothness",
+        label: "エッジフェザー",
+        from: normA.smoothness.toFixed(2),
+        to: normB.smoothness.toFixed(2),
+      });
+    }
+    if (numbersDiffer(normA.spillSuppression, normB.spillSuppression)) {
+      diffs.push({
+        key: "spillSuppression",
+        label: "スピル抑制",
+        from: formatRatioPercent(normA.spillSuppression),
+        to: formatRatioPercent(normB.spillSuppression),
+      });
+    }
+  } else {
+    if (normA.lumaMode !== normB.lumaMode) {
+      diffs.push({
+        key: "lumaMode",
+        label: "輝度方式",
+        from: formatLumaModeLabel(normA.lumaMode),
+        to: formatLumaModeLabel(normB.lumaMode),
+      });
+    }
+    const compareLow =
+      normA.lumaMode === "black" ||
+      normA.lumaMode === "band" ||
+      normB.lumaMode === "black" ||
+      normB.lumaMode === "band";
+    const compareHigh =
+      normA.lumaMode === "white" ||
+      normA.lumaMode === "band" ||
+      normB.lumaMode === "white" ||
+      normB.lumaMode === "band";
+    if (compareLow && numbersDiffer(normA.lumaLowThreshold, normB.lumaLowThreshold)) {
+      diffs.push({
+        key: "lumaLowThreshold",
+        label: "暗部しきい値",
+        from: normA.lumaLowThreshold.toFixed(2),
+        to: normB.lumaLowThreshold.toFixed(2),
+      });
+    }
+    if (compareHigh && numbersDiffer(normA.lumaHighThreshold, normB.lumaHighThreshold)) {
+      diffs.push({
+        key: "lumaHighThreshold",
+        label: "明部しきい値",
+        from: normA.lumaHighThreshold.toFixed(2),
+        to: normB.lumaHighThreshold.toFixed(2),
+      });
+    }
+    if (numbersDiffer(normA.lumaSoftness, normB.lumaSoftness)) {
+      diffs.push({
+        key: "lumaSoftness",
+        label: "エッジフェザー",
+        from: normA.lumaSoftness.toFixed(2),
+        to: normB.lumaSoftness.toFixed(2),
+      });
+    }
+  }
+
+  if (numbersDiffer(normA.matteChoke, normB.matteChoke)) {
+    diffs.push({
+      key: "matteChoke",
+      label: "マット収縮・拡張",
+      from: normA.matteChoke.toFixed(2),
+      to: normB.matteChoke.toFixed(2),
+    });
+  }
+
+  const featherA = normA.edgeFeather ?? 0;
+  const featherB = normB.edgeFeather ?? 0;
+  if (numbersDiffer(featherA, featherB)) {
+    diffs.push({
+      key: "edgeFeather",
+      label: "境界ぼかし",
+      from: featherA.toFixed(2),
+      to: featherB.toFixed(2),
+    });
+  }
+
+  if (normA.invertMatte !== normB.invertMatte) {
+    diffs.push({
+      key: "invertMatte",
+      label: "マット反転",
+      from: normA.invertMatte ? "反転中" : "通常",
+      to: normB.invertMatte ? "反転中" : "通常",
+    });
+  }
+
+  return diffs;
+}
+
+export function areKeyerConfigsEqual(
+  a: KeyerConfig,
+  b: KeyerConfig,
+  options?: { readonly includeViewMode?: boolean },
+): boolean {
+  const normA = normalizeKeyerConfig(a);
+  const normB = normalizeKeyerConfig(b);
+  if (options?.includeViewMode && normA.viewMode !== normB.viewMode) {
+    return false;
+  }
+  return (
+    normA.enabled === normB.enabled &&
+    normA.mode === normB.mode &&
+    normA.keyColorHex === normB.keyColorHex &&
+    !numbersDiffer(normA.similarity, normB.similarity) &&
+    !numbersDiffer(normA.smoothness, normB.smoothness) &&
+    !numbersDiffer(normA.spillSuppression, normB.spillSuppression) &&
+    !numbersDiffer(normA.matteChoke, normB.matteChoke) &&
+    !numbersDiffer(normA.edgeFeather ?? 0, normB.edgeFeather ?? 0) &&
+    normA.invertMatte === normB.invertMatte &&
+    normA.lumaMode === normB.lumaMode &&
+    !numbersDiffer(normA.lumaLowThreshold, normB.lumaLowThreshold) &&
+    !numbersDiffer(normA.lumaHighThreshold, normB.lumaHighThreshold) &&
+    !numbersDiffer(normA.lumaSoftness, normB.lumaSoftness)
+  );
+}

@@ -1,42 +1,75 @@
 import {
+  ClipboardCopy,
+  ClipboardPaste,
   Contrast,
+  Download,
   Eye,
   FlipHorizontal2,
+  FolderCog,
   Layers,
   Pipette,
   Power,
+  Redo2,
   RotateCcw,
+  Save,
   ScanEye,
+  Search,
   Sparkles,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
 } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import {
+  CHROMA_KEY_PRESET_NAME_MAX,
+  CHROMA_KEY_PRESET_NOTE_MAX,
+  type ChromaKeyPresetConflictPolicy,
+  type CustomKeyerPreset,
+  chromaKeyPresetActions,
+  filterAndSortCustomPresets,
+  useChromaKeyPresetStore,
+} from "./chromaKeyPresetStore";
+import {
+  applyKeyerParamsPreservingView,
   applyKeyerPreset,
   applyKeyerToImageData,
+  areKeyerConfigsEqual,
   buildSampleStudioPlate,
   createDefaultKeyerConfig,
+  diffKeyerConfigFields,
   KEY_COLOR_SWATCHES,
   KEYER_PRESETS,
   type KeyerBackgroundFill,
   type KeyerConfig,
   type KeyerMode,
+  type KeyerParams,
   type KeyerPresetId,
   type KeyerViewMode,
   type LumaKeyMode,
   normalizeHexColor,
   normalizeKeyerConfig,
+  pickKeyerParams,
   type RgbaImageData,
   rgbToHex,
 } from "./keyerMath";
 
 export type PreviewBackdropId = "checkerboard" | "studio_plate" | "navy" | "amber";
 
+const MAX_KEYER_UNDO_STEPS = 50;
+const DISABLED_CONTROL_CLS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
 export interface ChromaKeyPanelProps {
   /** Controlled keyer configuration */
   value?: KeyerConfig;
   /** Initial configuration for uncontrolled usage */
   defaultValue?: Partial<KeyerConfig>;
+  /** Optional clip identifier to isolate Undo/Redo history across clips */
+  clipScopeKey?: string;
+  /** Initial expanded state for the JSON share/exchange drawer */
+  defaultExchangeOpen?: boolean;
   /** Fires on every slider/toggle adjustment */
   onChange?: (next: KeyerConfig) => void;
   /** Fires when a control gesture commits (pointer up / preset click) */
@@ -110,6 +143,8 @@ function formatKeyerStatusSummary(config: KeyerConfig): string {
 export function ChromaKeyPanel({
   value,
   defaultValue,
+  clipScopeKey,
+  defaultExchangeOpen = false,
   onChange,
   onCommit,
   sourceImage,
@@ -125,44 +160,301 @@ export function ChromaKeyPanel({
   const [eyedropperActive, setEyedropperActive] = useState<boolean>(false);
   const [hexDraft, setHexDraft] = useState<string | null>(null);
 
+  // Dedicated per-clip Undo / Redo history & A/B snapshot slots
+  const [undoPast, setUndoPast] = useState<readonly KeyerParams[]>([]);
+  const [undoFuture, setUndoFuture] = useState<readonly KeyerParams[]>([]);
+  const [slotA, setSlotA] = useState<KeyerParams | null>(null);
+  const [slotB, setSlotB] = useState<KeyerParams | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B" | null>(null);
+
+  // Custom preset manager state
+  const presetStore = useChromaKeyPresetStore();
+  const [presetNameDraft, setPresetNameDraft] = useState<string>("");
+  const [presetNoteDraft, setPresetNoteDraft] = useState<string>("");
+  const [presetFavDraft, setPresetFavDraft] = useState<boolean>(false);
+  const [presetSearchQuery, setPresetSearchQuery] = useState<string>("");
+  const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
+  const [presetFeedback, setPresetFeedback] = useState<{
+    readonly kind: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+
+  // JSON pack share / exchange drawer state
+  const [exchangeOpen, setExchangeOpen] = useState<boolean>(defaultExchangeOpen);
+  const [exportJsonText, setExportJsonText] = useState<string>("");
+  const [importJsonText, setImportJsonText] = useState<string>("");
+  const [importPolicy, setImportPolicy] = useState<ChromaKeyPresetConflictPolicy>("skip");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    readonly kind: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const gestureBaseRef = useRef<KeyerConfig | null>(null);
+  const lastEmittedRef = useRef<KeyerConfig | null>(null);
+  const prevClipScopeRef = useRef<string | undefined>(clipScopeKey);
 
   const config = value ? normalizeKeyerConfig(value) : internalConfig;
   const activePreset = detectActivePreset(config);
 
+  // Reset per-clip Undo/Redo history and A/B snapshots when switching clips externally
+  useEffect(() => {
+    const scopeChanged = prevClipScopeRef.current !== clipScopeKey;
+    prevClipScopeRef.current = clipScopeKey;
+
+    if (scopeChanged) {
+      setUndoPast([]);
+      setUndoFuture([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+      gestureBaseRef.current = null;
+      lastEmittedRef.current = value ? normalizeKeyerConfig(value) : null;
+      return;
+    }
+
+    if (!value) return;
+    const incoming = normalizeKeyerConfig(value);
+    if (
+      lastEmittedRef.current !== null &&
+      !areKeyerConfigsEqual(incoming, lastEmittedRef.current, { includeViewMode: true })
+    ) {
+      setUndoPast([]);
+      setUndoFuture([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+      gestureBaseRef.current = null;
+    }
+    lastEmittedRef.current = incoming;
+  }, [value, clipScopeKey]);
+
+  const emitConfig = (next: KeyerConfig, commit: boolean) => {
+    const normalized = normalizeKeyerConfig(next);
+    lastEmittedRef.current = normalized;
+    if (!value) {
+      setInternalConfig(normalized);
+    }
+    onChange?.(normalized);
+    if (commit) {
+      onCommit?.(normalized);
+    }
+  };
+
+  const pushUndoSnapshot = (baseConfig: KeyerConfig, nextConfig: KeyerConfig) => {
+    if (areKeyerConfigsEqual(baseConfig, nextConfig, { includeViewMode: false })) {
+      return;
+    }
+    const snapshot = pickKeyerParams(baseConfig);
+    setUndoPast((prev) => {
+      const appended = [...prev, snapshot];
+      return appended.length > MAX_KEYER_UNDO_STEPS
+        ? appended.slice(appended.length - MAX_KEYER_UNDO_STEPS)
+        : appended;
+    });
+    setUndoFuture([]);
+  };
+
   const updateConfig = (patch: Partial<KeyerConfig>, commit = false) => {
     if (disabled) return;
     const next = normalizeKeyerConfig({ ...config, ...patch });
-    if (!value) {
-      setInternalConfig(next);
+    if (!commit) {
+      if (gestureBaseRef.current === null) {
+        gestureBaseRef.current = config;
+      }
+      emitConfig(next, false);
+      return;
     }
-    onChange?.(next);
-    if (commit) {
-      onCommit?.(next);
+    const base = gestureBaseRef.current ?? config;
+    gestureBaseRef.current = null;
+    pushUndoSnapshot(base, next);
+    emitConfig(next, true);
+  };
+
+  const applyWithUndo = (next: KeyerConfig, feedback?: string) => {
+    if (disabled) return;
+    const base = gestureBaseRef.current ?? config;
+    gestureBaseRef.current = null;
+    pushUndoSnapshot(base, next);
+    setHexDraft(null);
+    emitConfig(next, true);
+    if (feedback) {
+      setPresetFeedback({ kind: "ok", text: feedback });
     }
   };
 
   const handleSelectPreset = (presetId: KeyerPresetId) => {
     if (disabled) return;
     const next = applyKeyerPreset(config, presetId);
-    if (!value) {
-      setInternalConfig(next);
-    }
-    setHexDraft(null);
-    onChange?.(next);
-    onCommit?.(next);
+    applyWithUndo(next);
   };
 
   const handleReset = () => {
     if (disabled) return;
-    const next = createDefaultKeyerConfig();
-    if (!value) {
-      setInternalConfig(next);
-    }
-    setHexDraft(null);
-    onChange?.(next);
-    onCommit?.(next);
+    const next = applyKeyerParamsPreservingView(config, createDefaultKeyerConfig());
+    applyWithUndo(next, "キー設定を初期値へ戻しました。");
   };
+
+  const handleUndo = () => {
+    if (disabled || undoPast.length === 0) return;
+    const targetParams = undoPast[undoPast.length - 1];
+    const currentParams = pickKeyerParams(config);
+    setUndoPast((prev) => prev.slice(0, -1));
+    setUndoFuture((prev) => [...prev, currentParams].slice(-MAX_KEYER_UNDO_STEPS));
+    gestureBaseRef.current = null;
+    setHexDraft(null);
+    const restored = applyKeyerParamsPreservingView(config, targetParams);
+    emitConfig(restored, true);
+    setPresetFeedback({ kind: "ok", text: "直前の操作を取り消しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || undoFuture.length === 0) return;
+    const targetParams = undoFuture[undoFuture.length - 1];
+    const currentParams = pickKeyerParams(config);
+    setUndoFuture((prev) => prev.slice(0, -1));
+    setUndoPast((prev) => [...prev, currentParams].slice(-MAX_KEYER_UNDO_STEPS));
+    gestureBaseRef.current = null;
+    setHexDraft(null);
+    const restored = applyKeyerParamsPreservingView(config, targetParams);
+    emitConfig(restored, true);
+    setPresetFeedback({ kind: "ok", text: "取り消した操作をやり直しました。" });
+  };
+
+  const handleCopyConfig = () => {
+    if (disabled) return;
+    chromaKeyPresetActions.copyConfig(config);
+    setPresetFeedback({ kind: "ok", text: "現在の切り抜き設定をコピーしました。" });
+  };
+
+  const handlePasteConfig = () => {
+    if (disabled) return;
+    const pasted = chromaKeyPresetActions.pasteOntoConfig(config);
+    if (!pasted) {
+      setPresetFeedback({ kind: "error", text: "コピー済みの設定がありません。" });
+      return;
+    }
+    applyWithUndo(pasted, "コピー済みの設定を一括貼り付けしました。");
+  };
+
+  const handleSaveSlotA = () => {
+    if (disabled) return;
+    setSlotA(pickKeyerParams(config));
+    setActiveSlot("A");
+    setPresetFeedback({ kind: "ok", text: "現在の設定を案Aに控えました。" });
+  };
+
+  const handleSaveSlotB = () => {
+    if (disabled) return;
+    setSlotB(pickKeyerParams(config));
+    setActiveSlot("B");
+    setPresetFeedback({ kind: "ok", text: "現在の設定を案Bに控えました。" });
+  };
+
+  const handleToggleAB = () => {
+    if (disabled || !slotA) return;
+    const currentParams = pickKeyerParams(config);
+    if (!slotB) {
+      // Save current adjustments into B when toggling for the first time
+      setSlotB(currentParams);
+      setActiveSlot("A");
+      const next = applyKeyerParamsPreservingView(config, slotA);
+      applyWithUndo(next, "案Aへ切り替えました（調整後を案Bに控え済み）。");
+      return;
+    }
+    if (activeSlot === "A") {
+      setActiveSlot("B");
+      const next = applyKeyerParamsPreservingView(config, slotB);
+      applyWithUndo(next, "案Bへ切り替えました。");
+    } else {
+      setActiveSlot("A");
+      const next = applyKeyerParamsPreservingView(config, slotA);
+      applyWithUndo(next, "案Aへ切り替えました。");
+    }
+  };
+
+  const handleSaveCustomPreset = () => {
+    if (disabled) return;
+    const result = chromaKeyPresetActions.savePreset({
+      name: presetNameDraft,
+      note: presetNoteDraft,
+      config,
+      favorite: presetFavDraft,
+    });
+    if (!result.ok || !result.preset) {
+      setPresetFeedback({ kind: "error", text: result.error ?? "設定を保存できませんでした。" });
+      return;
+    }
+    setPresetNameDraft("");
+    setPresetNoteDraft("");
+    setPresetFavDraft(false);
+    setPresetFeedback({ kind: "ok", text: `「${result.preset.name}」を保存しました。` });
+  };
+
+  const handleApplyCustomPreset = (preset: CustomKeyerPreset) => {
+    if (disabled) return;
+    const next = applyKeyerParamsPreservingView(config, preset.params);
+    applyWithUndo(next, `「${preset.name}」を適用しました。`);
+  };
+
+  const handleExportPresetsJson = () => {
+    if (disabled) return;
+    const res = chromaKeyPresetActions.exportToJson();
+    if (!res.ok) {
+      setExportJsonText("");
+      setExchangeFeedback({ kind: "error", text: res.error ?? "書き出しできませんでした。" });
+      return;
+    }
+    setExportJsonText(res.json);
+    setExchangeFeedback({
+      kind: "ok",
+      text: `自作設定 ${res.count}件の共有データを書き出しました。`,
+    });
+  };
+
+  const handleCopyExportJson = async () => {
+    if (disabled || !exportJsonText) return;
+    try {
+      await navigator.clipboard?.writeText(exportJsonText);
+      setExchangeFeedback({ kind: "ok", text: "共有データをクリップボードへコピーしました。" });
+    } catch {
+      setExchangeFeedback({
+        kind: "error",
+        text: "クリップボードへコピーできませんでした。下の欄から選択してコピーしてください。",
+      });
+    }
+  };
+
+  const handleImportPresetsJson = () => {
+    if (disabled) return;
+    const res = chromaKeyPresetActions.importFromJson(importJsonText, importPolicy);
+    if (!res.ok) {
+      setExchangeFeedback({ kind: "error", text: res.error ?? res.summary });
+      return;
+    }
+    setExchangeFeedback({ kind: "ok", text: res.summary });
+  };
+
+  const filteredCustomPresets = useMemo(
+    () =>
+      filterAndSortCustomPresets(
+        presetStore.presets,
+        presetStore.favoriteIds,
+        presetSearchQuery,
+        favoritesOnly,
+      ),
+    [presetStore.presets, presetStore.favoriteIds, presetSearchQuery, favoritesOnly],
+  );
+
+  const favoriteIdSet = useMemo(() => new Set(presetStore.favoriteIds), [presetStore.favoriteIds]);
+
+  const abDiffCount = useMemo(() => {
+    if (!slotA) return null;
+    const rightConfig = normalizeKeyerConfig(slotB ?? config);
+    return diffKeyerConfigFields(normalizeKeyerConfig(slotA), rightConfig).length;
+  }, [slotA, slotB, config]);
+
+  const hasClipboard = presetStore.clipboard !== null;
 
   const samplePlate = useMemo(() => buildSampleStudioPlate(config, 160, 96), [config]);
 
@@ -336,7 +628,7 @@ export function ChromaKeyPanel({
           title="ルマキー（輝度抜き）"
           disabled={disabled}
           onClick={() => handleModeChange("luma")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[11px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
             config.mode === "luma"
               ? "border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
               : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -345,6 +637,135 @@ export function ChromaKeyPanel({
           <Contrast className="h-3 w-3 shrink-0" strokeWidth={1.75} />
           ルマキー
         </button>
+      </div>
+
+      {/* Quick Actions: Copy/Paste, Undo/Redo, A/B Snapshot Compare */}
+      <div
+        data-testid="keyer-quick-actions"
+        className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="keyer-copy-button"
+            onClick={handleCopyConfig}
+            title="現在の背景透過設定をコピー（別クリップへ貼り付け可能）"
+            className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+          >
+            <ClipboardCopy className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            コピー
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !hasClipboard}
+            data-testid="keyer-paste-button"
+            onClick={handlePasteConfig}
+            title={
+              hasClipboard
+                ? "コピー済みの切り抜き設定を一括貼り付け"
+                : "先にコピーを実行してください"
+            }
+            className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
+              hasClipboard
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+            }`}
+          >
+            <ClipboardPaste className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            貼付
+          </button>
+          <button
+            type="button"
+            disabled={disabled || undoPast.length === 0}
+            data-testid="keyer-undo-button"
+            onClick={handleUndo}
+            title="直前の背景透過調整を取り消す"
+            aria-label="元に戻す"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+          >
+            <Undo2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            戻す
+          </button>
+          <button
+            type="button"
+            disabled={disabled || undoFuture.length === 0}
+            data-testid="keyer-redo-button"
+            onClick={handleRedo}
+            title="取り消した背景透過調整をやり直す"
+            aria-label="やり直す"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+          >
+            <Redo2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            やり直す
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] pt-1.5">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="keyer-save-a-button"
+            aria-pressed={activeSlot === "A"}
+            onClick={handleSaveSlotA}
+            title="現在の設定を比較基準（案A）に控える"
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
+              activeSlot === "A"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            案A保存{slotA ? "・済" : ""}
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="keyer-save-b-button"
+            aria-pressed={activeSlot === "B"}
+            onClick={handleSaveSlotB}
+            title="現在の設定を比較案（案B）に控える"
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
+              activeSlot === "B"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            案B保存{slotB ? "・済" : ""}
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotA}
+            data-testid="keyer-ab-toggle"
+            aria-pressed={activeSlot === "B"}
+            onClick={handleToggleAB}
+            title={
+              slotA
+                ? "控えた案Aと案Bをワンクリックで切り替え比較"
+                : "先に「案A保存」を実行してください"
+            }
+            className={`flex flex-1 items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
+              slotA
+                ? "border-[var(--accent-focus)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+            }`}
+          >
+            {slotA
+              ? activeSlot === "A"
+                ? "比較切替（案A）"
+                : activeSlot === "B"
+                  ? "比較切替（案B）"
+                  : "A/B切替"
+              : "A/B（未保存）"}
+          </button>
+          {abDiffCount !== null && (
+            <span
+              data-testid="keyer-ab-diff-badge"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              {abDiffCount === 0 ? "同一" : `差分 ${abDiffCount}項目`}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* One-Click Presets */}
@@ -808,6 +1229,347 @@ export function ChromaKeyPanel({
         >
           {statusSummary}
         </p>
+      </div>
+
+      {/* Custom Shooting-Environment Presets */}
+      <div
+        data-testid="keyer-custom-presets-section"
+        className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1 whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
+            <FolderCog className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            自作設定（{presetStore.presets.length}）
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="keyer-exchange-toggle"
+            aria-expanded={exchangeOpen}
+            onClick={() => setExchangeOpen((prev) => !prev)}
+            className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
+              exchangeOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            共有・入出力
+          </button>
+        </div>
+
+        {/* Save Current Config as Custom Preset */}
+        <div className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5">
+          <div className="flex min-w-0 items-center gap-1">
+            <input
+              type="text"
+              disabled={disabled}
+              maxLength={CHROMA_KEY_PRESET_NAME_MAX}
+              value={presetNameDraft}
+              data-testid="keyer-preset-name-input"
+              placeholder="設定名（例: スタジオ緑・髪優先）"
+              aria-label="自作設定の名前"
+              onChange={(e) => setPresetNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  handleSaveCustomPreset();
+                }
+              }}
+              className={`min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+            />
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="keyer-preset-draft-fav-toggle"
+              aria-pressed={presetFavDraft}
+              title="保存時にお気に入り固定"
+              aria-label="保存時にお気に入り固定"
+              onClick={() => setPresetFavDraft((prev) => !prev)}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border transition-colors ${DISABLED_CONTROL_CLS} ${
+                presetFavDraft
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--status-warn)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Star className="h-3 w-3" strokeWidth={1.75} />
+            </button>
+          </div>
+          <div className="flex min-w-0 items-center gap-1">
+            <input
+              type="text"
+              disabled={disabled}
+              maxLength={CHROMA_KEY_PRESET_NOTE_MAX}
+              value={presetNoteDraft}
+              data-testid="keyer-preset-note-input"
+              placeholder="撮影メモ（照明条件・注意点など）"
+              aria-label="撮影メモ"
+              onChange={(e) => setPresetNoteDraft(e.target.value)}
+              className={`min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+            />
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="keyer-preset-save-button"
+              onClick={handleSaveCustomPreset}
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 py-1 text-[10px] font-medium text-[var(--accent-on-solid)] transition-opacity ${DISABLED_CONTROL_CLS}`}
+            >
+              <Save className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+              保存
+            </button>
+          </div>
+        </div>
+
+        {presetFeedback && (
+          <p
+            data-testid="keyer-preset-feedback"
+            role={presetFeedback.kind === "error" ? "alert" : "status"}
+            className={`m-0 rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+              presetFeedback.kind === "error"
+                ? "border-[var(--status-danger)] bg-[var(--status-danger)] text-[var(--status-danger-on-solid)] font-medium"
+                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+            }`}
+          >
+            {presetFeedback.text}
+          </p>
+        )}
+
+        {/* Search & Favorites Filter */}
+        <div className="flex min-w-0 items-center gap-1">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-1.5 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
+              strokeWidth={1.75}
+            />
+            <input
+              type="search"
+              disabled={disabled}
+              value={presetSearchQuery}
+              data-testid="keyer-preset-search-input"
+              placeholder="設定名・メモ・色で検索"
+              aria-label="自作設定を検索"
+              onChange={(e) => setPresetSearchQuery(e.target.value)}
+              className={`w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1 pr-1.5 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="keyer-preset-fav-filter"
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly((prev) => !prev)}
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
+              favoritesOnly
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Star className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            お気に入り
+          </button>
+        </div>
+
+        {/* Custom Preset List */}
+        {filteredCustomPresets.length === 0 ? (
+          <p
+            data-testid="keyer-custom-presets-empty"
+            className="m-0 rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+          >
+            {presetStore.presets.length === 0
+              ? "まだ自作設定がありません。現在の調整を名前付きで保存できます。"
+              : "条件に一致する自作設定はありません。"}
+          </p>
+        ) : (
+          <ul
+            data-testid="keyer-custom-presets-list"
+            className="m-0 flex max-h-48 list-none flex-col gap-1 overflow-y-auto p-0"
+          >
+            {filteredCustomPresets.map((preset) => {
+              const isFav = favoriteIdSet.has(preset.id);
+              const modeBadge = preset.params.mode === "chroma" ? "クロマ" : "ルマ";
+              return (
+                <li
+                  key={preset.id}
+                  data-testid="keyer-custom-preset-item"
+                  className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="h-3 w-3 shrink-0 rounded-[2px] border border-[var(--border-default)]"
+                      style={{
+                        backgroundColor:
+                          preset.params.mode === "chroma"
+                            ? preset.params.keyColorHex
+                            : preset.params.lumaMode === "white"
+                              ? "var(--text-primary)"
+                              : "var(--bg-canvas)",
+                      }}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-[10px] font-medium text-[var(--text-primary)]">
+                      {preset.name}
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+                      {modeBadge}
+                    </span>
+                  </div>
+                  {preset.note && (
+                    <p className="m-0 break-words text-[10px] leading-snug text-[var(--text-muted)]">
+                      {preset.note}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="keyer-custom-preset-fav-button"
+                      aria-pressed={isFav}
+                      title={isFav ? "お気に入り固定を解除" : "お気に入り固定する"}
+                      aria-label={`${preset.name}をお気に入り切替`}
+                      onClick={() => chromaKeyPresetActions.toggleFavorite(preset.id)}
+                      className={`flex h-5 w-5 items-center justify-center rounded-[2px] border transition-colors ${DISABLED_CONTROL_CLS} ${
+                        isFav
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--status-warn)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Star className="h-2.5 w-2.5" strokeWidth={1.75} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="keyer-custom-preset-apply-button"
+                      onClick={() => handleApplyCustomPreset(preset)}
+                      className={`whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-active)] ${DISABLED_CONTROL_CLS}`}
+                    >
+                      適用
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="keyer-custom-preset-delete-button"
+                      title={`${preset.name}を削除`}
+                      aria-label={`${preset.name}を削除`}
+                      onClick={() => {
+                        chromaKeyPresetActions.deletePreset(preset.id);
+                        setPresetFeedback({
+                          kind: "ok",
+                          text: `「${preset.name}」を削除しました。`,
+                        });
+                      }}
+                      className={`flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-colors hover:border-[var(--status-danger)] hover:bg-[var(--status-danger)] hover:text-[var(--status-danger-on-solid)] ${DISABLED_CONTROL_CLS}`}
+                    >
+                      <Trash2 className="h-2.5 w-2.5" strokeWidth={1.75} />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {/* JSON Pack Export / Import Drawer */}
+        {exchangeOpen && (
+          <div
+            data-testid="keyer-exchange-drawer"
+            className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
+                設定集の共有データ（JSON）
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="keyer-export-json-button"
+                  onClick={handleExportPresetsJson}
+                  className={`flex items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_CONTROL_CLS}`}
+                >
+                  <Download className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+                  書き出し
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled || !exportJsonText}
+                  data-testid="keyer-copy-json-button"
+                  onClick={handleCopyExportJson}
+                  className={`whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+                >
+                  複製
+                </button>
+              </div>
+            </div>
+
+            {exportJsonText && (
+              <textarea
+                readOnly
+                rows={4}
+                disabled={disabled}
+                value={exportJsonText}
+                data-testid="keyer-export-json-textarea"
+                aria-label="書き出した設定データ"
+                className={`font-timecode w-full resize-y rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none ${DISABLED_CONTROL_CLS}`}
+              />
+            )}
+
+            <div className="flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <label
+                  htmlFor="keyer-import-policy-select"
+                  className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]"
+                >
+                  重複時の扱い
+                </label>
+                <select
+                  id="keyer-import-policy-select"
+                  disabled={disabled}
+                  value={importPolicy}
+                  data-testid="keyer-import-policy-select"
+                  onChange={(e) => setImportPolicy(e.target.value as ChromaKeyPresetConflictPolicy)}
+                  className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名追加</option>
+                </select>
+              </div>
+              <textarea
+                rows={3}
+                disabled={disabled}
+                value={importJsonText}
+                data-testid="keyer-import-json-textarea"
+                placeholder="受け取った JSON 設定データを貼り付け"
+                aria-label="取り込む設定データ"
+                onChange={(e) => setImportJsonText(e.target.value)}
+                className={`font-timecode w-full resize-y rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
+              />
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="keyer-import-json-button"
+                onClick={handleImportPresetsJson}
+                className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)] ${DISABLED_CONTROL_CLS}`}
+              >
+                <Upload className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+                設定を取り込む
+              </button>
+            </div>
+
+            {exchangeFeedback && (
+              <p
+                data-testid="keyer-exchange-feedback"
+                role={exchangeFeedback.kind === "error" ? "alert" : "status"}
+                className={`m-0 rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+                  exchangeFeedback.kind === "error"
+                    ? "border-[var(--status-danger)] bg-[var(--status-danger)] text-[var(--status-danger-on-solid)] font-medium"
+                    : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                }`}
+              >
+                {exchangeFeedback.text}
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
