@@ -269,9 +269,13 @@ fn apply_reframe_mode_to_tracks(
             let primary_track_id = sequence.tracks[primary_idx].id.clone();
             let mut bg_clips = Vec::new();
             let mut mirrored_ramps = Vec::new();
+            let mut mirrored_image_sequences = Vec::new();
+            let mut mirrored_source_fps = Vec::new();
 
             {
                 let speed_ramps = &sequence.speed_ramps;
+                let image_sequences = &sequence.clip_image_sequences;
+                let source_fps_map = &sequence.clip_source_fps;
                 let track = &mut sequence.tracks[primary_idx];
                 track.default_fit_mode = Some(ClipFitMode::Contain);
                 for clip in &mut track.clips {
@@ -315,8 +319,14 @@ fn apply_reframe_mode_to_tracks(
                         });
                         if let Some(ramp) = speed_ramps.iter().find(|r| r.clip_id == clip.id) {
                             let mut bg_ramp = ramp.clone();
-                            bg_ramp.clip_id = bg_id;
+                            bg_ramp.clip_id = bg_id.clone();
                             mirrored_ramps.push(bg_ramp);
+                        }
+                        if let Some(seq_spec) = image_sequences.get(&clip.id) {
+                            mirrored_image_sequences.push((bg_id.clone(), seq_spec.clone()));
+                        }
+                        if let Some(&src_fps) = source_fps_map.get(&clip.id) {
+                            mirrored_source_fps.push((bg_id.clone(), src_fps));
                         }
                         bg_clips.push(bg_clip);
                     }
@@ -325,6 +335,12 @@ fn apply_reframe_mode_to_tracks(
 
             if !bg_clips.is_empty() {
                 sequence.speed_ramps.extend(mirrored_ramps);
+                for (bg_id, seq_spec) in mirrored_image_sequences {
+                    sequence.clip_image_sequences.insert(bg_id, seq_spec);
+                }
+                for (bg_id, src_fps) in mirrored_source_fps {
+                    sequence.clip_source_fps.insert(bg_id, src_fps);
+                }
                 let bg_track = TimelineTrack {
                     id: BLUR_FILL_TRACK_ID.to_string(),
                     name: "Reframe Blur Backdrop".to_string(),
