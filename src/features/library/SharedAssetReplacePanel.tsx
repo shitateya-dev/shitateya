@@ -3,13 +3,20 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Download,
   Lock,
   Plus,
+  Redo2,
   RefreshCw,
   RotateCcw,
+  Search,
+  Share2,
+  Undo2,
   Unlock,
+  Upload,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   AssetLibraryEntryDto_Serialize,
@@ -34,6 +41,22 @@ import {
   saveSharedAssetReplaceDoc,
   setUsagePinned,
 } from "./sharedAssetReplaceEngine";
+import {
+  createEmptyReplaceUndoStack,
+  exportSharedAssetReplaceCsv,
+  exportSharedAssetReplaceJson,
+  exportSharedAssetReplaceMarkdown,
+  filterAssetHistory,
+  filterAssetUsages,
+  importSharedAssetReplacePlan,
+  pushReplaceUndoSnapshot,
+  type ReplaceDocUndoStack,
+  type ReplaceDuplicatePolicy,
+  redoReplaceDoc,
+  SHARED_ASSET_REPLACE_HISTORY_LIMIT,
+  type UsageFilterStatus,
+  undoReplaceDoc,
+} from "./sharedAssetReplaceExport";
 
 export interface SharedAssetReplacePanelProps {
   asset: AssetLibraryEntryDto_Serialize;
@@ -106,11 +129,30 @@ export function SharedAssetReplacePanel({
   const [feedback, setFeedback] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(
     null,
   );
+  const [undoStack, setUndoStack] = useState<ReplaceDocUndoStack>(() =>
+    createEmptyReplaceUndoStack(),
+  );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterStatus, setFilterStatus] = useState<UsageFilterStatus>("all");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareText, setShareText] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<ReplaceDuplicatePolicy>("skip");
+  const [planAnnotations, setPlanAnnotations] = useState<readonly string[]>([]);
+  const prevScopeKeyRef = useRef(`${projectId}:${asset.id}`);
 
-  // Keep synced with localStorage on mount (parent passes key={`${projectId}:${asset.id}`})
+  // Keep synced with localStorage on mount and reset panel-local history on scope switch
   useEffect(() => {
+    const scopeKey = `${projectId}:${asset.id}`;
+    if (prevScopeKeyRef.current !== scopeKey) {
+      prevScopeKeyRef.current = scopeKey;
+      setUndoStack(createEmptyReplaceUndoStack());
+      setSelectedKeys([]);
+      setSearchQuery("");
+      setFilterStatus("all");
+      setPlanAnnotations([]);
+    }
     setDoc(loadSharedAssetReplaceDoc());
-  }, []);
+  }, [projectId, asset.id]);
 
   const versions = useMemo(() => getAssetVersions(doc, projectId, asset), [doc, projectId, asset]);
   const usages = useMemo(
@@ -142,9 +184,32 @@ export function SharedAssetReplacePanel({
     }
   }, [versions, targetVersionId]);
 
-  const commitDoc = (next: SharedAssetReplaceStoreDoc) => {
+  const commitDoc = (next: SharedAssetReplaceStoreDoc, undoLabel?: string) => {
+    if (undoLabel) {
+      setUndoStack((prev) =>
+        pushReplaceUndoSnapshot(prev, doc, undoLabel, SHARED_ASSET_REPLACE_HISTORY_LIMIT),
+      );
+    }
     setDoc(next);
     saveSharedAssetReplaceDoc(next);
+  };
+
+  const handlePanelUndo = () => {
+    const res = undoReplaceDoc(undoStack, doc);
+    if (!res) return;
+    setUndoStack(res.nextStack);
+    setDoc(res.nextDoc);
+    saveSharedAssetReplaceDoc(res.nextDoc);
+    setFeedback({ tone: "ok", text: `「${res.label}」を取り消しました。` });
+  };
+
+  const handlePanelRedo = () => {
+    const res = redoReplaceDoc(undoStack, doc);
+    if (!res) return;
+    setUndoStack(res.nextStack);
+    setDoc(res.nextDoc);
+    saveSharedAssetReplaceDoc(res.nextDoc);
+    setFeedback({ tone: "ok", text: `「${res.label}」を進め直しました。` });
   };
 
   const handleToggleSelect = (usageKey: string, pinned: boolean) => {
@@ -159,7 +224,7 @@ export function SharedAssetReplacePanel({
     if (!usage) return;
     const nextPinned = !currentPinned;
     const nextDoc = setUsagePinned(doc, projectId, usage, nextPinned);
-    commitDoc(nextDoc);
+    commitDoc(nextDoc, `${usage.displayLabel}を${nextPinned ? "固定" : "固定解除"}`);
     if (nextPinned) {
       setSelectedKeys((prev) => prev.filter((k) => k !== usageKey));
       setFeedback({ tone: "ok", text: `「${usage.displayLabel}」を固定しました。` });
@@ -177,7 +242,7 @@ export function SharedAssetReplacePanel({
       setFeedback({ tone: "error", text: result.error });
       return;
     }
-    commitDoc(result.doc);
+    commitDoc(result.doc, `新版 ${result.version.label} 登録`);
     setTargetVersionId(result.version.versionId);
     setNewVersionPath("");
     setNewVersionReason("");
@@ -206,7 +271,7 @@ export function SharedAssetReplacePanel({
       setConfirmOpen(false);
       return;
     }
-    commitDoc(res.doc);
+    commitDoc(res.doc, `${res.historyEntry.targetVersionLabel} へ更新`);
     await syncPatchesToStudioTimeline(studio, projectId, res.patches, onTimelineUpdated);
     setSelectedKeys([]);
     setReplaceReason("");
@@ -227,12 +292,76 @@ export function SharedAssetReplacePanel({
       setFeedback({ tone: "warn", text: res.error });
       return;
     }
-    commitDoc(res.doc);
+    commitDoc(res.doc, `${res.revertedEntry.targetVersionLabel} の巻き戻し`);
     await syncPatchesToStudioTimeline(studio, projectId, res.patches, onTimelineUpdated);
     setFeedback({
       tone: "ok",
       text: `${res.revertedEntry.targetVersionLabel} への更新を元に戻しました。`,
     });
+  };
+
+  const reportInput = useMemo(
+    () => ({
+      assetTitle: asset.title,
+      versions,
+      usages,
+      combination,
+      history: projectHistory,
+      bibleImpacts,
+    }),
+    [asset.title, versions, usages, combination, projectHistory, bibleImpacts],
+  );
+
+  const hasBibleImpact = bibleImpacts.length > 0;
+  const pinnedUsageLabels = useMemo(
+    () => new Set(usages.filter((u) => u.pinned).map((u) => u.displayLabel)),
+    [usages],
+  );
+  const filteredUsages = useMemo(
+    () => filterAssetUsages(usages, { query: searchQuery, status: filterStatus, hasBibleImpact }),
+    [usages, searchQuery, filterStatus, hasBibleImpact],
+  );
+  const filteredHistory = useMemo(
+    () =>
+      filterAssetHistory(projectHistory, {
+        query: searchQuery,
+        status: filterStatus,
+        pinnedUsageLabels,
+        hasBibleImpact,
+      }),
+    [projectHistory, searchQuery, filterStatus, pinnedUsageLabels, hasBibleImpact],
+  );
+
+  const handleExportReport = (format: "md" | "csv" | "json") => {
+    if (format === "md") {
+      setShareText(exportSharedAssetReplaceMarkdown(reportInput));
+      setFeedback({
+        tone: "ok",
+        text: "影響一覧（Markdown・内部識別子と絶対パスなし）を書き出しました。",
+      });
+      return;
+    }
+    if (format === "csv") {
+      setShareText(exportSharedAssetReplaceCsv(reportInput));
+      setFeedback({
+        tone: "ok",
+        text: "影響一覧（CSV・UTF-8 BOM および数式対策付き）を書き出しました。",
+      });
+      return;
+    }
+    setShareText(exportSharedAssetReplaceJson(reportInput));
+    setFeedback({
+      tone: "ok",
+      text: "共有計画データ（JSON・内部識別子と絶対パスなし）を書き出しました。",
+    });
+  };
+
+  const handleImportPlan = () => {
+    const res = importSharedAssetReplacePlan(doc, projectId, usages, shareText, duplicatePolicy);
+    setFeedback({ tone: res.ok ? "ok" : "warn", text: res.message });
+    if (!res.ok) return;
+    commitDoc(res.nextDoc, "共有計画の取り込み");
+    setPlanAnnotations(res.plannedAnnotations);
   };
 
   const handleReplaceSampleAsNewRevision = (entryId: string) => {
@@ -276,18 +405,215 @@ export function SharedAssetReplacePanel({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="asset-replace-history-undo-btn"
+            disabled={undoStack.past.length === 0}
+            onClick={handlePanelUndo}
+            title="差し替え・固定操作を1つ戻す"
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Undo2 className="h-3 w-3 shrink-0" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="asset-replace-history-redo-btn"
+            disabled={undoStack.future.length === 0}
+            onClick={handlePanelRedo}
+            title="取り消した操作を進め直す"
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Redo2 className="h-3 w-3 shrink-0" />
+            <span>進む</span>
+          </button>
+          <button
+            type="button"
+            data-testid="asset-replace-share-toggle-btn"
+            aria-expanded={shareOpen}
+            onClick={() => setShareOpen((prev) => !prev)}
+            className={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+              shareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Share2 className="h-3 w-3 shrink-0" />
+            <span>書出・共有</span>
+          </button>
           <span
             data-testid="asset-replace-usage-count"
-            className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--text-primary)]"
+            className="shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--text-primary)]"
           >
             使用箇所 {usages.length} か所
           </span>
           <span
             data-testid="asset-replace-version-count"
-            className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+            className="shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
           >
             登録版 {versions.length} 件
           </span>
+        </div>
+      </div>
+
+      {shareOpen && (
+        <section
+          data-testid="asset-replace-share-drawer"
+          className="space-y-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="asset-replace-export-md-btn"
+                onClick={() => handleExportReport("md")}
+                className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-3 w-3 shrink-0" />
+                <span>MD書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="asset-replace-export-csv-btn"
+                onClick={() => handleExportReport("csv")}
+                className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-3 w-3 shrink-0" />
+                <span>CSV書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="asset-replace-export-json-btn"
+                onClick={() => handleExportReport("json")}
+                className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-3 w-3 shrink-0" />
+                <span>JSON書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="asset-replace-import-json-btn"
+                onClick={handleImportPlan}
+                className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+              >
+                <Upload className="h-3 w-3 shrink-0" />
+                <span>JSON読込</span>
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+              <span className="shrink-0 text-[var(--text-muted)]">重複時:</span>
+              {(
+                [
+                  { key: "skip", label: "スキップ" },
+                  { key: "overwrite", label: "上書き" },
+                  { key: "rename", label: "別名追加" },
+                ] as const
+              ).map((item) => {
+                const active = duplicatePolicy === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid={`asset-replace-dup-${item.key}`}
+                    aria-pressed={active}
+                    onClick={() => setDuplicatePolicy(item.key)}
+                    className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors ${
+                      active
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <textarea
+            data-testid="asset-replace-share-textarea"
+            aria-label="共有影響表テキスト"
+            rows={4}
+            value={shareText}
+            onChange={(e) => setShareText(e.target.value)}
+            placeholder="書き出した影響表（Markdown・CSV・JSON）、または受け取った共有JSONをここへ貼り付け"
+            className="w-full resize-y rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+          {planAnnotations.length > 0 && (
+            <div
+              data-testid="asset-replace-plan-annotations"
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
+            >
+              別名候補メモ: {planAnnotations.join("、")}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Search & Status Filter Bar */}
+      <div
+        data-testid="asset-replace-filter-bar"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5"
+      >
+        <div className="relative min-w-[160px] flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            data-testid="asset-replace-search-input"
+            aria-label="使用箇所・履歴を検索"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="場面名・版名・変更理由で検索"
+            className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              { key: "all", label: "すべて" },
+              { key: "pinned", label: "固定済み" },
+              { key: "unpinned", label: "未固定" },
+              { key: "bible_impact", label: "設定影響あり" },
+            ] as const
+          ).map((item) => {
+            const active = filterStatus === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                data-testid={`asset-replace-filter-${item.key}`}
+                aria-pressed={active}
+                onClick={() => setFilterStatus(item.key)}
+                className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                  active
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+          <span
+            data-testid="asset-replace-filter-count"
+            className="shrink-0 whitespace-nowrap px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
+          >
+            表示 {filteredUsages.length} / {usages.length} か所・履歴 {filteredHistory.length} /{" "}
+            {projectHistory.length} 件
+          </span>
+          {(searchQuery.length > 0 || filterStatus !== "all") && (
+            <button
+              type="button"
+              data-testid="asset-replace-filter-clear-btn"
+              onClick={() => {
+                setSearchQuery("");
+                setFilterStatus("all");
+              }}
+              className="inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-2.5 w-2.5 shrink-0" />
+              <span>解除</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -297,7 +623,7 @@ export function SharedAssetReplacePanel({
           data-testid="asset-replace-feedback"
           className={`flex items-start gap-1.5 rounded-[4px] border px-2.5 py-1.5 text-[10.5px] leading-snug ${
             feedback.tone === "error"
-              ? "border-[var(--status-danger)] bg-[var(--bg-surface)] text-[var(--status-danger)]"
+              ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
               : feedback.tone === "warn"
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -332,9 +658,16 @@ export function SharedAssetReplacePanel({
           >
             この素材を使っている場面はありません
           </div>
+        ) : filteredUsages.length === 0 ? (
+          <div
+            data-testid="asset-replace-empty-usages-filtered"
+            className="rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-3 text-center text-[10.5px] text-[var(--text-muted)]"
+          >
+            条件に一致する使用箇所はありません。
+          </div>
         ) : (
           <ul data-testid="asset-replace-usage-list" className="m-0 list-none space-y-1 p-0">
-            {usages.map((u) => {
+            {filteredUsages.map((u) => {
               const checked = selectedKeys.includes(u.usageKey) && !u.pinned;
               return (
                 <li
@@ -343,7 +676,7 @@ export function SharedAssetReplacePanel({
                   data-usage-pinned={u.pinned ? "true" : "false"}
                   className={`flex flex-wrap items-center justify-between gap-2 rounded-[3px] border px-2 py-1.5 ${
                     u.pinned
-                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]/50"
+                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]"
                       : checked
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
@@ -356,7 +689,7 @@ export function SharedAssetReplacePanel({
                       disabled={u.pinned}
                       checked={checked}
                       onChange={() => handleToggleSelect(u.usageKey, u.pinned)}
-                      className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:opacity-45"
+                      className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -471,7 +804,7 @@ export function SharedAssetReplacePanel({
             data-testid="asset-replace-open-confirm-btn"
             disabled={selectedUpdatable.length === 0 || !targetVersion}
             onClick={() => setConfirmOpen(true)}
-            className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:hover:brightness-100"
+            className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
           >
             <RefreshCw className="h-3 w-3" />
             <span>
@@ -505,7 +838,7 @@ export function SharedAssetReplacePanel({
                 ))}
               </ul>
             </div>
-            <div className="rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]/50 p-2">
+            <div className="rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] p-2">
               <div className="mb-1 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
                 更新しない固定場面（{pinnedExcluded.length} か所）
               </div>
@@ -534,7 +867,7 @@ export function SharedAssetReplacePanel({
               type="button"
               data-testid="asset-replace-confirm-exec-btn"
               onClick={() => void handleExecuteReplace()}
-              className="rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+              className="shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
             >
               差し替えを実行
             </button>
@@ -581,9 +914,16 @@ export function SharedAssetReplacePanel({
           </h4>
           {projectHistory.length === 0 ? (
             <div className="text-[10px] text-[var(--text-muted)]">まだ差し替え履歴はありません</div>
+          ) : filteredHistory.length === 0 ? (
+            <div
+              data-testid="asset-replace-empty-history-filtered"
+              className="text-[10px] text-[var(--text-muted)]"
+            >
+              条件に一致する更新履歴はありません。
+            </div>
           ) : (
             <ul className="m-0 list-none space-y-1 p-0 text-[10px]">
-              {projectHistory.map((h) => {
+              {filteredHistory.map((h) => {
                 const isLatestActive = h.id === latestActiveHistoryId;
                 return (
                   <li
