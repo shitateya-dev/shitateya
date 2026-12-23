@@ -3305,12 +3305,14 @@ export function PhotoInspector({
               )}
             </span>
           </summary>
-          <PerspectiveRulerPanel
-            projectId={project?.id ?? null}
-            canvasWidth={project?.canvas.width ?? 1920}
-            canvasHeight={project?.canvas.height ?? 1080}
-            disabled={!project || !perspectiveRulerVisible || !perspectiveRulerOpen}
-          />
+          {perspectiveRulerVisible && (
+            <PerspectiveRulerPanel
+              projectId={project?.id ?? null}
+              canvasWidth={project?.canvas.width ?? 1920}
+              canvasHeight={project?.canvas.height ?? 1080}
+              disabled={!project || !perspectiveRulerOpen}
+            />
+          )}
         </details>
 
         {/* Unified Non-Destructive Crop / Straighten / 90° Rotate / Flip Studio Section */}
