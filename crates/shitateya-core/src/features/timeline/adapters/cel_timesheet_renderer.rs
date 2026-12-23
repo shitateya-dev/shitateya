@@ -3,7 +3,7 @@
 //! Both preview PNG frames and real FFmpeg MP4 exports call `composite_cel_timesheet_frame_rgba`
 //! so every frame is evaluated identically with strict step (non-interpolated) cell selection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -60,10 +60,31 @@ pub fn export_cel_timesheet_mp4_with_speed(
     speed_factor: f64,
 ) -> Result<(), TimelineError> {
     sheet.validate()?;
+    if width == 0 || height == 0 {
+        return Err(TimelineError::InvalidSpec(
+            "Render dimensions must be positive".to_string(),
+        ));
+    }
     if output_frame_count == 0 {
         return Err(TimelineError::InvalidSpec(
             "output_frame_count must be positive".to_string(),
         ));
+    }
+    let mut source_indices: Vec<u32> = Vec::with_capacity(output_frame_count as usize);
+    let mut checked_src_indices: BTreeSet<u32> = BTreeSet::new();
+    for out_idx in 0..output_frame_count {
+        let src_idx = map_output_frame_to_source_frame(out_idx, speed_factor, sheet.total_frames)?;
+        if checked_src_indices.insert(src_idx) {
+            for hit in sheet.evaluate_frame(src_idx)? {
+                if !Path::new(&hit.asset_path).is_file() {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Failed to decode cel image '{}': file not found",
+                        hit.asset_path
+                    )));
+                }
+            }
+        }
+        source_indices.push(src_idx);
     }
     let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
         .map_err(|err| TimelineError::InvalidSpec(format!("ffmpeg binary unavailable: {err}")))?;
@@ -102,14 +123,12 @@ pub fn export_cel_timesheet_mp4_with_speed(
         .map_err(|err| TimelineError::InvalidSpec(format!("Failed to spawn ffmpeg: {err}")))?;
 
     let mut cache: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
-    {
+    let write_result: Result<(), TimelineError> = (|| {
         let stdin = child
             .stdin
             .as_mut()
             .ok_or_else(|| TimelineError::InvalidSpec("Failed to open ffmpeg stdin".to_string()))?;
-        for out_idx in 0..output_frame_count {
-            let src_idx =
-                map_output_frame_to_source_frame(out_idx, speed_factor, sheet.total_frames)?;
+        for (out_idx, src_idx) in source_indices.into_iter().enumerate() {
             let raw_buf = if let Some(cached) = cache.get(&src_idx) {
                 cached
             } else {
@@ -121,11 +140,21 @@ pub fn export_cel_timesheet_mp4_with_speed(
                 TimelineError::InvalidSpec(format!("Failed to write frame {out_idx}: {err}"))
             })?;
         }
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = child.stdin.take();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(output_path);
+        return Err(err);
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|err| TimelineError::InvalidSpec(format!("Failed to wait on ffmpeg: {err}")))?;
+    let output = child.wait_with_output().map_err(|err| {
+        let _ = std::fs::remove_file(output_path);
+        TimelineError::InvalidSpec(format!("Failed to wait on ffmpeg: {err}"))
+    })?;
     if !output.status.success() {
+        let _ = std::fs::remove_file(output_path);
         return Err(TimelineError::InvalidSpec(format!(
             "ffmpeg failed: {}",
             String::from_utf8_lossy(&output.stderr)
