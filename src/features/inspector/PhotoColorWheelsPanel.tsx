@@ -1,4 +1,18 @@
-import { RotateCcw } from "lucide-react";
+import {
+  ArrowLeftRight,
+  BookmarkPlus,
+  ClipboardCopy,
+  ClipboardPaste,
+  Download,
+  Redo2,
+  RotateCcw,
+  Search,
+  Share2,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+} from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -24,6 +38,18 @@ import {
   type SetColorWheelsInput,
 } from "../../generated/bindings";
 import { photoProActions } from "../photo/photoProStore";
+import {
+  areWheelsParamsEqual,
+  countWheelsDiffFields,
+  exportPhotoWheelsPackJson,
+  filterWheelsLooks,
+  PHOTO_WHEELS_UNDO_LIMIT,
+  type PhotoWheelsCustomLook,
+  type PhotoWheelsDuplicateMode,
+  photoWheelsPresetActions,
+  usePhotoWheelsPresetStore,
+  type WheelsLookParams,
+} from "./photoColorWheelsPresetStore";
 
 export type PhotoColorWheelId = "lift" | "gamma" | "gain";
 
@@ -745,8 +771,10 @@ function SinglePhotoColorWheel({
   return (
     <div
       data-photo-color-wheel={meta.id}
-      className={`flex min-w-0 flex-col items-center rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 px-1 py-1.5 ${
-        disabled ? "opacity-50" : ""
+      className={`flex min-w-0 flex-col items-center rounded-[3px] border px-1 py-1.5 ${
+        disabled
+          ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)]"
+          : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/75"
       }`}
     >
       {/* Wheel Header + Individual Reset */}
@@ -755,7 +783,7 @@ function SinglePhotoColorWheel({
           <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
             {meta.label}
           </span>
-          <span className="hidden text-[8px] tracking-[0.03em] text-[var(--text-muted)] sm:inline">
+          <span className="hidden text-[10px] tracking-[0.03em] text-[var(--text-muted)] sm:inline">
             {meta.englishLabel}
           </span>
         </div>
@@ -768,7 +796,7 @@ function SinglePhotoColorWheel({
           className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] ${
             isModified
               ? "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              : "pointer-events-none opacity-25"
+              : "pointer-events-none text-[var(--select-fg-disabled)]"
           }`}
         >
           <RotateCcw className="h-2.5 w-2.5" strokeWidth={1.75} />
@@ -911,10 +939,10 @@ function SinglePhotoColorWheel({
                 onChange({ ...vector, luma: 0 });
               }
             }}
-            className="st-range absolute inset-0 h-full w-full opacity-95"
+            className="st-range absolute inset-0 h-full w-full"
           />
         </div>
-        <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] tabular-nums">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
           <span>Y</span>
           <span className="text-[var(--text-secondary)]">
             {formatSigned(displayedVector.luma, 2)}
@@ -923,14 +951,23 @@ function SinglePhotoColorWheel({
       </div>
 
       {/* Compact RGB Offset Readout */}
-      <div className="mt-0.5 grid w-full grid-cols-3 gap-0.5 text-center text-[8px] tabular-nums text-[var(--text-muted)]">
-        <span title={`R ${formatSigned(rgbOffset.r ?? 0, 2)}`} className="truncate text-[#e07070]">
+      <div className="mt-0.5 grid w-full grid-cols-3 gap-0 text-center text-[10px] tracking-tighter tabular-nums text-[var(--text-muted)]">
+        <span
+          title={`R ${formatSigned(rgbOffset.r ?? 0, 2)}`}
+          className="whitespace-nowrap text-[var(--axis-x-fg)]"
+        >
           {formatSigned(rgbOffset.r ?? 0, 2)}
         </span>
-        <span title={`G ${formatSigned(rgbOffset.g ?? 0, 2)}`} className="truncate text-[#58c488]">
+        <span
+          title={`G ${formatSigned(rgbOffset.g ?? 0, 2)}`}
+          className="whitespace-nowrap text-[var(--axis-y-fg)]"
+        >
           {formatSigned(rgbOffset.g ?? 0, 2)}
         </span>
-        <span title={`B ${formatSigned(rgbOffset.b ?? 0, 2)}`} className="truncate text-[#6fa4fa]">
+        <span
+          title={`B ${formatSigned(rgbOffset.b ?? 0, 2)}`}
+          className="whitespace-nowrap text-[var(--axis-z-fg)]"
+        >
           {formatSigned(rgbOffset.b ?? 0, 2)}
         </span>
       </div>
@@ -946,6 +983,33 @@ export interface PhotoColorWheelsPanelProps {
   onSyncColorWheels?: (input: SetColorWheelsInput) => void | Promise<void>;
 }
 
+interface PanelFeedback {
+  readonly tone: "ok" | "error";
+  readonly text: string;
+}
+
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+const ACTION_BTN_CLASS = `flex h-[22px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`;
+
+const DUP_MODE_OPTIONS: readonly {
+  readonly id: PhotoWheelsDuplicateMode;
+  readonly label: string;
+}[] = [
+  { id: "skip", label: "スキップ" },
+  { id: "overwrite", label: "上書き" },
+  { id: "rename", label: "別名追加" },
+] as const;
+
+function cloneWheelsState(wheels: PhotoColorWheelsState): PhotoColorWheelsState {
+  return {
+    lift: { ...wheels.lift },
+    gamma: { ...wheels.gamma },
+    gain: { ...wheels.gain },
+  };
+}
+
 export function PhotoColorWheelsPanel({
   studio,
   project: projectProp,
@@ -956,6 +1020,22 @@ export function PhotoColorWheelsPanel({
   const effectiveProject = projectProp !== undefined ? projectProp : studio.project;
   const projectKey = effectiveProject?.id ?? "__none__";
   const [localByProject, setLocalByProject] = useState<Record<string, PhotoColorWheelsState>>({});
+  const presetStore = usePhotoWheelsPresetStore();
+
+  const [undoPast, setUndoPast] = useState<readonly PhotoColorWheelsState[]>([]);
+  const [undoFuture, setUndoFuture] = useState<readonly PhotoColorWheelsState[]>([]);
+  const [slotA, setSlotA] = useState<PhotoColorWheelsState | null>(null);
+  const [slotB, setSlotB] = useState<PhotoColorWheelsState | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"a" | "b" | null>(null);
+
+  const [lookNameInput, setLookNameInput] = useState<string>("");
+  const [lookNoteInput, setLookNoteInput] = useState<string>("");
+  const [lookSearch, setLookSearch] = useState<string>("");
+  const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
+  const [shareOpen, setShareOpen] = useState<boolean>(false);
+  const [shareText, setShareText] = useState<string>("");
+  const [duplicateMode, setDuplicateMode] = useState<PhotoWheelsDuplicateMode>("skip");
+  const [feedback, setFeedback] = useState<PanelFeedback | null>(null);
 
   const activeWheels = useMemo<PhotoColorWheelsState>(() => {
     if (controlledWheels) return controlledWheels;
@@ -964,11 +1044,43 @@ export function PhotoColorWheelsPanel({
     return fromColorWheelsSpecDto(effectiveProject?.colorWheels);
   }, [controlledWheels, effectiveProject?.colorWheels, localByProject, projectKey]);
 
+  const lastEmittedRef = useRef<PhotoColorWheelsState | null>(null);
+  const latestWheelsRef = useRef<PhotoColorWheelsState>(activeWheels);
+  const prevProjectKeyRef = useRef<string>(projectKey);
+  latestWheelsRef.current = activeWheels;
+
+  // Isolate Undo/Redo and A/B snapshots from external changes without touching the parent inspector.
+  useEffect(() => {
+    const projectChanged = prevProjectKeyRef.current !== projectKey;
+    prevProjectKeyRef.current = projectKey;
+    const emitted = lastEmittedRef.current;
+    if (projectChanged || (emitted !== null && !areColorWheelsEqual(activeWheels, emitted))) {
+      setUndoPast([]);
+      setUndoFuture([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+    }
+    lastEmittedRef.current = cloneWheelsState(activeWheels);
+  }, [activeWheels, projectKey]);
+
   const isNeutral = areColorWheelsEqual(activeWheels, createDefaultPhotoColorWheels());
   const disabled = !effectiveProject;
 
-  const commitWheels = (next: PhotoColorWheelsState) => {
-    if (areColorWheelsEqual(next, activeWheels)) return;
+  const commitWheels = (next: PhotoColorWheelsState, recordUndo = true) => {
+    const before = latestWheelsRef.current;
+    if (areColorWheelsEqual(next, before)) return;
+    lastEmittedRef.current = cloneWheelsState(next);
+    if (recordUndo) {
+      setUndoPast((prev) => {
+        const merged = [...prev, cloneWheelsState(before)];
+        if (merged.length > PHOTO_WHEELS_UNDO_LIMIT) {
+          merged.splice(0, merged.length - PHOTO_WHEELS_UNDO_LIMIT);
+        }
+        return merged;
+      });
+      setUndoFuture([]);
+    }
     if (!controlledWheels) {
       setLocalByProject((prev) => ({
         ...prev,
@@ -1002,6 +1114,149 @@ export function PhotoColorWheelsPanel({
     commitWheels(createDefaultPhotoColorWheels());
   };
 
+  const handleUndo = () => {
+    if (disabled || undoPast.length === 0) return;
+    const target = undoPast[undoPast.length - 1];
+    setUndoPast((prev) => prev.slice(0, -1));
+    setUndoFuture((prev) =>
+      [cloneWheelsState(activeWheels), ...prev].slice(0, PHOTO_WHEELS_UNDO_LIMIT),
+    );
+    commitWheels(cloneWheelsState(target), false);
+    setFeedback({ tone: "ok", text: "直前のカラーホイール設定に戻しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || undoFuture.length === 0) return;
+    const target = undoFuture[0];
+    setUndoFuture((prev) => prev.slice(1));
+    setUndoPast((prev) =>
+      [...prev, cloneWheelsState(activeWheels)].slice(-PHOTO_WHEELS_UNDO_LIMIT),
+    );
+    commitWheels(cloneWheelsState(target), false);
+    setFeedback({ tone: "ok", text: "取り消したカラーホイール設定をやり直しました。" });
+  };
+
+  const handleCopy = () => {
+    if (disabled) return;
+    photoWheelsPresetActions.copyParams(activeWheels as WheelsLookParams);
+    setFeedback({ tone: "ok", text: "現在のカラーホイール設定をコピーしました。" });
+  };
+
+  const handlePaste = () => {
+    if (disabled || !presetStore.clipboard) return;
+    commitWheels(cloneWheelsState(presetStore.clipboard.params));
+    setFeedback({ tone: "ok", text: "コピー済みのカラーホイール設定を貼り付けました。" });
+  };
+
+  const handleCaptureSlotA = () => {
+    if (disabled) return;
+    setSlotA(cloneWheelsState(activeWheels));
+    setSlotB(null);
+    setActiveSlot("a");
+    setFeedback({ tone: "ok", text: "現在の設定を案Aとして控えました。" });
+  };
+
+  const handleToggleAb = () => {
+    if (disabled || !slotA) return;
+    if (activeSlot === "a" && slotB) {
+      setActiveSlot("b");
+      commitWheels(cloneWheelsState(slotB));
+      setFeedback({ tone: "ok", text: "案Bを表示中です。" });
+      return;
+    }
+    if (activeSlot === "a" && areWheelsParamsEqual(slotA, activeWheels)) {
+      setFeedback({ tone: "ok", text: "案Aと現在の設定に差分がありません。" });
+      return;
+    }
+    setSlotB(cloneWheelsState(activeWheels));
+    setActiveSlot("a");
+    commitWheels(cloneWheelsState(slotA));
+    setFeedback({ tone: "ok", text: "案Aを表示中です。" });
+  };
+
+  const handleClearAb = () => {
+    if (disabled) return;
+    setSlotA(null);
+    setSlotB(null);
+    setActiveSlot(null);
+    setFeedback({ tone: "ok", text: "2案比較の控えを解除しました。" });
+  };
+
+  const handleSaveLook = () => {
+    if (disabled) return;
+    const result = photoWheelsPresetActions.saveLook(
+      lookNameInput,
+      lookNoteInput,
+      activeWheels as WheelsLookParams,
+    );
+    if (!result.ok || !result.look) {
+      setFeedback({ tone: "error", text: result.error ?? "ルックを保存できませんでした。" });
+      return;
+    }
+    setLookNameInput("");
+    setLookNoteInput("");
+    setFeedback({ tone: "ok", text: `自作ルック「${result.look.name}」を保存しました。` });
+  };
+
+  const handleApplyLook = (look: PhotoWheelsCustomLook) => {
+    if (disabled) return;
+    commitWheels(cloneWheelsState(look.params));
+    setFeedback({ tone: "ok", text: `自作ルック「${look.name}」を適用しました。` });
+  };
+
+  const handleToggleFavorite = (look: PhotoWheelsCustomLook) => {
+    if (disabled) return;
+    const fav = photoWheelsPresetActions.toggleFavorite(look.id);
+    setFeedback({
+      tone: "ok",
+      text: fav
+        ? `「${look.name}」をお気に入りに固定しました。`
+        : `「${look.name}」のお気に入りを解除しました。`,
+    });
+  };
+
+  const handleDeleteLook = (look: PhotoWheelsCustomLook) => {
+    if (disabled) return;
+    if (photoWheelsPresetActions.deleteLook(look.id)) {
+      setFeedback({ tone: "ok", text: `自作ルック「${look.name}」を削除しました。` });
+    }
+  };
+
+  const handleExportPack = () => {
+    if (disabled) return;
+    const exported = exportPhotoWheelsPackJson(presetStore.looks);
+    if (!exported.ok || !exported.json) {
+      setFeedback({ tone: "error", text: exported.error ?? "書き出しに失敗しました。" });
+      return;
+    }
+    setShareText(exported.json);
+    setFeedback({
+      tone: "ok",
+      text: `自作ルック ${exported.count ?? 0}件を共有用データに書き出しました。`,
+    });
+  };
+
+  const handleImportPack = () => {
+    if (disabled) return;
+    const result = photoWheelsPresetActions.importPackJson(shareText, duplicateMode);
+    setFeedback({ tone: result.ok ? "ok" : "error", text: result.message });
+  };
+
+  const filteredLooks = useMemo(
+    () => filterWheelsLooks(presetStore.looks, lookSearch, favoritesOnly),
+    [favoritesOnly, lookSearch, presetStore.looks],
+  );
+
+  const abDiffCount = useMemo(() => {
+    if (!slotA) return 0;
+    if (activeSlot === "a" && slotB) {
+      return countWheelsDiffFields(slotA, slotB);
+    }
+    return countWheelsDiffFields(slotA, activeWheels);
+  }, [activeSlot, activeWheels, slotA, slotB]);
+
+  const hasClipboard = presetStore.clipboard !== null;
+
   return (
     <div data-testid="photo-color-wheels-panel" className="space-y-2 px-2 py-2">
       {/* Status & Global Reset Bar */}
@@ -1011,7 +1266,7 @@ export function PhotoColorWheelsPanel({
             3-way プライマリ
           </span>
           <span
-            className={`rounded-[2px] px-1 py-0 text-[9px] font-medium ${
+            className={`rounded-[2px] px-1 py-0 text-[10px] font-medium ${
               isNeutral
                 ? "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                 : "border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1027,12 +1282,216 @@ export function PhotoColorWheelsPanel({
           onClick={handleResetAll}
           aria-label="3-way カラーホイールをすべてリセット"
           title="Lift / Gamma / Gain をすべて初期化"
-          className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          className={`flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
         >
           <RotateCcw className="h-2.5 w-2.5" />
           <span>全リセット</span>
         </button>
       </div>
+
+      {/* Compact History / Copy-Paste / A-B Compare / Share Toolbar */}
+      <div
+        data-testid="photo-wheels-ops-toolbar"
+        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
+      >
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            data-testid="photo-wheels-undo-btn"
+            disabled={disabled || undoPast.length === 0}
+            title="直前のカラーホイール設定に戻す"
+            onClick={handleUndo}
+            className={ACTION_BTN_CLASS}
+          >
+            <Undo2 className="h-2.5 w-2.5 shrink-0" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="photo-wheels-redo-btn"
+            disabled={disabled || undoFuture.length === 0}
+            title="取り消した設定をやり直す"
+            onClick={handleRedo}
+            className={ACTION_BTN_CLASS}
+          >
+            <Redo2 className="h-2.5 w-2.5 shrink-0" />
+            <span>進む</span>
+          </button>
+          <button
+            type="button"
+            data-testid="photo-wheels-copy-btn"
+            disabled={disabled}
+            title="現在のカラーホイール設定をコピー"
+            onClick={handleCopy}
+            className={ACTION_BTN_CLASS}
+          >
+            <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
+            <span>コピー</span>
+          </button>
+          <button
+            type="button"
+            data-testid="photo-wheels-paste-btn"
+            disabled={disabled || !hasClipboard}
+            title={hasClipboard ? "コピーした設定を貼り付け" : "先に設定をコピーしてください"}
+            onClick={handlePaste}
+            className={ACTION_BTN_CLASS}
+          >
+            <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+            <span>貼付</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="photo-wheels-ab-capture-a-btn"
+            disabled={disabled}
+            onClick={handleCaptureSlotA}
+            className={`min-w-0 flex-1 ${ACTION_BTN_CLASS}`}
+          >
+            <BookmarkPlus className="h-2.5 w-2.5 shrink-0" />
+            <span>案A控え</span>
+          </button>
+          <button
+            type="button"
+            data-testid="photo-wheels-ab-switch-btn"
+            disabled={disabled || !slotA}
+            aria-pressed={activeSlot === "b"}
+            onClick={handleToggleAb}
+            className={`flex h-[22px] min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold transition-colors ${
+              slotA
+                ? activeSlot === "b"
+                  ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                  : "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
+            <span>{slotA ? (activeSlot === "a" ? "案A中" : "案B中") : "A/B"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="photo-wheels-share-toggle-btn"
+            aria-expanded={shareOpen}
+            disabled={disabled}
+            onClick={() => setShareOpen((prev) => !prev)}
+            className={`flex h-[22px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+              shareOpen
+                ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            <span>共有</span>
+          </button>
+        </div>
+
+        {slotA && (
+          <div className="flex items-center justify-between gap-1 pt-0.5">
+            <span
+              data-testid="photo-wheels-ab-diff-badge"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-[1px] text-[10px] font-semibold text-[var(--tone-amber-fg)]"
+            >
+              差分 {abDiffCount}項目
+            </span>
+            <button
+              type="button"
+              data-testid="photo-wheels-ab-clear-btn"
+              disabled={disabled}
+              onClick={handleClearAb}
+              className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              控え解除
+            </button>
+          </div>
+        )}
+      </div>
+
+      {feedback && (
+        <output
+          data-testid="photo-wheels-feedback"
+          className={`block rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+            feedback.tone === "error"
+              ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+              : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+          }`}
+        >
+          {feedback.text}
+        </output>
+      )}
+
+      {shareOpen && (
+        <div
+          data-testid="photo-wheels-exchange-drawer"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+        >
+          <div className="flex items-center justify-between gap-1">
+            <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+              ルックパック共有
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid="photo-wheels-export-pack-btn"
+                disabled={disabled}
+                onClick={handleExportPack}
+                className={ACTION_BTN_CLASS}
+              >
+                <Download className="h-2.5 w-2.5 shrink-0" />
+                <span>書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="photo-wheels-import-pack-btn"
+                disabled={disabled}
+                onClick={handleImportPack}
+                className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+              >
+                <Upload className="h-2.5 w-2.5 shrink-0" />
+                <span>取込</span>
+              </button>
+            </div>
+          </div>
+
+          <fieldset
+            className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+            aria-label="取り込み重複時の扱い"
+          >
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">重複時:</span>
+            {DUP_MODE_OPTIONS.map((mode) => {
+              const selected = duplicateMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  data-testid={`photo-wheels-dup-mode-${mode.id}`}
+                  aria-pressed={selected}
+                  disabled={disabled}
+                  onClick={() => setDuplicateMode(mode.id)}
+                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[10px] font-medium transition-colors ${
+                    selected
+                      ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  } ${DISABLED_BTN_CLASS}`}
+                >
+                  {mode.label}
+                </button>
+              );
+            })}
+          </fieldset>
+
+          <textarea
+            data-testid="photo-wheels-exchange-textarea"
+            value={shareText}
+            disabled={disabled}
+            rows={4}
+            onChange={(e) => setShareText(e.currentTarget.value)}
+            placeholder="共有用データを貼付、または「書出」で生成"
+            aria-label="カラーホイールルック共有データ"
+            className={`w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+          />
+        </div>
+      )}
 
       {/* 3-Way Lift / Gamma / Gain Interactive SVG Wheels */}
       <div className="grid grid-cols-3 gap-1">
@@ -1049,8 +1508,164 @@ export function PhotoColorWheelsPanel({
         ))}
       </div>
 
+      {/* Custom Looks */}
+      <div
+        data-testid="photo-wheels-custom-looks-section"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+      >
+        <div className="flex items-center justify-between gap-1">
+          <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+            自作カラールック
+          </span>
+          <span
+            data-testid="photo-wheels-custom-count"
+            className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)]"
+          >
+            {presetStore.looks.length} 件
+          </span>
+        </div>
+
+        <div className="space-y-1">
+          <input
+            type="text"
+            data-testid="photo-wheels-save-name-input"
+            value={lookNameInput}
+            disabled={disabled}
+            onChange={(e) => setLookNameInput(e.currentTarget.value)}
+            placeholder="ルック名（例: 夕景ティール&オレンジ）"
+            aria-label="保存するルック名"
+            className={`h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+          />
+          <input
+            type="text"
+            data-testid="photo-wheels-save-note-input"
+            value={lookNoteInput}
+            disabled={disabled}
+            onChange={(e) => setLookNoteInput(e.currentTarget.value)}
+            placeholder="用途メモ（例: 逆光ポートレート向け）"
+            aria-label="保存するルックメモ"
+            className={`h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+          />
+          <button
+            type="button"
+            data-testid="photo-wheels-save-look-btn"
+            disabled={disabled}
+            onClick={handleSaveLook}
+            className={`flex h-[22px] w-full items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+          >
+            現在のルックを保存
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <label className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-1.5 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              data-testid="photo-wheels-look-search"
+              value={lookSearch}
+              disabled={disabled}
+              onChange={(e) => setLookSearch(e.currentTarget.value)}
+              placeholder="名前・メモ検索"
+              aria-label="自作ルックを検索"
+              className={`h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+            />
+          </label>
+          <button
+            type="button"
+            data-testid="photo-wheels-favorites-filter-btn"
+            aria-pressed={favoritesOnly}
+            disabled={disabled}
+            onClick={() => setFavoritesOnly((prev) => !prev)}
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+              favoritesOnly
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Star className="h-2.5 w-2.5 shrink-0" />
+            <span>★のみ</span>
+          </button>
+        </div>
+
+        {filteredLooks.length === 0 ? (
+          <p
+            data-testid="photo-wheels-custom-empty"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5 text-[10px] text-[var(--text-muted)]"
+          >
+            {presetStore.looks.length === 0
+              ? "自作ルックはまだありません。名前とメモを付けて保存できます。"
+              : "条件に一致する自作ルックはありません。"}
+          </p>
+        ) : (
+          <div data-testid="photo-wheels-custom-list" className="space-y-1">
+            {filteredLooks.map((look) => (
+              <div
+                key={look.id}
+                data-testid="photo-wheels-custom-card"
+                className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
+              >
+                <div className="flex min-w-0 items-center gap-1">
+                  {look.favorite && (
+                    <Star
+                      className="h-2.5 w-2.5 shrink-0 fill-current text-[var(--tone-amber-fg)]"
+                      aria-label="お気に入り"
+                    />
+                  )}
+                  <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                    {look.name}
+                  </span>
+                </div>
+                {look.note && (
+                  <p className="truncate text-[10px] text-[var(--text-secondary)]">{look.note}</p>
+                )}
+                <div className="flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    data-testid="photo-wheels-custom-apply-btn"
+                    disabled={disabled}
+                    onClick={() => handleApplyLook(look)}
+                    className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                  >
+                    適用
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="photo-wheels-custom-fav-btn"
+                    aria-pressed={look.favorite}
+                    aria-label={`${look.name}をお気に入り切り替え`}
+                    disabled={disabled}
+                    onClick={() => handleToggleFavorite(look)}
+                    className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
+                      look.favorite
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    } ${DISABLED_BTN_CLASS}`}
+                  >
+                    <Star className={`h-2.5 w-2.5 ${look.favorite ? "fill-current" : ""}`} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="photo-wheels-custom-delete-btn"
+                    aria-label={`${look.name}を削除`}
+                    disabled={disabled}
+                    onClick={() => handleDeleteLook(look)}
+                    className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                  >
+                    <Trash2 className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Footer Telemetry / Sync Hint */}
-      <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+      <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
         <span>R / G / B ＆ Y 独立補正</span>
         <span>{studio.clientMode === "tauri" ? "IPC リアルタイム同期" : "ローカルプレビュー"}</span>
       </div>
