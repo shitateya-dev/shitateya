@@ -693,6 +693,7 @@ export function LayersPanel({
       const startToken = opTokenRef.current;
       actionBusyRef.current = true;
       setActionBusy(true);
+      setFeedback(null);
       try {
         const result = await fn();
         if (mountedRef.current && startToken === opTokenRef.current) {
@@ -713,9 +714,11 @@ export function LayersPanel({
         }
         return false;
       } finally {
-        actionBusyRef.current = false;
-        if (mountedRef.current) {
-          setActionBusy(false);
+        if (startToken === opTokenRef.current) {
+          actionBusyRef.current = false;
+          if (mountedRef.current) {
+            setActionBusy(false);
+          }
         }
       }
     },
@@ -866,7 +869,7 @@ export function LayersPanel({
 
   // LIFO Escape for focused search input (clears query first, then closes filter bar; never clears on blur)
   useEffect(() => {
-    if (!filterBarOpen || !searchFocused) return;
+    if (activePanelTab !== "layers" || !filterBarOpen || !searchFocused) return;
     return registerModalEscapeHandler(() => {
       if (searchQueryRef.current.length > 0) {
         searchQueryRef.current = "";
@@ -876,7 +879,26 @@ export function LayersPanel({
         setFilterBarOpen(false);
       }
     });
-  }, [filterBarOpen, searchFocused]);
+  }, [activePanelTab, filterBarOpen, searchFocused]);
+
+  // Clear inline edit / search focus / drag state when switching away from Layers tab
+  useEffect(() => {
+    if (activePanelTab === "layers") return;
+    setSearchFocused(false);
+    clearDragState();
+    if (editingLayerId) {
+      suppressLayerBlurRef.current = true;
+      setEditingLayerId(null);
+      setDraftName("");
+      draftNameRef.current = "";
+    }
+    if (editingGroupId) {
+      suppressGroupBlurRef.current = true;
+      setEditingGroupId(null);
+      setDraftGroupName("");
+      draftGroupNameRef.current = "";
+    }
+  }, [activePanelTab, editingLayerId, editingGroupId, clearDragState]);
 
   // LIFO Escape + pointercancel + window blur abort for active layer drag
   useEffect(() => {
@@ -939,42 +961,50 @@ export function LayersPanel({
   };
 
   const handleCompToggleVisibility = async (layerId: string, visible: boolean) => {
+    const startToken = opTokenRef.current;
     try {
       await onToggleVisibility?.(layerId, visible);
       await studio.updateLayer(layerId, { visible });
     } catch (err) {
-      setAlert(formatLayerErrorMessage(err, "バリエーションの表示切替に失敗しました"));
-      throw err;
+      if (mountedRef.current && startToken === opTokenRef.current) {
+        setAlert(formatLayerErrorMessage(err, "バリエーションの表示切替に失敗しました"));
+      }
     }
   };
 
   const handleCompSetOpacity = async (layerId: string, opacity: number) => {
+    const startToken = opTokenRef.current;
     try {
       await onSetOpacity?.(layerId, opacity);
       await studio.updateLayer(layerId, { opacity });
     } catch (err) {
-      setAlert(formatLayerErrorMessage(err, "バリエーションの不透明度更新に失敗しました"));
-      throw err;
+      if (mountedRef.current && startToken === opTokenRef.current) {
+        setAlert(formatLayerErrorMessage(err, "バリエーションの不透明度更新に失敗しました"));
+      }
     }
   };
 
   const handleCompSetBlendMode = async (layerId: string, blendMode: BlendModeDto) => {
+    const startToken = opTokenRef.current;
     try {
       await studio.updateLayer(layerId, { blendMode });
     } catch (err) {
-      setAlert(formatLayerErrorMessage(err, "バリエーションのブレンドモード更新に失敗しました"));
-      throw err;
+      if (mountedRef.current && startToken === opTokenRef.current) {
+        setAlert(formatLayerErrorMessage(err, "バリエーションのブレンドモード更新に失敗しました"));
+      }
     }
   };
 
   const handleCompUpdateTransform = async (layerId: string, transform: LayerTransformDto) => {
     const targetLayer = layers.find((item) => item.id === layerId);
     if (!targetLayer) return;
+    const startToken = opTokenRef.current;
     try {
       await executeSetLayerTransform(studio, targetLayer, transform, onUpdateTransform);
     } catch (err) {
-      setAlert(formatLayerErrorMessage(err, "バリエーションの変形更新に失敗しました"));
-      throw err;
+      if (mountedRef.current && startToken === opTokenRef.current) {
+        setAlert(formatLayerErrorMessage(err, "バリエーションの変形更新に失敗しました"));
+      }
     }
   };
   // Display top-most layer first (Photoshop convention: last in array = top)
@@ -1068,8 +1098,10 @@ export function LayersPanel({
           }
         })
         .finally(() => {
-          psdBusyRef.current = false;
-          if (mountedRef.current) setPsdBusy(false);
+          if (startToken === opTokenRef.current) {
+            psdBusyRef.current = false;
+            if (mountedRef.current) setPsdBusy(false);
+          }
         });
     } else {
       psdInputRef.current?.click();
@@ -1097,8 +1129,10 @@ export function LayersPanel({
         }
       })
       .finally(() => {
-        psdBusyRef.current = false;
-        if (mountedRef.current) setPsdBusy(false);
+        if (startToken === opTokenRef.current) {
+          psdBusyRef.current = false;
+          if (mountedRef.current) setPsdBusy(false);
+        }
       });
   };
 

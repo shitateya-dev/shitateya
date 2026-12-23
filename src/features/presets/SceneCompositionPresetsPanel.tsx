@@ -853,9 +853,18 @@ export function SceneCompositionPresetsPanel({
     setBuilderFieldDrafts(next);
   }, []);
 
+  const updateBuilderDraftSync = useCallback(
+    (updater: (prev: CustomBuilderDraft | null) => CustomBuilderDraft | null) => {
+      const next = updater(builderDraftRef.current);
+      builderDraftRef.current = next;
+      setBuilderDraft(next);
+    },
+    [],
+  );
+
   const resetAllDraftsForProjectSwitch = useCallback(() => {
     suppressCaptureBlurRef.current = true;
-    suppressApplyBlurRef.current = true;
+    suppressApplyBlurRef.current = false;
     suppressBuilderBlurRef.current = true;
     setCaptureOpen(false);
     setCaptureName("現在のシーン構成");
@@ -867,7 +876,7 @@ export function SceneCompositionPresetsPanel({
     lastValidCaptureStartRef.current = "0";
     lastValidCaptureEndRef.current = "4";
     captureEndManualRef.current = false;
-    setBuilderDraft(null);
+    updateBuilderDraftSync(() => null);
     setSelectedBuilderSlotIdx(0);
     builderFieldDraftsRef.current = {};
     setBuilderFieldDrafts({});
@@ -878,7 +887,7 @@ export function SceneCompositionPresetsPanel({
     setSearchFocused(false);
     setLocalFeedback(null);
     scenePresetsStoreActions.clearFeedback();
-  }, []);
+  }, [updateBuilderDraftSync]);
 
   // Keep selectedSubtitlePresetId valid if subtitleOptions changes
   useEffect(() => {
@@ -1013,9 +1022,9 @@ export function SceneCompositionPresetsPanel({
       suppressBuilderBlurRef.current = true;
       builderFieldDraftsRef.current = {};
       setBuilderFieldDrafts({});
-      setBuilderDraft(null);
+      updateBuilderDraftSync(() => null);
     });
-  }, [builderDraft]);
+  }, [builderDraft, updateBuilderDraftSync]);
 
   // LIFO Escape: search input (only while focused; clears query without blurring away unexpectedly)
   useEffect(() => {
@@ -1441,15 +1450,6 @@ export function SceneCompositionPresetsPanel({
     };
   }, [builderDraft, subtitleOptions]);
 
-  const updateBuilderDraftSync = useCallback(
-    (updater: (prev: CustomBuilderDraft | null) => CustomBuilderDraft | null) => {
-      const next = updater(builderDraftRef.current);
-      builderDraftRef.current = next;
-      setBuilderDraft(next);
-    },
-    [],
-  );
-
   const handleSaveBuilder = async () => {
     const activeDraft = builderDraftRef.current;
     if (!activeDraft || isBusy || actionLockRef.current) return;
@@ -1512,17 +1512,128 @@ export function SceneCompositionPresetsPanel({
         showLocalError(labelCheck.message);
         return;
       }
-      if (
-        !Number.isFinite(slot.zOrder) ||
-        !Number.isFinite(slot.startOffsetMs) ||
-        !Number.isFinite(slot.posX ?? 0) ||
-        !Number.isFinite(slot.posY ?? 0) ||
-        !Number.isFinite(slot.scale ?? 1)
-      ) {
-        showLocalError(`スロット #${i + 1} に無効な数値が含まれています`);
+      const resolveSlotNum = (
+        field: string,
+        fallback: number,
+        opts: {
+          label: string;
+          min: number;
+          max: number;
+          integer?: boolean;
+          allowNegative?: boolean;
+        },
+      ): PresetValidationResult<number> => {
+        const key = `slot_${i}_${field}`;
+        if (!(key in builderFieldDraftsRef.current)) {
+          if (!Number.isFinite(fallback)) {
+            return { ok: false, message: `スロット #${i + 1} の${opts.label}が無効です` };
+          }
+          return { ok: true, value: fallback };
+        }
+        const parsed = parseStrictPresetNumber(builderFieldDraftsRef.current[key], {
+          ...opts,
+          label: `スロット #${i + 1} の${opts.label}`,
+        });
+        clearBuilderFieldDraft(key);
+        return parsed;
+      };
+      const zRes = resolveSlotNum("zOrder", slot.zOrder, {
+        label: "重ね順 (Z)",
+        min: 0,
+        max: 99,
+        integer: true,
+      });
+      if (!zRes.ok) {
+        showLocalError(zRes.message);
         return;
       }
-      validatedSlots.push({ ...slot, label: labelCheck.value });
+      const offRes = resolveSlotNum("startOffsetMs", slot.startOffsetMs, {
+        label: "開始時間差 (ms)",
+        min: 0,
+        max: 600000,
+        integer: true,
+      });
+      if (!offRes.ok) {
+        showLocalError(offRes.message);
+        return;
+      }
+      const pxRes = resolveSlotNum("posX", slot.posX ?? 0, {
+        label: "X位置",
+        min: -1,
+        max: 1,
+        allowNegative: true,
+      });
+      if (!pxRes.ok) {
+        showLocalError(pxRes.message);
+        return;
+      }
+      const pyRes = resolveSlotNum("posY", slot.posY ?? 0, {
+        label: "Y位置",
+        min: -1,
+        max: 1,
+        allowNegative: true,
+      });
+      if (!pyRes.ok) {
+        showLocalError(pyRes.message);
+        return;
+      }
+      const scRes = resolveSlotNum("scale", slot.scale ?? 1, {
+        label: "拡大率",
+        min: 0.1,
+        max: 3,
+      });
+      if (!scRes.ok) {
+        showLocalError(scRes.message);
+        return;
+      }
+      const cwRes = resolveSlotNum("cropW", slot.crop?.width ?? 1, {
+        label: "クロップ幅",
+        min: 0.1,
+        max: 1,
+      });
+      if (!cwRes.ok) {
+        showLocalError(cwRes.message);
+        return;
+      }
+      const chRes = resolveSlotNum("cropH", slot.crop?.height ?? 1, {
+        label: "クロップ高",
+        min: 0.1,
+        max: 1,
+      });
+      if (!chRes.ok) {
+        showLocalError(chRes.message);
+        return;
+      }
+      const ent = detectSlotEntranceKind(slot);
+      const nextCrop =
+        cwRes.value >= 0.999 && chRes.value >= 0.999
+          ? undefined
+          : {
+              shape: "rectangle" as const,
+              x: Number(((1 - cwRes.value) / 2).toFixed(3)),
+              y: Number(((1 - chRes.value) / 2).toFixed(3)),
+              width: cwRes.value,
+              height: chRes.value,
+              cornerRadius: 0,
+              feather: 0,
+              gradientAngleDeg: 0,
+              invert: false,
+              fitCover: false,
+            };
+      validatedSlots.push({
+        ...slot,
+        label: labelCheck.value,
+        zOrder: zRes.value,
+        startOffsetMs: offRes.value,
+        posX: pxRes.value,
+        posY: pyRes.value,
+        scale: scRes.value,
+        crop: nextCrop,
+        keyframes:
+          ent === "none"
+            ? slot.keyframes
+            : buildSlotEntranceKeyframes(ent, pxRes.value, pyRes.value, scRes.value),
+      });
     }
 
     const contrastRaw =
@@ -1620,7 +1731,7 @@ export function SceneCompositionPresetsPanel({
       suppressBuilderBlurRef.current = true;
       builderFieldDraftsRef.current = {};
       setBuilderFieldDrafts({});
-      setBuilderDraft(null);
+      updateBuilderDraftSync(() => null);
     } catch (err) {
       if (mountedRef.current && startToken === syncTokenRef.current) {
         showLocalError(err instanceof Error ? err.message : "シーンプリセットの保存に失敗しました");
@@ -1633,7 +1744,8 @@ export function SceneCompositionPresetsPanel({
   const toggleBuilderOverlay = (
     kind: "film_strip_frame" | "cinema_letterbox" | "split_h" | "split_v",
   ) => {
-    setBuilderDraft((prev) => {
+    if (isBusy || actionLockRef.current) return;
+    updateBuilderDraftSync((prev) => {
       if (!prev) return prev;
       if (kind === "film_strip_frame") {
         const has = prev.overlays.some((o) => o.kind === "film_strip_frame");
@@ -1781,7 +1893,7 @@ export function SceneCompositionPresetsPanel({
               if (isBusy || actionLockRef.current) return;
               builderFieldDraftsRef.current = {};
               setBuilderFieldDrafts({});
-              setBuilderDraft(createEmptyBuilderDraft());
+              updateBuilderDraftSync(() => createEmptyBuilderDraft());
               setSelectedBuilderSlotIdx(0);
             }}
             className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1838,7 +1950,9 @@ export function SceneCompositionPresetsPanel({
             <button
               type="button"
               aria-label="プリセット化フォームを閉じる"
+              disabled={isBusy}
               onClick={() => {
+                if (isBusy || actionLockRef.current) return;
                 suppressCaptureBlurRef.current = true;
                 setCaptureOpen(false);
                 captureStartDraftRef.current = lastValidCaptureStartRef.current;
@@ -1846,7 +1960,7 @@ export function SceneCompositionPresetsPanel({
                 setCaptureStartSec(lastValidCaptureStartRef.current);
                 setCaptureEndSec(lastValidCaptureEndRef.current);
               }}
-              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-3 w-3" />
             </button>
@@ -1868,7 +1982,6 @@ export function SceneCompositionPresetsPanel({
                   if (isImeComposingKeyEvent(e) || e.repeat) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    suppressCaptureBlurRef.current = true;
                     void handleCaptureTimelineRange();
                   }
                 }}
@@ -1885,6 +1998,7 @@ export function SceneCompositionPresetsPanel({
                 disabled={isBusy}
                 value={captureStartSec}
                 onChange={(e) => {
+                  suppressCaptureBlurRef.current = false;
                   const next = e.target.value;
                   captureStartDraftRef.current = next;
                   setCaptureStartSec(next);
@@ -1916,6 +2030,7 @@ export function SceneCompositionPresetsPanel({
                 disabled={isBusy}
                 value={captureEndSec}
                 onChange={(e) => {
+                  suppressCaptureBlurRef.current = false;
                   const next = e.target.value;
                   captureEndManualRef.current = true;
                   captureEndDraftRef.current = next;
@@ -2061,7 +2176,7 @@ export function SceneCompositionPresetsPanel({
                           suppressBuilderBlurRef.current = true;
                           builderFieldDraftsRef.current = {};
                           setBuilderFieldDrafts({});
-                          setBuilderDraft(null);
+                          updateBuilderDraftSync(() => null);
                           scenePresetsStoreActions.selectPreset(preset.id);
                         }}
                         className="flex w-full items-start gap-2 p-1.5 text-left focus:outline-none disabled:cursor-not-allowed disabled:opacity-100"
@@ -2145,7 +2260,7 @@ export function SceneCompositionPresetsPanel({
                         suppressBuilderBlurRef.current = true;
                         builderFieldDraftsRef.current = {};
                         setBuilderFieldDrafts({});
-                        setBuilderDraft(null);
+                        updateBuilderDraftSync(() => null);
                       }}
                       className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
@@ -2191,7 +2306,6 @@ export function SceneCompositionPresetsPanel({
                         if (isImeComposingKeyEvent(e) || e.repeat) return;
                         if (e.key === "Enter") {
                           e.preventDefault();
-                          suppressBuilderBlurRef.current = true;
                           void handleSaveBuilder();
                         }
                       }}
@@ -2210,7 +2324,10 @@ export function SceneCompositionPresetsPanel({
                           ? builderFieldDrafts.defaultDurationSec
                           : formatNumericDraft(builderDraft.defaultDurationSec)
                       }
-                      onChange={(e) => setBuilderDraftValue("defaultDurationSec", e.target.value)}
+                      onChange={(e) => {
+                        suppressBuilderBlurRef.current = false;
+                        setBuilderDraftValue("defaultDurationSec", e.target.value);
+                      }}
                       onBlur={() => {
                         if (suppressBuilderBlurRef.current) {
                           suppressBuilderBlurRef.current = false;
@@ -2220,7 +2337,7 @@ export function SceneCompositionPresetsPanel({
                           "defaultDurationSec",
                           { label: "全体の尺 (秒)", min: 0.5, max: 3600 },
                           (val) =>
-                            setBuilderDraft((prev) =>
+                            updateBuilderDraftSync((prev) =>
                               prev ? { ...prev, defaultDurationSec: val } : prev,
                             ),
                         );
@@ -2234,7 +2351,7 @@ export function SceneCompositionPresetsPanel({
                             "defaultDurationSec",
                             { label: "全体の尺 (秒)", min: 0.5, max: 3600 },
                             (val) =>
-                              setBuilderDraft((prev) =>
+                              updateBuilderDraftSync((prev) =>
                                 prev ? { ...prev, defaultDurationSec: val } : prev,
                               ),
                           );
@@ -2258,7 +2375,9 @@ export function SceneCompositionPresetsPanel({
                       type="button"
                       data-testid="scene-builder-add-slot-btn"
                       onClick={() => {
-                        setBuilderDraft((prev) => {
+                        if (isBusy || actionLockRef.current) return;
+                        const prevLen = builderDraftRef.current?.slots.length ?? 0;
+                        updateBuilderDraftSync((prev) => {
                           if (!prev) return prev;
                           const used = new Set(prev.slots.map((s) => s.slotKey));
                           let seq = prev.slots.length + 1;
@@ -2272,7 +2391,7 @@ export function SceneCompositionPresetsPanel({
                           };
                           return { ...prev, slots: [...prev.slots, nextSlot] };
                         });
-                        setSelectedBuilderSlotIdx(builderDraft.slots.length);
+                        setSelectedBuilderSlotIdx(prevLen);
                       }}
                       disabled={isBusy}
                       className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -2325,7 +2444,7 @@ export function SceneCompositionPresetsPanel({
                             if (isBusy || actionLockRef.current) return;
                             builderFieldDraftsRef.current = {};
                             setBuilderFieldDrafts({});
-                            setBuilderDraft((prev) => {
+                            updateBuilderDraftSync((prev) => {
                               if (!prev || prev.slots.length <= 1) return prev;
                               const next = prev.slots.filter(
                                 (_, i) => i !== selectedBuilderSlotIdx,
@@ -2359,7 +2478,6 @@ export function SceneCompositionPresetsPanel({
                               if (isImeComposingKeyEvent(e) || e.repeat) return;
                               if (e.key === "Enter") {
                                 e.preventDefault();
-                                suppressBuilderBlurRef.current = true;
                                 const currentSlot =
                                   builderDraftRef.current?.slots[selectedBuilderSlotIdx] ??
                                   activeBuilderSlot;
@@ -2382,12 +2500,13 @@ export function SceneCompositionPresetsPanel({
                             data-testid="scene-builder-slot-z-input"
                             disabled={isBusy}
                             value={getBuilderSlotFieldValue("zOrder", activeBuilderSlot.zOrder)}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
                               setBuilderDraftValue(
                                 `slot_${selectedBuilderSlotIdx}_zOrder`,
                                 e.target.value,
-                              )
-                            }
+                              );
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -2433,12 +2552,13 @@ export function SceneCompositionPresetsPanel({
                               "startOffsetMs",
                               activeBuilderSlot.startOffsetMs,
                             )}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
                               setBuilderDraftValue(
                                 `slot_${selectedBuilderSlotIdx}_startOffsetMs`,
                                 e.target.value,
-                              )
-                            }
+                              );
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -2482,12 +2602,13 @@ export function SceneCompositionPresetsPanel({
                             data-testid="scene-builder-slot-posx-input"
                             disabled={isBusy}
                             value={getBuilderSlotFieldValue("posX", activeBuilderSlot.posX ?? 0)}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
                               setBuilderDraftValue(
                                 `slot_${selectedBuilderSlotIdx}_posX`,
                                 e.target.value,
-                              )
-                            }
+                              );
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -2554,12 +2675,13 @@ export function SceneCompositionPresetsPanel({
                             data-testid="scene-builder-slot-posy-input"
                             disabled={isBusy}
                             value={getBuilderSlotFieldValue("posY", activeBuilderSlot.posY ?? 0)}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
                               setBuilderDraftValue(
                                 `slot_${selectedBuilderSlotIdx}_posY`,
                                 e.target.value,
-                              )
-                            }
+                              );
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -2626,12 +2748,13 @@ export function SceneCompositionPresetsPanel({
                             data-testid="scene-builder-slot-scale-input"
                             disabled={isBusy}
                             value={getBuilderSlotFieldValue("scale", activeBuilderSlot.scale ?? 1)}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
                               setBuilderDraftValue(
                                 `slot_${selectedBuilderSlotIdx}_scale`,
                                 e.target.value,
-                              )
-                            }
+                              );
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -2669,6 +2792,7 @@ export function SceneCompositionPresetsPanel({
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>素材種別</span>
                           <select
+                            disabled={isBusy}
                             value={activeBuilderSlot.acceptedKinds.join(",")}
                             onChange={(e) =>
                               updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
@@ -2690,6 +2814,7 @@ export function SceneCompositionPresetsPanel({
                           <span>登場アニメ</span>
                           <select
                             data-testid="scene-builder-slot-entrance"
+                            disabled={isBusy}
                             value={detectSlotEntranceKind(activeBuilderSlot)}
                             onChange={(e) => {
                               const kind = e.target.value as SlotEntranceAnimationKind;
@@ -2733,12 +2858,13 @@ export function SceneCompositionPresetsPanel({
                               "cropW",
                               activeBuilderSlot.crop?.width ?? 1,
                             )}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
                               setBuilderDraftValue(
                                 `slot_${selectedBuilderSlotIdx}_cropW`,
                                 e.target.value,
-                              )
-                            }
+                              );
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -2812,12 +2938,13 @@ export function SceneCompositionPresetsPanel({
                               "cropH",
                               activeBuilderSlot.crop?.height ?? 1,
                             )}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
                               setBuilderDraftValue(
                                 `slot_${selectedBuilderSlotIdx}_cropH`,
                                 e.target.value,
-                              )
-                            }
+                              );
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -2894,6 +3021,7 @@ export function SceneCompositionPresetsPanel({
                     <button
                       type="button"
                       data-testid="scene-builder-toggle-filmstrip"
+                      disabled={isBusy}
                       onClick={() => toggleBuilderOverlay("film_strip_frame")}
                       className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] ${
                         builderDraft.overlays.some((o) => o.kind === "film_strip_frame")
@@ -2906,6 +3034,7 @@ export function SceneCompositionPresetsPanel({
                     <button
                       type="button"
                       data-testid="scene-builder-toggle-letterbox"
+                      disabled={isBusy}
                       onClick={() => toggleBuilderOverlay("cinema_letterbox")}
                       className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] ${
                         builderDraft.overlays.some((o) => o.kind === "cinema_letterbox")
@@ -2918,6 +3047,7 @@ export function SceneCompositionPresetsPanel({
                     <button
                       type="button"
                       data-testid="scene-builder-toggle-split-h"
+                      disabled={isBusy}
                       onClick={() => toggleBuilderOverlay("split_h")}
                       className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] ${
                         builderDraft.overlays.some(
@@ -2932,6 +3062,7 @@ export function SceneCompositionPresetsPanel({
                     <button
                       type="button"
                       data-testid="scene-builder-toggle-split-v"
+                      disabled={isBusy}
                       onClick={() => toggleBuilderOverlay("split_v")}
                       className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] ${
                         builderDraft.overlays.some(
@@ -2949,9 +3080,10 @@ export function SceneCompositionPresetsPanel({
                     <label className="flex shrink-0 items-center gap-1.5 text-[var(--text-secondary)]">
                       <input
                         type="checkbox"
+                        disabled={isBusy}
                         checked={builderDraft.enableColorGrade}
                         onChange={(e) =>
-                          setBuilderDraft((prev) =>
+                          updateBuilderDraftSync((prev) =>
                             prev ? { ...prev, enableColorGrade: e.target.checked } : prev,
                           )
                         }
@@ -2972,7 +3104,10 @@ export function SceneCompositionPresetsPanel({
                                 ? builderFieldDrafts.contrast
                                 : formatNumericDraft(builderDraft.contrast)
                             }
-                            onChange={(e) => setBuilderDraftValue("contrast", e.target.value)}
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
+                              setBuilderDraftValue("contrast", e.target.value);
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -2982,7 +3117,9 @@ export function SceneCompositionPresetsPanel({
                                 "contrast",
                                 { label: "コントラスト", min: -1, max: 1, allowNegative: true },
                                 (contrast) =>
-                                  setBuilderDraft((prev) => (prev ? { ...prev, contrast } : prev)),
+                                  updateBuilderDraftSync((prev) =>
+                                    prev ? { ...prev, contrast } : prev,
+                                  ),
                               );
                             }}
                             onKeyDown={(e) => {
@@ -2994,7 +3131,7 @@ export function SceneCompositionPresetsPanel({
                                   "contrast",
                                   { label: "コントラスト", min: -1, max: 1, allowNegative: true },
                                   (contrast) =>
-                                    setBuilderDraft((prev) =>
+                                    updateBuilderDraftSync((prev) =>
                                       prev ? { ...prev, contrast } : prev,
                                     ),
                                 );
@@ -3015,7 +3152,10 @@ export function SceneCompositionPresetsPanel({
                                 ? builderFieldDrafts.temperature
                                 : formatNumericDraft(builderDraft.temperature)
                             }
-                            onChange={(e) => setBuilderDraftValue("temperature", e.target.value)}
+                            onChange={(e) => {
+                              suppressBuilderBlurRef.current = false;
+                              setBuilderDraftValue("temperature", e.target.value);
+                            }}
                             onBlur={() => {
                               if (suppressBuilderBlurRef.current) {
                                 suppressBuilderBlurRef.current = false;
@@ -3025,7 +3165,7 @@ export function SceneCompositionPresetsPanel({
                                 "temperature",
                                 { label: "暖色", min: -1, max: 1, allowNegative: true },
                                 (temperature) =>
-                                  setBuilderDraft((prev) =>
+                                  updateBuilderDraftSync((prev) =>
                                     prev ? { ...prev, temperature } : prev,
                                   ),
                               );
@@ -3039,7 +3179,7 @@ export function SceneCompositionPresetsPanel({
                                   "temperature",
                                   { label: "暖色", min: -1, max: 1, allowNegative: true },
                                   (temperature) =>
-                                    setBuilderDraft((prev) =>
+                                    updateBuilderDraftSync((prev) =>
                                       prev ? { ...prev, temperature } : prev,
                                     ),
                                 );
@@ -3055,9 +3195,10 @@ export function SceneCompositionPresetsPanel({
                   <label className="flex items-center gap-2 border-t border-[var(--border-subtle)] pt-1.5 text-[10px] text-[var(--text-secondary)]">
                     <span className="shrink-0">既定字幕プリセット:</span>
                     <select
+                      disabled={isBusy}
                       value={builderDraft.subtitlePresetId}
                       onChange={(e) =>
-                        setBuilderDraft((prev) =>
+                        updateBuilderDraftSync((prev) =>
                           prev ? { ...prev, subtitlePresetId: e.target.value } : prev,
                         )
                       }
@@ -3109,7 +3250,9 @@ export function SceneCompositionPresetsPanel({
                           if (isBusy || actionLockRef.current) return;
                           builderFieldDraftsRef.current = {};
                           setBuilderFieldDrafts({});
-                          setBuilderDraft(createBuilderDraftFromPreset(selectedPreset, true));
+                          updateBuilderDraftSync(() =>
+                            createBuilderDraftFromPreset(selectedPreset, true),
+                          );
                           setSelectedBuilderSlotIdx(0);
                         }}
                         className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -3127,7 +3270,9 @@ export function SceneCompositionPresetsPanel({
                             if (isBusy || actionLockRef.current) return;
                             builderFieldDraftsRef.current = {};
                             setBuilderFieldDrafts({});
-                            setBuilderDraft(createBuilderDraftFromPreset(selectedPreset, false));
+                            updateBuilderDraftSync(() =>
+                              createBuilderDraftFromPreset(selectedPreset, false),
+                            );
                             setSelectedBuilderSlotIdx(0);
                           }}
                           className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -3271,6 +3416,7 @@ export function SceneCompositionPresetsPanel({
                           disabled={isBusy}
                           value={insertAtSec}
                           onChange={(e) => {
+                            suppressApplyBlurRef.current = false;
                             const next = e.target.value;
                             insertAtDraftRef.current = next;
                             setInsertAtSec(next);
@@ -3321,6 +3467,7 @@ export function SceneCompositionPresetsPanel({
                           disabled={isBusy}
                           value={durationSec}
                           onChange={(e) => {
+                            suppressApplyBlurRef.current = false;
                             const next = e.target.value;
                             durationDraftRef.current = next;
                             setDurationSec(next);

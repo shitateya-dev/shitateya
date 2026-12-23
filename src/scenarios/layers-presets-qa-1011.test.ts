@@ -667,6 +667,16 @@ describe("Issue #1011: LayersPanel & SceneCompositionPresetsPanel 全面 QA", ()
     });
     expect(container.querySelector('input[aria-label="レイヤー名を編集"]')).toBeNull();
     expect(hasActiveModalEscapeHandler()).toBe(false);
+
+    // 検索フォーカス中に comps タブへ切替 → 検索 LIFO Escape 解除
+    await act(async () => {
+      mustQuery(container, 'input[aria-label="レイヤー検索"]').focus();
+    });
+    expect(hasActiveModalEscapeHandler()).toBe(true);
+    await act(async () => {
+      mustQuery(container, '[data-testid="layers-panel-tab-comps"]').click();
+    });
+    expect(hasActiveModalEscapeHandler()).toBe(false);
   });
 
   it("シナリオ 2: LayersPanel のドラッグ中断・不正IDドロップ拒否・PSD同期参照・ブレンドモード失敗ロールバック・ソロ復元・作品切替清掃", async () => {
@@ -843,17 +853,28 @@ describe("Issue #1011: LayersPanel & SceneCompositionPresetsPanel 全面 QA", ()
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(hasActiveModalEscapeHandler()).toBe(false);
 
-    // ビルダー起動 → 不正数値復元 + 空白ラベル拒否 + Escape 解除
+    // ビルダー起動 → 不正数値復元 + Enter後の再入力blur検証 + 未確定スロット数値保存拒否 + 空白ラベル拒否 + Escape 解除
     await act(async () => {
       mustQuery(container, '[data-testid="scene-preset-new-btn"]').click();
     });
     expect(hasActiveModalEscapeHandler()).toBe(true);
     const zInput = mustQuery(container, '[data-testid="scene-builder-slot-z-input"]');
     await act(async () => {
+      setInputValue(zInput, "2");
+      fireReactProp(zInput, "onKeyDown", { key: "Enter" });
+      // Enter 後でも再編集して blur した不正入力が握りつぶされないこと
       setInputValue(zInput, "1.5");
       fireReactProp(zInput, "onBlur", {});
     });
-    expect(zInput.value).toBe("0");
+    expect(zInput.value).toBe("2");
+    expect(mustQuery(container, '[role="alert"]').textContent).toContain("整数");
+
+    // onBlur を経ずスロット数値欄に不正途中入力したまま保存 → 拒否 + alert
+    await act(async () => {
+      mustQuery(container, 'button[aria-label="通知を閉じる"]').click();
+      setInputValue(zInput, "99abc");
+      mustQuery(container, '[data-testid="scene-builder-save-btn"]').click();
+    });
     expect(mustQuery(container, '[role="alert"]').textContent).toContain("整数");
 
     await act(async () => {
@@ -887,14 +908,15 @@ describe("Issue #1011: LayersPanel & SceneCompositionPresetsPanel 全面 QA", ()
       "プロジェクトが読み込まれていません",
     );
 
-    // syncLiveStudio 連番トークン: 旧作品の遅延応答が新作品を上書きしない
+    // syncLiveStudio 連番トークン（同一 key のまま切替）: 旧作品の遅延応答が新作品を上書きしない
     let resolveOldProj: (v: unknown) => void = () => {};
+    let currentProjId = "old_proj";
     let callCount = 0;
     const baseClient = createBrowserStudioClient();
     const baseBridge = getStudioSessionBridgeForClient(baseClient);
     const dynamicBridge = {
       ...baseBridge,
-      getProjectId: () => (callCount === 0 ? "old_proj" : "new_proj"),
+      getProjectId: () => currentProjId,
       getProject: () => {
         callCount += 1;
         if (callCount === 1) {
@@ -921,22 +943,20 @@ describe("Issue #1011: LayersPanel & SceneCompositionPresetsPanel 全面 QA", ()
       getTimeline: () => Promise.resolve(null),
       addMediaAssets: vi.fn().mockResolvedValue([]),
     };
+
     await act(async () => {
       setActiveStudioSessionBridge(dynamicBridge as unknown as typeof baseBridge);
-      root?.render(createElement(SceneCompositionPresetsPanel, { key: "sync-test" }));
+      root?.render(createElement(SceneCompositionPresetsPanel, { key: "sync-same-instance" }));
       await Promise.resolve();
     });
-    // 古い応答より前に作品切替
+    // 同一インスタンスのまま新作品へセッション切替
     await act(async () => {
-      root?.render(
-        createElement(SceneCompositionPresetsPanel, {
-          key: "override-switch",
-          projectIdOverride: "p_next",
-          mediaPoolOverride: [],
-        }),
-      );
+      currentProjId = "new_proj";
+      setActiveStudioSessionBridge({ ...dynamicBridge } as unknown as typeof baseBridge);
       await Promise.resolve();
     });
+    expect(container.textContent).toContain("new_asset.png");
+    // 旧作品の遅延応答を解決しても新作品を上書きしないこと
     await act(async () => {
       resolveOldProj({
         id: "old_proj",
@@ -955,7 +975,20 @@ describe("Issue #1011: LayersPanel & SceneCompositionPresetsPanel 全面 QA", ()
       });
       await Promise.resolve();
     });
+    expect(container.textContent).toContain("new_asset.png");
     expect(container.textContent).not.toContain("old_stale.png");
+
+    // 同一インスタンスを override モードへ切替 → 以降テスト
+    await act(async () => {
+      root?.render(
+        createElement(SceneCompositionPresetsPanel, {
+          key: "override-switch",
+          projectIdOverride: "p_next",
+          mediaPoolOverride: [],
+        }),
+      );
+      await Promise.resolve();
+    });
 
     // addMediaAssets が空配列 [] の場合も alert 表示
     await act(async () => {
@@ -964,7 +997,7 @@ describe("Issue #1011: LayersPanel & SceneCompositionPresetsPanel 全面 QA", ()
     });
     expect(mustQuery(container, '[role="alert"]').textContent).toContain("追加に失敗しました");
 
-    // projectIdOverride 変更時に開いていたフォームとエラーが清掃される
+    // projectIdOverride 変更時に開いていたフォームとエラーが清掃され、直後の展開欄 blur 検証が活きること
     await act(async () => {
       mustQuery(container, '[data-testid="scene-preset-capture-toggle-btn"]').click();
     });
@@ -981,6 +1014,13 @@ describe("Issue #1011: LayersPanel & SceneCompositionPresetsPanel 全面 QA", ()
     });
     expect(container.querySelector('[data-testid="scene-preset-capture-form"]')).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
+    const insertInput = mustQuery(container, '[data-testid="scene-apply-insert-sec"]');
+    await act(async () => {
+      setInputValue(insertInput, "2abc");
+      fireReactProp(insertInput, "onBlur", {});
+    });
+    expect(insertInput.value).toBe("0");
+    expect(mustQuery(container, '[role="alert"]').textContent).toContain("数値");
     await act(async () => {
       setActiveStudioSessionBridge(null);
       await Promise.resolve();
