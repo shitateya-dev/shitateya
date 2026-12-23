@@ -52,7 +52,11 @@ impl ToneCurveSpec {
     /// Builds a smooth S-curve on the master RGB channel that deepens shadows and lifts highlights.
     /// `strength` is clamped to `0.0..=1.0`.
     pub fn s_curve(strength: f32) -> Self {
-        let s = strength.clamp(0.0, 1.0);
+        let s = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let delta = 0.16 * s;
         Self {
             rgb: vec![
@@ -272,7 +276,12 @@ pub fn apply_tone_curve(
 
 #[inline]
 fn sample_lut_linear(lut: &[f32; 256], value: f32) -> f32 {
-    let scaled = value.clamp(0.0, 1.0) * 255.0;
+    let clamped = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let scaled = clamped * 255.0;
     let idx0 = (scaled.floor() as usize).min(255);
     let idx1 = (idx0 + 1).min(255);
     let frac = scaled - idx0 as f32;

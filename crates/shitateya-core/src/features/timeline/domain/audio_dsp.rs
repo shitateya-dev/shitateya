@@ -143,10 +143,10 @@ impl Default for AudioEqSpec {
 impl AudioEqSpec {
     pub fn is_active(&self) -> bool {
         self.enabled
-            && (self.low_cut_hz.is_some()
-                || self.low_gain_db.abs() > 1e-4
-                || self.mid_gain_db.abs() > 1e-4
-                || self.high_gain_db.abs() > 1e-4)
+            && (self.low_cut_hz.is_some_and(f64::is_finite)
+                || (self.low_gain_db.is_finite() && self.low_gain_db.abs() > 1e-4)
+                || (self.mid_gain_db.is_finite() && self.mid_gain_db.abs() > 1e-4)
+                || (self.high_gain_db.is_finite() && self.high_gain_db.abs() > 1e-4))
     }
 
     pub fn is_default(&self) -> bool {
@@ -275,7 +275,7 @@ impl Default for AudioNoiseReductionSpec {
 
 impl AudioNoiseReductionSpec {
     pub fn is_active(&self) -> bool {
-        self.enabled && self.strength > 1e-4
+        self.enabled && self.strength.is_finite() && self.strength > 1e-4
     }
 
     pub fn is_default(&self) -> bool {
@@ -324,7 +324,7 @@ impl Default for AudioReverbSpec {
 
 impl AudioReverbSpec {
     pub fn is_active(&self) -> bool {
-        self.enabled && self.wet_mix > 1e-4
+        self.enabled && self.wet_mix.is_finite() && self.wet_mix > 1e-4
     }
 
     pub fn is_default(&self) -> bool {
@@ -398,7 +398,7 @@ impl Default for AudioEchoSpec {
 
 impl AudioEchoSpec {
     pub fn is_active(&self) -> bool {
-        self.enabled && self.wet_mix > 1e-4
+        self.enabled && self.wet_mix.is_finite() && self.wet_mix > 1e-4
     }
 
     pub fn is_default(&self) -> bool {
@@ -417,12 +417,13 @@ impl AudioEchoSpec {
             MIN_ECHO_DELAY_MS,
             MAX_ECHO_DELAY_MS,
         )?;
-        validate_finite_range(
-            "echo.feedback",
-            f64::from(self.feedback),
-            MIN_ECHO_FEEDBACK,
-            MAX_ECHO_FEEDBACK,
-        )?;
+        if !self.feedback.is_finite()
+            || !(MIN_ECHO_FEEDBACK as f32..=MAX_ECHO_FEEDBACK as f32).contains(&self.feedback)
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "echo.feedback must be finite and within [{MIN_ECHO_FEEDBACK}, {MAX_ECHO_FEEDBACK}]"
+            )));
+        }
         validate_finite_range(
             "echo.wet_mix",
             f64::from(self.wet_mix),
@@ -540,14 +541,22 @@ impl ClipAudioDspSpec {
     pub fn spatial_tail_extension_ms(&self) -> u32 {
         const MAX_TAIL_MS: u32 = 6_000;
         let reverb_tail_ms = if self.reverb.is_active() {
-            (f64::from(self.reverb.decay_sec) * 1_500.0 + f64::from(self.reverb.pre_delay_ms))
+            let decay_sec = sanitize_finite(f64::from(self.reverb.decay_sec), 1.2)
+                .clamp(MIN_REVERB_DECAY_SEC, MAX_REVERB_DECAY_SEC);
+            let pre_delay_ms = sanitize_finite(f64::from(self.reverb.pre_delay_ms), 12.0)
+                .clamp(MIN_REVERB_PRE_DELAY_MS, MAX_REVERB_PRE_DELAY_MS);
+            (decay_sec * 1_500.0 + pre_delay_ms)
                 .ceil()
                 .clamp(0.0, f64::from(MAX_TAIL_MS)) as u32
         } else {
             0
         };
         let echo_tail_ms = if self.echo.is_active() {
-            (f64::from(self.echo.delay_ms) * (1.0 + f64::from(self.echo.feedback) * 8.0))
+            let delay_ms = sanitize_finite(f64::from(self.echo.delay_ms), 250.0)
+                .clamp(MIN_ECHO_DELAY_MS, MAX_ECHO_DELAY_MS);
+            let feedback = sanitize_finite(f64::from(self.echo.feedback), 0.0)
+                .clamp(MIN_ECHO_FEEDBACK, MAX_ECHO_FEEDBACK);
+            (delay_ms * (1.0 + feedback * 8.0))
                 .ceil()
                 .clamp(0.0, f64::from(MAX_TAIL_MS)) as u32
         } else {
@@ -788,7 +797,7 @@ pub fn evaluate_volume_keyframes_db(keyframes: &[AudioVolumeKeyframe], local_tim
 }
 
 fn clamp_volume_db(db: f64) -> f64 {
-    if db.is_nan() {
+    let clamped = if db.is_nan() {
         0.0
     } else if db.is_infinite() {
         if db.is_sign_positive() {
@@ -798,7 +807,8 @@ fn clamp_volume_db(db: f64) -> f64 {
         }
     } else {
         db.clamp(MIN_VOLUME_KEYFRAME_DB, MAX_VOLUME_KEYFRAME_DB)
-    }
+    };
+    canonical_zero(clamped)
 }
 
 fn evaluate_sorted_volume_keyframes_db(
@@ -808,12 +818,12 @@ fn evaluate_sorted_volume_keyframes_db(
     let first = &keyframes[0];
     let first_t = f64::from(first.time_ms) / 1_000.0;
     if keyframes.len() == 1 || local_time_sec <= first_t {
-        return first.gain_db;
+        return canonical_zero(first.gain_db);
     }
     let last = &keyframes[keyframes.len() - 1];
     let last_t = f64::from(last.time_ms) / 1_000.0;
     if local_time_sec >= last_t {
-        return last.gain_db;
+        return canonical_zero(last.gain_db);
     }
 
     for pair in keyframes.windows(2) {
@@ -824,7 +834,7 @@ fn evaluate_sorted_volume_keyframes_db(
         if local_time_sec >= t0 && local_time_sec <= t1 {
             let span = t1 - t0;
             if span <= 1e-9 {
-                return b.gain_db;
+                return canonical_zero(b.gain_db);
             }
             let raw_u = ((local_time_sec - t0) / span).clamp(0.0, 1.0);
             let u = match a.interpolation {
@@ -835,7 +845,7 @@ fn evaluate_sorted_volume_keyframes_db(
             return clamp_volume_db(db);
         }
     }
-    last.gain_db
+    canonical_zero(last.gain_db)
 }
 
 /// Evaluates clip-local volume automation envelope as a linear gain multiplier.
@@ -870,7 +880,7 @@ pub fn equal_power_fade_in(u: f64) -> f64 {
             0.0
         };
     }
-    (u.clamp(0.0, 1.0) * FRAC_PI_2).sin()
+    canonical_zero((u.clamp(0.0, 1.0) * FRAC_PI_2).sin())
 }
 
 /// Equal-power cosine fade-out curve (`u in [0, 1]` -> `cos(u * pi/2)`).
@@ -883,7 +893,7 @@ pub fn equal_power_fade_out(u: f64) -> f64 {
             0.0
         };
     }
-    (u.clamp(0.0, 1.0) * FRAC_PI_2).cos()
+    canonical_zero((u.clamp(0.0, 1.0) * FRAC_PI_2).cos())
 }
 
 /// Evaluates clip-local stereo pan automation (`-1.0` full Left ..= `+1.0` full Right) at `local_time_sec`.
@@ -931,7 +941,7 @@ pub fn evaluate_pan_keyframes(keyframes: &[AudioPanKeyframe], local_time_sec: f6
 }
 
 fn clamp_pan_value(pan: f64) -> f64 {
-    if pan.is_nan() {
+    let clamped = if pan.is_nan() {
         0.0
     } else if pan.is_infinite() {
         if pan.is_sign_positive() {
@@ -941,7 +951,8 @@ fn clamp_pan_value(pan: f64) -> f64 {
         }
     } else {
         pan.clamp(MIN_PAN_KEYFRAME_VALUE, MAX_PAN_KEYFRAME_VALUE)
-    }
+    };
+    canonical_zero(clamped)
 }
 
 fn evaluate_sorted_pan_keyframes(keyframes: &[AudioPanKeyframe], local_time_sec: f64) -> f64 {
@@ -1224,7 +1235,7 @@ impl NoiseGateState {
         let strength = sanitize_finite(spec.strength, 0.0).clamp(0.0, 1.0);
         let floor_db = sanitize_finite(spec.floor_db, -40.0)
             .clamp(MIN_NOISE_REDUCTION_FLOOR_DB, MAX_NOISE_REDUCTION_FLOOR_DB);
-        let max_attenuation_db = -36.0 * strength;
+        let max_attenuation_db = canonical_zero(-36.0 * strength);
         Self {
             open_threshold_db: floor_db + 3.0,
             close_threshold_db: floor_db,
@@ -1243,9 +1254,12 @@ impl NoiseGateState {
 
     #[inline]
     fn process_stereo(&mut self, l: f64, r: f64) -> (f64, f64) {
+        const MAX_POWER_DETECTOR_AMP: f64 = 1e100;
         let sl = sanitize_sample(l);
         let sr = sanitize_sample(r);
-        let inst_power = sanitize_sample(0.5 * (sl * sl + sr * sr));
+        let det_l = sl.clamp(-MAX_POWER_DETECTOR_AMP, MAX_POWER_DETECTOR_AMP);
+        let det_r = sr.clamp(-MAX_POWER_DETECTOR_AMP, MAX_POWER_DETECTOR_AMP);
+        let inst_power = sanitize_sample(0.5 * (det_l * det_l + det_r * det_r));
         let env_coeff = if inst_power > self.smooth_power {
             self.env_attack_coeff
         } else {
@@ -1361,8 +1375,16 @@ impl CompressorLimiterState {
             10_f64.powf((self.makeup_gain_db - self.env_gr_db) / 20.0),
             1.0,
         );
-        let cl = sanitize_sample(sl * comp_gain);
-        let cr = sanitize_sample(sr * comp_gain);
+        let raw_cl = sl * comp_gain;
+        let raw_cr = sr * comp_gain;
+        let (cl, cr) = if raw_cl.is_finite() && raw_cr.is_finite() {
+            (raw_cl, raw_cr)
+        } else if det > 0.0 {
+            let scale = self.limiter_ceiling / det;
+            (sl * scale, sr * scale)
+        } else {
+            (0.0, 0.0)
+        };
 
         self.apply_brickwall_limiter(cl, cr)
     }
@@ -1391,10 +1413,16 @@ impl CompressorLimiterState {
                 self.limiter_gain = self.limiter_ceiling / peak;
             }
         }
-        (
-            sanitize_sample(sl * self.limiter_gain),
-            sanitize_sample(sr * self.limiter_gain),
-        )
+        let out_l = sanitize_sample(sl * self.limiter_gain);
+        let out_r = sanitize_sample(sr * self.limiter_gain);
+        if out_l.abs().max(out_r.abs()) > self.limiter_ceiling {
+            (
+                out_l.clamp(-self.limiter_ceiling, self.limiter_ceiling),
+                out_r.clamp(-self.limiter_ceiling, self.limiter_ceiling),
+            )
+        } else {
+            (out_l, out_r)
+        }
     }
 }
 
@@ -1681,10 +1709,10 @@ impl ClipAudioDspProcessor {
 
         let mut eq_filters = Vec::with_capacity(4);
         if spec.eq.is_active() {
-            if let Some(low_cut_hz) = spec.eq.low_cut_hz {
+            if let Some(low_cut_hz) = spec.eq.low_cut_hz.filter(|hz| hz.is_finite()) {
                 eq_filters.push(StereoBiquad::high_pass(sr, low_cut_hz, FRAC_1_SQRT_2));
             }
-            if spec.eq.low_gain_db.abs() > 1e-4 {
+            if spec.eq.low_gain_db.is_finite() && spec.eq.low_gain_db.abs() > 1e-4 {
                 eq_filters.push(StereoBiquad::low_shelf(
                     sr,
                     EQ_LOW_SHELF_HZ,
@@ -1692,7 +1720,7 @@ impl ClipAudioDspProcessor {
                     EQ_SHELF_SLOPE,
                 ));
             }
-            if spec.eq.mid_gain_db.abs() > 1e-4 {
+            if spec.eq.mid_gain_db.is_finite() && spec.eq.mid_gain_db.abs() > 1e-4 {
                 eq_filters.push(StereoBiquad::peaking(
                     sr,
                     EQ_MID_PEAK_HZ,
@@ -1700,7 +1728,7 @@ impl ClipAudioDspProcessor {
                     EQ_MID_PEAK_Q,
                 ));
             }
-            if spec.eq.high_gain_db.abs() > 1e-4 {
+            if spec.eq.high_gain_db.is_finite() && spec.eq.high_gain_db.abs() > 1e-4 {
                 eq_filters.push(StereoBiquad::high_shelf(
                     sr,
                     EQ_HIGH_SHELF_HZ,
@@ -1846,7 +1874,7 @@ fn wsola_time_scale_stereo(
         return (out_l, out_r);
     }
 
-    let target_win = ((sample_rate as usize) * 40 / 1_000).clamp(128, 2_048);
+    let target_win = ((sample_rate as usize).saturating_mul(40) / 1_000).clamp(128, 2_048);
     let win_len = (target_win.min(in_frames / 2).max(32)) & !1;
     let hop_s = (win_len / 2).max(16);
     let delta_max = (hop_s / 2).min(512);
@@ -1984,6 +2012,15 @@ fn sample_catmull_rom(buf: &[f64], pos: f64) -> f64 {
 }
 
 #[inline]
+fn canonical_zero(x: f64) -> f64 {
+    if x == 0.0 {
+        0.0
+    } else {
+        x
+    }
+}
+
+#[inline]
 fn flush_denormal(x: f64) -> f64 {
     if x.abs() < 1e-18 {
         0.0
@@ -2025,7 +2062,16 @@ pub fn clamp_brickwall_stereo(l: f64, r: f64) -> (f64, f64) {
     let peak = sl.abs().max(sr.abs());
     if peak > ceiling {
         let scale = ceiling / peak;
-        (sl * scale, sr * scale)
+        let out_l = sanitize_sample(sl * scale);
+        let out_r = sanitize_sample(sr * scale);
+        if out_l.abs().max(out_r.abs()) > ceiling {
+            (
+                out_l.clamp(-ceiling, ceiling),
+                out_r.clamp(-ceiling, ceiling),
+            )
+        } else {
+            (out_l, out_r)
+        }
     } else {
         (sl, sr)
     }

@@ -70,7 +70,7 @@ import type {
 
 export type PhotoToolId = "select" | "move" | "crop" | "zoom" | "hand" | "text" | "eyedropper";
 
-export type PhotoExportFormatOption = ImageExportFormatDto | "psd";
+export type PhotoExportFormatOption = Exclude<ImageExportFormatDto, "avif"> | "psd";
 
 export type TimelineToolId = "select" | "blade";
 

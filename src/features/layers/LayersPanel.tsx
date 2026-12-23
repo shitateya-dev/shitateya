@@ -36,7 +36,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
+import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   BlendModeDto,
@@ -414,19 +414,61 @@ export interface LayersPanelProps {
   onApplyLayerComp?: (comp: LayerComp, plan: LayerCompApplyPlan) => void | Promise<void>;
 }
 
+export const MAX_LAYER_NAME_LENGTH = 80;
+
+function hasControlCharacter(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export type LayerNameValidationResult =
+  { ok: true; value: string } | { ok: false; message: string };
+
+export function validateLayerEntityName(
+  raw: string,
+  entityLabel: "レイヤー名" | "グループ名",
+): LayerNameValidationResult {
+  if (hasControlCharacter(raw)) {
+    return { ok: false, message: `${entityLabel}に制御文字は使用できません` };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, message: `${entityLabel}を入力してください（空白のみは保存できません）` };
+  }
+  if (trimmed.length > MAX_LAYER_NAME_LENGTH) {
+    return {
+      ok: false,
+      message: `${entityLabel}は${MAX_LAYER_NAME_LENGTH}文字以内で入力してください`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function formatLayerErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return `${fallback}: ${err.message}`;
+  }
+  return fallback;
+}
+
 function LayerKindIcon({ layer }: { layer: LayerDto_Serialize }) {
   if (layer.shapeSpec) {
-    return <Shapes className="h-3.5 w-3.5 text-[#5bbad2]" strokeWidth={1.6} />;
+    return <Shapes className="h-3.5 w-3.5 text-[var(--tone-cyan-fg)]" strokeWidth={1.6} />;
   }
   switch (layer.kind) {
     case "text":
-      return <Type className="h-3.5 w-3.5 text-[#e0a84f]" strokeWidth={1.6} />;
+      return <Type className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" strokeWidth={1.6} />;
     case "adjustment":
-      return <SlidersHorizontal className="h-3.5 w-3.5 text-[#4b8df8]" strokeWidth={1.6} />;
+      return (
+        <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-focus)]" strokeWidth={1.6} />
+      );
     case "solid_fill":
       return <Square className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.6} />;
     default:
-      return <ImageIcon className="h-3.5 w-3.5 text-[#ab87e3]" strokeWidth={1.6} />;
+      return <ImageIcon className="h-3.5 w-3.5 text-[var(--tone-purple-icon)]" strokeWidth={1.6} />;
   }
 }
 
@@ -482,11 +524,11 @@ function LayerThumbnailPreview({
   }
 
   if (layer.kind === "text" || layer.textSpec) {
-    const textColor = colorChipHex ?? "#e0a84f";
+    const textColor = colorChipHex ?? "var(--tone-amber-fg)";
     return (
       <div
         data-layer-thumbnail={layer.id}
-        data-layer-color-chip={textColor}
+        data-layer-color-chip={colorChipHex ?? undefined}
         title={`テキスト色 ${textColor}`}
         className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
       >
@@ -495,7 +537,7 @@ function LayerThumbnailPreview({
         </span>
         <span
           aria-hidden="true"
-          className="absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full border border-[#141518]"
+          className="absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full border border-[var(--bg-canvas)]"
           style={{ backgroundColor: textColor }}
         />
       </div>
@@ -511,7 +553,7 @@ function LayerThumbnailPreview({
         className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
       >
         <span
-          className="block h-3.5 w-3.5 rounded-[2px] border border-white/25"
+          className="block h-3.5 w-3.5 rounded-[2px] border border-[var(--border-default)]"
           style={{ backgroundColor: colorChipHex }}
         />
       </div>
@@ -522,9 +564,9 @@ function LayerThumbnailPreview({
     return (
       <div
         data-layer-thumbnail={layer.id}
-        className="relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-gradient-to-br from-[#232b3a] to-[#141518]"
+        className="relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
       >
-        <SlidersHorizontal className="h-3.5 w-3.5 text-[#4b8df8]" strokeWidth={1.6} />
+        <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-focus)]" strokeWidth={1.6} />
       </div>
     );
   }
@@ -566,12 +608,22 @@ export function LayersPanel({
   const groupRenameInputRef = useRef<HTMLInputElement>(null);
   const suppressLayerBlurRef = useRef(false);
   const suppressGroupBlurRef = useRef(false);
+  const renameCommitLockRef = useRef(false);
+  const groupRenameCommitLockRef = useRef(false);
+  const draftNameRef = useRef("");
+  const draftGroupNameRef = useRef("");
+  const searchQueryRef = useRef(initialSearchQuery);
+  const actionBusyRef = useRef(false);
+  const psdBusyRef = useRef(false);
+  const opTokenRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const [activePanelTab, setActivePanelTab] = useState<LayersPanelTab>(initialPanelTab);
   const [filterBarOpen, setFilterBarOpen] = useState(
     initialFilterOpen || initialSearchQuery.trim().length > 0 || initialKindFilter !== "all",
   );
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [kindFilter, setKindFilter] = useState<LayerFilterKind>(initialKindFilter);
   const [blendModeOverrides, setBlendModeOverrides] = useState<
     Record<string, LayerBlendModeOverride | ProBlendModeId>
@@ -596,6 +648,12 @@ export function LayersPanel({
     x: number;
     y: number;
   } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [psdBusy, setPsdBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    kind: "alert" | "status";
+    message: string;
+  } | null>(null);
   const lastStepRevisionRef = useRef<number | null>(null);
 
   const project = useEffectivePhotoProject(studio.project, proState);
@@ -605,29 +663,174 @@ export function LayersPanel({
   const loadedCompProjectIdRef = useRef<string | null>(projectId);
   const layerGroupState = useLayerGroupState(project?.id);
   const layers = project?.layers ?? [];
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
+  searchQueryRef.current = searchQuery;
+
+  const setAlert = useCallback((message: string) => {
+    if (!mountedRef.current) return;
+    setFeedback({ kind: "alert", message });
+  }, []);
+
+  const setStatus = useCallback((message: string) => {
+    if (!mountedRef.current) return;
+    setFeedback({ kind: "status", message });
+  }, []);
+
+  const clearDragState = useCallback(() => {
+    setDraggingLayerId(null);
+    setDropIndicator(null);
+    setDropTargetGroupId(null);
+  }, []);
+
+  const runGuardedLayerOp = useCallback(
+    async (
+      errorFallback: string,
+      fn: () => Promise<unknown> | unknown,
+      options?: { successMessage?: string; onError?: () => void },
+    ): Promise<boolean> => {
+      if (actionBusyRef.current) return false;
+      const startToken = opTokenRef.current;
+      actionBusyRef.current = true;
+      setActionBusy(true);
+      setFeedback(null);
+      try {
+        const result = await fn();
+        if (mountedRef.current && startToken === opTokenRef.current) {
+          if (result === false) {
+            options?.onError?.();
+            setFeedback({ kind: "alert", message: errorFallback });
+            return false;
+          }
+          if (options?.successMessage) {
+            setFeedback({ kind: "status", message: options.successMessage });
+          }
+        }
+        return true;
+      } catch (err) {
+        if (mountedRef.current && startToken === opTokenRef.current) {
+          options?.onError?.();
+          setFeedback({ kind: "alert", message: formatLayerErrorMessage(err, errorFallback) });
+        }
+        return false;
+      } finally {
+        if (startToken === opTokenRef.current) {
+          actionBusyRef.current = false;
+          if (mountedRef.current) {
+            setActionBusy(false);
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opTokenRef.current += 1;
+      actionBusyRef.current = false;
+      psdBusyRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (loadedCompProjectIdRef.current === projectId) return;
     loadedCompProjectIdRef.current = projectId;
+    opTokenRef.current += 1;
+    actionBusyRef.current = false;
+    psdBusyRef.current = false;
     const loaded = loadLayerComps(projectId);
     setLayerComps(loaded);
     setActiveCompId((prev) => (prev && loaded.some((item) => item.id === prev) ? prev : null));
     setSoloState(null);
     setContextMenu(null);
-  }, [projectId]);
+    setEditingLayerId(null);
+    setDraftName("");
+    draftNameRef.current = "";
+    setEditingGroupId(null);
+    setDraftGroupName("");
+    draftGroupNameRef.current = "";
+    setPendingStepMove(null);
+    lastStepRevisionRef.current = null;
+    clearDragState();
+    setActionBusy(false);
+    setPsdBusy(false);
+    setFeedback(null);
+    setSearchFocused(false);
+    suppressLayerBlurRef.current = false;
+    suppressGroupBlurRef.current = false;
+    renameCommitLockRef.current = false;
+    groupRenameCommitLockRef.current = false;
+  }, [projectId, clearDragState]);
+
+  // Clear stale editing/drag/menu/pendingStepMove state if target layer is removed or locked
+  useEffect(() => {
+    if (editingLayerId) {
+      const target = layers.find((l) => l.id === editingLayerId);
+      if (!target || target.locked) {
+        suppressLayerBlurRef.current = true;
+        setEditingLayerId(null);
+        setDraftName("");
+        draftNameRef.current = "";
+      }
+    }
+    if (draggingLayerId) {
+      const target = layers.find((l) => l.id === draggingLayerId);
+      if (!target || target.locked) {
+        clearDragState();
+      }
+    }
+    if (pendingStepMove) {
+      const target = layers.find((l) => l.id === pendingStepMove.layerId);
+      if (!target || target.locked) {
+        setPendingStepMove(null);
+        lastStepRevisionRef.current = null;
+      }
+    }
+    if (contextMenu) {
+      const target = layers.find((l) => l.id === contextMenu.layerId);
+      if (!target) {
+        setContextMenu(null);
+      }
+    }
+  }, [layers, editingLayerId, draggingLayerId, pendingStepMove, contextMenu, clearDragState]);
+
+  useEffect(() => {
+    if (!editingGroupId) return;
+    const exists = layerGroupState.groups.some((g) => g.id === editingGroupId);
+    if (!exists) {
+      suppressGroupBlurRef.current = true;
+      setEditingGroupId(null);
+      setDraftGroupName("");
+      draftGroupNameRef.current = "";
+    }
+  }, [layerGroupState.groups, editingGroupId]);
 
   const handleToggleSoloLayer = useCallback(
     async (targetLayerId: string) => {
-      const result = computeLayerSoloToggle(layers, targetLayerId, soloState);
-      setSoloState(result.nextSolo);
-      for (const update of result.visibilityUpdates) {
-        await studio.updateLayer(update.layerId, { visible: update.visible });
-      }
+      const prevSolo = soloState;
+      const result = computeLayerSoloToggle(layersRef.current, targetLayerId, prevSolo);
+      await runGuardedLayerOp(
+        "単独表示の切り替えに失敗しました",
+        async () => {
+          setSoloState(result.nextSolo);
+          for (const update of result.visibilityUpdates) {
+            await studio.updateLayer(update.layerId, { visible: update.visible });
+          }
+        },
+        {
+          onError: () => {
+            setSoloState(prevSolo);
+          },
+        },
+      );
     },
-    [layers, soloState, studio],
+    [soloState, studio, runGuardedLayerOp],
   );
 
-  // Close floating layer context menu on Escape or outside click
+  // Close floating layer context menu via outside click + LIFO Escape stack
   useEffect(() => {
     if (!contextMenu || typeof window === "undefined") return;
     const onPointerDown = (event: MouseEvent) => {
@@ -635,41 +838,113 @@ export function LayersPanel({
       if (target?.closest('[data-testid="layer-context-menu"]')) return;
       setContextMenu(null);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setContextMenu(null);
-      }
-    };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    const unregisterEscape = registerModalEscapeHandler(() => {
+      setContextMenu(null);
+    });
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      unregisterEscape();
     };
   }, [contextMenu]);
+
+  // LIFO Escape for inline layer / group rename (never clears draft on window blur)
+  useEffect(() => {
+    if (!editingLayerId && !editingGroupId) return;
+    return registerModalEscapeHandler(() => {
+      if (editingLayerId) {
+        suppressLayerBlurRef.current = true;
+        setEditingLayerId(null);
+        setDraftName("");
+        draftNameRef.current = "";
+      }
+      if (editingGroupId) {
+        suppressGroupBlurRef.current = true;
+        setEditingGroupId(null);
+        setDraftGroupName("");
+        draftGroupNameRef.current = "";
+      }
+    });
+  }, [editingLayerId, editingGroupId]);
+
+  // LIFO Escape for focused search input (clears query first, then closes filter bar; never clears on blur)
+  useEffect(() => {
+    if (activePanelTab !== "layers" || !filterBarOpen || !searchFocused) return;
+    return registerModalEscapeHandler(() => {
+      if (searchQueryRef.current.length > 0) {
+        searchQueryRef.current = "";
+        setSearchQuery("");
+      } else {
+        setSearchFocused(false);
+        setFilterBarOpen(false);
+      }
+    });
+  }, [activePanelTab, filterBarOpen, searchFocused]);
+
+  // Clear inline edit / search focus / drag state when switching away from Layers tab
+  useEffect(() => {
+    if (activePanelTab === "layers") return;
+    setSearchFocused(false);
+    clearDragState();
+    if (editingLayerId) {
+      suppressLayerBlurRef.current = true;
+      setEditingLayerId(null);
+      setDraftName("");
+      draftNameRef.current = "";
+    }
+    if (editingGroupId) {
+      suppressGroupBlurRef.current = true;
+      setEditingGroupId(null);
+      setDraftGroupName("");
+      draftGroupNameRef.current = "";
+    }
+  }, [activePanelTab, editingLayerId, editingGroupId, clearDragState]);
+
+  // LIFO Escape + pointercancel + window blur abort for active layer drag
+  useEffect(() => {
+    if (!draggingLayerId) return;
+    const unregisterEscape = registerModalEscapeHandler(() => {
+      clearDragState();
+    });
+    if (typeof window === "undefined") {
+      return unregisterEscape;
+    }
+    const onCancel = () => clearDragState();
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
+    return () => {
+      unregisterEscape();
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
+    };
+  }, [draggingLayerId, clearDragState]);
 
   // Register Photoshop-standard Photo layer shortcuts (Ctrl/Cmd+J duplicate, Delete/Backspace remove)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const activeLayer = layers.find((layer) => layer.id === studio.selectedLayerId) ?? null;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || actionBusyRef.current) return;
       handlePhotoLayerShortcutKeyDown(event, studio, activeLayer, {
         onDuplicate: () => {
           if (activeLayer) {
-            void executeDuplicateLayer(studio, activeLayer, onDuplicateLayer);
+            void runGuardedLayerOp("レイヤーの複製に失敗しました", () =>
+              executeDuplicateLayer(studio, activeLayer, onDuplicateLayer),
+            );
           }
         },
         onDelete: () => {
           if (activeLayer && !activeLayer.locked) {
-            void executeRemoveLayer(studio, activeLayer, onRemoveLayer);
+            void runGuardedLayerOp("レイヤーの削除に失敗しました", () =>
+              executeRemoveLayer(studio, activeLayer, onRemoveLayer),
+            );
           }
         },
       });
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [layers, studio, onDuplicateLayer, onRemoveLayer]);
+  }, [layers, studio, onDuplicateLayer, onRemoveLayer, runGuardedLayerOp]);
 
   const activeComp = useMemo(
     () => layerComps.find((item) => item.id === activeCompId) ?? null,
@@ -686,23 +961,51 @@ export function LayersPanel({
   };
 
   const handleCompToggleVisibility = async (layerId: string, visible: boolean) => {
-    await onToggleVisibility?.(layerId, visible);
-    await studio.updateLayer(layerId, { visible });
+    const startToken = opTokenRef.current;
+    try {
+      await onToggleVisibility?.(layerId, visible);
+      await studio.updateLayer(layerId, { visible });
+    } catch (err) {
+      if (mountedRef.current && startToken === opTokenRef.current) {
+        setAlert(formatLayerErrorMessage(err, "バリエーションの表示切替に失敗しました"));
+      }
+    }
   };
 
   const handleCompSetOpacity = async (layerId: string, opacity: number) => {
-    await onSetOpacity?.(layerId, opacity);
-    await studio.updateLayer(layerId, { opacity });
+    const startToken = opTokenRef.current;
+    try {
+      await onSetOpacity?.(layerId, opacity);
+      await studio.updateLayer(layerId, { opacity });
+    } catch (err) {
+      if (mountedRef.current && startToken === opTokenRef.current) {
+        setAlert(formatLayerErrorMessage(err, "バリエーションの不透明度更新に失敗しました"));
+      }
+    }
   };
 
   const handleCompSetBlendMode = async (layerId: string, blendMode: BlendModeDto) => {
-    await studio.updateLayer(layerId, { blendMode });
+    const startToken = opTokenRef.current;
+    try {
+      await studio.updateLayer(layerId, { blendMode });
+    } catch (err) {
+      if (mountedRef.current && startToken === opTokenRef.current) {
+        setAlert(formatLayerErrorMessage(err, "バリエーションのブレンドモード更新に失敗しました"));
+      }
+    }
   };
 
   const handleCompUpdateTransform = async (layerId: string, transform: LayerTransformDto) => {
     const targetLayer = layers.find((item) => item.id === layerId);
     if (!targetLayer) return;
-    await executeSetLayerTransform(studio, targetLayer, transform, onUpdateTransform);
+    const startToken = opTokenRef.current;
+    try {
+      await executeSetLayerTransform(studio, targetLayer, transform, onUpdateTransform);
+    } catch (err) {
+      if (mountedRef.current && startToken === opTokenRef.current) {
+        setAlert(formatLayerErrorMessage(err, "バリエーションの変形更新に失敗しました"));
+      }
+    }
   };
   // Display top-most layer first (Photoshop convention: last in array = top)
   const displayLayers = useMemo(() => layers.slice().reverse(), [layers]);
@@ -765,42 +1068,115 @@ export function LayersPanel({
     }
     lastStepRevisionRef.current = project.revision;
     const direction = currentIndex < pendingStepMove.targetIndex ? "up" : "down";
-    void studio.moveLayerOrder(pendingStepMove.layerId, direction);
-  }, [pendingStepMove, project, studio.moveLayerOrder]);
+    const startToken = opTokenRef.current;
+    void Promise.resolve()
+      .then(() => studio.moveLayerOrder(pendingStepMove.layerId, direction))
+      .catch((err) => {
+        if (!mountedRef.current || startToken !== opTokenRef.current) return;
+        setPendingStepMove(null);
+        lastStepRevisionRef.current = null;
+        setAlert(formatLayerErrorMessage(err, "レイヤーの並び替えに失敗しました"));
+      });
+  }, [pendingStepMove, project, studio.moveLayerOrder, setAlert]);
 
   const handlePsdImportClick = () => {
+    if (!project || psdBusyRef.current) return;
     if (studio.clientMode === "tauri") {
-      void studio.importPsdViaDialog();
+      const startToken = opTokenRef.current;
+      psdBusyRef.current = true;
+      setPsdBusy(true);
+      void Promise.resolve()
+        .then(() => studio.importPsdViaDialog())
+        .then(() => {
+          if (mountedRef.current && startToken === opTokenRef.current) {
+            setStatus("PSD ファイルを読み込みました");
+          }
+        })
+        .catch((err) => {
+          if (mountedRef.current && startToken === opTokenRef.current) {
+            setAlert(formatLayerErrorMessage(err, "PSD ファイルの読み込みに失敗しました"));
+          }
+        })
+        .finally(() => {
+          if (startToken === opTokenRef.current) {
+            psdBusyRef.current = false;
+            if (mountedRef.current) setPsdBusy(false);
+          }
+        });
     } else {
       psdInputRef.current?.click();
     }
   };
 
   const handlePsdFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      void studio.importPsdFromFile(file);
-    }
-    e.target.value = "";
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file || !project || psdBusyRef.current) return;
+    const startToken = opTokenRef.current;
+    psdBusyRef.current = true;
+    setPsdBusy(true);
+    void Promise.resolve()
+      .then(() => studio.importPsdFromFile(file))
+      .then(() => {
+        if (mountedRef.current && startToken === opTokenRef.current) {
+          setStatus(`PSD「${file.name}」を読み込みました`);
+        }
+      })
+      .catch((err) => {
+        if (mountedRef.current && startToken === opTokenRef.current) {
+          setAlert(formatLayerErrorMessage(err, "PSD ファイルの読み込みに失敗しました"));
+        }
+      })
+      .finally(() => {
+        if (startToken === opTokenRef.current) {
+          psdBusyRef.current = false;
+          if (mountedRef.current) setPsdBusy(false);
+        }
+      });
   };
 
   const beginInlineRename = (layer: LayerDto_Serialize) => {
-    if (layer.locked) return;
+    if (layer.locked || actionBusyRef.current) return;
     suppressLayerBlurRef.current = false;
+    renameCommitLockRef.current = false;
+    draftNameRef.current = layer.name;
     setEditingLayerId(layer.id);
     setDraftName(layer.name);
   };
 
   const commitInlineRename = (layer: LayerDto_Serialize) => {
-    const trimmed = draftName.trim();
+    if (renameCommitLockRef.current) return;
+    renameCommitLockRef.current = true;
+    const raw = draftNameRef.current;
     setEditingLayerId(null);
-    if (trimmed.length > 0 && trimmed !== layer.name) {
-      void executeRenameLayer(studio, layer, trimmed);
+    setDraftName("");
+    draftNameRef.current = "";
+
+    const validated = validateLayerEntityName(raw, "レイヤー名");
+    if (!validated.ok) {
+      setAlert(validated.message);
+      renameCommitLockRef.current = false;
+      return;
     }
+    if (validated.value === layer.name) {
+      renameCommitLockRef.current = false;
+      return;
+    }
+    void runGuardedLayerOp("レイヤー名の変更に失敗しました", () =>
+      executeRenameLayer(studio, layer, validated.value),
+    ).finally(() => {
+      renameCommitLockRef.current = false;
+    });
   };
 
   const handleDragStart = (e: DragEvent<HTMLLIElement>, layer: LayerDto_Serialize) => {
-    if (editingLayerId === layer.id || layer.locked) {
+    if (
+      editingLayerId === layer.id ||
+      layer.locked ||
+      actionBusyRef.current ||
+      psdBusyRef.current
+    ) {
       e.preventDefault();
       return;
     }
@@ -837,17 +1213,20 @@ export function LayersPanel({
           ? "above"
           : "below";
 
-    setDraggingLayerId(null);
-    setDropIndicator(null);
-    setDropTargetGroupId(null);
+    clearDragState();
 
-    if (!draggedId || !project) return;
+    if (!draggedId || !project || actionBusyRef.current || psdBusyRef.current) return;
+    const draggedLayer = project.layers.find((item) => item.id === draggedId);
+    if (!draggedLayer || draggedLayer.locked || draggedId === targetId) return;
+    const targetLayer = project.layers.find((item) => item.id === targetId);
+    if (!targetLayer) return;
+
     const currentIds = project.layers.map((item) => item.id);
     const nextIds = computeReorderedLayerIds(currentIds, draggedId, targetId, edge);
     if (!nextIds) return;
 
     if (onReorderLayers) {
-      void onReorderLayers(nextIds);
+      void runGuardedLayerOp("レイヤーの並び替えに失敗しました", () => onReorderLayers(nextIds));
       return;
     }
 
@@ -855,7 +1234,8 @@ export function LayersPanel({
       reorderLayers?: (orderedLayerIds: string[]) => Promise<void>;
     };
     if (typeof studioWithReorder.reorderLayers === "function") {
-      void studioWithReorder.reorderLayers(nextIds);
+      const reorderFn = studioWithReorder.reorderLayers.bind(studioWithReorder);
+      void runGuardedLayerOp("レイヤーの並び替えに失敗しました", () => reorderFn(nextIds));
       return;
     }
 
@@ -867,75 +1247,109 @@ export function LayersPanel({
   };
 
   const handleDragEnd = () => {
-    setDraggingLayerId(null);
-    setDropIndicator(null);
-    setDropTargetGroupId(null);
+    clearDragState();
   };
 
   const handleCreateLayerGroup = () => {
-    if (!project) return;
+    if (!project || actionBusyRef.current) return;
     layerGroupActions.createGroup(project.id);
   };
 
   const beginInlineGroupRename = (group: LayerGroupRecord) => {
+    if (actionBusyRef.current) return;
     suppressGroupBlurRef.current = false;
+    groupRenameCommitLockRef.current = false;
+    draftGroupNameRef.current = group.name;
     setEditingGroupId(group.id);
     setDraftGroupName(group.name);
   };
 
   const commitInlineGroupRename = (group: LayerGroupRecord) => {
-    const trimmed = draftGroupName.trim();
+    if (groupRenameCommitLockRef.current) return;
+    groupRenameCommitLockRef.current = true;
+    const raw = draftGroupNameRef.current;
     setEditingGroupId(null);
-    if (project && trimmed.length > 0 && trimmed !== group.name) {
-      layerGroupActions.renameGroup(project.id, group.id, trimmed);
+    setDraftGroupName("");
+    draftGroupNameRef.current = "";
+
+    const validated = validateLayerEntityName(raw, "グループ名");
+    if (!validated.ok) {
+      setAlert(validated.message);
+      groupRenameCommitLockRef.current = false;
+      return;
     }
+    if (project && validated.value !== group.name) {
+      layerGroupActions.renameGroup(project.id, group.id, validated.value);
+    }
+    groupRenameCommitLockRef.current = false;
   };
 
   const handleToggleGroupVisibility = (group: LayerGroupRecord) => {
-    if (!project) return;
+    if (!project || actionBusyRef.current) return;
+    const prevVisible = group.visible;
     const nextVisible = layerGroupActions.toggleGroupVisibility(project.id, group.id);
-    for (const memberId of group.layerIds) {
-      const target = layers.find((item) => item.id === memberId);
-      if (target && !target.locked && target.visible !== nextVisible) {
-        void studio.updateLayer(target.id, { visible: nextVisible });
-      }
-    }
+    void runGuardedLayerOp(
+      "グループの表示切替に失敗しました",
+      async () => {
+        for (const memberId of group.layerIds) {
+          const target = layersRef.current.find((item) => item.id === memberId);
+          if (target && !target.locked && target.visible !== nextVisible) {
+            await studio.updateLayer(target.id, { visible: nextVisible });
+          }
+        }
+      },
+      {
+        onError: () => {
+          if (prevVisible !== nextVisible) {
+            layerGroupActions.toggleGroupVisibility(project.id, group.id);
+          }
+        },
+      },
+    );
   };
 
   const handleDropOnGroupRow = (e: DragEvent<HTMLLIElement>, groupId: string) => {
     e.preventDefault();
     const draggedId = draggingLayerId || e.dataTransfer.getData("text/plain");
-    setDraggingLayerId(null);
-    setDropIndicator(null);
-    setDropTargetGroupId(null);
-    if (!draggedId || !project) return;
+    clearDragState();
+    if (!draggedId || !project || actionBusyRef.current || psdBusyRef.current) return;
+    const draggedLayer = project.layers.find((item) => item.id === draggedId);
+    if (!draggedLayer || draggedLayer.locked) return;
+    if (!layerGroupState.groups.some((g) => g.id === groupId)) return;
     layerGroupActions.assignLayerToGroup(project.id, draggedId, groupId);
   };
 
   const handleQuickAddText = () => {
-    void executeAddTextLayer(
-      studio,
-      proState.textDraft.text || "テキストレイヤー",
-      proState.textDraft,
-      {
-        onAddTextLayer,
-      },
+    if (!project || actionBusyRef.current || psdBusyRef.current) return;
+    void runGuardedLayerOp("テキストレイヤーの追加に失敗しました", () =>
+      executeAddTextLayer(
+        studio,
+        proState.textDraft.text || "テキストレイヤー",
+        proState.textDraft,
+        {
+          onAddTextLayer,
+        },
+      ),
     );
   };
 
   const handleQuickAddShape = () => {
+    if (!project || actionBusyRef.current || psdBusyRef.current) return;
     const labelMap: Record<ShapeLayerSpecDto_Serialize["kind"], string> = {
       rectangle: "矩形シェイプ",
       ellipse: "楕円シェイプ",
       rounded_rect: "角丸シェイプ",
       line: "直線シェイプ",
     };
-    void executeAddShapeLayer(studio, labelMap[proState.shapeDraft.kind], proState.shapeDraft, {
-      onAddShapeLayer,
-    });
+    void runGuardedLayerOp("シェイプレイヤーの追加に失敗しました", () =>
+      executeAddShapeLayer(studio, labelMap[proState.shapeDraft.kind], proState.shapeDraft, {
+        onAddShapeLayer,
+      }),
+    );
   };
 
-  const controlsDisabled = !selectedLayer || selectedLayer.locked;
+  const isBusy = actionBusy || psdBusy;
+  const controlsDisabled = !selectedLayer || selectedLayer.locked || isBusy;
   const selectedOpacityPct = Math.round((selectedLayer?.opacity ?? 1) * 100);
 
   return (
@@ -947,6 +1361,7 @@ export function LayersPanel({
         ref={psdInputRef}
         type="file"
         accept=".psd"
+        disabled={!project || isBusy}
         className="hidden"
         onChange={handlePsdFileSelected}
       />
@@ -996,7 +1411,7 @@ export function LayersPanel({
               <span
                 data-testid="layers-panel-comps-diff-dot"
                 title={`未保存の変更 (${activeCompDiffCount})`}
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e0a84f]"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-warn)]"
               />
             )}
           </button>
@@ -1028,20 +1443,25 @@ export function LayersPanel({
             </button>
             <button
               type="button"
-              disabled={!project}
+              disabled={!project || isBusy}
               data-testid="create-layer-group-btn"
               onClick={handleCreateLayerGroup}
               title="新規レイヤーグループを作成（＋グループ）"
               aria-label="レイヤーグループを作成"
               className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
-              <FolderPlus className="h-3 w-3 text-[#e0a84f]" />
+              <FolderPlus className="h-3 w-3 text-[var(--tone-amber-fg)]" />
               <span className="sr-only">＋グループ</span>
             </button>
             <button
               type="button"
               disabled={controlsDisabled}
-              onClick={() => selectedLayer && void studio.moveLayerOrder(selectedLayer.id, "up")}
+              onClick={() => {
+                if (!selectedLayer || selectedLayer.locked || actionBusyRef.current) return;
+                void runGuardedLayerOp("レイヤーの移動に失敗しました", () =>
+                  studio.moveLayerOrder(selectedLayer.id, "up"),
+                );
+              }}
               title="選択レイヤーを前面へ移動"
               aria-label="レイヤーを上へ"
               className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1051,7 +1471,12 @@ export function LayersPanel({
             <button
               type="button"
               disabled={controlsDisabled}
-              onClick={() => selectedLayer && void studio.moveLayerOrder(selectedLayer.id, "down")}
+              onClick={() => {
+                if (!selectedLayer || selectedLayer.locked || actionBusyRef.current) return;
+                void runGuardedLayerOp("レイヤーの移動に失敗しました", () =>
+                  studio.moveLayerOrder(selectedLayer.id, "down"),
+                );
+              }}
               title="選択レイヤーを背面へ移動"
               aria-label="レイヤーを下へ"
               className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1060,10 +1485,13 @@ export function LayersPanel({
             </button>
             <button
               type="button"
-              disabled={!selectedLayer}
-              onClick={() =>
-                selectedLayer && void executeDuplicateLayer(studio, selectedLayer, onDuplicateLayer)
-              }
+              disabled={!selectedLayer || isBusy}
+              onClick={() => {
+                if (!selectedLayer || actionBusyRef.current) return;
+                void runGuardedLayerOp("レイヤーの複製に失敗しました", () =>
+                  executeDuplicateLayer(studio, selectedLayer, onDuplicateLayer),
+                );
+              }}
               title="選択レイヤーを複製"
               aria-label="レイヤーを複製"
               className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1073,20 +1501,48 @@ export function LayersPanel({
             <button
               type="button"
               disabled={controlsDisabled}
-              onClick={() =>
-                selectedLayer && void executeRemoveLayer(studio, selectedLayer, onRemoveLayer)
-              }
+              onClick={() => {
+                if (!selectedLayer || selectedLayer.locked || actionBusyRef.current) return;
+                void runGuardedLayerOp("レイヤーの削除に失敗しました", () =>
+                  executeRemoveLayer(studio, selectedLayer, onRemoveLayer),
+                );
+              }}
               title={
                 selectedLayer?.locked ? "ロック中のレイヤーは削除できません" : "選択レイヤーを削除"
               }
               aria-label="レイヤーを削除"
-              className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Trash2 className="h-3 w-3" />
             </button>
           </div>
         )}
       </div>
+
+      {/* Exclusive feedback banner (hidden by default so initial layout stays compact) */}
+      {feedback && (
+        <div
+          role={feedback.kind === "alert" ? "alert" : "status"}
+          data-testid={
+            feedback.kind === "alert" ? "layers-panel-error-banner" : "layers-panel-status-banner"
+          }
+          className={`flex shrink-0 items-center justify-between gap-1.5 border-b px-2 py-1 text-[10px] ${
+            feedback.kind === "alert"
+              ? "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] text-[var(--btn-danger-fg)]"
+              : "border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] text-[var(--tone-emerald-fg)]"
+          }`}
+        >
+          <span className="min-w-0 flex-1 leading-snug">{feedback.message}</span>
+          <button
+            type="button"
+            aria-label="レイヤー通知を閉じる"
+            onClick={() => setFeedback(null)}
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-hover)]"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {activePanelTab === "comps" ? (
         <LayerCompsPanel
@@ -1117,20 +1573,39 @@ export function LayersPanel({
                 value={selectedBlendMode}
                 title={selectedBlendModeDef.description}
                 onChange={(e) => {
-                  if (!selectedLayer || selectedLayer.locked) return;
+                  if (!selectedLayer || selectedLayer.locked || actionBusyRef.current) return;
+                  const targetLayerId = selectedLayer.id;
                   const nextMode = resolveBlendMode(e.target.value).id;
                   const syncedBackendMode = toBackendBlendModeDto(nextMode);
+                  const prevOverride = blendModeOverrides[targetLayerId];
                   setBlendModeOverrides((prev) => ({
                     ...prev,
-                    [selectedLayer.id]: {
+                    [targetLayerId]: {
                       mode: nextMode,
                       baseBackendMode: selectedLayer.blendMode,
                       syncedBackendMode,
                     },
                   }));
-                  void executeLayerBlendModeChange(studio, selectedLayer, nextMode, {
-                    onBlendModeChange,
-                  });
+                  void runGuardedLayerOp(
+                    "ブレンドモードの変更に失敗しました",
+                    async () => {
+                      await onBlendModeChange?.(targetLayerId, nextMode, syncedBackendMode);
+                      await studio.updateLayer(targetLayerId, { blendMode: syncedBackendMode });
+                    },
+                    {
+                      onError: () => {
+                        setBlendModeOverrides((prev) => {
+                          const next = { ...prev };
+                          if (prevOverride === undefined) {
+                            delete next[targetLayerId];
+                          } else {
+                            next[targetLayerId] = prevOverride;
+                          }
+                          return next;
+                        });
+                      },
+                    },
+                  );
                 }}
                 className="h-[22px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
@@ -1149,27 +1624,29 @@ export function LayersPanel({
                 ))}
               </select>
 
-              <div
-                className={`flex w-[124px] shrink-0 items-center gap-1 ${
-                  controlsDisabled ? "opacity-50" : ""
-                }`}
-              >
+              <div className="flex w-[124px] shrink-0 items-center gap-1">
                 <button
                   type="button"
                   disabled={controlsDisabled}
                   title="不透明度（ダブルクリックで100%へリセット）"
                   onDoubleClick={() => {
-                    if (!selectedLayer || selectedLayer.locked) return;
-                    void studio.updateLayer(selectedLayer.id, { opacity: 1 });
+                    if (!selectedLayer || selectedLayer.locked || actionBusyRef.current) return;
+                    void runGuardedLayerOp("不透明度の変更に失敗しました", () =>
+                      studio.updateLayer(selectedLayer.id, { opacity: 1 }),
+                    );
                   }}
-                  className="shrink-0 select-none border-0 bg-transparent p-0 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="shrink-0 select-none border-0 bg-transparent p-0 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   不透明
                 </button>
                 <div className="relative flex h-3.5 min-w-0 flex-1 items-center">
                   <div className="pointer-events-none relative h-[2px] w-full bg-[var(--border-default)]">
                     <span
-                      className="absolute left-0 top-0 h-[2px] bg-[var(--accent-focus)]"
+                      className={`absolute left-0 top-0 h-[2px] ${
+                        controlsDisabled
+                          ? "bg-[var(--select-border-disabled)]"
+                          : "bg-[var(--accent-focus)]"
+                      }`}
                       style={{ width: `${selectedOpacityPct}%` }}
                     />
                   </div>
@@ -1182,15 +1659,19 @@ export function LayersPanel({
                     disabled={controlsDisabled}
                     aria-label="不透明度"
                     onChange={(e) => {
-                      if (!selectedLayer || selectedLayer.locked) return;
+                      if (!selectedLayer || selectedLayer.locked || actionBusyRef.current) return;
                       const pct = Math.max(0, Math.min(100, Number.parseInt(e.target.value, 10)));
                       if (!Number.isNaN(pct)) {
-                        void studio.updateLayer(selectedLayer.id, { opacity: pct / 100 });
+                        void runGuardedLayerOp("不透明度の変更に失敗しました", () =>
+                          studio.updateLayer(selectedLayer.id, { opacity: pct / 100 }),
+                        );
                       }
                     }}
                     onDoubleClick={() => {
-                      if (!selectedLayer || selectedLayer.locked) return;
-                      void studio.updateLayer(selectedLayer.id, { opacity: 1 });
+                      if (!selectedLayer || selectedLayer.locked || actionBusyRef.current) return;
+                      void runGuardedLayerOp("不透明度の変更に失敗しました", () =>
+                        studio.updateLayer(selectedLayer.id, { opacity: 1 }),
+                      );
                     }}
                     className="st-range absolute inset-0 h-full w-full opacity-95"
                   />
@@ -1201,10 +1682,12 @@ export function LayersPanel({
                   data-testid="layer-opacity-value"
                   title="ダブルクリックで100%へリセット"
                   onDoubleClick={() => {
-                    if (!selectedLayer || selectedLayer.locked) return;
-                    void studio.updateLayer(selectedLayer.id, { opacity: 1 });
+                    if (!selectedLayer || selectedLayer.locked || actionBusyRef.current) return;
+                    void runGuardedLayerOp("不透明度の変更に失敗しました", () =>
+                      studio.updateLayer(selectedLayer.id, { opacity: 1 }),
+                    );
                   }}
-                  className="w-[28px] shrink-0 select-none border-0 bg-transparent p-0 text-right text-[10px] tabular-nums text-[var(--text-primary)]"
+                  className="w-[28px] shrink-0 select-none border-0 bg-transparent p-0 text-right text-[10px] tabular-nums text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {selectedOpacityPct}%
                 </button>
@@ -1214,7 +1697,7 @@ export function LayersPanel({
             {selectedBlendUsesFallback && selectedBlendFallbackDef && (
               <div
                 data-testid="blend-mode-fallback-hint"
-                className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
               >
                 <span className="truncate">
                   拡張合成:{" "}
@@ -1231,7 +1714,7 @@ export function LayersPanel({
           {filterBarOpen && (
             <div
               data-testid="layers-filter-bar"
-              className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-2 py-1.5"
+              className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5"
             >
               <div className="relative flex items-center">
                 <Search
@@ -1241,13 +1724,23 @@ export function LayersPanel({
                 <input
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onFocus={() => setSearchFocused(true)}
+                  onBlur={() => setSearchFocused(false)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    searchQueryRef.current = next;
+                    setSearchQuery(next);
+                  }}
                   onKeyDown={(e) => {
                     e.stopPropagation();
+                    if (isImeComposingKeyEvent(e) || e.repeat) return;
                     if (e.key === "Escape") {
-                      if (searchQuery.length > 0) {
+                      e.preventDefault();
+                      if (searchQueryRef.current.length > 0) {
+                        searchQueryRef.current = "";
                         setSearchQuery("");
                       } else {
+                        setSearchFocused(false);
                         setFilterBarOpen(false);
                       }
                     }
@@ -1259,7 +1752,10 @@ export function LayersPanel({
                 {searchQuery.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setSearchQuery("")}
+                    onClick={() => {
+                      searchQueryRef.current = "";
+                      setSearchQuery("");
+                    }}
                     aria-label="レイヤー検索をクリア"
                     title="検索をクリア"
                     className="absolute right-1 flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1357,7 +1853,7 @@ export function LayersPanel({
                         }
                       }}
                       onDrop={(e) => handleDropOnGroupRow(e, group.id)}
-                      className={`flex h-[30px] items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-1.5 text-[11px] transition-colors ${
+                      className={`flex h-[30px] items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[11px] transition-colors ${
                         isDropTarget
                           ? "ring-1 ring-inset ring-[var(--accent-focus)] bg-[var(--accent-tint)]"
                           : "hover:bg-[var(--bg-hover)]"
@@ -1399,13 +1895,17 @@ export function LayersPanel({
 
                       {isEditingGroup ? (
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]" />
+                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--tone-amber-fg)]" />
                           <input
                             ref={groupRenameInputRef}
                             type="text"
                             aria-label="グループ名を編集"
                             value={draftGroupName}
-                            onChange={(e) => setDraftGroupName(e.target.value)}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              draftGroupNameRef.current = next;
+                              setDraftGroupName(next);
+                            }}
                             onBlur={() => {
                               if (suppressGroupBlurRef.current) {
                                 suppressGroupBlurRef.current = false;
@@ -1416,7 +1916,7 @@ export function LayersPanel({
                             onClick={(e) => e.stopPropagation()}
                             onKeyDown={(e) => {
                               e.stopPropagation();
-                              if (isImeComposingKeyEvent(e)) return;
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
                               if (e.key === "Enter") {
                                 e.preventDefault();
                                 suppressGroupBlurRef.current = true;
@@ -1425,6 +1925,8 @@ export function LayersPanel({
                                 e.preventDefault();
                                 suppressGroupBlurRef.current = true;
                                 setEditingGroupId(null);
+                                setDraftGroupName("");
+                                draftGroupNameRef.current = "";
                               }
                             }}
                             className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1 text-[10px] font-medium text-[var(--text-primary)] outline-none"
@@ -1442,12 +1944,12 @@ export function LayersPanel({
                         >
                           {group.collapsed ? (
                             <Folder
-                              className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]"
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-amber-fg)]"
                               strokeWidth={1.6}
                             />
                           ) : (
                             <FolderOpen
-                              className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]"
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-amber-fg)]"
                               strokeWidth={1.6}
                             />
                           )}
@@ -1468,10 +1970,12 @@ export function LayersPanel({
                         aria-label={`${group.name} を解除`}
                         data-group-remove-btn={group.id}
                         title="グループを解除（レイヤーは保持）"
-                        onClick={() =>
-                          project && layerGroupActions.removeGroup(project.id, group.id)
-                        }
-                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--status-danger)]"
+                        disabled={isBusy}
+                        onClick={() => {
+                          if (!project || actionBusyRef.current) return;
+                          layerGroupActions.removeGroup(project.id, group.id);
+                        }}
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <FolderMinus className="h-3 w-3" />
                       </button>
@@ -1512,7 +2016,9 @@ export function LayersPanel({
                   ? (layerNameById.get(item.clipBaseLayerId) ?? null)
                   : null;
                 const clipDisabled =
-                  layer.locked || (!item.clippedToBelow && layer.id === bottomMostLayerId);
+                  isBusy ||
+                  layer.locked ||
+                  (!item.clippedToBelow && layer.id === bottomMostLayerId);
                 const showTopLine =
                   dropIndicator?.targetId === layer.id &&
                   dropIndicator.edge === "above" &&
@@ -1550,7 +2056,7 @@ export function LayersPanel({
                       setContextMenu({ layerId: layer.id, x: pos.x, y: pos.y });
                     }}
                     className={`relative flex h-[36px] items-center gap-1 border-b border-[var(--border-subtle)] pr-1.5 text-[11px] transition-opacity ${
-                      item.indented ? "border-l-2 border-l-[var(--accent-focus)]/45 pl-5" : "pl-1.5"
+                      item.indented ? "border-l-2 border-l-[var(--accent-focus)] pl-5" : "pl-1.5"
                     } ${isDragging ? "opacity-45" : !item.effectivelyVisible && layer.visible ? "opacity-55" : ""} ${
                       isSelected
                         ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1591,6 +2097,7 @@ export function LayersPanel({
                           : "表示切替（Alt+クリックで単独表示）"
                       }
                       onClick={(event) => {
+                        if (actionBusyRef.current) return;
                         if (event.altKey) {
                           void handleToggleSoloLayer(layer.id);
                           return;
@@ -1598,7 +2105,9 @@ export function LayersPanel({
                         if (soloState) {
                           setSoloState(null);
                         }
-                        void studio.updateLayer(layer.id, { visible: !layer.visible });
+                        void runGuardedLayerOp("レイヤーの表示切替に失敗しました", () =>
+                          studio.updateLayer(layer.id, { visible: !layer.visible }),
+                        );
                       }}
                       className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-active)] ${
                         soloState?.layerId === layer.id
@@ -1623,7 +2132,11 @@ export function LayersPanel({
                           type="text"
                           aria-label="レイヤー名を編集"
                           value={draftName}
-                          onChange={(e) => setDraftName(e.target.value)}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            draftNameRef.current = next;
+                            setDraftName(next);
+                          }}
                           onBlur={() => {
                             if (suppressLayerBlurRef.current) {
                               suppressLayerBlurRef.current = false;
@@ -1634,7 +2147,7 @@ export function LayersPanel({
                           onClick={(e) => e.stopPropagation()}
                           onKeyDown={(e) => {
                             e.stopPropagation();
-                            if (isImeComposingKeyEvent(e)) return;
+                            if (isImeComposingKeyEvent(e) || e.repeat) return;
                             if (e.key === "Enter") {
                               e.preventDefault();
                               suppressLayerBlurRef.current = true;
@@ -1643,6 +2156,8 @@ export function LayersPanel({
                               e.preventDefault();
                               suppressLayerBlurRef.current = true;
                               setEditingLayerId(null);
+                              setDraftName("");
+                              draftNameRef.current = "";
                             }
                           }}
                           className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] outline-none"
@@ -1698,7 +2213,7 @@ export function LayersPanel({
                                 title={fxBadgeTitle}
                                 className={`shrink-0 rounded-[2px] border px-1 font-serif text-[10px] font-bold italic leading-[14px] ${
                                   hasActiveLayerStyle
-                                    ? "border-[var(--accent-focus)]/55 bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
                                     : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--accent-focus)]"
                                 }`}
                               >
@@ -1735,10 +2250,10 @@ export function LayersPanel({
                         const maskOpt =
                           proState.layerMaskOptions[layer.id] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
                         const maskTone = maskOpt.disabled
-                          ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] line-through"
+                          ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] line-through"
                           : maskOpt.inverted
-                            ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
-                            : "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]";
+                            ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
+                            : "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)]";
                         const maskStatusSuffix = maskOpt.disabled
                           ? "無効"
                           : maskOpt.overlayRubylith
@@ -1760,7 +2275,7 @@ export function LayersPanel({
                                 photoProActions.toggleLayerMaskDisabled(layer.id);
                               }
                             }}
-                            className={`inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1 text-[10px] font-semibold tabular-nums transition-colors hover:brightness-110 ${maskTone}`}
+                            className={`inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1 text-[10px] font-semibold tabular-nums transition-colors ${maskTone}`}
                           >
                             <Contrast className="h-2.5 w-2.5" strokeWidth={1.8} />
                             <span>
@@ -1797,7 +2312,7 @@ export function LayersPanel({
                             );
                           }
                         }}
-                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[#e0a84f]"
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--tone-amber-fg)]"
                       >
                         {item.group ? (
                           <FolderMinus className="h-3 w-3" />
@@ -1835,11 +2350,17 @@ export function LayersPanel({
 
                     <button
                       type="button"
+                      disabled={isBusy}
                       aria-label={`${layer.name} のロック切替`}
                       aria-pressed={layer.locked}
                       title={layer.locked ? "ロックを解除" : "レイヤーをロック"}
-                      onClick={() => void studio.updateLayer(layer.id, { locked: !layer.locked })}
-                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                      onClick={() => {
+                        if (actionBusyRef.current) return;
+                        void runGuardedLayerOp("ロック状態の切替に失敗しました", () =>
+                          studio.updateLayer(layer.id, { locked: !layer.locked }),
+                        );
+                      }}
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       {layer.locked ? (
                         <Lock className="h-3 w-3 text-[var(--status-warn)]" />
@@ -1858,30 +2379,38 @@ export function LayersPanel({
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => void studio.addLayerOfKind("adjustment", "色調補正レイヤー")}
+                disabled={!project || isBusy}
+                onClick={() => {
+                  if (!project || actionBusyRef.current || psdBusyRef.current) return;
+                  void runGuardedLayerOp("調整レイヤーの追加に失敗しました", () =>
+                    studio.addLayerOfKind("adjustment", "色調補正レイヤー"),
+                  );
+                }}
                 title="新規調整レイヤーを追加"
                 aria-label="調整レイヤーを追加"
-                className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Plus className="h-3 w-3" />
                 <span>調整</span>
               </button>
               <button
                 type="button"
+                disabled={!project || isBusy}
                 onClick={handleQuickAddText}
                 title="テキストレイヤーを追加"
                 aria-label="テキストレイヤーを追加"
-                className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Type className="h-3 w-3" />
                 <span>文字</span>
               </button>
               <button
                 type="button"
+                disabled={!project || isBusy}
                 onClick={handleQuickAddShape}
                 title="シェイプレイヤーを追加"
                 aria-label="シェイプレイヤーを追加"
-                className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Shapes className="h-3 w-3" />
                 <span>図形</span>
@@ -1890,12 +2419,13 @@ export function LayersPanel({
 
             <button
               type="button"
+              disabled={!project || isBusy}
               onClick={handlePsdImportClick}
               title="PSD ファイルをレイヤーとして読み込む"
-              className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+              className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <FolderInput className="h-3 w-3 text-[var(--accent-focus)]" />
-              <span>PSD 読込</span>
+              <span>{psdBusy ? "読込中..." : "PSD 読込"}</span>
             </button>
           </div>
         </>
@@ -1916,7 +2446,7 @@ export function LayersPanel({
             proState.layerMaskOptions[ctxLayer.id] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
           const ctxIsClipped = Boolean(layerGroupState.clippedToBelow[ctxLayer.id]);
           const ctxClipDisabled =
-            ctxLayer.locked || (!ctxIsClipped && ctxLayer.id === bottomMostLayerId);
+            isBusy || ctxLayer.locked || (!ctxIsClipped && ctxLayer.id === bottomMostLayerId);
           const ctxIsSolo = soloState?.layerId === ctxLayer.id;
           return (
             <div
@@ -1935,7 +2465,10 @@ export function LayersPanel({
                 data-testid="layer-ctx-duplicate"
                 onClick={() => {
                   setContextMenu(null);
-                  void executeDuplicateLayer(studio, ctxLayer, onDuplicateLayer);
+                  if (actionBusyRef.current) return;
+                  void runGuardedLayerOp("レイヤーの複製に失敗しました", () =>
+                    executeDuplicateLayer(studio, ctxLayer, onDuplicateLayer),
+                  );
                 }}
                 className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
               >
@@ -1993,7 +2526,10 @@ export function LayersPanel({
                 data-testid="layer-ctx-lock"
                 onClick={() => {
                   setContextMenu(null);
-                  void studio.updateLayer(ctxLayer.id, { locked: !ctxLayer.locked });
+                  if (actionBusyRef.current) return;
+                  void runGuardedLayerOp("ロック状態の切替に失敗しました", () =>
+                    studio.updateLayer(ctxLayer.id, { locked: !ctxLayer.locked }),
+                  );
                 }}
                 className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
               >
@@ -2067,8 +2603,10 @@ export function LayersPanel({
                 disabled={ctxLayer.locked}
                 onClick={() => {
                   setContextMenu(null);
-                  if (!ctxLayer.locked) {
-                    void executeRemoveLayer(studio, ctxLayer, onRemoveLayer);
+                  if (!ctxLayer.locked && !actionBusyRef.current) {
+                    void runGuardedLayerOp("レイヤーの削除に失敗しました", () =>
+                      executeRemoveLayer(studio, ctxLayer, onRemoveLayer),
+                    );
                   }
                 }}
                 className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"

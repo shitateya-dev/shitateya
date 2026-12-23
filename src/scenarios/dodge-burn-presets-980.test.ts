@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -320,5 +322,23 @@ describe("Issue #980: 覆い焼き・焼き込み・スポンジ レシピ・比
     expect(html).not.toContain("重複時");
     expect(html).not.toContain("disabled:opacity-45");
     expect(html).not.toContain("text-[9.5px]");
+
+    // Issue #1065: エラー通知 2 箇所が実在 --btn-danger-* を使い、パネル全体で未定義 CSS 変数が 0 件
+    const root = resolve(process.cwd());
+    const panelSrc = readFileSync(resolve(root, "src/features/photo/DodgeBurnPanel.tsx"), "utf8");
+    const themeCss = readFileSync(resolve(root, "src/styles/theme.css"), "utf8");
+    expect(panelSrc).not.toContain("--tone-red-");
+    expect(
+      panelSrc.match(
+        /border-\[var\(--btn-danger-border\)\] bg-\[var\(--btn-danger-bg\)\] text-\[var\(--btn-danger-fg\)\]/g,
+      )?.length ?? 0,
+    ).toBeGreaterThanOrEqual(2);
+    const definedVars = new Set(
+      Array.from(themeCss.matchAll(/(--[a-z0-9-]+)\s*:/gi), (match) => match[1]),
+    );
+    const usedVars = new Set(
+      Array.from(panelSrc.matchAll(/var\((--[a-z0-9-]+)\)/gi), (match) => match[1]),
+    );
+    expect([...usedVars].filter((name) => !definedVars.has(name))).toEqual([]);
   });
 });

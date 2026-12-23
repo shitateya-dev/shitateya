@@ -689,7 +689,9 @@ fn load_plane_source_rgba(
         if let Some(cached) = image_cache.get(plane.source_path) {
             Arc::clone(cached)
         } else {
-            let Ok(decoded) = image::open(plane.source_path) else {
+            let Ok(decoded) =
+                crate::shared::image_io::decode_image_file(Path::new(plane.source_path))
+            else {
                 return Ok(None);
             };
             let loaded = Arc::new(decoded.to_rgba8());

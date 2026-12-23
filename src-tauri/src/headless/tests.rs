@@ -1271,4 +1271,150 @@ mod sns_export_finish_entry_tests {
             (MIN_TRUE_PEAK_DBTP, MAX_TRUE_PEAK_DBTP)
         );
     }
+
+    #[test]
+    fn mcp_and_cli_avif_export_inference_and_compare_candidates() {
+        use std::fs;
+
+        use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
+
+        use crate::headless::{cli, ShitateyaMcpExecutor};
+
+        let dir = std::env::temp_dir().join(format!(
+            "shitateya-headless-avif-973-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let project_path = dir.join("ad.sht");
+        let app = ShitateyaApp::default();
+        let executor = ShitateyaMcpExecutor::new(&app, "test-headless-avif");
+
+        // Create transparent-capable project and export a small RGBA PNG layer into it
+        let src_png = dir.join("banner.png");
+        let mut img = image::RgbaImage::new(64, 48);
+        for y in 0..48 {
+            for x in 0..64 {
+                let px = if x < 16 {
+                    image::Rgba([0, 0, 0, 0])
+                } else {
+                    image::Rgba([(x * 4) as u8, (y * 5) as u8, 180, 255])
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        img.save(&src_png).unwrap();
+
+        executor
+            .execute_tool(
+                "create_project",
+                &json!({
+                    "project_path": project_path.to_string_lossy(),
+                    "name": "AVIF Ad",
+                    "width": 64,
+                    "height": 48,
+                    "background_hex": "#00000000"
+                }),
+            )
+            .unwrap();
+        let added = executor
+            .execute_tool(
+                "add_media_assets",
+                &json!({
+                    "project_path": project_path.to_string_lossy(),
+                    "paths": [src_png.to_string_lossy()]
+                }),
+            )
+            .unwrap();
+        assert_eq!(added["added_assets"].as_array().unwrap().len(), 1);
+        executor
+            .execute_tool(
+                "add_layer",
+                &json!({
+                    "project_path": project_path.to_string_lossy(),
+                    "name": "Banner",
+                    "kind": "image",
+                    "source_path": src_png.to_string_lossy()
+                }),
+            )
+            .unwrap();
+
+        // 1. format omitted infers AVIF from .avif / .AVIF extension (never PNG!)
+        let out_avif = dir.join("out.AVIF");
+        let exported = executor
+            .execute_tool(
+                "export_image",
+                &json!({
+                    "project_path": project_path.to_string_lossy(),
+                    "output_path": out_avif.to_string_lossy(),
+                    "quality": 75,
+                    "speed": 8
+                }),
+            )
+            .unwrap();
+        assert_eq!(exported["format"], "avif");
+        let bytes = fs::read(&out_avif).unwrap();
+        assert!(shitateya_core::shared::image_io::is_avif_bytes(&bytes));
+
+        // 2. Out-of-range quality/speed rejected
+        assert!(executor
+            .execute_tool(
+                "export_image",
+                &json!({
+                    "project_path": project_path.to_string_lossy(),
+                    "output_path": dir.join("bad.avif").to_string_lossy(),
+                    "quality": 101
+                }),
+            )
+            .is_err());
+        assert!(executor
+            .execute_tool(
+                "export_image",
+                &json!({
+                    "project_path": project_path.to_string_lossy(),
+                    "output_path": dir.join("bad2.avif").to_string_lossy(),
+                    "speed": 0
+                }),
+            )
+            .is_err());
+
+        // 3. compare_image_export_candidates via MCP
+        let compared = executor
+            .execute_tool(
+                "compare_image_export_candidates",
+                &json!({
+                    "project_path": project_path.to_string_lossy(),
+                    "crop": { "x": 0, "y": 0, "width": 64, "height": 48 },
+                    "include_preview_base64": false
+                }),
+            )
+            .unwrap();
+        let candidates = compared["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 6);
+        assert_eq!(candidates[1]["label"], "WebP (lossless)");
+        assert!(compared["baseline_png_bytes"].as_u64().unwrap() > 0);
+        // CLI invalid option rejection
+        assert_eq!(
+            cli::run_cli(&[
+                "export-image".to_string(),
+                project_path.to_string_lossy().to_string(),
+                dir.join("cli_bad.avif").to_string_lossy().to_string(),
+                "--quality".to_string(),
+                "0".to_string(),
+            ]),
+            2
+        );
+        assert_eq!(
+            cli::run_cli(&[
+                "compare-export-candidates".to_string(),
+                project_path.to_string_lossy().to_string(),
+                "--crop".to_string(),
+                "bad".to_string(),
+            ]),
+            2
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -781,6 +781,7 @@ pub enum ImageExportFormatDto {
     Png,
     Jpeg,
     Webp,
+    Avif,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -792,6 +793,9 @@ pub struct ExportImageInput {
     #[serde(default)]
     #[specta(optional)]
     pub quality: Option<u8>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub speed: Option<u8>,
     #[serde(default)]
     #[specta(optional)]
     pub scale: Option<f64>,
@@ -811,6 +815,106 @@ pub struct ExportImageResultDto {
     pub width: u32,
     pub height: u32,
     pub byte_size: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareCropRectDto {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCandidateSpecDto {
+    #[serde(default)]
+    #[specta(optional)]
+    pub label: Option<String>,
+    pub format: ImageExportFormatDto,
+    #[serde(default)]
+    #[specta(optional)]
+    pub quality: Option<u8>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub speed: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareImageExportCandidatesInput {
+    pub project_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub candidates: Option<Vec<ExportCandidateSpecDto>>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub target_max_bytes: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub crop: Option<CompareCropRectDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub require_alpha: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub include_preview_base64: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub out_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCandidateMetricsDto {
+    pub index: u32,
+    pub label: String,
+    pub format: ImageExportFormatDto,
+    #[serde(default)]
+    #[specta(optional)]
+    pub quality: Option<u8>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub speed: Option<u8>,
+    pub quality_applied: bool,
+    pub speed_applied: bool,
+    pub byte_size: f64,
+    pub savings_vs_png_percent: f64,
+    pub within_target_budget: bool,
+    pub psnr_db: f64,
+    pub ssim: f64,
+    pub max_pixel_error: u8,
+    pub source_has_alpha: bool,
+    pub alpha_match_rate: f64,
+    pub alpha_lost: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preview_png_base64: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub output_path: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preview_output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportComparisonResultDto {
+    pub width: u32,
+    pub height: u32,
+    pub compared_region: CompareCropRectDto,
+    pub source_has_alpha: bool,
+    pub require_alpha_effective: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub target_max_bytes: Option<f64>,
+    pub baseline_png_bytes: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub recommended_index: Option<u32>,
+    pub candidates: Vec<ExportCandidateMetricsDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

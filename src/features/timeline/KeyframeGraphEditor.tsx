@@ -1,15 +1,24 @@
 import {
   Activity,
   ArrowLeftRight,
+  BookmarkPlus,
   ClipboardPaste,
   Copy,
   Diamond,
+  Download,
+  FileJson,
   Plus,
+  Redo2,
   RotateCcw,
   Save,
+  Search,
+  Star,
   Trash2,
+  Undo2,
+  Upload,
 } from "lucide-react";
 import {
+  type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -60,6 +69,30 @@ import {
   svgPointToGraph,
   svgPointToSegmentHandle,
 } from "./keyframeCurveMath";
+import {
+  buildSnapshotFromNodes,
+  computeKeyframeGraphDiff,
+  createKeyframeGraphHistory,
+  createKeyframeGraphRecipe,
+  easingFromKindAndHandles,
+  filterKeyframeGraphRecipes,
+  formatKeyframeGraphPackJson,
+  formatKeyframeGraphPlanCsv,
+  formatKeyframeGraphPlanMarkdown,
+  importKeyframeGraphPackJson,
+  KEYFRAME_GRAPH_HISTORY_MAX,
+  type KeyframeGraphHistoryState,
+  type KeyframeGraphImportConflictPolicy,
+  type KeyframeGraphRecipe,
+  type KeyframeGraphSnapshot,
+  loadKeyframeGraphRecipes,
+  pushKeyframeGraphHistory,
+  redoKeyframeGraphHistory,
+  removeKeyframeGraphRecipe,
+  saveKeyframeGraphRecipes,
+  toggleKeyframeGraphRecipeFavorite,
+  undoKeyframeGraphHistory,
+} from "./keyframeGraphPresetStore";
 
 export interface KeyframeGraphEditorProps {
   clip: TimelineClipDto_Serialize;
@@ -98,6 +131,21 @@ type DragTarget =
 
 const SVG_WIDTH = 320;
 const SVG_HEIGHT = 176;
+
+type GraphShareFormat = "markdown" | "csv" | "json";
+
+function triggerTextDownload(content: string, filename: string, mimeType: string): void {
+  if (typeof document === "undefined" || typeof URL === "undefined") return;
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
 
 function resolveChannelReadoutColorVar(channelId: string): string {
   switch (channelId) {
@@ -193,6 +241,35 @@ export function KeyframeGraphEditor({
     ok: boolean;
     message: string;
   } | null>(null);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
+  const pendingUndoRedoRef = useRef<boolean>(false);
+  const [recipesDrawerOpen, setRecipesDrawerOpen] = useState<boolean>(false);
+  const [savedRecipes, setSavedRecipes] = useState<KeyframeGraphRecipe[]>(
+    () => loadKeyframeGraphRecipes().recipes,
+  );
+  const [storageNotice, setStorageNotice] = useState<string | null>(() => {
+    const loaded = loadKeyframeGraphRecipes();
+    if (loaded.storageCorrupt) {
+      return "保存されていた動きレシピが破損していたため初期化しました。";
+    }
+    if (loaded.recoveredCorruptCount > 0) {
+      return `破損・範囲外のレシピ ${loaded.recoveredCorruptCount} 件を除外して復旧しました。`;
+    }
+    return null;
+  });
+  const [recipeQuery, setRecipeQuery] = useState<string>("");
+  const [newRecipeName, setNewRecipeName] = useState<string>("");
+  const [newRecipeMemo, setNewRecipeMemo] = useState<string>("");
+  const [recipeError, setRecipeError] = useState<string | null>(null);
+  const [shareDrawerOpen, setShareDrawerOpen] = useState<boolean>(false);
+  const [shareFormat, setShareFormat] = useState<GraphShareFormat>("markdown");
+  const [conflictPolicy, setConflictPolicy] = useState<KeyframeGraphImportConflictPolicy>("skip");
+  const [importText, setImportText] = useState<string>("");
+  const [shareNotice, setShareNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(
+    null,
+  );
+  const [snapshotA, setSnapshotA] = useState<KeyframeGraphSnapshot | null>(null);
+  const [snapshotB, setSnapshotB] = useState<KeyframeGraphSnapshot | null>(null);
 
   const propMeta = getKeyframePropertyMeta(property);
   const activeChannel = resolveGraphChannelForProperty(property);
@@ -268,6 +345,232 @@ export function KeyframeGraphEditor({
     const presetId = detectSegmentPresetId(k0, k1);
     return { segIdx, k0, k1, handles, svg, presetId, isHold };
   }, [draftHandles, nodes, selectedKeyframeId, viewport]);
+
+  const currentSnapshot = useMemo(
+    () =>
+      buildSnapshotFromNodes(
+        property,
+        nodes,
+        activeSegment?.handles ?? [0.42, 0, 0.58, 1],
+        activeSegment?.isHold ?? false,
+      ),
+    [property, nodes, activeSegment],
+  );
+
+  const [history, setHistory] = useState<KeyframeGraphHistoryState>(() =>
+    createKeyframeGraphHistory(currentSnapshot),
+  );
+
+  useEffect(() => {
+    if (pendingUndoRedoRef.current) {
+      pendingUndoRedoRef.current = false;
+      return;
+    }
+    setHistory((prev) => pushKeyframeGraphHistory(prev, currentSnapshot));
+  }, [currentSnapshot]);
+
+  const filteredRecipes = useMemo(
+    () => filterKeyframeGraphRecipes(savedRecipes, recipeQuery),
+    [savedRecipes, recipeQuery],
+  );
+
+  const abDiff = useMemo(
+    () => computeKeyframeGraphDiff(snapshotA, snapshotB),
+    [snapshotA, snapshotB],
+  );
+
+  const sharePreview = useMemo(() => {
+    if (shareFormat === "markdown") {
+      return formatKeyframeGraphPlanMarkdown(property, currentSnapshot.points, savedRecipes);
+    }
+    if (shareFormat === "csv") {
+      return formatKeyframeGraphPlanCsv(property, currentSnapshot.points, savedRecipes);
+    }
+    const packed = formatKeyframeGraphPackJson(savedRecipes);
+    return packed.ok ? packed.json : (packed.error ?? "");
+  }, [shareFormat, property, currentSnapshot.points, savedRecipes]);
+
+  const canUndo = history.index > 0;
+  const canRedo = history.index < history.entries.length - 1;
+
+  const applyGraphSnapshot = (snap: KeyframeGraphSnapshot) => {
+    const targetHandles: KeyframeBezierHandles = [
+      snap.handles[0],
+      snap.handles[1],
+      snap.handles[2],
+      snap.handles[3],
+    ];
+    const count = Math.min(baseNodes.length, snap.points.length);
+    for (let i = 0; i < count; i += 1) {
+      const targetNode = baseNodes[i];
+      const pt = snap.points[i];
+      onUpdateKeyframe({
+        id: targetNode.id,
+        property: targetNode.property,
+        timeMs: clampKeyframeTimeMs(pt.timeMs, clip.durationMs),
+        value: clampKeyframePropertyValue(targetNode.property, pt.value),
+        easing: easingFromKindAndHandles(pt.easingKind, pt.handles),
+      });
+    }
+    if (activeSegment && !snap.isHold) {
+      onUpdateSegmentHandles(activeSegment.k0.id, targetHandles);
+    }
+  };
+
+  const handleUndoGraph = () => {
+    if (!canUndo) return;
+    const nextHistory = undoKeyframeGraphHistory(history);
+    const entry = nextHistory.entries[nextHistory.index];
+    if (!entry) return;
+    pendingUndoRedoRef.current = true;
+    setHistory(nextHistory);
+    applyGraphSnapshot(entry);
+  };
+
+  const handleRedoGraph = () => {
+    if (!canRedo) return;
+    const nextHistory = redoKeyframeGraphHistory(history);
+    const entry = nextHistory.entries[nextHistory.index];
+    if (!entry) return;
+    pendingUndoRedoRef.current = true;
+    setHistory(nextHistory);
+    applyGraphSnapshot(entry);
+  };
+
+  const handleSaveRecipe = () => {
+    const result = createKeyframeGraphRecipe(
+      {
+        label: newRecipeName,
+        memo: newRecipeMemo,
+        property,
+        points: currentSnapshot.points,
+        handles: currentSnapshot.handles,
+      },
+      savedRecipes,
+    );
+    if (!result.ok) {
+      setRecipeError(result.error);
+      return;
+    }
+    setSavedRecipes(result.nextRecipes);
+    saveKeyframeGraphRecipes(result.nextRecipes);
+    setNewRecipeName("");
+    setNewRecipeMemo("");
+    setRecipeError(null);
+  };
+
+  const handleToggleFavoriteRecipe = (recipeId: string) => {
+    const next = toggleKeyframeGraphRecipeFavorite(savedRecipes, recipeId);
+    setSavedRecipes(next);
+    saveKeyframeGraphRecipes(next);
+  };
+
+  const handleApplyRecipe = (recipe: KeyframeGraphRecipe) => {
+    if (baseNodes.length > 0 && recipe.points.length > 0) {
+      const count = Math.min(baseNodes.length, recipe.points.length);
+      for (let i = 0; i < count; i += 1) {
+        const node = baseNodes[i];
+        const pt = recipe.points[i];
+        onUpdateKeyframe({
+          id: node.id,
+          property: node.property,
+          timeMs: clampKeyframeTimeMs(pt.timeMs, clip.durationMs),
+          value: clampKeyframePropertyValue(node.property, pt.value),
+          easing: easingFromKindAndHandles(pt.easingKind, pt.handles),
+        });
+      }
+    }
+    if (activeSegment && !activeSegment.isHold) {
+      onUpdateSegmentHandles(activeSegment.k0.id, [
+        recipe.handles[0],
+        recipe.handles[1],
+        recipe.handles[2],
+        recipe.handles[3],
+      ]);
+    }
+  };
+
+  const handleDeleteRecipe = (recipeId: string) => {
+    const next = removeKeyframeGraphRecipe(savedRecipes, recipeId);
+    setSavedRecipes(next);
+    saveKeyframeGraphRecipes(next);
+  };
+
+  const handleCopySharePreview = async () => {
+    if (shareFormat === "json" && savedRecipes.length === 0) {
+      setShareNotice({
+        kind: "error",
+        text: "保存済みの独自レシピが0件のためJSONコピーはできません。",
+      });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(sharePreview);
+      }
+      setShareNotice({ kind: "ok", text: "プレビュー内容をコピーしました。" });
+    } catch {
+      setShareNotice({ kind: "error", text: "クリップボードへのコピーに失敗しました。" });
+    }
+  };
+
+  const handleExportSharePreview = () => {
+    if (shareFormat === "markdown") {
+      const md = formatKeyframeGraphPlanMarkdown(property, currentSnapshot.points, savedRecipes);
+      triggerTextDownload(md, "keyframe-graph-spec.md", "text/markdown;charset=utf-8");
+      setShareNotice({ kind: "ok", text: "動き指示表（Markdown）を書き出しました。" });
+      return;
+    }
+    if (shareFormat === "csv") {
+      const csv = formatKeyframeGraphPlanCsv(property, currentSnapshot.points, savedRecipes);
+      triggerTextDownload(csv, "keyframe-graph-spec.csv", "text/csv;charset=utf-8");
+      setShareNotice({ kind: "ok", text: "動き指示表（CSV）を書き出しました。" });
+      return;
+    }
+    const packed = formatKeyframeGraphPackJson(savedRecipes);
+    if (!packed.ok) {
+      setShareNotice({
+        kind: "error",
+        text: packed.error ?? "保存済みの独自レシピが0件のためJSON書き出しはできません。",
+      });
+      return;
+    }
+    triggerTextDownload(packed.json, "keyframe-graph-pack.json", "application/json;charset=utf-8");
+    setShareNotice({ kind: "ok", text: "独自動きレシピパック（JSON）を書き出しました。" });
+  };
+
+  const handleImportJson = () => {
+    const result = importKeyframeGraphPackJson(importText, savedRecipes, conflictPolicy);
+    if (!result.ok) {
+      setShareNotice({ kind: "error", text: result.error ?? "JSON取り込みに失敗しました。" });
+      return;
+    }
+    setSavedRecipes(result.nextRecipes);
+    saveKeyframeGraphRecipes(result.nextRecipes);
+    const { added, overwritten, renamed, skipped, rejected } = result.summary;
+    setShareNotice({
+      kind: "ok",
+      text: `取込完了: 追加${added} / 上書${overwritten} / 別名${renamed} / 省略${skipped} / 除外${rejected}`,
+    });
+    setImportText("");
+  };
+
+  const handleImportFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setImportText(reader.result);
+        setShareNotice({ kind: "ok", text: `「${file.name}」を読み込みました。` });
+      }
+    };
+    reader.onerror = () => {
+      setShareNotice({ kind: "error", text: "ファイルの読み込みに失敗しました。" });
+    };
+    reader.readAsText(file, "utf-8");
+    event.target.value = "";
+  };
 
   const channelCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -573,6 +876,394 @@ export function KeyframeGraphEditor({
         </div>
       </div>
 
+      {/* Compact Dedicated Operations Toolbar: History / A-B Compare / Drawers */}
+      <div
+        data-testid="keyframe-graph-ops-toolbar"
+        className="flex flex-wrap items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1"
+      >
+        <button
+          type="button"
+          data-testid="keyframe-graph-undo-btn"
+          disabled={!canUndo}
+          onClick={handleUndoGraph}
+          title="1つ前のグラフ状態に戻す"
+          className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+        >
+          <Undo2 className="h-2.5 w-2.5" />
+          <span>戻す</span>
+        </button>
+        <button
+          type="button"
+          data-testid="keyframe-graph-redo-btn"
+          disabled={!canRedo}
+          onClick={handleRedoGraph}
+          title="戻したグラフ状態をやり直す"
+          className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+        >
+          <Redo2 className="h-2.5 w-2.5" />
+          <span>進む</span>
+        </button>
+        <span
+          data-testid="keyframe-graph-history-count"
+          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)] tabular-nums"
+        >
+          履歴 {history.index + 1}/{KEYFRAME_GRAPH_HISTORY_MAX}
+        </span>
+        <button
+          type="button"
+          data-testid="keyframe-graph-record-a-btn"
+          onClick={() => setSnapshotA(currentSnapshot)}
+          className="inline-flex h-[20px] items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          案A記録
+        </button>
+        {snapshotA && (
+          <button
+            type="button"
+            data-testid="keyframe-graph-apply-a-btn"
+            onClick={() => applyGraphSnapshot(snapshotA)}
+            className="inline-flex h-[20px] items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+          >
+            案A
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="keyframe-graph-record-b-btn"
+          onClick={() => setSnapshotB(currentSnapshot)}
+          className="inline-flex h-[20px] items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          案B記録
+        </button>
+        {snapshotB && (
+          <button
+            type="button"
+            data-testid="keyframe-graph-apply-b-btn"
+            onClick={() => applyGraphSnapshot(snapshotB)}
+            className="inline-flex h-[20px] items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)]"
+          >
+            案B
+          </button>
+        )}
+        {snapshotA && snapshotB && (
+          <span
+            data-testid="keyframe-graph-ab-diff"
+            className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)] tabular-nums"
+          >
+            差分 {abDiff.count}項目
+          </span>
+        )}
+        <button
+          type="button"
+          data-testid="keyframe-graph-recipes-toggle"
+          aria-expanded={recipesDrawerOpen}
+          onClick={() => setRecipesDrawerOpen((v) => !v)}
+          className={`inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+            recipesDrawerOpen
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Star className="h-2.5 w-2.5" />
+          <span>独自 ({savedRecipes.length})</span>
+        </button>
+        <button
+          type="button"
+          data-testid="keyframe-graph-share-toggle"
+          aria-expanded={shareDrawerOpen}
+          onClick={() => setShareDrawerOpen((v) => !v)}
+          className={`inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+            shareDrawerOpen
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <FileJson className="h-2.5 w-2.5" />
+          <span>共有</span>
+        </button>
+      </div>
+
+      {storageNotice && (
+        <div
+          role="status"
+          data-testid="keyframe-graph-storage-notice"
+          className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
+        >
+          <span className="min-w-0">{storageNotice}</span>
+          <button
+            type="button"
+            onClick={() => setStorageNotice(null)}
+            className="shrink-0 underline"
+          >
+            閉じる
+          </button>
+        </div>
+      )}
+
+      {/* Collapsible Custom Motion Curve Recipes Drawer */}
+      {recipesDrawerOpen && (
+        <div
+          data-testid="keyframe-graph-recipes-drawer"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+        >
+          <label className="flex min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+            <Search className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+            <input
+              type="search"
+              aria-label="独自動きレシピを検索"
+              data-testid="keyframe-graph-recipes-search"
+              value={recipeQuery}
+              onChange={(e) => setRecipeQuery(e.target.value)}
+              placeholder="名前・メモ・項目で検索"
+              className="min-w-0 flex-1 bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none"
+            />
+          </label>
+          <div className="space-y-1">
+            <input
+              type="text"
+              aria-label="独自動きレシピ名"
+              data-testid="keyframe-graph-recipe-name-input"
+              value={newRecipeName}
+              onChange={(e) => {
+                setNewRecipeName(e.target.value);
+                if (recipeError) setRecipeError(null);
+              }}
+              placeholder="レシピ名（例: 緩急ズーム）"
+              className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)]"
+            />
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                aria-label="独自動きレシピメモ"
+                data-testid="keyframe-graph-recipe-memo-input"
+                value={newRecipeMemo}
+                onChange={(e) => setNewRecipeMemo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleSaveRecipe();
+                  }
+                }}
+                placeholder="用途メモ（任意）"
+                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+              <button
+                type="button"
+                data-testid="keyframe-graph-recipe-save-btn"
+                onClick={handleSaveRecipe}
+                className="inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <BookmarkPlus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                <span>保存</span>
+              </button>
+            </div>
+          </div>
+
+          {recipeError && (
+            <div
+              role="alert"
+              data-testid="keyframe-graph-recipe-error"
+              className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {recipeError}
+            </div>
+          )}
+
+          {filteredRecipes.length === 0 ? (
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] text-[var(--text-secondary)]">
+              {savedRecipes.length === 0
+                ? "保存済みの独自動きレシピはありません。"
+                : "検索条件に一致するレシピがありません。"}
+            </div>
+          ) : (
+            <div className="max-h-[136px] space-y-1 overflow-y-auto">
+              {filteredRecipes.map((item) => (
+                <div
+                  key={item.id}
+                  data-testid={`keyframe-graph-recipe-card-${item.id}`}
+                  className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1"
+                >
+                  <button
+                    type="button"
+                    data-testid={`keyframe-graph-recipe-fav-${item.id}`}
+                    aria-pressed={item.favorite}
+                    aria-label={
+                      item.favorite ? `${item.label} の固定解除` : `${item.label} を先頭固定`
+                    }
+                    onClick={() => handleToggleFavoriteRecipe(item.id)}
+                    className={`shrink-0 rounded-[2px] p-0.5 hover:bg-[var(--bg-hover)] ${
+                      item.favorite ? "text-[var(--tone-amber-fg)]" : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    <Star className="h-2.5 w-2.5" fill={item.favorite ? "currentColor" : "none"} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`keyframe-graph-recipe-apply-${item.id}`}
+                    onClick={() => handleApplyRecipe(item)}
+                    className="min-w-0 flex-1 text-left hover:opacity-90"
+                  >
+                    <div className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                      {item.label}
+                    </div>
+                    <div className="truncate text-[10px] text-[var(--text-secondary)] tabular-nums">
+                      {getKeyframePropertyMeta(item.property).label} · {item.points.length}点
+                      {item.memo ? ` · ${item.memo}` : ""}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`keyframe-graph-recipe-delete-${item.id}`}
+                    aria-label={`${item.label} を削除`}
+                    onClick={() => handleDeleteRecipe(item.id)}
+                    className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                  >
+                    <Trash2 className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Collapsible 3-Format Spec Share & Safe JSON Import Drawer */}
+      {shareDrawerOpen && (
+        <div
+          data-testid="keyframe-graph-share-drawer"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { id: "markdown", label: "Markdown" },
+                  { id: "csv", label: "CSV" },
+                  { id: "json", label: "JSON" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`keyframe-graph-share-tab-${tab.id}`}
+                  aria-pressed={shareFormat === tab.id}
+                  onClick={() => {
+                    setShareFormat(tab.id);
+                    setShareNotice(null);
+                  }}
+                  className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                    shareFormat === tab.id
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="keyframe-graph-share-copy-btn"
+                onClick={() => void handleCopySharePreview()}
+                className="inline-flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Copy className="h-2.5 w-2.5" />
+                <span>コピー</span>
+              </button>
+              <button
+                type="button"
+                data-testid="keyframe-graph-share-export-btn"
+                onClick={handleExportSharePreview}
+                className="inline-flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                <span>書出</span>
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            readOnly
+            aria-label="動き指示表・共有プレビュー"
+            data-testid="keyframe-graph-share-preview"
+            rows={4}
+            value={sharePreview}
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 font-mono text-[10px] text-[var(--text-primary)] outline-none"
+          />
+
+          <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                <span>重複時の扱い:</span>
+                <select
+                  data-testid="keyframe-graph-conflict-policy"
+                  value={conflictPolicy}
+                  onChange={(e) =>
+                    setConflictPolicy(e.target.value as KeyframeGraphImportConflictPolicy)
+                  }
+                  className="h-[20px] rounded-[2px] border px-1 text-[10px]"
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名保存</option>
+                </select>
+              </label>
+              <div className="flex items-center gap-1">
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  data-testid="keyframe-graph-import-file-btn"
+                  onClick={() => importFileRef.current?.click()}
+                  className="inline-flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Upload className="h-2.5 w-2.5" />
+                  <span>選択</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="keyframe-graph-import-run-btn"
+                  onClick={handleImportJson}
+                  className="inline-flex h-[20px] items-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  取り込み
+                </button>
+              </div>
+            </div>
+            <textarea
+              aria-label="取り込むJSONキーフレームパック"
+              data-testid="keyframe-graph-import-input"
+              rows={2}
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              placeholder="JSONパックを貼り付け"
+              className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)]"
+            />
+          </div>
+
+          {shareNotice && (
+            <div
+              role={shareNotice.kind === "error" ? "alert" : "status"}
+              data-testid="keyframe-graph-share-notice"
+              className={`rounded-[2px] border px-2 py-0.5 text-[10px] ${
+                shareNotice.kind === "error"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              }`}
+            >
+              {shareNotice.text}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Property Channel Switcher (Zoom / Pos X / Pos Y / Rotation / Opacity / Crop) */}
       <fieldset
         aria-label="グラフ表示プロパティ"
@@ -606,7 +1297,7 @@ export function KeyframeGraphEditor({
                 <span className="truncate whitespace-nowrap">{channel.label}</span>
               </span>
               {count > 0 && (
-                <span className="rounded-[2px] bg-[var(--bg-canvas)] px-1 text-[10px] tabular-nums text-[var(--text-muted)]">
+                <span className="rounded-[2px] bg-[var(--bg-canvas)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
                   {count}
                 </span>
               )}
@@ -632,7 +1323,7 @@ export function KeyframeGraphEditor({
                 className={`h-[18px] whitespace-nowrap rounded-[2px] text-[10px] font-medium ${
                   active
                     ? "border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 切り抜き{sub.shortLabel}
@@ -643,7 +1334,7 @@ export function KeyframeGraphEditor({
       )}
 
       {/* Interactive SVG Spline Curve Canvas */}
-      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--meter-well-bg)]">
+      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${viewport.width} ${viewport.height}`}
@@ -658,12 +1349,12 @@ export function KeyframeGraphEditor({
         >
           {/* Plot background */}
           <rect
+            data-testid="keyframe-graph-plot-bg"
             x={plotLeft}
             y={plotTop}
             width={plotRight - plotLeft}
             height={plotBottom - plotTop}
-            fill="#15181e"
-            stroke="#2a2f3a"
+            style={{ fill: "var(--bg-panel)", stroke: "var(--border-default)" }}
             strokeWidth="1"
           />
 
@@ -675,10 +1366,16 @@ export function KeyframeGraphEditor({
                 y1={tick.svgY}
                 x2={plotRight}
                 y2={tick.svgY}
-                stroke="#222731"
+                style={{ stroke: "var(--border-subtle)" }}
                 strokeWidth="1"
               />
-              <text x={plotLeft - 4} y={tick.svgY + 3} textAnchor="end" fill="#94a3b8" fontSize="8">
+              <text
+                x={plotLeft - 4}
+                y={tick.svgY + 3}
+                textAnchor="end"
+                style={{ fill: "var(--text-secondary)" }}
+                fontSize="10"
+              >
                 {tick.label}
               </text>
             </g>
@@ -692,15 +1389,15 @@ export function KeyframeGraphEditor({
                 y1={plotTop}
                 x2={tick.svgX}
                 y2={plotBottom}
-                stroke="#222731"
+                style={{ stroke: "var(--border-subtle)" }}
                 strokeWidth="1"
               />
               <text
                 x={tick.svgX}
-                y={viewport.height - 6}
+                y={viewport.height - 4}
                 textAnchor="middle"
-                fill="#94a3b8"
-                fontSize="8"
+                style={{ fill: "var(--text-secondary)" }}
+                fontSize="10"
               >
                 {tick.label}
               </text>
@@ -767,7 +1464,7 @@ export function KeyframeGraphEditor({
                 y1={activeSegment.svg.p0.svgY}
                 x2={activeSegment.svg.cp1.svgX}
                 y2={activeSegment.svg.cp1.svgY}
-                stroke="#63a8eb"
+                style={{ stroke: "var(--bezier-p1-fg)" }}
                 strokeOpacity="0.8"
                 strokeWidth="1.2"
               />
@@ -776,7 +1473,7 @@ export function KeyframeGraphEditor({
                 y1={activeSegment.svg.p3.svgY}
                 x2={activeSegment.svg.cp2.svgX}
                 y2={activeSegment.svg.cp2.svgY}
-                stroke="#f0c05a"
+                style={{ stroke: "var(--bezier-p2-fg)" }}
                 strokeOpacity="0.8"
                 strokeWidth="1.2"
               />
@@ -792,12 +1489,13 @@ export function KeyframeGraphEditor({
                 cx={activeSegment.svg.cp1.svgX}
                 cy={activeSegment.svg.cp1.svgY}
                 r={activeDrag?.kind === "handle" && activeDrag.handleKind === "out" ? 5.5 : 4.5}
-                fill={
-                  activeDrag?.kind === "handle" && activeDrag.handleKind === "out"
-                    ? "#63a8eb"
-                    : "#15181e"
-                }
-                stroke="#63a8eb"
+                style={{
+                  fill:
+                    activeDrag?.kind === "handle" && activeDrag.handleKind === "out"
+                      ? "var(--bezier-p1-fg)"
+                      : "var(--bg-panel)",
+                  stroke: "var(--bezier-p1-fg)",
+                }}
                 strokeWidth="1.75"
                 onPointerDown={(e) => handleBezierPointerDown(e, "out")}
                 onKeyDown={(e) => handleBezierKeyDown(e, "out")}
@@ -817,12 +1515,13 @@ export function KeyframeGraphEditor({
                 cx={activeSegment.svg.cp2.svgX}
                 cy={activeSegment.svg.cp2.svgY}
                 r={activeDrag?.kind === "handle" && activeDrag.handleKind === "in" ? 5.5 : 4.5}
-                fill={
-                  activeDrag?.kind === "handle" && activeDrag.handleKind === "in"
-                    ? "#f0c05a"
-                    : "#15181e"
-                }
-                stroke="#f0c05a"
+                style={{
+                  fill:
+                    activeDrag?.kind === "handle" && activeDrag.handleKind === "in"
+                      ? "var(--bezier-p2-fg)"
+                      : "var(--bg-panel)",
+                  stroke: "var(--bezier-p2-fg)",
+                }}
                 strokeWidth="1.75"
                 onPointerDown={(e) => handleBezierPointerDown(e, "in")}
                 onKeyDown={(e) => handleBezierKeyDown(e, "in")}
@@ -840,7 +1539,7 @@ export function KeyframeGraphEditor({
                 cx={activeSegment.svg.p3.svgX}
                 cy={activeSegment.svg.p0.svgY}
                 r={3}
-                fill="#15181e"
+                style={{ fill: "var(--bg-panel)" }}
                 stroke={accentColor}
                 strokeWidth="1.5"
               />
@@ -854,19 +1553,18 @@ export function KeyframeGraphEditor({
               y1={plotTop}
               x2={playheadSvg.svgX}
               y2={plotBottom}
-              stroke="#ff5a52"
+              style={{ stroke: "var(--status-danger)" }}
               strokeWidth="1.25"
             />
             <polygon
               points={`${playheadSvg.svgX - 4},${plotTop} ${playheadSvg.svgX + 4},${plotTop} ${playheadSvg.svgX},${plotTop + 5}`}
-              fill="#ff5a52"
+              style={{ fill: "var(--status-danger)" }}
             />
             <circle
               cx={playheadSvg.svgX}
               cy={playheadSvg.svgY}
               r={3}
-              fill="#ff5a52"
-              stroke="#121418"
+              style={{ fill: "var(--status-danger)", stroke: "var(--bg-panel)" }}
               strokeWidth="1"
             />
           </g>
@@ -901,7 +1599,7 @@ export function KeyframeGraphEditor({
                     cy={pt.svgY}
                     r={9}
                     fill="none"
-                    stroke="#f0c05a"
+                    style={{ stroke: "var(--status-warn)" }}
                     strokeOpacity="0.45"
                     strokeWidth="1"
                   />
@@ -916,8 +1614,10 @@ export function KeyframeGraphEditor({
                   aria-valuemax={clip.durationMs}
                   aria-valuenow={node.timeMs}
                   points={points}
-                  fill={isSelected ? "#f0c05a" : "#15181e"}
-                  stroke={isSelected ? "#ffffff" : "#f0c05a"}
+                  style={{
+                    fill: isSelected ? "var(--status-warn)" : "var(--bg-panel)",
+                    stroke: isSelected ? "var(--text-primary)" : "var(--status-warn)",
+                  }}
                   strokeWidth="1.5"
                   onPointerDown={(e) => handleNodePointerDown(e, node)}
                   onKeyDown={(e) => handleNodeKeyDown(e, node)}
@@ -973,7 +1673,7 @@ export function KeyframeGraphEditor({
                   "カスタム緩急")}
             </span>
           ) : (
-            <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
               2点以上で有効
             </span>
           )}
@@ -1042,7 +1742,7 @@ export function KeyframeGraphEditor({
                 aria-label="アクティブ区間のカーブを滑らかS字に戻す"
                 title="滑らかS字に戻す"
                 onClick={() => onApplySplinePreset(activeSegment.k0.id, "smooth_s")}
-                className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="h-3 w-3" />
               </button>
@@ -1174,7 +1874,7 @@ export function KeyframeGraphEditor({
 
           {onScaleSeriesTime && (
             <div className="flex flex-wrap items-center gap-1">
-              <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                 時間伸縮
               </span>
               {KEYFRAME_TIME_SCALE_PRESETS.map((scale) => (
@@ -1195,7 +1895,7 @@ export function KeyframeGraphEditor({
 
           {onShiftSeriesTime && (
             <div className="flex flex-wrap items-center gap-1">
-              <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                 一括移動
               </span>
               <button
@@ -1233,7 +1933,7 @@ export function KeyframeGraphEditor({
                 disabled={nodes.length === 0}
                 data-testid="keyframe-shift-apply-btn"
                 onClick={() => onShiftSeriesTime(shiftDeltaDraft)}
-                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:opacity-90 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 移動
               </button>
@@ -1260,7 +1960,9 @@ export function KeyframeGraphEditor({
         >
           <div className="flex items-center justify-between gap-1 text-[10px]">
             <span className="font-medium text-[var(--text-secondary)]">カスタム緩急プリセット</span>
-            <span className="tabular-nums text-[var(--text-muted)]">{customPresets.length} 件</span>
+            <span className="tabular-nums text-[var(--text-secondary)]">
+              {customPresets.length} 件
+            </span>
           </div>
 
           {onSaveCustomPreset && (
@@ -1284,7 +1986,7 @@ export function KeyframeGraphEditor({
                     if (res.ok) setCustomPresetName("");
                   }
                 }}
-                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)]"
               />
               <button
                 type="button"
@@ -1303,7 +2005,7 @@ export function KeyframeGraphEditor({
                   setCustomPresetStatus({ ok: res.ok, message: res.message });
                   if (res.ok) setCustomPresetName("");
                 }}
-                className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:opacity-90 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Save className="h-2.5 w-2.5" />
                 保存
@@ -1324,7 +2026,7 @@ export function KeyframeGraphEditor({
           )}
 
           {customPresets.length === 0 ? (
-            <p className="text-[10px] text-[var(--text-muted)]">
+            <p className="text-[10px] text-[var(--text-secondary)]">
               調整したベジェ制御点に名前を付けて保存すると、ここに並びます。
             </p>
           ) : (
@@ -1380,7 +2082,7 @@ export function KeyframeGraphEditor({
                             message: `「${preset.name}」を削除しました。`,
                           });
                         }}
-                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                       >
                         <Trash2 className="h-2.5 w-2.5" />
                       </button>

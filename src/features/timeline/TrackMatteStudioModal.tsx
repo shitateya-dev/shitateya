@@ -1,12 +1,25 @@
 import {
   AlertCircle,
+  BookmarkPlus,
+  Copy,
+  Download,
   Eye,
   EyeOff,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
   Layers2,
   Pause,
   Play,
+  Redo2,
   RotateCcw,
+  Search,
+  Share2,
   Sliders,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -29,6 +42,34 @@ import {
   type TrackMatteMode,
   type TrackMattePreviewViewMode,
 } from "./trackMatteMath";
+import {
+  BUILTIN_TRACK_MATTE_PRESETS,
+  captureTrackMatteAbSlot,
+  cloneTrackMatteSnapshot,
+  combineAndFilterTrackMattePresets,
+  compareTrackMatteSnapshots,
+  createTrackMatteHistory,
+  deleteTrackMattePreset,
+  exportTrackMatteCsv,
+  exportTrackMatteJson,
+  exportTrackMatteMarkdown,
+  getTrackMatteModeLabel,
+  importTrackMatteJson,
+  loadTrackMatteCustomPresets,
+  persistTrackMatteCustomPresets,
+  pushTrackMatteHistory,
+  redoTrackMatteHistory,
+  saveTrackMattePreset,
+  TRACK_MATTE_CONFLICT_OPTIONS,
+  TRACK_MATTE_HISTORY_LIMIT,
+  type TrackMatteAbSlot,
+  type TrackMatteConflictPolicy,
+  type TrackMatteHistoryState,
+  type TrackMattePresetRecord,
+  type TrackMatteSnapshot,
+  toggleTrackMattePresetFavorite,
+  undoTrackMatteHistory,
+} from "./trackMattePresetStore";
 import { trackMatteStoreActions, useTrackMatteState } from "./trackMatteStore";
 
 export interface TrackMatteStudioModalProps {
@@ -150,6 +191,28 @@ function drawDemoMovingTitleMatte(
 export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
   const matteState = useTrackMatteState();
   const [playing, setPlaying] = useState(false);
+  const [activeDrawer, setActiveDrawer] = useState<"none" | "presets" | "share">("none");
+  const [customPresets, setCustomPresets] = useState<readonly TrackMattePresetRecord[]>(() =>
+    loadTrackMatteCustomPresets(),
+  );
+  const [presetNameInput, setPresetNameInput] = useState("");
+  const [presetMemoInput, setPresetMemoInput] = useState("");
+  const [presetSearch, setPresetSearch] = useState("");
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [slotA, setSlotA] = useState<TrackMatteAbSlot | null>(null);
+  const [slotB, setSlotB] = useState<TrackMatteAbSlot | null>(null);
+  const [historyState, setHistoryState] = useState<TrackMatteHistoryState>(() =>
+    createTrackMatteHistory(),
+  );
+  const [conflictPolicy, setConflictPolicy] = useState<TrackMatteConflictPolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [shareFormat, setShareFormat] = useState<"md" | "csv" | "json">("json");
+  const [toolFeedback, setToolFeedback] = useState<{
+    readonly tone: "ok" | "warn";
+    readonly text: string;
+  } | null>(null);
+  const lastTrackedSnapshotRef = useRef<TrackMatteSnapshot | null>(null);
+  const skipHistoryRef = useRef(false);
   const modalRootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sliderDrafts = useStudioRangeSliderDrafts();
@@ -226,6 +289,43 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
     () => eligibleMatteEntries.find((e) => e.clip.id === effectiveMatteClipId) ?? null,
     [effectiveMatteClipId, eligibleMatteEntries],
   );
+
+  const visiblePresets = useMemo(
+    () => combineAndFilterTrackMattePresets(customPresets, presetSearch, favoriteOnly),
+    [customPresets, favoriteOnly, presetSearch],
+  );
+
+  const abComparison = useMemo(() => {
+    if (!slotA || !slotB) return null;
+    return compareTrackMatteSnapshots(slotA.snapshot, slotB.snapshot);
+  }, [slotA, slotB]);
+
+  useEffect(() => {
+    if (!open) {
+      lastTrackedSnapshotRef.current = null;
+      return;
+    }
+    const currentSnapshot: TrackMatteSnapshot = {
+      mode: effectiveMode,
+      featherPx: committedFeatherPx,
+      hideMatteSource: effectiveHideMatte,
+      previewViewMode: matteState.previewViewMode,
+    };
+    if (!lastTrackedSnapshotRef.current) {
+      lastTrackedSnapshotRef.current = cloneTrackMatteSnapshot(currentSnapshot);
+      return;
+    }
+    if (skipHistoryRef.current) {
+      skipHistoryRef.current = false;
+      lastTrackedSnapshotRef.current = cloneTrackMatteSnapshot(currentSnapshot);
+      return;
+    }
+    if (compareTrackMatteSnapshots(lastTrackedSnapshotRef.current, currentSnapshot).diffCount > 0) {
+      const prev = lastTrackedSnapshotRef.current;
+      setHistoryState((h) => pushTrackMatteHistory(h, prev));
+      lastTrackedSnapshotRef.current = cloneTrackMatteSnapshot(currentSnapshot);
+    }
+  }, [committedFeatherPx, effectiveHideMatte, effectiveMode, matteState.previewViewMode, open]);
 
   useEffect(() => {
     if (!open || !playing) return;
@@ -433,6 +533,13 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
 
   const modeMeta = findTrackMatteModeMeta(effectiveMode);
 
+  const currentSnapshot: TrackMatteSnapshot = {
+    mode: effectiveMode,
+    featherPx: committedFeatherPx,
+    hideMatteSource: effectiveHideMatte,
+    previewViewMode: matteState.previewViewMode,
+  };
+
   const applyPatch = (patch: Partial<ClipTrackMatteSpec>) => {
     if (isDemoMode) {
       trackMatteStoreActions.updateDemoSettings({
@@ -457,6 +564,176 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
       },
       timeline,
     );
+  };
+
+  const applySnapshot = (snapshot: TrackMatteSnapshot, skipHistory: boolean) => {
+    if (skipHistory) skipHistoryRef.current = true;
+    applyPatch({
+      mode: snapshot.mode,
+      featherPx: snapshot.featherPx,
+      hideMatteSource: snapshot.hideMatteSource,
+    });
+    trackMatteStoreActions.setPreviewViewMode(snapshot.previewViewMode);
+  };
+
+  const handleUndoHistory = () => {
+    const res = undoTrackMatteHistory(historyState, currentSnapshot);
+    if (!res.snapshot) return;
+    setHistoryState(res.history);
+    applySnapshot(res.snapshot, true);
+    setToolFeedback({ tone: "ok", text: "1つ前の型抜き設定へ戻しました。" });
+  };
+
+  const handleRedoHistory = () => {
+    const res = redoTrackMatteHistory(historyState, currentSnapshot);
+    if (!res.snapshot) return;
+    setHistoryState(res.history);
+    applySnapshot(res.snapshot, true);
+    setToolFeedback({ tone: "ok", text: "取り消した型抜き設定をやり直しました。" });
+  };
+
+  const handleRecordAbSlot = (label: "A" | "B") => {
+    const slot = captureTrackMatteAbSlot(label, currentSnapshot);
+    if (label === "A") setSlotA(slot);
+    else setSlotB(slot);
+    setToolFeedback({ tone: "ok", text: `型抜き案${label}を記録しました。` });
+  };
+
+  const handleApplyAbSlot = (slot: TrackMatteAbSlot | null) => {
+    if (!slot) return;
+    applySnapshot(slot.snapshot, false);
+    setToolFeedback({ tone: "ok", text: `型抜き案${slot.label}へ切り替えました。` });
+  };
+
+  const updateAndPersistPresets = (next: readonly TrackMattePresetRecord[]) => {
+    setCustomPresets(next);
+    persistTrackMatteCustomPresets(next);
+  };
+
+  const handleSaveCustomPreset = () => {
+    const res = saveTrackMattePreset(customPresets, {
+      name: presetNameInput,
+      memo: presetMemoInput,
+      settings: currentSnapshot,
+    });
+    if (!res.ok) {
+      setToolFeedback({ tone: "warn", text: res.message });
+      return;
+    }
+    updateAndPersistPresets(res.presets);
+    setPresetNameInput("");
+    setPresetMemoInput("");
+    setToolFeedback({ tone: "ok", text: res.message });
+  };
+
+  const handleApplyPreset = (preset: TrackMattePresetRecord) => {
+    applySnapshot(preset.settings, false);
+    setToolFeedback({ tone: "ok", text: `レシピ「${preset.name}」を適用しました。` });
+  };
+
+  const handleToggleFavorite = (presetId: string) => {
+    updateAndPersistPresets(toggleTrackMattePresetFavorite(customPresets, presetId));
+  };
+
+  const handleDeletePreset = (presetId: string) => {
+    const res = deleteTrackMattePreset(customPresets, presetId);
+    if (!res.ok) {
+      setToolFeedback({ tone: "warn", text: res.message });
+      return;
+    }
+    updateAndPersistPresets(res.presets);
+    setToolFeedback({ tone: "ok", text: res.message });
+  };
+
+  const targetDisplayLabel = isDemoMode
+    ? "風景映像（見本）"
+    : (selectedFillEntry?.displayName ?? "未選択");
+  const matteDisplayLabel = isDemoMode
+    ? "動く題字＋帯（見本）"
+    : (matteSourceEntry?.displayName ?? "未指定");
+
+  const handleRunExport = (format: "md" | "csv" | "json", shouldDownload: boolean) => {
+    setShareFormat(format);
+    const res =
+      format === "md"
+        ? exportTrackMatteMarkdown(
+            currentSnapshot,
+            targetDisplayLabel,
+            matteDisplayLabel,
+            customPresets,
+          )
+        : format === "csv"
+          ? exportTrackMatteCsv(
+              currentSnapshot,
+              targetDisplayLabel,
+              matteDisplayLabel,
+              customPresets,
+            )
+          : exportTrackMatteJson(customPresets);
+    if (!res.ok) {
+      setToolFeedback({ tone: "warn", text: res.message });
+      return;
+    }
+    setShareText(res.content);
+    setToolFeedback({ tone: "ok", text: res.message });
+    if (shouldDownload && typeof document !== "undefined" && typeof URL !== "undefined") {
+      try {
+        const mime =
+          format === "csv"
+            ? "text/csv;charset=utf-8"
+            : format === "md"
+              ? "text/markdown;charset=utf-8"
+              : "application/json;charset=utf-8";
+        const blob = new Blob([res.content], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = res.filename;
+        anchor.click();
+        URL.revokeObjectURL(url);
+      } catch {
+        setToolFeedback({
+          tone: "warn",
+          text: "ファイル保存に失敗しました。コピーをご利用ください。",
+        });
+      }
+    }
+  };
+
+  const handleCopyShareText = async () => {
+    if (!shareText.trim()) {
+      setToolFeedback({
+        tone: "warn",
+        text: "先に MD表 / CSV表 / JSON のいずれかを生成してください。",
+      });
+      return;
+    }
+    try {
+      await navigator.clipboard?.writeText(shareText);
+      setToolFeedback({ tone: "ok", text: "出力内容をクリップボードへコピーしました。" });
+    } catch {
+      setToolFeedback({
+        tone: "warn",
+        text: "コピーに失敗しました。テキスト欄から直接コピーしてください。",
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    if (!shareText.trim()) {
+      setToolFeedback({
+        tone: "warn",
+        text: "取り込む JSON テキストを入力欄へ貼り付けてください。",
+      });
+      return;
+    }
+    const res = importTrackMatteJson(shareText, customPresets, conflictPolicy);
+    if (!res.ok) {
+      setToolFeedback({ tone: "warn", text: res.message });
+      return;
+    }
+    updateAndPersistPresets(res.presets);
+    setToolFeedback({ tone: "ok", text: res.message });
   };
 
   return (
@@ -543,7 +820,368 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
           </div>
         </div>
 
-        {/* 本体 2 カラム */}
+        {/* 専用履歴・2案比較・独自レシピ・型抜き指示表共有ツールバー */}
+        <div
+          data-testid="track-matte-ops-toolbar"
+          className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-1.5"
+        >
+          <button
+            type="button"
+            disabled={historyState.past.length === 0}
+            data-testid="track-matte-undo-btn"
+            onClick={handleUndoHistory}
+            className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Undo2 className="h-3 w-3 shrink-0" />
+            戻す
+          </button>
+          <button
+            type="button"
+            disabled={historyState.future.length === 0}
+            data-testid="track-matte-redo-btn"
+            onClick={handleRedoHistory}
+            className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Redo2 className="h-3 w-3 shrink-0" />
+            進む
+          </button>
+          <span
+            data-testid="track-matte-history-count"
+            className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
+          >
+            履歴 {historyState.past.length}/{TRACK_MATTE_HISTORY_LIMIT}
+          </span>
+          <span className="mx-0.5 h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="track-matte-record-a-btn"
+            onClick={() => handleRecordAbSlot("A")}
+            className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            案A記録
+          </button>
+          <button
+            type="button"
+            disabled={!slotA}
+            data-testid="track-matte-apply-a-btn"
+            onClick={() => handleApplyAbSlot(slotA)}
+            className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            案A
+          </button>
+          <button
+            type="button"
+            data-testid="track-matte-record-b-btn"
+            onClick={() => handleRecordAbSlot("B")}
+            className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            案B記録
+          </button>
+          <button
+            type="button"
+            disabled={!slotB}
+            data-testid="track-matte-apply-b-btn"
+            onClick={() => handleApplyAbSlot(slotB)}
+            className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            案B
+          </button>
+          {abComparison && (
+            <span
+              data-testid="track-matte-ab-diff-badge"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--tone-amber-fg)]"
+            >
+              差分 {abComparison.diffCount}項目
+            </span>
+          )}
+          <div className="flex items-center gap-1.5 sm:ml-auto">
+            <button
+              type="button"
+              data-testid="track-matte-presets-drawer-toggle"
+              aria-expanded={activeDrawer === "presets"}
+              onClick={() => setActiveDrawer((prev) => (prev === "presets" ? "none" : "presets"))}
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                activeDrawer === "presets"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <BookmarkPlus className="h-3 w-3 shrink-0" />
+              独自レシピ{customPresets.length > 0 ? ` (${customPresets.length})` : ""}
+            </button>
+            <button
+              type="button"
+              data-testid="track-matte-share-drawer-toggle"
+              aria-expanded={activeDrawer === "share"}
+              onClick={() => setActiveDrawer((prev) => (prev === "share" ? "none" : "share"))}
+              className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                activeDrawer === "share"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Share2 className="h-3 w-3 shrink-0" />
+              指示表・共有
+            </button>
+          </div>
+        </div>
+
+        {toolFeedback && (
+          <p
+            role="status"
+            data-testid="track-matte-tool-feedback"
+            aria-live="polite"
+            className={`border-b border-[var(--border-subtle)] px-4 py-1 text-[10px] ${
+              toolFeedback.tone === "ok"
+                ? "bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                : "bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+            }`}
+          >
+            {toolFeedback.text}
+          </p>
+        )}
+
+        {activeDrawer === "presets" && (
+          <div
+            data-testid="track-matte-presets-drawer"
+            className="space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                data-testid="track-matte-preset-name-input"
+                aria-label="独自型抜きレシピ名"
+                placeholder="レシピ名（例: 柔らかテロップ抜き）"
+                value={presetNameInput}
+                onChange={(e) => setPresetNameInput(e.target.value)}
+                className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+              />
+              <input
+                type="text"
+                data-testid="track-matte-preset-memo-input"
+                aria-label="独自型抜きレシピメモ"
+                placeholder="用途メモ（任意）"
+                value={presetMemoInput}
+                onChange={(e) => setPresetMemoInput(e.target.value)}
+                className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+              />
+              <button
+                type="button"
+                data-testid="track-matte-preset-save-btn"
+                onClick={handleSaveCustomPreset}
+                className="h-[26px] shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+              >
+                保存
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative min-w-[160px] flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <input
+                  type="text"
+                  data-testid="track-matte-preset-search"
+                  aria-label="型抜きレシピを検索"
+                  placeholder="名前・メモで検索"
+                  value={presetSearch}
+                  onChange={(e) => setPresetSearch(e.target.value)}
+                  className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+                />
+              </div>
+              <button
+                type="button"
+                data-testid="track-matte-preset-fav-filter"
+                aria-pressed={favoriteOnly}
+                onClick={() => setFavoriteOnly((prev) => !prev)}
+                className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                  favoriteOnly
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Star className="h-3 w-3 shrink-0" />
+                のみ
+              </button>
+              <span
+                data-testid="track-matte-preset-count"
+                className="whitespace-nowrap text-[10px] tabular-nums text-[var(--text-secondary)]"
+              >
+                表示 {visiblePresets.length} /{" "}
+                {customPresets.length + BUILTIN_TRACK_MATTE_PRESETS.length} 件（既定3種保護）
+              </span>
+            </div>
+            {visiblePresets.length === 0 ? (
+              <p className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[10px] text-[var(--text-secondary)]">
+                該当する型抜きレシピはありません。
+              </p>
+            ) : (
+              <div className="grid max-h-36 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+                {visiblePresets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    data-testid="track-matte-preset-card"
+                    className="flex min-w-0 items-center gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5"
+                  >
+                    {!preset.builtin ? (
+                      <button
+                        type="button"
+                        aria-label={`${preset.name}をお気に入り${preset.favorite ? "解除" : "登録"}`}
+                        aria-pressed={preset.favorite}
+                        onClick={() => handleToggleFavorite(preset.id)}
+                        className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[3px] border ${
+                          preset.favorite
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        <Star className="h-3 w-3" />
+                      </button>
+                    ) : (
+                      <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                        既定
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                        {preset.name}
+                      </div>
+                      <div className="truncate text-[10px] text-[var(--text-secondary)] tabular-nums">
+                        {getTrackMatteModeLabel(preset.settings.mode)}・ぼかし
+                        {preset.settings.featherPx.toFixed(1)}px
+                        {preset.memo ? `・${preset.memo}` : ""}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPreset(preset)}
+                      className="h-[22px] shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      適用
+                    </button>
+                    {!preset.builtin && (
+                      <button
+                        type="button"
+                        aria-label={`${preset.name}を削除`}
+                        onClick={() => handleDeletePreset(preset.id)}
+                        className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeDrawer === "share" && (
+          <div
+            data-testid="track-matte-share-drawer"
+            className="space-y-1.5 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="track-matte-export-md"
+                onClick={() => handleRunExport("md", false)}
+                className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                  shareFormat === "md" && shareText
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <FileText className="h-3 w-3 shrink-0" />
+                MD表
+              </button>
+              <button
+                type="button"
+                data-testid="track-matte-export-csv"
+                onClick={() => handleRunExport("csv", false)}
+                className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                  shareFormat === "csv" && shareText
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <FileSpreadsheet className="h-3 w-3 shrink-0" />
+                CSV表
+              </button>
+              <button
+                type="button"
+                data-testid="track-matte-export-json"
+                onClick={() => handleRunExport("json", false)}
+                className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                  shareFormat === "json" && shareText
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <FileJson className="h-3 w-3 shrink-0" />
+                JSON
+              </button>
+              <button
+                type="button"
+                data-testid="track-matte-share-copy"
+                onClick={handleCopyShareText}
+                className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Copy className="h-3 w-3 shrink-0" />
+                コピー
+              </button>
+              <button
+                type="button"
+                data-testid="track-matte-share-download"
+                onClick={() => handleRunExport(shareFormat, true)}
+                className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-3 w-3 shrink-0" />
+                保存
+              </button>
+              <button
+                type="button"
+                data-testid="track-matte-import-json"
+                onClick={handleImportJson}
+                className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Upload className="h-3 w-3 shrink-0" />
+                JSON読込
+              </button>
+              <div className="flex flex-wrap items-center gap-1 sm:ml-auto">
+                <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
+                  重複時の扱い:
+                </span>
+                {TRACK_MATTE_CONFLICT_OPTIONS.map((opt) => {
+                  const active = conflictPolicy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`track-matte-conflict-${opt.id}`}
+                      aria-pressed={active}
+                      onClick={() => setConflictPolicy(opt.id)}
+                      className={`h-[22px] whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+                        active
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <textarea
+              data-testid="track-matte-share-textarea"
+              aria-label="型抜き指示表・共有パック"
+              placeholder="MD表 / CSV表 / JSON の出力確認、または取り込みたい JSON をここへ貼り付け"
+              value={shareText}
+              onChange={(e) => setShareText(e.target.value)}
+              rows={3}
+              className="w-full min-w-0 resize-y rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+            />
+          </div>
+        )}
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1.25fr)_minmax(340px,0.95fr)]">
           {/* 左側：実時間プレビューと再生バー */}
           <div className="flex min-w-0 flex-col gap-3 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] p-4 lg:border-r lg:border-b-0">

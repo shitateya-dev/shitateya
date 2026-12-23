@@ -1,12 +1,22 @@
 import {
   Archive,
+  Bookmark,
   CheckCircle2,
+  Copy,
   Download,
+  FileDown,
   FileImage,
+  GitCompare,
   LayoutGrid,
   Plus,
+  Redo2,
   RotateCcw,
+  Search,
+  Share2,
+  Star,
   Trash2,
+  Undo2,
+  Upload,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -52,6 +62,38 @@ import {
   snsFormatMimeType,
   validateAndCreateCustomSnsVariant,
 } from "./snsBatchExportEngine";
+import {
+  addSnsBundle,
+  applySnsBundleToVariants,
+  buildSnsCsvReport,
+  buildSnsJsonPack,
+  buildSnsMarkdownReport,
+  captureSnsSnapshot,
+  computeSnsAbDiff,
+  createInitialSnsBundles,
+  createSnsHistory,
+  deleteSnsBundle,
+  extractSnsBundlePayload,
+  filterAndSortSnsBundles,
+  formatSnsPayloadSummary,
+  importSnsJsonPack,
+  isSnsPayloadEqual,
+  loadSnsBundles,
+  MAX_SNS_HISTORY,
+  MAX_SNS_MEMO_LEN,
+  MAX_SNS_NAME_LEN,
+  pushSnsHistory,
+  redoSnsHistory,
+  type SnsBatchAbSnapshot,
+  type SnsBatchBundlePayload,
+  type SnsBatchBundlePreset,
+  type SnsBatchHistoryState,
+  type SnsExportFormat,
+  type SnsImportPolicy,
+  saveSnsBundles,
+  toggleFavoriteSnsBundle,
+  undoSnsHistory,
+} from "./snsBatchPresetStore";
 
 export interface SnsBatchExportedFile {
   readonly name: string;
@@ -309,7 +351,7 @@ function SnsVariantPreviewCard({
           </div>
           <div
             title={previewFileName}
-            className="truncate font-mono text-[10px] text-[var(--text-muted)]"
+            className="truncate font-mono text-[10px] text-[var(--text-secondary)]"
           >
             {previewFileName}
           </div>
@@ -509,6 +551,55 @@ export function SnsBatchExportModal({
   const [customHeight, setCustomHeight] = useState<number>(628);
   const [customError, setCustomError] = useState<string | null>(null);
 
+  // Bundle presets, 50-step Undo/Redo, A/B compare & 3-format share state
+  const [bundles, setBundles] = useState<SnsBatchBundlePreset[]>(() => createInitialSnsBundles());
+  const [bundlesOpen, setBundlesOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [bundleName, setBundleName] = useState("");
+  const [bundleMemo, setBundleMemo] = useState("");
+  const [bundleSearch, setBundleSearch] = useState("");
+  const [snapshotA, setSnapshotA] = useState<SnsBatchAbSnapshot | null>(null);
+  const [snapshotB, setSnapshotB] = useState<SnsBatchAbSnapshot | null>(null);
+  const [shareFormat, setShareFormat] = useState<SnsExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<SnsImportPolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [presetFeedback, setPresetFeedback] = useState<{
+    tone: "ok" | "warn" | "error";
+    text: string;
+  } | null>(null);
+
+  const currentBundlePayload = useMemo<SnsBatchBundlePayload>(
+    () => extractSnsBundlePayload(format, quality, deliveryMode, variants),
+    [format, quality, deliveryMode, variants],
+  );
+  const [history, setHistory] = useState<SnsBatchHistoryState<SnsBatchBundlePayload>>(() =>
+    createSnsHistory(currentBundlePayload),
+  );
+  const skipNextHistoryPushRef = useRef(false);
+
+  useEffect(() => {
+    setBundles(loadSnsBundles());
+  }, []);
+
+  useEffect(() => {
+    if (skipNextHistoryPushRef.current) {
+      skipNextHistoryPushRef.current = false;
+      return;
+    }
+    setHistory((prev) =>
+      isSnsPayloadEqual(prev.present, currentBundlePayload)
+        ? prev
+        : pushSnsHistory(prev, currentBundlePayload, MAX_SNS_HISTORY),
+    );
+  }, [currentBundlePayload]);
+
+  const filteredBundles = useMemo(
+    () => filterAndSortSnsBundles(bundles, bundleSearch),
+    [bundles, bundleSearch],
+  );
+  const abDiff = useMemo(() => computeSnsAbDiff(snapshotA, snapshotB), [snapshotA, snapshotB]);
+
   // Source composite & export state
   const [previewSource, setPreviewSource] = useState<SnsRgbaBuffer | null>(
     sourceBufferOverride ?? null,
@@ -545,6 +636,10 @@ export function SnsBatchExportModal({
     setErrorMessage(null);
     setCustomFormOpen(false);
     setCustomError(null);
+    setBundlesOpen(false);
+    setCompareOpen(false);
+    setShareOpen(false);
+    setPresetFeedback(null);
     backdropGuardRef.current.reset();
     sliderDrafts.cancelActive();
     if (!open) return;
@@ -691,6 +786,171 @@ export function SnsBatchExportModal({
         enabled: mode === "all" ? true : coreIds.has(item.id) || Boolean(item.isCustom),
       })),
     );
+  };
+
+  const pushPresetFeedback = (tone: "ok" | "warn" | "error", text: string) => {
+    setPresetFeedback({ tone, text });
+  };
+
+  const applyBundlePayload = (target: SnsBatchBundlePayload, pushHist: boolean) => {
+    skipNextHistoryPushRef.current = true;
+    const nextVariants = applySnsBundleToVariants(target, variants);
+    setFormat(target.format);
+    setQuality(target.quality);
+    setDeliveryMode(target.deliveryMode);
+    setVariants(nextVariants);
+    if (pushHist) {
+      const normalized = extractSnsBundlePayload(
+        target.format,
+        target.quality,
+        target.deliveryMode,
+        nextVariants,
+      );
+      setHistory((prev) => pushSnsHistory(prev, normalized, MAX_SNS_HISTORY));
+    }
+  };
+
+  const handleUndoPlan = () => {
+    if (exportingRef.current || history.past.length === 0) return;
+    const next = undoSnsHistory(history);
+    setHistory(next);
+    applyBundlePayload(next.present, false);
+    pushPresetFeedback("ok", "展開プランを1つ戻しました。");
+  };
+
+  const handleRedoPlan = () => {
+    if (exportingRef.current || history.future.length === 0) return;
+    const next = redoSnsHistory(history);
+    setHistory(next);
+    applyBundlePayload(next.present, false);
+    pushPresetFeedback("ok", "展開プランを1つ進めました。");
+  };
+
+  const handleCapturePlanSnapshot = (slot: "A" | "B") => {
+    if (exportingRef.current) return;
+    const snap = captureSnsSnapshot(`案${slot}`, currentBundlePayload);
+    if (slot === "A") setSnapshotA(snap);
+    else setSnapshotB(snap);
+    setCompareOpen(true);
+    setShareOpen(false);
+    const enabledCnt = snap.payload.variants.filter((v) => v.enabled).length;
+    pushPresetFeedback("ok", `比較用の案${slot}（${enabledCnt}サイズ）を記録しました。`);
+  };
+
+  const handleSaveBundle = () => {
+    if (exportingRef.current) return;
+    const res = addSnsBundle(bundles, {
+      name: bundleName,
+      memo: bundleMemo,
+      payload: currentBundlePayload,
+    });
+    if (!res.ok) {
+      pushPresetFeedback("error", res.message);
+      return;
+    }
+    setBundles(res.presets);
+    saveSnsBundles(res.presets);
+    setBundleName("");
+    setBundleMemo("");
+    pushPresetFeedback("ok", res.message);
+  };
+
+  const handleToggleBundleFavorite = (bundleId: string) => {
+    if (exportingRef.current) return;
+    const res = toggleFavoriteSnsBundle(bundles, bundleId);
+    if (!res.ok) return;
+    setBundles(res.presets);
+    saveSnsBundles(res.presets);
+    pushPresetFeedback("ok", res.message);
+  };
+
+  const handleDeleteBundle = (bundleId: string) => {
+    if (exportingRef.current) return;
+    const res = deleteSnsBundle(bundles, bundleId);
+    if (!res.ok) {
+      pushPresetFeedback("warn", res.message);
+      return;
+    }
+    setBundles(res.presets);
+    saveSnsBundles(res.presets);
+    pushPresetFeedback("ok", res.message);
+  };
+
+  const handleExportShareText = (overrideFormat?: SnsExportFormat) => {
+    const fmt = overrideFormat ?? shareFormat;
+    const input = {
+      baseFileName,
+      payload: currentBundlePayload,
+      presets: bundles,
+      snapshotA,
+      snapshotB,
+    };
+    if (fmt === "markdown") {
+      setShareText(buildSnsMarkdownReport(input));
+      pushPresetFeedback("ok", "SNS 納品仕様書（Markdown）を書き出しました。");
+    } else if (fmt === "csv") {
+      setShareText(buildSnsCsvReport(input));
+      pushPresetFeedback("ok", "SNS 納品仕様書（CSV・BOM付）を書き出しました。");
+    } else {
+      const pack = buildSnsJsonPack(input);
+      setShareText(pack.json);
+      if (pack.warning) {
+        pushPresetFeedback("warn", pack.warning);
+      } else {
+        pushPresetFeedback("ok", `共有パック（独自 ${pack.customCount} 件）を書き出しました。`);
+      }
+    }
+  };
+
+  const handleCopyShareText = () => {
+    if (!shareText.trim()) {
+      pushPresetFeedback("warn", "先に「書出」で仕様書を生成してください。");
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(shareText).then(
+        () => pushPresetFeedback("ok", "書き出し内容をクリップボードへコピーしました。"),
+        () => pushPresetFeedback("warn", "下のテキスト欄から手動でコピーしてください。"),
+      );
+      return;
+    }
+    pushPresetFeedback("warn", "下のテキスト欄から手動でコピーしてください。");
+  };
+
+  const handleDownloadShareFile = () => {
+    if (!shareText.trim()) {
+      pushPresetFeedback("warn", "先に「書出」で仕様書を生成してください。");
+      return;
+    }
+    const safeBase = sanitizeSnsBaseName(baseFileName);
+    const ext = shareFormat === "markdown" ? "md" : shareFormat === "csv" ? "csv" : "json";
+    const mime =
+      shareFormat === "markdown"
+        ? "text/markdown;charset=utf-8"
+        : shareFormat === "csv"
+          ? "text/csv;charset=utf-8"
+          : "application/json;charset=utf-8";
+    triggerBrowserBlobDownload(
+      new Blob([shareText], { type: mime }),
+      `${safeBase}_sns_spec.${ext}`,
+    );
+    pushPresetFeedback("ok", `${safeBase}_sns_spec.${ext} をダウンロードしました。`);
+  };
+
+  const handleImportBundlePack = () => {
+    if (exportingRef.current) return;
+    const res = importSnsJsonPack(shareText, bundles, importPolicy);
+    if (!res.ok) {
+      pushPresetFeedback("error", res.message);
+      return;
+    }
+    setBundles(res.presets);
+    saveSnsBundles(res.presets);
+    if (res.warnings.length > 0) {
+      pushPresetFeedback("warn", `${res.message}（${res.warnings[0]}）`);
+    } else {
+      pushPresetFeedback("ok", res.message);
+    }
   };
 
   const handleRunBatchExport = async () => {
@@ -906,6 +1166,465 @@ export function SnsBatchExportModal({
             </button>
           </div>
         </div>
+
+        {/* Bundle Presets, 50-step History, A/B Compare & Share Ops Bar */}
+        <div
+          data-testid="sns-batch-ops-bar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-1.5"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="sns-undo-btn"
+              disabled={exporting || history.past.length === 0}
+              onClick={handleUndoPlan}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>戻す</span>
+            </button>
+            <button
+              type="button"
+              data-testid="sns-redo-btn"
+              disabled={exporting || history.future.length === 0}
+              onClick={handleRedoPlan}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-3 w-3" />
+              <span>進む</span>
+            </button>
+            <span
+              data-testid="sns-history-count"
+              className="px-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              {history.past.length}/{MAX_SNS_HISTORY}
+            </span>
+            <span className="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="sns-capture-a-btn"
+              disabled={exporting}
+              onClick={() => handleCapturePlanSnapshot("A")}
+              className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                snapshotA
+                  ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              A記録
+            </button>
+            <button
+              type="button"
+              data-testid="sns-capture-b-btn"
+              disabled={exporting}
+              onClick={() => handleCapturePlanSnapshot("B")}
+              className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                snapshotB
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              B記録
+            </button>
+            <button
+              type="button"
+              data-testid="sns-compare-toggle-btn"
+              aria-expanded={compareOpen}
+              disabled={exporting}
+              onClick={() => {
+                setCompareOpen((prev) => !prev);
+                setShareOpen(false);
+              }}
+              className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                compareOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <GitCompare className="h-3 w-3" />
+              <span>比較</span>
+            </button>
+            {abDiff && (
+              <span
+                data-testid="sns-ab-diff-badge"
+                className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
+              >
+                差分 {abDiff.changedCount}項目
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="sns-bundles-toggle-btn"
+              aria-expanded={bundlesOpen}
+              disabled={exporting}
+              onClick={() => {
+                setBundlesOpen((prev) => !prev);
+                setShareOpen(false);
+              }}
+              className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                bundlesOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Bookmark className="h-3 w-3" />
+              <span>展開バンドル ({bundles.length})</span>
+            </button>
+            <button
+              type="button"
+              data-testid="sns-share-toggle-btn"
+              aria-expanded={shareOpen}
+              disabled={exporting}
+              onClick={() => {
+                const next = !shareOpen;
+                setShareOpen(next);
+                if (next) {
+                  setBundlesOpen(false);
+                  setCompareOpen(false);
+                  if (!shareText.trim()) handleExportShareText(shareFormat);
+                }
+              }}
+              className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                shareOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Share2 className="h-3 w-3" />
+              <span>納品仕様・共有</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Feedback Banner */}
+        {presetFeedback && (
+          <div
+            data-testid="sns-preset-feedback"
+            role="status"
+            className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-1 text-[10px] ${
+              presetFeedback.tone === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : presetFeedback.tone === "warn"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+            }`}
+          >
+            <span className="min-w-0 flex-1 truncate">{presetFeedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setPresetFeedback(null)}
+              className="shrink-0 rounded-[2px] px-1 text-[10px] hover:underline"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+
+        {/* 2-Plan A/B Compare Drawer */}
+        {compareOpen && (
+          <div
+            data-testid="sns-compare-drawer"
+            className="shrink-0 space-y-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                <GitCompare className="h-3 w-3 text-[var(--tone-amber-fg)]" />
+                2案比較（A / B）
+              </span>
+              {abDiff && (
+                <span className="text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]">
+                  {abDiff.summary}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[10px]">
+                <div className="min-w-0">
+                  <strong className="text-[var(--tone-blue-fg)]">案A</strong>{" "}
+                  <span className="text-[var(--text-secondary)]">
+                    {snapshotA ? formatSnsPayloadSummary(snapshotA.payload) : "未記録"}
+                  </span>
+                </div>
+                {snapshotA && (
+                  <button
+                    type="button"
+                    data-testid="sns-recall-a-btn"
+                    disabled={exporting}
+                    onClick={() => {
+                      applyBundlePayload(snapshotA.payload, true);
+                      pushPresetFeedback("ok", "比較案Aの内容を適用しました。");
+                    }}
+                    className="shrink-0 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                  >
+                    呼出
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[10px]">
+                <div className="min-w-0">
+                  <strong className="text-[var(--tone-amber-fg)]">案B</strong>{" "}
+                  <span className="text-[var(--text-secondary)]">
+                    {snapshotB ? formatSnsPayloadSummary(snapshotB.payload) : "未記録"}
+                  </span>
+                </div>
+                {snapshotB && (
+                  <button
+                    type="button"
+                    data-testid="sns-recall-b-btn"
+                    disabled={exporting}
+                    onClick={() => {
+                      applyBundlePayload(snapshotB.payload, true);
+                      pushPresetFeedback("ok", "比較案Bの内容を適用しました。");
+                    }}
+                    className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                  >
+                    呼出
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Custom SNS Expansion Bundles Drawer */}
+        {bundlesOpen && (
+          <div
+            data-testid="sns-bundles-drawer"
+            className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                <input
+                  type="text"
+                  disabled={exporting}
+                  data-testid="sns-bundle-name-input"
+                  aria-label="新しい展開バンドル名"
+                  maxLength={MAX_SNS_NAME_LEN}
+                  value={bundleName}
+                  onChange={(e) => setBundleName(e.target.value)}
+                  placeholder="バンドル名（例: 春セール展開）"
+                  className="h-[24px] w-56 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
+                />
+                <input
+                  type="text"
+                  disabled={exporting}
+                  data-testid="sns-bundle-memo-input"
+                  aria-label="展開バンドルのメモ"
+                  maxLength={MAX_SNS_MEMO_LEN}
+                  value={bundleMemo}
+                  onChange={(e) => setBundleMemo(e.target.value)}
+                  placeholder="用途メモ（任意・キャンペーン名や納品先など）"
+                  className="h-[24px] min-w-[180px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
+                />
+                <button
+                  type="button"
+                  disabled={exporting}
+                  data-testid="sns-bundle-save-btn"
+                  onClick={handleSaveBundle}
+                  className="h-[24px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                >
+                  現在の構成を保存
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5">
+                  <Search className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                  <input
+                    type="text"
+                    disabled={exporting}
+                    data-testid="sns-bundle-search-input"
+                    aria-label="展開バンドルを検索"
+                    value={bundleSearch}
+                    onChange={(e) => setBundleSearch(e.target.value)}
+                    placeholder="名称・メモ・媒体で検索"
+                    className="h-[22px] w-40 bg-transparent text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:opacity-100"
+                  />
+                </div>
+                <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                  {filteredBundles.length} / {bundles.length} 件
+                </span>
+              </div>
+            </div>
+
+            {filteredBundles.length === 0 ? (
+              <p className="py-1 text-center text-[10px] text-[var(--text-secondary)]">
+                該当する展開バンドルはありません。
+              </p>
+            ) : (
+              <div className="grid max-h-[122px] grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-4">
+                {filteredBundles.map((bundle) => (
+                  <div
+                    key={bundle.id}
+                    data-testid="sns-bundle-card"
+                    className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex min-w-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={exporting}
+                          aria-label={`${bundle.name}を先頭固定`}
+                          onClick={() => handleToggleBundleFavorite(bundle.id)}
+                          className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100 ${
+                            bundle.favorite
+                              ? "text-[var(--tone-amber-fg)]"
+                              : "text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          <Star
+                            className="h-2.5 w-2.5"
+                            fill={bundle.favorite ? "currentColor" : "none"}
+                          />
+                        </button>
+                        <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                          {bundle.name}
+                        </span>
+                        {bundle.builtIn && (
+                          <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                            既定
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          disabled={exporting}
+                          onClick={() => {
+                            applyBundlePayload(bundle.payload, true);
+                            pushPresetFeedback("ok", `「${bundle.name}」を適用しました。`);
+                          }}
+                          className="h-[18px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                        >
+                          適用
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${bundle.name}を削除`}
+                          disabled={exporting || bundle.builtIn}
+                          onClick={() => handleDeleteBundle(bundle.id)}
+                          className="flex h-[18px] w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        >
+                          <Trash2 className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mt-0.5 truncate text-[10px] text-[var(--text-secondary)]">
+                      {formatSnsPayloadSummary(bundle.payload)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 3-Format Export & Safe JSON Import Drawer */}
+        {shareOpen && (
+          <div
+            data-testid="sns-share-drawer"
+            className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                  <Share2 className="h-3 w-3 text-[var(--accent-focus)]" />
+                  納品仕様書の書出・共有パック読込
+                </span>
+                <div className="flex items-center gap-0.5">
+                  {(["markdown", "csv", "json"] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      disabled={exporting}
+                      data-testid={`sns-share-format-${fmt}`}
+                      onClick={() => {
+                        setShareFormat(fmt);
+                        handleExportShareText(fmt);
+                      }}
+                      className={`h-[20px] rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:opacity-100 ${
+                        shareFormat === fmt
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {fmt === "markdown" ? "Markdown" : fmt === "csv" ? "CSV" : "JSON"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                  <span>重複時の扱い</span>
+                  <select
+                    disabled={exporting}
+                    data-testid="sns-import-policy-select"
+                    value={importPolicy}
+                    onChange={(e) => setImportPolicy(e.target.value as SnsImportPolicy)}
+                    className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-100"
+                  >
+                    <option value="skip">スキップ</option>
+                    <option value="overwrite">上書き</option>
+                    <option value="rename">別名保存</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  data-testid="sns-share-export-btn"
+                  onClick={() => handleExportShareText()}
+                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>書出</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  data-testid="sns-share-copy-btn"
+                  onClick={handleCopyShareText}
+                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>コピー</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  data-testid="sns-share-download-btn"
+                  onClick={handleDownloadShareFile}
+                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                >
+                  <FileDown className="h-3 w-3" />
+                  <span>保存</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  data-testid="sns-share-import-btn"
+                  onClick={handleImportBundlePack}
+                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>読込</span>
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              disabled={exporting}
+              data-testid="sns-share-textarea"
+              rows={4}
+              value={shareText}
+              onChange={(e) => setShareText(e.target.value)}
+              placeholder="ここに納品仕様書・共有パックが表示されます。JSON を貼り付けて「読込」で復元できます。"
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1.5 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
+            />
+          </div>
+        )}
 
         {/* 2-Pane Main Body */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
@@ -1134,7 +1853,7 @@ export function SnsBatchExportModal({
                           aria-label={`${variant.labelJa} を削除`}
                           data-testid={`sns-variant-remove-${variant.id}`}
                           onClick={() => handleRemoveCustomVariant(variant.id)}
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>

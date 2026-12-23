@@ -110,7 +110,7 @@ impl Scene3DAssetPort for FsScene3DAssetAdapter {
                 p.display()
             )));
         }
-        let img = image::open(p)
+        let img = crate::shared::image_io::decode_image_file(p)
             .map_err(|err| {
                 Scene3DError::RenderError(format!(
                     "failed to decode image '{}': {err}",
@@ -123,7 +123,9 @@ impl Scene3DAssetPort for FsScene3DAssetAdapter {
     }
 
     fn decode_image_bytes(&self, bytes: &[u8]) -> Option<RgbaImageBuffer> {
-        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let img = crate::shared::image_io::decode_image_bytes(bytes)
+            .ok()?
+            .to_rgba8();
         let (width, height) = img.dimensions();
         RgbaImageBuffer::from_raw_rgba(width, height, img.into_raw(), AlphaMode::Straight).ok()
     }

@@ -1,12 +1,11 @@
 use std::fs;
 use std::io::{Cursor, ErrorKind, Write};
-use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::imageops::{overlay, FilterType};
-use image::{ImageFormat, ImageReader, Rgba, RgbaImage};
+use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::features::asset_library::domain::{
     extract_extension_lower, extract_gltf_companion_refs, extract_mtl_texture_refs,
@@ -433,6 +432,17 @@ impl AssetLibraryPort for FsAssetLibraryStore {
                 entry.id
             )));
         }
+        if entry.kind == AssetLibraryKind::Image {
+            let ext = extract_extension_lower(&entry.original_filename).unwrap_or_default();
+            if ext == "avif" {
+                crate::shared::image_io::decode_image_file(source).map_err(|err| {
+                    AssetLibraryError::InvalidSpec(format!(
+                        "画像ファイル '{}' を検証できないため共有素材ライブラリーへ登録できません: {err}",
+                        source.display()
+                    ))
+                })?;
+            }
+        }
         let asset_dir = entry_dir.join(ASSET_SUBDIR_NAME);
         fs::create_dir_all(&asset_dir).map_err(|err| {
             AssetLibraryError::Storage(format!(
@@ -806,16 +816,7 @@ fn is_same_canonical_file(a: &Path, b: &Path) -> bool {
 }
 
 fn generate_image_thumbnail_png(path: &Path) -> Option<Vec<u8>> {
-    let decoded = panic::catch_unwind(AssertUnwindSafe(|| {
-        ImageReader::open(path)
-            .ok()?
-            .with_guessed_format()
-            .ok()?
-            .decode()
-            .ok()
-    }))
-    .ok()
-    .flatten()?;
+    let decoded = crate::shared::image_io::decode_image_file(path).ok()?;
 
     let fitted = decoded.resize(
         THUMBNAIL_DIMENSION_PX,

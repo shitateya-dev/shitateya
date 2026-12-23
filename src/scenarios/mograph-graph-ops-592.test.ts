@@ -421,7 +421,7 @@ describe("Issue #592: キーフレームグラフ一括操作・カスタム緩�
     expect(graphHtml).toContain('data-testid="keyframe-shift-apply-btn"');
     expect(graphHtml).toContain('data-testid="keyframe-custom-presets"');
     expect(graphHtml).toContain("弾む登場");
-    expect(graphHtml).toContain("var(--meter-well-bg)");
+    expect(graphHtml).toContain("var(--bg-canvas)");
 
     const rampHtml = renderToStaticMarkup(
       createElement(SpeedRampPanel, {

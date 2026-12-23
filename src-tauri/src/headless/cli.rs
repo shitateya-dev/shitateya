@@ -33,7 +33,7 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "list-ops",
-        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 140 catalog operations without consuming MCP tokens",
+        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 141 catalog operations without consuming MCP tokens",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -68,8 +68,13 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "export-image",
-        usage: "Usage: shitateya cli export-image <project.sht> <output_path> [--format png|jpeg|webp]",
+        usage: "Usage: shitateya cli export-image <project.sht> <output_path> [--format png|jpeg|webp|avif] [--quality <1-100>] [--speed <1-10>]",
         positional_args: &[(0, "<project.sht>"), (1, "<output_path>")],
+    },
+    CliSubcommandSpec {
+        name: "compare-export-candidates",
+        usage: "Usage: shitateya cli compare-export-candidates <project.sht> [--max-bytes <N>] [--crop <x,y,w,h>] [--require-alpha <true|false>] [--out-dir <dir>] [--no-preview-base64] [--json]",
+        positional_args: &[(0, "<project.sht>")],
     },
     CliSubcommandSpec {
         name: "export-psd",
@@ -177,7 +182,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "export-psd", "export-video", "bundle-projects", "extract-bundle-project"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -194,6 +199,9 @@ pub fn run_cli(args: &[String]) -> i32 {
         "apply" => run_cli_apply(&executor, sub_args),
         "render-frame" => run_cli_render_frame(&executor, sub_args),
         "export-image" => run_cli_export_image(&executor, sub_args),
+        "compare-export-candidates" => {
+            run_cli_compare_export_candidates(&executor, sub_args, spec.usage)
+        }
         "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
         "export-video" => run_cli_export_video(&executor, sub_args),
         "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
@@ -460,18 +468,233 @@ fn run_cli_export_image(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
 
     let mut idx = 2;
     while idx < args.len() {
-        if args[idx] == "--format" && idx + 1 < args.len() {
-            payload.insert("format".to_string(), Value::String(args[idx + 1].clone()));
-            idx += 2;
-        } else {
-            eprintln!(
-                "Error: unrecognized option '{}' for export-image",
-                args[idx]
-            );
-            return 2;
+        match args[idx].as_str() {
+            "--format" if idx + 1 < args.len() => {
+                payload.insert("format".to_string(), Value::String(args[idx + 1].clone()));
+                idx += 2;
+            }
+            "--quality" if idx + 1 < args.len() => match args[idx + 1].parse::<u64>() {
+                Ok(q) if (1..=100).contains(&q) => {
+                    payload.insert("quality".to_string(), Value::Number(q.into()));
+                    idx += 2;
+                }
+                _ => {
+                    eprintln!(
+                        "Error: invalid --quality '{}' (expected integer 1..=100)",
+                        args[idx + 1]
+                    );
+                    return 2;
+                }
+            },
+            "--speed" if idx + 1 < args.len() => match args[idx + 1].parse::<u64>() {
+                Ok(s) if (1..=10).contains(&s) => {
+                    payload.insert("speed".to_string(), Value::Number(s.into()));
+                    idx += 2;
+                }
+                _ => {
+                    eprintln!(
+                        "Error: invalid --speed '{}' (expected integer 1..=10)",
+                        args[idx + 1]
+                    );
+                    return 2;
+                }
+            },
+            other => {
+                eprintln!("Error: unrecognized option '{other}' for export-image");
+                return 2;
+            }
         }
     }
     execute_cli_tool(executor, "export_image", Value::Object(payload))
+}
+
+fn run_cli_compare_export_candidates(
+    executor: &ShitateyaMcpExecutor<'_>,
+    args: &[String],
+    usage: &str,
+) -> i32 {
+    let mut payload = Map::new();
+    payload.insert("project_path".to_string(), Value::String(args[0].clone()));
+    let mut as_json = false;
+
+    let mut idx = 1;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--max-bytes" if idx + 1 < args.len() => match args[idx + 1].parse::<u64>() {
+                Ok(n) => {
+                    payload.insert("target_max_bytes".to_string(), Value::Number(n.into()));
+                    idx += 2;
+                }
+                Err(_) => {
+                    eprintln!(
+                        "Error: invalid --max-bytes '{}' (expected non-negative integer)\n{usage}",
+                        args[idx + 1]
+                    );
+                    return 2;
+                }
+            },
+            "--crop" if idx + 1 < args.len() => {
+                let parts: Vec<&str> = args[idx + 1].split(',').collect();
+                if parts.len() != 4 {
+                    eprintln!(
+                        "Error: invalid --crop '{}' (expected x,y,w,h)\n{usage}",
+                        args[idx + 1]
+                    );
+                    return 2;
+                }
+                let parsed: Result<Vec<u64>, _> =
+                    parts.iter().map(|p| p.trim().parse::<u64>()).collect();
+                match parsed {
+                    Ok(nums) if nums[2] > 0 && nums[3] > 0 => {
+                        payload.insert(
+                            "crop".to_string(),
+                            json!({
+                                "x": nums[0],
+                                "y": nums[1],
+                                "width": nums[2],
+                                "height": nums[3],
+                            }),
+                        );
+                        idx += 2;
+                    }
+                    _ => {
+                        eprintln!(
+                            "Error: invalid --crop '{}' (expected non-negative x,y and positive w,h)\n{usage}",
+                            args[idx + 1]
+                        );
+                        return 2;
+                    }
+                }
+            }
+            "--require-alpha" if idx + 1 < args.len() => {
+                match args[idx + 1].to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" => {
+                        payload.insert("require_alpha".to_string(), Value::Bool(true));
+                        idx += 2;
+                    }
+                    "false" | "0" | "no" => {
+                        payload.insert("require_alpha".to_string(), Value::Bool(false));
+                        idx += 2;
+                    }
+                    other => {
+                        eprintln!(
+                            "Error: invalid --require-alpha '{other}' (expected true|false)\n{usage}"
+                        );
+                        return 2;
+                    }
+                }
+            }
+            "--out-dir" if idx + 1 < args.len() => {
+                payload.insert("out_dir".to_string(), Value::String(args[idx + 1].clone()));
+                idx += 2;
+            }
+            "--no-preview-base64" => {
+                payload.insert("include_preview_base64".to_string(), Value::Bool(false));
+                idx += 1;
+            }
+            "--json" => {
+                as_json = true;
+                idx += 1;
+            }
+            other => {
+                eprintln!(
+                    "Error: unrecognized option '{other}' for compare-export-candidates\n{usage}"
+                );
+                return 2;
+            }
+        }
+    }
+
+    if as_json {
+        return execute_cli_tool(
+            executor,
+            "compare_image_export_candidates",
+            Value::Object(payload),
+        );
+    }
+
+    match executor.execute_tool("compare_image_export_candidates", &Value::Object(payload)) {
+        Ok(val) => {
+            print_compare_candidates_table(&val);
+            0
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            1
+        }
+    }
+}
+
+fn print_compare_candidates_table(val: &Value) {
+    let width = val["width"].as_u64().unwrap_or(0);
+    let height = val["height"].as_u64().unwrap_or(0);
+    let region = &val["compared_region"];
+    let baseline = val["baseline_png_bytes"].as_u64().unwrap_or(0);
+    let src_alpha = val["source_has_alpha"].as_bool().unwrap_or(false);
+    let req_alpha = val["require_alpha_effective"].as_bool().unwrap_or(false);
+    let rec = val["recommended_index"].as_u64();
+    let max_bytes = val["target_max_bytes"].as_u64();
+    println!(
+        "Image: {}x{}  Region: {},{} {}x{}  Baseline PNG: {} B  SourceAlpha: {}  RequireAlpha: {}  MaxBytes: {}",
+        width,
+        height,
+        region["x"].as_u64().unwrap_or(0),
+        region["y"].as_u64().unwrap_or(0),
+        region["width"].as_u64().unwrap_or(0),
+        region["height"].as_u64().unwrap_or(0),
+        baseline,
+        src_alpha,
+        req_alpha,
+        max_bytes.map_or_else(|| "none".to_string(), |b| format!("{b} B"))
+    );
+    println!(
+        "{:<4} {:<18} {:>9} {:>9} {:>8} {:>7} {:>6} {:>7} {:<8} {:<6}",
+        "IDX",
+        "CANDIDATE",
+        "BYTES",
+        "VS_PNG",
+        "PSNR_dB",
+        "SSIM",
+        "MAXERR",
+        "ALPHA",
+        "BUDGET",
+        "REC"
+    );
+    if let Some(items) = val["candidates"].as_array() {
+        for c in items {
+            let idx = c["index"].as_u64().unwrap_or(0);
+            let label = c["label"].as_str().unwrap_or("-");
+            let bytes = c["byte_size"].as_u64().unwrap_or(0);
+            let savings = c["savings_vs_png_percent"].as_f64().unwrap_or(0.0);
+            let psnr = c["psnr_db"].as_f64().unwrap_or(0.0);
+            let ssim = c["ssim"].as_f64().unwrap_or(0.0);
+            let maxerr = c["max_pixel_error"].as_u64().unwrap_or(0);
+            let alpha_lost = c["alpha_lost"].as_bool().unwrap_or(false);
+            let alpha_rate = c["alpha_match_rate"].as_f64().unwrap_or(1.0);
+            let budget_ok = c["within_target_budget"].as_bool().unwrap_or(true);
+            let alpha_col = if alpha_lost {
+                "LOST!"
+            } else {
+                &format!("{:.1}%", alpha_rate * 100.0)
+            };
+            println!(
+                "{:<4} {:<18} {:>9} {:>8.1}% {:>8.2} {:>7.4} {:>6} {:>7} {:<8} {:<6}",
+                idx,
+                label,
+                bytes,
+                savings,
+                psnr,
+                ssim,
+                maxerr,
+                alpha_col,
+                if budget_ok { "OK" } else { "OVER" },
+                if rec == Some(idx) { "*" } else { "" }
+            );
+        }
+    }
+    if rec.is_none() {
+        println!("Recommended: none (no candidate meets budget and alpha constraints)");
+    }
 }
 
 fn run_cli_export_psd(executor: &ShitateyaMcpExecutor<'_>, args: &[String], usage: &str) -> i32 {

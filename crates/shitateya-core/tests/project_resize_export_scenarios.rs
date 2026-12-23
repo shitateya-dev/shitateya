@@ -404,6 +404,7 @@ fn scenario_2_photo_jpeg_quality_and_half_scale_export() {
             ImageExportFormat::Jpeg,
             &ImageExportOptions {
                 quality: Some(40),
+                speed: None,
                 scale: Some(0.5),
                 output_width: None,
                 output_height: None,
@@ -418,6 +419,7 @@ fn scenario_2_photo_jpeg_quality_and_half_scale_export() {
             ImageExportFormat::Jpeg,
             &ImageExportOptions {
                 quality: Some(95),
+                speed: None,
                 scale: Some(0.5),
                 output_width: None,
                 output_height: None,

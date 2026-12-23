@@ -1,7 +1,13 @@
 import {
+  Bookmark,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ClipboardPaste,
+  Copy,
+  Download,
   Eye,
   EyeOff,
   Lock,
@@ -10,12 +16,16 @@ import {
   Redo2,
   RotateCcw,
   ScanSearch,
+  Share2,
   Sparkles,
+  Star,
   Trash2,
   Undo2,
   Unlock,
+  Upload,
+  X,
 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
@@ -28,10 +38,37 @@ import {
   summarizeSwatchUsage,
 } from "./semanticPaintEngine";
 import {
+  countSemanticPaintDiffs,
+  createEmptySemanticPaintPresetStore,
+  deleteCustomSemanticPaintRecipe,
+  exportSemanticPaintCsv,
+  exportSemanticPaintMarkdown,
+  exportSemanticPaintPackJson,
+  extractSemanticPaintParams,
+  filterSemanticPaintRecipes,
+  formatSemanticPaintParamsSummary,
+  importSemanticPaintPackJson,
+  listAllSemanticPaintRecipes,
+  loadSemanticPaintClipboard,
+  loadSemanticPaintPresetStore,
+  type SemanticPaintExportFormat,
+  type SemanticPaintImportConflictPolicy,
+  type SemanticPaintRecipeParams,
+  saveCustomSemanticPaintRecipe,
+  saveSemanticPaintClipboard,
+  toggleSemanticPaintRecipeFavorite,
+} from "./semanticPaintPresetStore";
+import {
   resolveProjectSemanticHistory,
   semanticPaintActions,
   useSemanticPaintState,
 } from "./semanticPaintStore";
+
+const COMPACT_BTN_CLASS =
+  "flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+const COMPACT_BTN_ACTIVE_CLASS =
+  "flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
 
 export interface SemanticPaintLayerRgbaSample {
   readonly data: Uint8ClampedArray;
@@ -117,8 +154,239 @@ export function SemanticPaintPanel({
   } | null>(null);
   const preserveNoticeOnNextColorIdRef = useRef<string | null>(null);
 
+  // 独自色指定レシピ・コピー貼付・A/B比較・3形式色指定表共有（SSR 安全に useEffect で復元）
+  const [presetStore, setPresetStore] = useState(createEmptySemanticPaintPresetStore);
+  const [clipboardParams, setClipboardParams] = useState<SemanticPaintRecipeParams | null>(null);
+  const [slotA, setSlotA] = useState<SemanticPaintRecipeParams | null>(null);
+  const [slotB, setSlotB] = useState<SemanticPaintRecipeParams | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B" | null>(null);
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [recipeQuery, setRecipeQuery] = useState("");
+  const [newRecipeName, setNewRecipeName] = useState("");
+  const [newRecipeMemo, setNewRecipeMemo] = useState("");
+  const [exportFormat, setExportFormat] = useState<SemanticPaintExportFormat>("json");
+  const [conflictPolicy, setConflictPolicy] = useState<SemanticPaintImportConflictPolicy>("skip");
+  const [importText, setImportText] = useState("");
+  const [shareNotice, setShareNotice] = useState<{ kind: "info" | "error"; text: string } | null>(
+    null,
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPresetStore(loadSemanticPaintPresetStore());
+    setClipboardParams(loadSemanticPaintClipboard());
+  }, []);
+
+  const currentParams = useMemo(
+    () =>
+      extractSemanticPaintParams({
+        gapClosePx: resolvedProjectState.gapClosePx,
+        expandPx: resolvedProjectState.expandPx,
+        preserveLineArt: resolvedProjectState.preserveLineArt,
+        palette: resolvedProjectState.palette,
+      }),
+    [
+      resolvedProjectState.gapClosePx,
+      resolvedProjectState.expandPx,
+      resolvedProjectState.preserveLineArt,
+      resolvedProjectState.palette,
+    ],
+  );
+
   const showStatus = (text: string) => setStatusNotice({ text, tone: "status" });
   const showAlert = (text: string) => setStatusNotice({ text, tone: "alert" });
+
+  const applyRecipeParams = (target: SemanticPaintRecipeParams) => {
+    sliderDrafts.cancelActive(undefined, false);
+    if (
+      target.gapClosePx !== resolvedProjectState.gapClosePx ||
+      target.expandPx !== resolvedProjectState.expandPx ||
+      target.preserveLineArt !== resolvedProjectState.preserveLineArt
+    ) {
+      semanticPaintActions.setFillParams(
+        {
+          gapClosePx: target.gapClosePx,
+          expandPx: target.expandPx,
+          preserveLineArt: target.preserveLineArt,
+        },
+        projectId,
+      );
+    }
+    const existingByKey = new Map(
+      resolvedProjectState.palette.swatches.map((sw) => [`${sw.group}\u0000${sw.part}`, sw]),
+    );
+    for (const incoming of target.swatches) {
+      const existing = existingByKey.get(`${incoming.group}\u0000${incoming.part}`);
+      if (existing) {
+        if (existing.hex.toUpperCase() !== incoming.hex.toUpperCase()) {
+          semanticPaintActions.updateSwatchColor(existing.colorId, incoming.hex, projectId);
+        }
+      } else {
+        semanticPaintActions.addSwatch(
+          {
+            group: incoming.group,
+            part: incoming.part,
+            hex: incoming.hex,
+            settingRef: resolvedProjectState.palette.settingDocTitle
+              ? {
+                  docTitle: resolvedProjectState.palette.settingDocTitle,
+                  revisionLabel: resolvedProjectState.palette.settingRevision ?? "採用版 v1",
+                  syncedAt: new Date().toISOString(),
+                }
+              : null,
+          },
+          projectId,
+        );
+      }
+    }
+  };
+
+  const handleCopySettings = () => {
+    const saved = saveSemanticPaintClipboard(currentParams);
+    setClipboardParams(saved);
+    showStatus("現在の色指定と隙間閉じ設定をコピーしました");
+  };
+
+  const handlePasteSettings = () => {
+    if (!clipboardParams || disabled) return;
+    setActiveSlot(null);
+    applyRecipeParams(clipboardParams);
+    showStatus("コピー済みの色指定と設定を貼り付けました");
+  };
+
+  const handleSaveSlot = (slot: "A" | "B") => {
+    if (slot === "A") setSlotA(currentParams);
+    else setSlotB(currentParams);
+    setActiveSlot(slot);
+    showStatus(`${slot}案に現在の配色設定を記録しました`);
+  };
+
+  const handleApplySlot = (slot: "A" | "B") => {
+    const target = slot === "A" ? slotA : slotB;
+    if (!target || disabled) return;
+    setActiveSlot(slot);
+    applyRecipeParams(target);
+    showStatus(`${slot}案の配色設定に切り替えました`);
+  };
+
+  const handleSaveRecipe = () => {
+    const res = saveCustomSemanticPaintRecipe(presetStore, {
+      label: newRecipeName,
+      memo: newRecipeMemo,
+      params: currentParams,
+    });
+    if (!res.ok) {
+      showAlert(res.error);
+      return;
+    }
+    setPresetStore(res.state);
+    setNewRecipeName("");
+    setNewRecipeMemo("");
+    showStatus(`「${res.recipe.label}」を保存しました`);
+  };
+
+  const handleToggleFavorite = (recipeId: string) => {
+    setPresetStore((prev) => toggleSemanticPaintRecipeFavorite(prev, recipeId));
+  };
+
+  const handleDeleteRecipe = (recipeId: string, label: string) => {
+    const res = deleteCustomSemanticPaintRecipe(presetStore, recipeId);
+    if (!res.ok) {
+      showAlert(res.error);
+      return;
+    }
+    setPresetStore(res.state);
+    showStatus(`「${label}」を削除しました`);
+  };
+
+  const exportResult = useMemo(() => {
+    if (exportFormat === "markdown") return exportSemanticPaintMarkdown(currentParams);
+    if (exportFormat === "csv") return exportSemanticPaintCsv(currentParams);
+    return exportSemanticPaintPackJson(presetStore.customRecipes);
+  }, [exportFormat, currentParams, presetStore.customRecipes]);
+
+  const handleCopyExport = async () => {
+    if (!exportResult.ok) {
+      setShareNotice({ kind: "error", text: exportResult.error });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(exportResult.text);
+        setShareNotice({ kind: "info", text: "プレビュー内容をコピーしました。" });
+      } else {
+        setShareNotice({ kind: "error", text: "クリップボードへ書き込めませんでした。" });
+      }
+    } catch {
+      setShareNotice({ kind: "error", text: "クリップボードへのコピーに失敗しました。" });
+    }
+  };
+
+  const handleDownloadExport = () => {
+    if (!exportResult.ok) {
+      setShareNotice({ kind: "error", text: exportResult.error });
+      return;
+    }
+    try {
+      const mime =
+        exportFormat === "markdown"
+          ? "text/markdown;charset=utf-8"
+          : exportFormat === "csv"
+            ? "text/csv;charset=utf-8"
+            : "application/json;charset=utf-8";
+      const ext = exportFormat === "markdown" ? "md" : exportFormat === "csv" ? "csv" : "json";
+      const blob = new Blob([exportResult.text], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `semantic-paint-spec.${ext}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+      setShareNotice({ kind: "info", text: `色指定データを書き出しました（.${ext}）。` });
+    } catch {
+      setShareNotice({ kind: "error", text: "ファイルの書き出しに失敗しました。" });
+    }
+  };
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      setImportText(text);
+      setShareNotice({
+        kind: "info",
+        text: "ファイルを読み込みました。取り込みを押してください。",
+      });
+    };
+    reader.onerror = () => {
+      setShareNotice({ kind: "error", text: "ファイルの読み込みに失敗しました。" });
+    };
+    reader.readAsText(file);
+    event.target.value = "";
+  };
+
+  const handleImportJson = () => {
+    const res = importSemanticPaintPackJson(presetStore, importText, conflictPolicy);
+    if (!res.ok) {
+      setShareNotice({ kind: "error", text: res.error });
+      return;
+    }
+    setPresetStore(res.state);
+    setShareNotice({ kind: "info", text: res.summary });
+  };
+
+  const allRecipes = useMemo(() => listAllSemanticPaintRecipes(presetStore), [presetStore]);
+  const filteredRecipes = useMemo(
+    () => filterSemanticPaintRecipes(allRecipes, recipeQuery),
+    [allRecipes, recipeQuery],
+  );
+  const abDiffCount = useMemo(() => countSemanticPaintDiffs(slotA, slotB), [slotA, slotB]);
+  const customCount = presetStore.customRecipes.length;
 
   const groups = useMemo(() => {
     const unique = new Set<string>();
@@ -368,7 +636,7 @@ export function SemanticPaintPanel({
     <section
       data-testid="semantic-paint-panel"
       aria-label="部位別色見本・隙間閉じ塗り"
-      className="space-y-2 px-2 py-1.5 text-[var(--text-primary)]"
+      className="min-w-0 max-w-full space-y-2 overflow-hidden px-2 py-1.5 text-[var(--text-primary)]"
     >
       {/* 上部バー：対象レイヤー・有効切替・Undo/Redo */}
       <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1">
@@ -568,7 +836,9 @@ export function SemanticPaintPanel({
           <span className="text-[10px] font-semibold text-[var(--text-primary)]">
             人物・部位ごとの色見本
           </span>
-          <span className="text-[10px] text-[var(--text-muted)]">色変更で同一部位を一括更新</span>
+          <span className="text-[10px] text-[var(--text-secondary)]">
+            色変更で同一部位を一括更新
+          </span>
         </div>
 
         {/* グループ絞り込みチップ */}
@@ -664,7 +934,7 @@ export function SemanticPaintPanel({
                   </span>
                   <span
                     className={`flex items-center gap-1 font-mono text-[10px] ${
-                      disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-muted)]"
+                      disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-secondary)]"
                     }`}
                   >
                     <span>{swatch.hex}</span>
@@ -693,7 +963,7 @@ export function SemanticPaintPanel({
                     aria-label={`${swatch.group}・${swatch.part} を削除`}
                     disabled={disabled}
                     onClick={() => semanticPaintActions.removeSwatch(swatch.colorId, projectId)}
-                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Trash2 className="h-2.5 w-2.5" />
                   </button>
@@ -759,7 +1029,7 @@ export function SemanticPaintPanel({
             <ScanSearch className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span className="truncate">塗り残し検査</span>
           </span>
-          <span className="shrink-0 text-[10px] text-[var(--text-muted)]">書き出し非混入</span>
+          <span className="shrink-0 text-[10px] text-[var(--text-secondary)]">書き出し非混入</span>
         </div>
 
         <div className="flex items-center gap-1">
@@ -834,7 +1104,7 @@ export function SemanticPaintPanel({
 
             {activeCandidate && (
               <>
-                <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                <div className="text-[10px] text-[var(--text-secondary)] tabular-nums">
                   位置 ({activeCandidate.centroidX}, {activeCandidate.centroidY}) ・面積{" "}
                   {activeCandidate.pixelCount}px
                 </div>
@@ -865,7 +1135,7 @@ export function SemanticPaintPanel({
 
         {excludedRegions.length > 0 && (
           <div className="space-y-1">
-            <div className="text-[10px] font-medium text-[var(--text-muted)]">
+            <div className="text-[10px] font-medium text-[var(--text-secondary)]">
               意図した透明として除外 ({excludedRegions.length}件)
             </div>
             <div className="space-y-0.5">
@@ -957,7 +1227,7 @@ export function SemanticPaintPanel({
           {/* 回想用などカット固有色上書き */}
           {activeSwatch && layerId && (
             <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
-              <div className="truncate text-[10px] text-[var(--text-muted)]">
+              <div className="truncate text-[10px] text-[var(--text-secondary)]">
                 「{activeSwatch.group}・{activeSwatch.part}」のこの絵専用色（回想用など）
               </div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1">
@@ -1038,7 +1308,7 @@ export function SemanticPaintPanel({
 
           {/* 任意の設定資料採用版リンク */}
           <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
-            <div className="text-[10px] text-[var(--text-muted)]">
+            <div className="text-[10px] text-[var(--text-secondary)]">
               作品設定資料の採用版リンク（任意・未連携でも利用可）
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_64px] gap-1">
@@ -1124,7 +1394,7 @@ export function SemanticPaintPanel({
           className={`truncate ${
             statusNotice?.tone === "alert"
               ? "font-medium text-[var(--btn-danger-fg)]"
-              : "text-[var(--text-muted)]"
+              : "text-[var(--text-secondary)]"
           }`}
         >
           {statusNotice?.text ??
@@ -1149,6 +1419,409 @@ export function SemanticPaintPanel({
           </button>
         )}
       </div>
+
+      {/* 5. 独自色指定レシピ・コピー貼付・2案（A/B）比較・3形式色指定表共有 */}
+      <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="semantic-paint-copy-btn"
+            onClick={handleCopySettings}
+            className={COMPACT_BTN_CLASS}
+          >
+            <Copy className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">設定をコピー</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !clipboardParams}
+            data-testid="semantic-paint-paste-btn"
+            onClick={handlePasteSettings}
+            className={COMPACT_BTN_CLASS}
+          >
+            <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">貼付</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="semantic-paint-slot-a-save-btn"
+            onClick={() => handleSaveSlot("A")}
+            className={COMPACT_BTN_CLASS}
+          >
+            <span className="truncate">A記録</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotA}
+            aria-pressed={activeSlot === "A"}
+            data-testid="semantic-paint-slot-a-apply-btn"
+            onClick={() => handleApplySlot("A")}
+            className={activeSlot === "A" ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}
+          >
+            <span className="truncate">A案</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="semantic-paint-slot-b-save-btn"
+            onClick={() => handleSaveSlot("B")}
+            className={COMPACT_BTN_CLASS}
+          >
+            <span className="truncate">B記録</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotB}
+            aria-pressed={activeSlot === "B"}
+            data-testid="semantic-paint-slot-b-apply-btn"
+            onClick={() => handleApplySlot("B")}
+            className={activeSlot === "B" ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}
+          >
+            <span className="truncate">B案</span>
+          </button>
+        </div>
+
+        <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            aria-expanded={recipesOpen}
+            data-testid="semantic-paint-recipes-toggle-btn"
+            onClick={() => setRecipesOpen((prev) => !prev)}
+            className={`flex-1 ${recipesOpen ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}`}
+          >
+            <Bookmark className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">レシピ ({allRecipes.length})</span>
+            {recipesOpen ? (
+              <ChevronUp className="h-2.5 w-2.5 shrink-0" />
+            ) : (
+              <ChevronDown className="h-2.5 w-2.5 shrink-0" />
+            )}
+          </button>
+          <button
+            type="button"
+            aria-expanded={shareOpen}
+            data-testid="semantic-paint-share-toggle-btn"
+            onClick={() => setShareOpen((prev) => !prev)}
+            className={`flex-1 ${shareOpen ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}`}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">共有</span>
+            {shareOpen ? (
+              <ChevronUp className="h-2.5 w-2.5 shrink-0" />
+            ) : (
+              <ChevronDown className="h-2.5 w-2.5 shrink-0" />
+            )}
+          </button>
+          <span
+            data-testid="semantic-paint-ab-diff-badge"
+            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium tabular-nums ${
+              abDiffCount > 0
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+            }`}
+          >
+            差分 {abDiffCount}
+          </span>
+        </div>
+
+        {presetStore.warning && (
+          <div
+            data-testid="semantic-paint-store-warning"
+            className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] leading-snug text-[var(--btn-danger-fg)]"
+          >
+            {presetStore.warning}
+          </div>
+        )}
+      </div>
+
+      {recipesOpen && (
+        <div
+          data-testid="semantic-paint-recipe-drawer"
+          className="min-w-0 space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={recipeQuery}
+              data-testid="semantic-paint-recipe-search-input"
+              aria-label="レシピ検索"
+              placeholder="レシピ名・メモ・部位を検索"
+              onChange={(e) => setRecipeQuery(e.target.value)}
+              onKeyDown={handleTextInputKeyDown}
+              className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            {recipeQuery && (
+              <button
+                type="button"
+                aria-label="検索をクリア"
+                data-testid="semantic-paint-recipe-search-clear-btn"
+                onClick={() => setRecipeQuery("")}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <div
+            data-testid="semantic-paint-recipe-count"
+            className="text-[10px] text-[var(--text-secondary)] tabular-nums"
+          >
+            表示 {filteredRecipes.length} / {allRecipes.length} 件（独自 {customCount}件）
+          </div>
+
+          <div
+            data-testid="semantic-paint-recipe-list"
+            className="max-h-48 space-y-1 overflow-y-auto pr-0.5"
+          >
+            {filteredRecipes.length === 0 ? (
+              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[10px] text-[var(--text-secondary)]">
+                該当するレシピがありません。
+              </div>
+            ) : (
+              filteredRecipes.map((recipe) => (
+                <div
+                  key={recipe.id}
+                  data-testid={`semantic-paint-recipe-row-${recipe.label}`}
+                  className="flex min-w-0 items-start gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={recipe.favorite}
+                    aria-label={`${recipe.label}をお気に入りに切替`}
+                    data-testid={`semantic-paint-recipe-fav-${recipe.label}`}
+                    onClick={() => handleToggleFavorite(recipe.id)}
+                    className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
+                      recipe.favorite
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Star
+                      className="h-2.5 w-2.5"
+                      fill={recipe.favorite ? "currentColor" : "none"}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    data-testid={`semantic-paint-recipe-apply-${recipe.label}`}
+                    onClick={() => {
+                      setActiveSlot(null);
+                      applyRecipeParams(recipe.params);
+                      showStatus(`「${recipe.label}」を適用しました`);
+                    }}
+                    className="min-w-0 flex-1 rounded-[2px] px-1 py-0.5 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                  >
+                    <div className="flex min-w-0 items-center gap-1">
+                      <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                        {recipe.label}
+                      </span>
+                      {recipe.isBuiltIn && (
+                        <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] text-[var(--text-secondary)]">
+                          既定
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                      {formatSemanticPaintParamsSummary(recipe.params)}
+                    </div>
+                    {recipe.memo && (
+                      <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                        {recipe.memo}
+                      </div>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={recipe.isBuiltIn}
+                    aria-label={
+                      recipe.isBuiltIn
+                        ? `${recipe.label}は既定のため削除不可`
+                        : `${recipe.label}を削除`
+                    }
+                    title={recipe.isBuiltIn ? "既定パレットは削除できません" : "削除"}
+                    data-testid={`semantic-paint-recipe-delete-${recipe.label}`}
+                    onClick={() => handleDeleteRecipe(recipe.id, recipe.label)}
+                    className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  >
+                    <Trash2 className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+            <input
+              type="text"
+              value={newRecipeName}
+              maxLength={40}
+              data-testid="semantic-paint-recipe-name-input"
+              aria-label="保存するレシピ名"
+              placeholder="新しいレシピ名（例: 第3話・雨天）"
+              onChange={(e) => setNewRecipeName(e.target.value)}
+              onKeyDown={handleTextInputKeyDown}
+              className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={newRecipeMemo}
+              maxLength={120}
+              data-testid="semantic-paint-recipe-memo-input"
+              aria-label="保存するレシピのメモ"
+              placeholder="メモ（任意）"
+              onChange={(e) => setNewRecipeMemo(e.target.value)}
+              onKeyDown={handleTextInputKeyDown}
+              className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid="semantic-paint-recipe-save-btn"
+              onClick={handleSaveRecipe}
+              className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--tone-blue-bg-hover)]"
+            >
+              <Bookmark className="h-2.5 w-2.5 shrink-0" />
+              <span>現在設定を保存</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {shareOpen && (
+        <div
+          data-testid="semantic-paint-share-drawer"
+          className="min-w-0 space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
+            <span className="font-medium text-[var(--text-primary)]">色指定表・設定の共有</span>
+            <span className="tabular-nums">独自 {customCount}件</span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1">
+            {(["markdown", "csv", "json"] as const).map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                aria-pressed={exportFormat === fmt}
+                data-testid={`semantic-paint-export-fmt-${fmt}`}
+                onClick={() => setExportFormat(fmt)}
+                className={exportFormat === fmt ? COMPACT_BTN_ACTIVE_CLASS : COMPACT_BTN_CLASS}
+              >
+                {fmt === "markdown" ? "Markdown" : fmt === "csv" ? "CSV" : "JSON"}
+              </button>
+            ))}
+          </div>
+
+          <pre
+            data-testid="semantic-paint-export-preview"
+            className="max-h-28 w-full min-w-0 overflow-auto whitespace-pre-wrap break-all rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)]"
+          >
+            {exportResult.ok ? exportResult.text : exportResult.error}
+          </pre>
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              disabled={!exportResult.ok}
+              data-testid="semantic-paint-export-copy-btn"
+              onClick={() => void handleCopyExport()}
+              className={COMPACT_BTN_CLASS}
+            >
+              <Copy className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">コピー</span>
+            </button>
+            <button
+              type="button"
+              disabled={!exportResult.ok}
+              data-testid="semantic-paint-export-download-btn"
+              onClick={handleDownloadExport}
+              className={COMPACT_BTN_CLASS}
+            >
+              <Download className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">書き出し</span>
+            </button>
+          </div>
+
+          <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <label
+                htmlFor="semantic-paint-import-policy"
+                className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)]"
+              >
+                重複時
+              </label>
+              <select
+                id="semantic-paint-import-policy"
+                data-testid="semantic-paint-import-policy-select"
+                value={conflictPolicy}
+                onChange={(e) =>
+                  setConflictPolicy(e.target.value as SemanticPaintImportConflictPolicy)
+                }
+                className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              >
+                <option value="skip">スキップ</option>
+                <option value="overwrite">上書き</option>
+                <option value="rename">別名保存</option>
+              </select>
+              <button
+                type="button"
+                data-testid="semantic-paint-import-file-btn"
+                onClick={() => fileInputRef.current?.click()}
+                className={`${COMPACT_BTN_CLASS} shrink-0 px-1.5`}
+              >
+                <Upload className="h-2.5 w-2.5 shrink-0" />
+                <span>読込</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={handleFileChange}
+              />
+            </div>
+
+            <textarea
+              rows={3}
+              value={importText}
+              data-testid="semantic-paint-import-textarea"
+              aria-label="取り込む設定データ"
+              placeholder="JSON形式のレシピデータを貼り付け"
+              onChange={(e) => setImportText(e.target.value)}
+              className="w-full min-w-0 resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+
+            <button
+              type="button"
+              data-testid="semantic-paint-import-apply-btn"
+              onClick={handleImportJson}
+              className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--tone-blue-bg-hover)]"
+            >
+              <Upload className="h-2.5 w-2.5 shrink-0" />
+              <span>取り込み</span>
+            </button>
+          </div>
+
+          {shareNotice && (
+            <div
+              data-testid="semantic-paint-share-notice"
+              className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+                shareNotice.kind === "error"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              }`}
+            >
+              {shareNotice.text}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

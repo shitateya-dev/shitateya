@@ -110,7 +110,7 @@ pub fn evaluate_keyframes_at_ms_f64_with_fps(
     points.sort_by_key(|kf| kf.time_ms);
 
     let first_t = f64::from(points[0].time_ms);
-    if local_time_ms <= first_t {
+    if local_time_ms.is_nan() || local_time_ms <= first_t {
         return Some(points[0].value);
     }
     let last = points[points.len() - 1];
@@ -185,7 +185,13 @@ pub fn evaluate_blur_radius_at_ms_with_fps(
         local_time_ms,
         fps,
     )
-    .map(|v| v.clamp(0.0, 50.0))
+    .map(|v| {
+        if v.is_finite() {
+            v.clamp(0.0, 50.0)
+        } else {
+            0.0
+        }
+    })
 }
 
 /// 滑らかなズーム対象クリップの、指定時刻 `local_time_ms` における変換パラメータを解決する。
@@ -217,17 +223,23 @@ fn resolve_smooth_zoom_transform_inner(
     if let Some(v) =
         evaluate_keyframes_at_ms_f64_with_fps(keyframes, KeyframeProperty::PanX, local_time_ms, fps)
     {
-        out.pan_x = v;
+        if v.is_finite() {
+            out.pan_x = v;
+        }
     }
     if let Some(v) =
         evaluate_keyframes_at_ms_f64_with_fps(keyframes, KeyframeProperty::PanY, local_time_ms, fps)
     {
-        out.pan_y = v;
+        if v.is_finite() {
+            out.pan_y = v;
+        }
     }
     if let Some(v) =
         evaluate_keyframes_at_ms_f64_with_fps(keyframes, KeyframeProperty::Zoom, local_time_ms, fps)
     {
-        out.zoom = v.clamp(0.1, 10.0);
+        if v.is_finite() {
+            out.zoom = v.clamp(0.1, 10.0);
+        }
     }
     if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
         keyframes,
@@ -235,7 +247,9 @@ fn resolve_smooth_zoom_transform_inner(
         local_time_ms,
         fps,
     ) {
-        out.rotation_deg = v;
+        if v.is_finite() {
+            out.rotation_deg = v;
+        }
     }
     if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
         keyframes,
@@ -243,7 +257,9 @@ fn resolve_smooth_zoom_transform_inner(
         local_time_ms,
         fps,
     ) {
-        out.opacity = v.clamp(0.0, 1.0);
+        if v.is_finite() {
+            out.opacity = v.clamp(0.0, 1.0);
+        }
     }
     if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
         keyframes,
@@ -251,7 +267,9 @@ fn resolve_smooth_zoom_transform_inner(
         local_time_ms,
         fps,
     ) {
-        out.crop_x = v.clamp(0.0, 0.99);
+        if v.is_finite() {
+            out.crop_x = v.clamp(0.0, 0.99);
+        }
     }
     if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
         keyframes,
@@ -259,7 +277,9 @@ fn resolve_smooth_zoom_transform_inner(
         local_time_ms,
         fps,
     ) {
-        out.crop_y = v.clamp(0.0, 0.99);
+        if v.is_finite() {
+            out.crop_y = v.clamp(0.0, 0.99);
+        }
     }
     if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
         keyframes,
@@ -267,7 +287,9 @@ fn resolve_smooth_zoom_transform_inner(
         local_time_ms,
         fps,
     ) {
-        out.crop_width = v.clamp(0.01, (1.0 - out.crop_x).max(0.01));
+        if v.is_finite() {
+            out.crop_width = v.clamp(0.01, (1.0 - out.crop_x).max(0.01));
+        }
     }
     if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
         keyframes,
@@ -275,7 +297,9 @@ fn resolve_smooth_zoom_transform_inner(
         local_time_ms,
         fps,
     ) {
-        out.crop_height = v.clamp(0.01, (1.0 - out.crop_y).max(0.01));
+        if v.is_finite() {
+            out.crop_height = v.clamp(0.01, (1.0 - out.crop_y).max(0.01));
+        }
     }
     out
 }
