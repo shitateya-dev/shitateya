@@ -43,6 +43,20 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+function normalizeColorInputHex(raw: string | null | undefined, fallback: string): string {
+  const safeFallback = /^#[0-9a-fA-F]{6}$/.test(fallback) ? fallback.toLowerCase() : "#000000";
+  if (!raw) return safeFallback;
+  const trimmed = raw.trim();
+  const candidate = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  if (/^#[0-9a-fA-F]{6}$/.test(candidate)) return candidate.toLowerCase();
+  const shortMatch = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(candidate);
+  if (shortMatch) {
+    const [, r, g, b] = shortMatch;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return safeFallback;
+}
+
 export function handlePhotoToolBarKeyDown(
   event: Pick<
     ShortcutKeyboardEventLike,
@@ -51,6 +65,7 @@ export function handlePhotoToolBarKeyDown(
     | "ctrlKey"
     | "shiftKey"
     | "altKey"
+    | "repeat"
     | "isComposing"
     | "keyCode"
     | "nativeEvent"
@@ -64,7 +79,7 @@ export function handlePhotoToolBarKeyDown(
   >,
   selectTool: (tool: ExtendedPhotoToolId) => void,
 ): boolean {
-  if (event.defaultPrevented || isImeComposingKeyEvent(event)) return false;
+  if (event.defaultPrevented || event.repeat || isImeComposingKeyEvent(event)) return false;
   const effectiveMode = studio.activeStudioMode ?? studio.workspace;
   if (effectiveMode !== "photo") return false;
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
@@ -189,6 +204,7 @@ export function handlePhotoLayerShortcutKeyDown(
     | "ctrlKey"
     | "shiftKey"
     | "altKey"
+    | "repeat"
     | "isComposing"
     | "keyCode"
     | "nativeEvent"
@@ -200,7 +216,7 @@ export function handlePhotoLayerShortcutKeyDown(
   selectedLayer: { readonly id: string; readonly locked: boolean } | null | undefined,
   callbacks: PhotoLayerShortcutCallbacks,
 ): boolean {
-  if (event.defaultPrevented || isImeComposingKeyEvent(event)) return false;
+  if (event.defaultPrevented || event.repeat || isImeComposingKeyEvent(event)) return false;
   const effectiveMode = studio.activeStudioMode ?? studio.workspace;
   if (effectiveMode !== "photo") return false;
   if (isEditableKeyboardTarget(event.target)) return false;
@@ -420,7 +436,7 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
                     selectTool(tool.id);
                   }
                 }}
-                className={`flex h-[28px] w-[28px] items-center justify-center rounded-[3px] transition-colors ${
+                className={`flex h-[28px] w-[28px] items-center justify-center rounded-[3px] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] focus-visible:outline-offset-[-1px] ${
                   active
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -440,7 +456,7 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
           onClick={() => photoProActions.swapFgBgColors()}
           aria-label="前景色と背景色を入れ替え (X)"
           title="前景色と背景色を入れ替え (X)"
-          className="flex h-3.5 w-5 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="flex h-4 w-5 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]"
         >
           <ArrowLeftRight className="h-2.5 w-2.5" />
         </button>
@@ -451,16 +467,16 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
           <input
             type="color"
             aria-label="背景色"
-            value={proState.backgroundHex}
+            value={normalizeColorInputHex(proState.backgroundHex, "#141518")}
             onChange={(e) => photoProActions.setBackgroundHex(e.target.value)}
-            className="absolute bottom-0 right-0 h-4 w-4 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+            className="absolute bottom-0 right-0 h-4 w-4 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]"
           />
           <input
             type="color"
             aria-label="前景色"
-            value={proState.foregroundHex}
+            value={normalizeColorInputHex(proState.foregroundHex, "#e6e8ec")}
             onChange={(e) => photoProActions.setForegroundHex(e.target.value)}
-            className="absolute left-0 top-0 h-4 w-4 cursor-pointer rounded-[2px] border border-[var(--text-secondary)] bg-transparent p-0"
+            className="absolute left-0 top-0 h-4 w-4 cursor-pointer rounded-[2px] border border-[var(--text-secondary)] bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]"
           />
         </div>
       </div>

@@ -16,7 +16,11 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  isImeComposingStudioKey,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ShapeKindDto, TextAlignDto } from "../../generated/bindings";
 import { AlignDistributePopover } from "./AlignDistributePopover";
@@ -81,6 +85,128 @@ const TEXT_ALIGN_OPTIONS: readonly { id: TextAlignDto; label: string }[] = [
   { id: "center", label: "中" },
   { id: "right", label: "右" },
 ];
+
+export function normalizeOptionBarColorHex(
+  raw: string | null | undefined,
+  fallback: string,
+): string {
+  const safeFallback = /^#[0-9a-fA-F]{6}$/.test(fallback) ? fallback.toLowerCase() : "#000000";
+  if (!raw) return safeFallback;
+  const trimmed = raw.trim();
+  const candidate = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  if (/^#[0-9a-fA-F]{6}$/.test(candidate)) return candidate.toLowerCase();
+  const shortMatch = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(candidate);
+  if (shortMatch) {
+    const [, r, g, b] = shortMatch;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return safeFallback;
+}
+
+export function parseOptionBarIntegerDraft(raw: string, min: number, max: number): number | null {
+  const normalized = raw
+    .trim()
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/－/g, "-");
+  if (!normalized) return null;
+  if (!/^-?\d+$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) return null;
+  if (min >= 0 && parsed < 0) return null;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+interface OptionBarIntegerInputProps {
+  ariaLabel: string;
+  labelPrefix?: string;
+  labelSuffix?: string;
+  value: number;
+  min: number;
+  max: number;
+  className: string;
+  onCommit: (nextValue: number) => void;
+}
+
+export function OptionBarIntegerInput({
+  ariaLabel,
+  labelPrefix,
+  labelSuffix,
+  value,
+  min,
+  max,
+  className,
+  onCommit,
+}: OptionBarIntegerInputProps) {
+  const inputId = useId();
+  const [draft, setDraft] = useState(() => String(value));
+  const [isFocused, setIsFocused] = useState(false);
+  const skipBlurCommitRef = useRef(false);
+
+  useEffect(() => {
+    if (!isFocused) {
+      setDraft(String(value));
+    }
+  }, [isFocused, value]);
+
+  const commitDraft = () => {
+    const parsed = parseOptionBarIntegerDraft(draft, min, max);
+    if (parsed === null) {
+      setDraft(String(value));
+      return;
+    }
+    setDraft(String(parsed));
+    if (parsed !== value) {
+      onCommit(parsed);
+    }
+  };
+
+  return (
+    <label htmlFor={inputId} className="flex items-center gap-1 text-[10px]">
+      {labelPrefix && <span className="text-[var(--text-muted)]">{labelPrefix}</span>}
+      <input
+        id={inputId}
+        type="text"
+        inputMode="numeric"
+        aria-label={ariaLabel}
+        value={isFocused ? draft : String(value)}
+        onFocus={() => {
+          skipBlurCommitRef.current = false;
+          setDraft(String(value));
+          setIsFocused(true);
+        }}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (isImeComposingStudioKey(e)) return;
+          if (e.key === "Enter") {
+            if (e.repeat) return;
+            e.preventDefault();
+            commitDraft();
+            skipBlurCommitRef.current = true;
+            e.currentTarget.blur();
+            return;
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            setDraft(String(value));
+            skipBlurCommitRef.current = true;
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={() => {
+          setIsFocused(false);
+          if (skipBlurCommitRef.current) {
+            skipBlurCommitRef.current = false;
+            return;
+          }
+          commitDraft();
+        }}
+        className={className}
+      />
+      {labelSuffix && <span className="text-[var(--text-muted)]">{labelSuffix}</span>}
+    </label>
+  );
+}
 
 export function formatPhotoOptionBarToolTitle(tool: ExtendedPhotoToolId): string {
   switch (tool) {
@@ -168,8 +294,28 @@ export function PhotoOptionBar({
   const proState = usePhotoProState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
-  const [copiedHex, setCopiedHex] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRequestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
   const [canvasSizeOpen, setCanvasSizeOpen] = useState(initialCanvasSizeModalOpen);
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSliderDrag } = sliderDrafts;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const effectiveSplitMode: SplitCompareMode =
     compareEyedropperState.splitMode !== "off"
@@ -187,6 +333,34 @@ export function PhotoOptionBar({
   };
 
   const project = useEffectivePhotoProject(studio.project, proState);
+  const projectIdRef = useRef<string | null>(project?.id ?? null);
+  projectIdRef.current = project?.id ?? null;
+  const sampledHex = proState.sampledColor?.hex ?? null;
+  const sampledHexRef = useRef<string | null>(sampledHex);
+  sampledHexRef.current = sampledHex;
+
+  const dragContextKey = `${project?.id ?? ""}|${activeTool}|${studio.selectedLayerId ?? ""}`;
+  const prevDragContextKeyRef = useRef(dragContextKey);
+  useEffect(() => {
+    if (prevDragContextKeyRef.current !== dragContextKey) {
+      prevDragContextKeyRef.current = dragContextKey;
+      cancelSliderDrag(undefined, true);
+    }
+  }, [cancelSliderDrag, dragContextKey]);
+
+  const prevSampledHexRef = useRef<string | null>(sampledHex);
+  useEffect(() => {
+    if (prevSampledHexRef.current !== sampledHex) {
+      prevSampledHexRef.current = sampledHex;
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopyFeedback(null);
+    }
+  }, [sampledHex]);
+
   const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
   const selectedLayer = useMemo(() => {
     if (!project || project.layers.length === 0) return null;
@@ -234,14 +408,55 @@ export function PhotoOptionBar({
     void studio.applyCrop(nextCrop);
   };
 
-  const handleCopySampledHex = () => {
-    const hex = proState.sampledColor?.hex;
-    if (!hex) return;
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(hex).catch(() => {});
+  const clearCopyTimer = () => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
     }
-    setCopiedHex(true);
-    setTimeout(() => setCopiedHex(false), 1200);
+  };
+
+  const scheduleCopyReset = (ms: number) => {
+    clearCopyTimer();
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopyFeedback(null);
+      }
+    }, ms);
+  };
+
+  const handleCopySampledHex = async () => {
+    const hex = sampledHexRef.current;
+    if (!hex) return;
+    const reqId = ++copyRequestSeqRef.current;
+    clearCopyTimer();
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      if (isMountedRef.current && copyRequestSeqRef.current === reqId) {
+        setCopyFeedback({ tone: "error", text: "コピー不可" });
+        scheduleCopyReset(2500);
+      }
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(hex);
+      if (
+        isMountedRef.current &&
+        copyRequestSeqRef.current === reqId &&
+        sampledHexRef.current === hex
+      ) {
+        setCopyFeedback({ tone: "ok", text: "コピー済" });
+        scheduleCopyReset(1200);
+      }
+    } catch {
+      if (
+        isMountedRef.current &&
+        copyRequestSeqRef.current === reqId &&
+        sampledHexRef.current === hex
+      ) {
+        setCopyFeedback({ tone: "error", text: "コピー失敗" });
+        scheduleCopyReset(2500);
+      }
+    }
   };
 
   const handleApplySampledToBrush = () => {
@@ -250,12 +465,41 @@ export function PhotoOptionBar({
     photoProActions.setForegroundHex(hex);
   };
 
+  const brushRadiusDisplay = sliderDrafts.getValue(
+    activeTool === "healing"
+      ? "opt.healing.radius"
+      : activeTool === "clone"
+        ? "opt.clone.radius"
+        : "opt.brush.radius",
+    proState.brushRadiusPx,
+  );
+  const brushOpacityPctDisplay = sliderDrafts.getValue(
+    activeTool === "healing"
+      ? "opt.healing.opacity"
+      : activeTool === "clone"
+        ? "opt.clone.opacity"
+        : "opt.brush.opacity",
+    Math.round(proState.brushOpacity * 100),
+  );
+  const brushHardnessPctDisplay = sliderDrafts.getValue(
+    activeTool === "healing"
+      ? "opt.healing.hardness"
+      : activeTool === "clone"
+        ? "opt.clone.hardness"
+        : "opt.brush.hardness",
+    Math.round(proState.brushHardness * 100),
+  );
+  const magicWandToleranceDisplay = sliderDrafts.getValue(
+    "opt.magicWand.tolerance",
+    activeMagicWand.tolerance,
+  );
+
   return (
     <div
       data-testid="photo-option-bar"
-      className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 text-[11px] text-[var(--text-secondary)]"
+      className="relative z-40 flex min-h-[30px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] sm:h-[30px] sm:flex-nowrap sm:px-2.5 sm:py-0"
     >
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap">
+      <div className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:w-auto sm:flex-1 sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap">
         <span
           data-testid="photo-option-bar-tool-title"
           data-active-tool={activeTool}
@@ -264,10 +508,10 @@ export function PhotoOptionBar({
           {formatPhotoOptionBarToolTitle(activeTool)}
         </span>
 
-        <span className="h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
+        <span className="hidden h-3.5 w-[1px] shrink-0 bg-[var(--border-default)] sm:inline-block" />
 
         {activeTool === "crop" ? (
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1 sm:flex-nowrap">
             {CROP_RATIOS.map((preset) => (
               <button
                 key={preset.label}
@@ -321,7 +565,10 @@ export function PhotoOptionBar({
             )}
           </div>
         ) : activeTool === "eyedropper" ? (
-          <div data-testid="eyedropper-option-controls" className="flex items-center gap-2">
+          <div
+            data-testid="eyedropper-option-controls"
+            className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+          >
             {proState.sampledColor ? (
               <>
                 <span
@@ -339,12 +586,21 @@ export function PhotoOptionBar({
                 </span>
                 <button
                   type="button"
-                  onClick={handleCopySampledHex}
+                  onClick={() => void handleCopySampledHex()}
                   className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   <Copy className="h-2.5 w-2.5" />
-                  <span>{copiedHex ? "コピー済" : "HEXコピー"}</span>
+                  <span>{copyFeedback?.tone === "ok" ? copyFeedback.text : "HEXコピー"}</span>
                 </button>
+                {copyFeedback?.tone === "error" && (
+                  <span
+                    role="alert"
+                    data-testid="eyedropper-copy-error"
+                    className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0 text-[10px] font-medium text-[var(--btn-danger-fg)]"
+                  >
+                    {copyFeedback.text}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={handleApplySampledToBrush}
@@ -361,7 +617,10 @@ export function PhotoOptionBar({
             )}
           </div>
         ) : activeTool === "marquee" ? (
-          <div data-testid="marquee-option-controls" className="flex items-center gap-2">
+          <div
+            data-testid="marquee-option-controls"
+            className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+          >
             <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
               {(
                 [
@@ -385,22 +644,16 @@ export function PhotoOptionBar({
               ))}
             </div>
 
-            <label className="flex items-center gap-1 text-[10px]">
-              <span className="text-[var(--text-muted)]">フェザー</span>
-              <input
-                type="number"
-                aria-label="選択範囲フェザー (px)"
-                min={0}
-                max={100}
-                value={proState.marqueeFeatherPx}
-                onChange={(e) => {
-                  const v = Number.parseInt(e.target.value, 10);
-                  if (!Number.isNaN(v)) photoProActions.setMarqueeFeatherPx(v);
-                }}
-                className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
-              />
-              <span className="text-[var(--text-muted)]">px</span>
-            </label>
+            <OptionBarIntegerInput
+              ariaLabel="選択範囲フェザー (px)"
+              labelPrefix="フェザー"
+              labelSuffix="px"
+              min={0}
+              max={100}
+              value={proState.marqueeFeatherPx}
+              onCommit={(v) => photoProActions.setMarqueeFeatherPx(v)}
+              className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+            />
 
             <button
               type="button"
@@ -443,7 +696,10 @@ export function PhotoOptionBar({
             )}
           </div>
         ) : activeTool === "lasso" || activeTool === "polygonal_lasso" ? (
-          <div data-testid="lasso-option-controls" className="flex items-center gap-2">
+          <div
+            data-testid="lasso-option-controls"
+            className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+          >
             <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
               {(
                 [
@@ -467,22 +723,16 @@ export function PhotoOptionBar({
               ))}
             </div>
 
-            <label className="flex items-center gap-1 text-[10px]">
-              <span className="text-[var(--text-muted)]">フェザー</span>
-              <input
-                type="number"
-                aria-label="なげなわフェザー (px)"
-                min={0}
-                max={100}
-                value={proState.pathFeatherPx}
-                onChange={(e) => {
-                  const v = Number.parseInt(e.target.value, 10);
-                  if (!Number.isNaN(v)) photoProActions.setPathFeatherPx(v);
-                }}
-                className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
-              />
-              <span className="text-[var(--text-muted)]">px</span>
-            </label>
+            <OptionBarIntegerInput
+              ariaLabel="なげなわフェザー (px)"
+              labelPrefix="フェザー"
+              labelSuffix="px"
+              min={0}
+              max={100}
+              value={proState.pathFeatherPx}
+              onCommit={(v) => photoProActions.setPathFeatherPx(v)}
+              className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+            />
 
             <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
               {(
@@ -569,7 +819,10 @@ export function PhotoOptionBar({
             )}
           </div>
         ) : activeTool === "magic_wand" ? (
-          <div data-testid="magic-wand-option-controls" className="flex items-center gap-2">
+          <div
+            data-testid="magic-wand-option-controls"
+            className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+          >
             <span
               className={`rounded-[2px] border px-1.5 py-0 text-[10px] font-medium ${
                 activeMagicWand.enabled
@@ -586,17 +839,17 @@ export function PhotoOptionBar({
                 aria-label="マジックワンド許容値"
                 min={0}
                 max={255}
-                value={activeMagicWand.tolerance}
-                onChange={(e) =>
-                  photoProActions.patchMagicWand(
-                    { tolerance: Number(e.target.value) },
-                    project?.id ?? null,
-                  )
-                }
+                value={magicWandToleranceDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.magicWand.tolerance",
+                  activeMagicWand.tolerance,
+                  undefined,
+                  (val) => photoProActions.patchMagicWand({ tolerance: val }, projectIdRef.current),
+                )}
                 className="st-range w-16"
               />
               <span className="w-6 text-right text-[var(--text-primary)]">
-                {activeMagicWand.tolerance}
+                {magicWandToleranceDisplay}
               </span>
             </label>
             <label className="flex cursor-pointer items-center gap-1 text-[10px]">
@@ -636,7 +889,10 @@ export function PhotoOptionBar({
             </span>
           </div>
         ) : activeTool === "healing" ? (
-          <div data-testid="healing-option-controls" className="flex items-center gap-2.5">
+          <div
+            data-testid="healing-option-controls"
+            className="flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:flex-nowrap"
+          >
             <label className="flex items-center gap-1 text-[10px] tabular-nums">
               <span className="text-[var(--text-muted)]">半径</span>
               <input
@@ -644,14 +900,17 @@ export function PhotoOptionBar({
                 aria-label="スポット修復半径"
                 min={2}
                 max={120}
-                value={proState.brushRadiusPx}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ radiusPx: Number(e.target.value) })
-                }
+                value={brushRadiusDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.healing.radius",
+                  proState.brushRadiusPx,
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ radiusPx: val }),
+                )}
                 className="st-range w-14"
               />
               <span className="w-8 text-right text-[var(--text-primary)]">
-                {proState.brushRadiusPx}px
+                {brushRadiusDisplay}px
               </span>
               <span
                 title="[ キーで縮小 / ] キーで拡大 (Shift 併用で大きく変更)"
@@ -668,14 +927,17 @@ export function PhotoOptionBar({
                 aria-label="スポット修復不透明度"
                 min={5}
                 max={100}
-                value={Math.round(proState.brushOpacity * 100)}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ opacity: Number(e.target.value) / 100 })
-                }
+                value={brushOpacityPctDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.healing.opacity",
+                  Math.round(proState.brushOpacity * 100),
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ opacity: val / 100 }),
+                )}
                 className="st-range w-14"
               />
               <span className="w-7 text-right text-[var(--text-primary)]">
-                {Math.round(proState.brushOpacity * 100)}%
+                {brushOpacityPctDisplay}%
               </span>
             </label>
 
@@ -686,14 +948,17 @@ export function PhotoOptionBar({
                 aria-label="スポット修復ハードネス"
                 min={0}
                 max={100}
-                value={Math.round(proState.brushHardness * 100)}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ hardness: Number(e.target.value) / 100 })
-                }
+                value={brushHardnessPctDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.healing.hardness",
+                  Math.round(proState.brushHardness * 100),
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ hardness: val / 100 }),
+                )}
                 className="st-range w-12"
               />
               <span className="w-7 text-right text-[var(--text-primary)]">
-                {Math.round(proState.brushHardness * 100)}%
+                {brushHardnessPctDisplay}%
               </span>
             </label>
 
@@ -715,7 +980,7 @@ export function PhotoOptionBar({
                   type="button"
                   onClick={() => photoProActions.clearHealingPatches()}
                   title="全スポット修復を消去"
-                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                   <span>消去</span>
@@ -728,7 +993,10 @@ export function PhotoOptionBar({
             )}
           </div>
         ) : activeTool === "clone" ? (
-          <div data-testid="clone-option-controls" className="flex items-center gap-2.5">
+          <div
+            data-testid="clone-option-controls"
+            className="flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:flex-nowrap"
+          >
             <span
               data-testid="clone-source-status"
               className={`flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] tabular-nums ${
@@ -752,14 +1020,17 @@ export function PhotoOptionBar({
                 aria-label="コピースタンプ半径"
                 min={2}
                 max={120}
-                value={proState.brushRadiusPx}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ radiusPx: Number(e.target.value) })
-                }
+                value={brushRadiusDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.clone.radius",
+                  proState.brushRadiusPx,
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ radiusPx: val }),
+                )}
                 className="st-range w-14"
               />
               <span className="w-8 text-right text-[var(--text-primary)]">
-                {proState.brushRadiusPx}px
+                {brushRadiusDisplay}px
               </span>
               <span
                 title="[ キーで縮小 / ] キーで拡大 (Shift 併用で大きく変更)"
@@ -776,14 +1047,17 @@ export function PhotoOptionBar({
                 aria-label="コピースタンプ不透明度"
                 min={5}
                 max={100}
-                value={Math.round(proState.brushOpacity * 100)}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ opacity: Number(e.target.value) / 100 })
-                }
+                value={brushOpacityPctDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.clone.opacity",
+                  Math.round(proState.brushOpacity * 100),
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ opacity: val / 100 }),
+                )}
                 className="st-range w-14"
               />
               <span className="w-7 text-right text-[var(--text-primary)]">
-                {Math.round(proState.brushOpacity * 100)}%
+                {brushOpacityPctDisplay}%
               </span>
             </label>
 
@@ -794,14 +1068,17 @@ export function PhotoOptionBar({
                 aria-label="コピースタンプハードネス"
                 min={0}
                 max={100}
-                value={Math.round(proState.brushHardness * 100)}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ hardness: Number(e.target.value) / 100 })
-                }
+                value={brushHardnessPctDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.clone.hardness",
+                  Math.round(proState.brushHardness * 100),
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ hardness: val / 100 }),
+                )}
                 className="st-range w-12"
               />
               <span className="w-7 text-right text-[var(--text-primary)]">
-                {Math.round(proState.brushHardness * 100)}%
+                {brushHardnessPctDisplay}%
               </span>
             </label>
 
@@ -820,7 +1097,7 @@ export function PhotoOptionBar({
                   type="button"
                   onClick={() => photoProActions.clearCloneStrokes()}
                   title="全スタンプ転写を消去"
-                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                   <span>消去</span>
@@ -829,23 +1106,20 @@ export function PhotoOptionBar({
             )}
           </div>
         ) : activeTool === "pen" ? (
-          <div data-testid="pen-option-controls" className="flex items-center gap-2">
-            <label className="flex items-center gap-1 text-[10px]">
-              <span className="text-[var(--text-muted)]">フェザー</span>
-              <input
-                type="number"
-                aria-label="ペンパスフェザー (px)"
-                min={0}
-                max={100}
-                value={proState.pathFeatherPx}
-                onChange={(e) => {
-                  const v = Number.parseInt(e.target.value, 10);
-                  if (!Number.isNaN(v)) photoProActions.setPathFeatherPx(v);
-                }}
-                className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
-              />
-              <span className="text-[var(--text-muted)]">px</span>
-            </label>
+          <div
+            data-testid="pen-option-controls"
+            className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+          >
+            <OptionBarIntegerInput
+              ariaLabel="ペンパスフェザー (px)"
+              labelPrefix="フェザー"
+              labelSuffix="px"
+              min={0}
+              max={100}
+              value={proState.pathFeatherPx}
+              onCommit={(v) => photoProActions.setPathFeatherPx(v)}
+              className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+            />
 
             <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
               {(
@@ -927,14 +1201,17 @@ export function PhotoOptionBar({
             )}
           </div>
         ) : activeTool === "brush" || activeTool === "mask" ? (
-          <div data-testid="brush-option-controls" className="flex items-center gap-2.5">
+          <div
+            data-testid="brush-option-controls"
+            className="flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:flex-nowrap"
+          >
             {activeTool === "brush" ? (
               <label className="flex items-center gap-1 text-[10px]">
                 <span className="text-[var(--text-muted)]">色</span>
                 <input
                   type="color"
                   aria-label="ブラシ色"
-                  value={proState.foregroundHex}
+                  value={normalizeOptionBarColorHex(proState.foregroundHex, "#e6e8ec")}
                   onChange={(e) => photoProActions.setForegroundHex(e.target.value)}
                   className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
                 />
@@ -1055,14 +1332,17 @@ export function PhotoOptionBar({
                 aria-label="ブラシ半径"
                 min={2}
                 max={120}
-                value={proState.brushRadiusPx}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ radiusPx: Number(e.target.value) })
-                }
+                value={brushRadiusDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.brush.radius",
+                  proState.brushRadiusPx,
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ radiusPx: val }),
+                )}
                 className="st-range w-14"
               />
               <span className="w-8 text-right text-[var(--text-primary)]">
-                {proState.brushRadiusPx}px
+                {brushRadiusDisplay}px
               </span>
               <span
                 data-testid="brush-size-shortcut-hint"
@@ -1080,14 +1360,17 @@ export function PhotoOptionBar({
                 aria-label="ブラシ不透明度"
                 min={5}
                 max={100}
-                value={Math.round(proState.brushOpacity * 100)}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ opacity: Number(e.target.value) / 100 })
-                }
+                value={brushOpacityPctDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.brush.opacity",
+                  Math.round(proState.brushOpacity * 100),
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ opacity: val / 100 }),
+                )}
                 className="st-range w-14"
               />
               <span className="w-7 text-right text-[var(--text-primary)]">
-                {Math.round(proState.brushOpacity * 100)}%
+                {brushOpacityPctDisplay}%
               </span>
             </label>
 
@@ -1098,14 +1381,17 @@ export function PhotoOptionBar({
                 aria-label="ブラシハードネス"
                 min={0}
                 max={100}
-                value={Math.round(proState.brushHardness * 100)}
-                onChange={(e) =>
-                  photoProActions.setBrushSettings({ hardness: Number(e.target.value) / 100 })
-                }
+                value={brushHardnessPctDisplay}
+                {...sliderDrafts.bindRange(
+                  "opt.brush.hardness",
+                  Math.round(proState.brushHardness * 100),
+                  undefined,
+                  (val) => photoProActions.setBrushSettings({ hardness: val / 100 }),
+                )}
                 className="st-range w-12"
               />
               <span className="w-7 text-right text-[var(--text-primary)]">
-                {Math.round(proState.brushHardness * 100)}%
+                {brushHardnessPctDisplay}%
               </span>
             </label>
 
@@ -1153,7 +1439,7 @@ export function PhotoOptionBar({
                   type="button"
                   onClick={() => photoProActions.clearBrushStrokes()}
                   title="全ストロークを消去"
-                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                   <span>消去</span>
@@ -1162,7 +1448,10 @@ export function PhotoOptionBar({
             )}
           </div>
         ) : activeTool === "text" ? (
-          <div data-testid="text-option-controls" className="flex items-center gap-1.5">
+          <div
+            data-testid="text-option-controls"
+            className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap"
+          >
             <input
               type="text"
               aria-label="テキスト内容"
@@ -1171,25 +1460,19 @@ export function PhotoOptionBar({
               placeholder="表示するテキスト"
               className="h-[20px] w-32 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
             />
-            <label className="flex items-center gap-1 text-[10px]">
-              <span className="text-[var(--text-muted)]">サイズ</span>
-              <input
-                type="number"
-                aria-label="フォントサイズ"
-                min={12}
-                max={320}
-                value={proState.textDraft.fontSize ?? 64}
-                onChange={(e) => {
-                  const v = Number.parseInt(e.target.value, 10);
-                  if (!Number.isNaN(v)) photoProActions.setTextDraft({ fontSize: v });
-                }}
-                className="h-[20px] w-12 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none"
-              />
-            </label>
+            <OptionBarIntegerInput
+              ariaLabel="フォントサイズ"
+              labelPrefix="サイズ"
+              min={12}
+              max={320}
+              value={proState.textDraft.fontSize ?? 64}
+              onCommit={(v) => photoProActions.setTextDraft({ fontSize: v })}
+              className="h-[20px] w-12 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+            />
             <input
               type="color"
               aria-label="文字色"
-              value={proState.textDraft.colorHex}
+              value={normalizeOptionBarColorHex(proState.textDraft.colorHex, "#f4f6fa")}
               onChange={(e) => photoProActions.setTextDraft({ colorHex: e.target.value })}
               className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
             />
@@ -1215,18 +1498,21 @@ export function PhotoOptionBar({
               onClick={() =>
                 void executeAddTextLayer(
                   studio,
-                  proState.textDraft.text || "新規タイトルテキスト",
+                  proState.textDraft.text.trim() || "新規タイトルテキスト",
                   proState.textDraft,
                 )
               }
-              className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:opacity-90"
+              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:ring-1 hover:ring-inset hover:ring-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]"
             >
               <Plus className="h-3 w-3" />
               <span>テキストレイヤーを追加</span>
             </button>
           </div>
         ) : activeTool === "shape" ? (
-          <div data-testid="shape-option-controls" className="flex items-center gap-1.5">
+          <div
+            data-testid="shape-option-controls"
+            className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap"
+          >
             <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
               {SHAPE_KIND_OPTIONS.map((opt) => (
                 <button
@@ -1249,7 +1535,7 @@ export function PhotoOptionBar({
               <input
                 type="color"
                 aria-label="シェイプ塗り色"
-                value={proState.shapeDraft.fillHex ?? "#4b8df8"}
+                value={normalizeOptionBarColorHex(proState.shapeDraft.fillHex, "#4b8df8")}
                 onChange={(e) => photoProActions.setShapeDraft({ fillHex: e.target.value })}
                 className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
               />
@@ -1259,7 +1545,7 @@ export function PhotoOptionBar({
               <input
                 type="color"
                 aria-label="シェイプ枠線色"
-                value={proState.shapeDraft.strokeHex ?? "#e6e8ec"}
+                value={normalizeOptionBarColorHex(proState.shapeDraft.strokeHex, "#e6e8ec")}
                 onChange={(e) => photoProActions.setShapeDraft({ strokeHex: e.target.value })}
                 className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
               />
@@ -1272,14 +1558,17 @@ export function PhotoOptionBar({
                   "シェイプ";
                 void executeAddShapeLayer(studio, `${label}シェイプ`, proState.shapeDraft);
               }}
-              className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:opacity-90"
+              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:ring-1 hover:ring-inset hover:ring-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]"
             >
               <Plus className="h-3 w-3" />
               <span>シェイプを追加</span>
             </button>
           </div>
         ) : (
-          <div data-testid="transform-option-controls" className="flex items-center gap-2">
+          <div
+            data-testid="transform-option-controls"
+            className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+          >
             {selectedLayer && selectedTransform ? (
               <>
                 <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
@@ -1370,7 +1659,7 @@ export function PhotoOptionBar({
         )}
       </div>
 
-      <div className="relative flex shrink-0 items-center gap-1">
+      <div className="relative flex w-full shrink-0 flex-wrap items-center justify-end gap-1 overflow-visible sm:w-auto sm:flex-nowrap sm:justify-start">
         <button
           type="button"
           data-testid="photo-canvas-size-button"
@@ -1385,7 +1674,8 @@ export function PhotoOptionBar({
           }`}
         >
           <Maximize2 className="h-3 w-3 shrink-0" strokeWidth={1.6} />
-          <span>キャンバスサイズ</span>
+          <span className="hidden sm:inline">キャンバスサイズ</span>
+          <span className="sm:hidden">サイズ</span>
         </button>
 
         <AlignDistributePopover

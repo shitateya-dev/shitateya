@@ -1,5 +1,9 @@
 import { Copy, Download, Eye, EyeOff, Plus, RotateCcw, Trash2, Upload } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  isImeComposingStudioKey,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import {
   addGradientStop,
   applyCustomGradientPreset,
@@ -38,6 +42,23 @@ export interface GradientPatternPanelProps {
   onReset?: () => void;
 }
 
+function normalizeGradientColorInputHex(raw: string | null | undefined, fallback: string): string {
+  const safeFallback = /^#[0-9a-fA-F]{6}$/.test(fallback) ? fallback.toLowerCase() : "#000000";
+  if (!raw) return safeFallback;
+  const trimmed = raw.trim();
+  const candidate = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  if (/^#[0-9a-fA-F]{6}$/.test(candidate)) return candidate.toLowerCase();
+  const shortMatch = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(candidate);
+  if (shortMatch) {
+    const [, r, g, b] = shortMatch;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return safeFallback;
+}
+
+const DISABLED_CONTROL_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
 /**
  * グラデーション塗りつぶし（線形・放射・角度・多色中継点）および
  * 模様パターン塗りつぶし（6種プロシージャル柄）の非破壊オーバーレイパネル。
@@ -58,8 +79,65 @@ export function GradientPatternPanel({
     readonly tone: "ok" | "warn";
     readonly text: string;
   } | null>(null);
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSliderDrag } = sliderDrafts;
+  const configRef = useRef(config);
+  const onChangeRef = useRef(onChange);
+  const disabledRef = useRef(disabled);
+  configRef.current = config;
+  onChangeRef.current = onChange;
+  disabledRef.current = disabled;
 
   const { activeTab, gradient, pattern } = config;
+  useEffect(() => {
+    if (disabled) {
+      cancelSliderDrag(undefined, true);
+    }
+  }, [cancelSliderDrag, disabled]);
+
+  const prevDragGuardRef = useRef({
+    activeTab,
+    config,
+    stopsLength: gradient.stops.length,
+    layerName,
+  });
+  useEffect(() => {
+    const prev = prevDragGuardRef.current;
+    if (
+      prev.activeTab !== activeTab ||
+      prev.config !== config ||
+      prev.stopsLength !== gradient.stops.length ||
+      prev.layerName !== layerName
+    ) {
+      prevDragGuardRef.current = {
+        activeTab,
+        config,
+        stopsLength: gradient.stops.length,
+        layerName,
+      };
+      cancelSliderDrag(undefined, true);
+    }
+  });
+
+  const displayGradient = {
+    ...gradient,
+    angleDeg: sliderDrafts.getValue("grad.angleDeg", gradient.angleDeg),
+    scalePercent: sliderDrafts.getValue("grad.scalePercent", gradient.scalePercent),
+    opacity: sliderDrafts.getValue("grad.opacityPct", Math.round(gradient.opacity * 100)) / 100,
+    centerX: sliderDrafts.getValue("grad.centerXPct", Math.round(gradient.centerX * 100)) / 100,
+    centerY: sliderDrafts.getValue("grad.centerYPct", Math.round(gradient.centerY * 100)) / 100,
+    stops: gradient.stops.map((stop, idx) => ({
+      ...stop,
+      offset: sliderDrafts.getValue(`grad.stop.${idx}`, Math.round(stop.offset * 100)) / 100,
+    })),
+  };
+  const displayPattern = {
+    ...pattern,
+    scalePx: sliderDrafts.getValue("pat.scalePx", pattern.scalePx),
+    angleDeg: sliderDrafts.getValue("pat.angleDeg", pattern.angleDeg),
+    opacity: sliderDrafts.getValue("pat.opacityPct", Math.round(pattern.opacity * 100)) / 100,
+  };
+
   const gradientActive = hasActiveGradientFill(gradient);
   const patternActive = hasActivePatternFill(pattern);
   const anyActive = hasActiveGradientPattern(config);
@@ -149,15 +227,26 @@ export function GradientPatternPanel({
       setCustomFeedback({ tone: "warn", text: "コピーする JSON がありません" });
       return;
     }
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setCustomFeedback({
+        tone: "warn",
+        text: "自動コピーを利用できません。入力欄の JSON を選択してコピーしてください",
+      });
+      return;
+    }
     try {
       await navigator.clipboard.writeText(customJsonText);
       setCustomFeedback({ tone: "ok", text: "JSON をクリップボードへコピーしました" });
     } catch {
-      setCustomFeedback({ tone: "ok", text: "入力欄の JSON を選択してコピーしてください" });
+      setCustomFeedback({
+        tone: "warn",
+        text: "コピーに失敗しました。入力欄の JSON を選択してコピーしてください",
+      });
     }
   };
 
   const handleImportCustomGradientsJson = () => {
+    if (disabled) return;
     const result = gradientPatternActions.importCustomGradientPresets(customJsonText);
     if (!result.ok) {
       setCustomFeedback({ tone: "warn", text: result.error });
@@ -166,6 +255,34 @@ export function GradientPatternPanel({
     setCustomFeedback({
       tone: result.addedCount > 0 ? "ok" : "warn",
       text: `追加 ${result.addedCount} 件 / 重複スキップ ${result.skippedDuplicateCount} 件 / 無効 ${result.invalidCount} 件`,
+    });
+  };
+
+  const commitGradientPatch = (patch: Partial<typeof gradient>) => {
+    if (disabledRef.current) return;
+    const latest = configRef.current;
+    onChangeRef.current({
+      ...latest,
+      activeTab: "gradient",
+      gradient: {
+        ...latest.gradient,
+        enabled: true,
+        ...patch,
+      },
+    });
+  };
+
+  const commitPatternPatch = (patch: Partial<typeof pattern>) => {
+    if (disabledRef.current) return;
+    const latest = configRef.current;
+    onChangeRef.current({
+      ...latest,
+      activeTab: "pattern",
+      pattern: {
+        ...latest.pattern,
+        enabled: true,
+        ...patch,
+      },
     });
   };
 
@@ -209,14 +326,14 @@ export function GradientPatternPanel({
             {anyActive && (
               <span
                 data-testid="gradient-pattern-active-badge"
-                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 text-[9px] text-[var(--text-primary)]"
+                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] text-[var(--text-primary)]"
               >
                 適用中
               </span>
             )}
           </div>
           {layerName && (
-            <div className="truncate text-[9px] text-[var(--text-muted)]">{layerName}</div>
+            <div className="truncate text-[10px] text-[var(--text-muted)]">{layerName}</div>
           )}
         </div>
 
@@ -230,7 +347,7 @@ export function GradientPatternPanel({
               activeTab === "gradient" ? "グラデーション塗りの有効切替" : "模様パターンの有効切替"
             }
             onClick={handleToggleCurrentEnabled}
-            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLASS} ${
               currentEnabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -251,7 +368,7 @@ export function GradientPatternPanel({
             aria-label="グラデーション・模様塗りつぶしをリセット"
             title="グラデーションと模様パターンを初期状態へ戻す"
             onClick={handleReset}
-            className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLASS}`}
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>リセット</span>
@@ -272,10 +389,10 @@ export function GradientPatternPanel({
           disabled={disabled}
           data-testid="gradient-pattern-tab-gradient"
           onClick={() => handleSelectTab("gradient")}
-          className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+          className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLASS} ${
             activeTab === "gradient"
-              ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <span>グラデーション</span>
@@ -293,10 +410,10 @@ export function GradientPatternPanel({
           disabled={disabled}
           data-testid="gradient-pattern-tab-pattern"
           onClick={() => handleSelectTab("pattern")}
-          className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+          className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLASS} ${
             activeTab === "pattern"
-              ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <span>模様パターン</span>
@@ -326,7 +443,7 @@ export function GradientPatternPanel({
                     aria-pressed={selected}
                     title={preset.description}
                     onClick={() => handleGradientPreset(preset.id)}
-                    className={`flex h-[26px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                    className={`flex h-[26px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLASS} ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -383,16 +500,30 @@ export function GradientPatternPanel({
                 data-testid="gradient-custom-name-input"
                 value={customNameDraft}
                 onChange={(event) => setCustomNameDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (isImeComposingStudioKey(event)) return;
+                  if (event.key === "Enter") {
+                    if (event.repeat || disabled) return;
+                    event.preventDefault();
+                    handleSaveCustomGradient();
+                    return;
+                  }
+                  if (event.key === "Escape" && customNameDraft.length > 0) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setCustomNameDraft("");
+                  }
+                }}
                 placeholder="例: 夕暮れブランド帯"
                 maxLength={40}
-                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
+                className={`h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLASS}`}
               />
               <button
                 type="button"
                 disabled={disabled}
                 data-testid="gradient-custom-save-btn"
                 onClick={handleSaveCustomGradient}
-                className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:opacity-45"
+                className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)] ${DISABLED_CONTROL_CLASS}`}
               >
                 <Plus className="h-2.5 w-2.5" />
                 <span>保存</span>
@@ -401,6 +532,7 @@ export function GradientPatternPanel({
 
             {customFeedback && (
               <div
+                role={customFeedback.tone === "warn" ? "alert" : "status"}
                 data-testid="gradient-custom-feedback"
                 className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
                   customFeedback.tone === "ok"
@@ -424,31 +556,34 @@ export function GradientPatternPanel({
                       type="button"
                       disabled={disabled}
                       data-testid="gradient-custom-apply-btn"
-                      onClick={() => onChange(applyCustomGradientPreset(preset, config))}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:opacity-45"
+                      onClick={() => {
+                        if (disabled) return;
+                        onChange(applyCustomGradientPreset(preset, config));
+                      }}
+                      className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-[2px] border border-transparent text-left text-[var(--text-primary)] ${DISABLED_CONTROL_CLASS}`}
                     >
                       <span
                         aria-hidden="true"
                         className="h-3.5 w-6 shrink-0 rounded-[2px] border border-[var(--border-default)]"
                         style={{ backgroundImage: buildGradientPreviewCss(preset.spec) }}
                       />
-                      <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
-                        {preset.name}
-                      </span>
+                      <span className="truncate text-[10px] font-medium">{preset.name}</span>
                     </button>
                     <button
                       type="button"
+                      disabled={disabled}
                       data-testid="gradient-custom-delete-btn"
                       aria-label={`${preset.name}を削除`}
                       title="カスタムプリセットを削除"
                       onClick={() => {
+                        if (disabled) return;
                         gradientPatternActions.deleteCustomGradientPreset(preset.id);
                         setCustomFeedback({
                           tone: "ok",
                           text: `「${preset.name}」を削除しました`,
                         });
                       }}
-                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_CONTROL_CLASS}`}
                     >
                       <Trash2 className="h-2.5 w-2.5" />
                     </button>
@@ -462,9 +597,12 @@ export function GradientPatternPanel({
                 <textarea
                   aria-label="カスタムグラデーション JSON"
                   data-testid="gradient-custom-json-textarea"
+                  readOnly={disabled}
                   rows={4}
                   value={customJsonText}
-                  onChange={(event) => setCustomJsonText(event.target.value)}
+                  onChange={(event) => {
+                    if (!disabled) setCustomJsonText(event.target.value);
+                  }}
                   placeholder='{"version": 1, "presets": [...]}'
                   className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                 />
@@ -480,9 +618,10 @@ export function GradientPatternPanel({
                   </button>
                   <button
                     type="button"
+                    disabled={disabled}
                     data-testid="gradient-custom-import-btn"
                     onClick={handleImportCustomGradientsJson}
-                    className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110"
+                    className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)] ${DISABLED_CONTROL_CLASS}`}
                   >
                     <Upload className="h-2.5 w-2.5" />
                     <span>JSON を読み込む</span>
@@ -509,7 +648,7 @@ export function GradientPatternPanel({
                     data-testid={`gradient-kind-${item.id}`}
                     aria-pressed={selected}
                     onClick={() => updateGradient({ kind: item.id as GradientFillKind })}
-                    className={`h-[22px] whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                    className={`h-[22px] whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLASS} ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -527,7 +666,7 @@ export function GradientPatternPanel({
             data-testid="gradient-preview-bar"
             className="h-5 w-full rounded-[2px] border border-[var(--border-default)]"
             style={{
-              backgroundImage: buildGradientPreviewCss(gradient),
+              backgroundImage: buildGradientPreviewCss(displayGradient),
               opacity: gradient.enabled ? 1 : 0.45,
             }}
           />
@@ -542,14 +681,16 @@ export function GradientPatternPanel({
                 max={360}
                 step={1}
                 disabled={disabled}
-                value={gradient.angleDeg}
+                value={displayGradient.angleDeg}
                 aria-label="グラデーション角度"
                 data-testid="gradient-angle-slider"
-                onChange={(e) => updateGradient({ angleDeg: Number(e.target.value) })}
-                className="st-range h-3 w-full"
+                {...sliderDrafts.bindRange("grad.angleDeg", gradient.angleDeg, undefined, (val) =>
+                  commitGradientPatch({ angleDeg: val }),
+                )}
+                className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
               />
               <span className="text-right font-mono text-[10px] tabular-nums">
-                {gradient.angleDeg}°
+                {displayGradient.angleDeg}°
               </span>
             </label>
 
@@ -561,14 +702,19 @@ export function GradientPatternPanel({
                 max={300}
                 step={5}
                 disabled={disabled}
-                value={gradient.scalePercent}
+                value={displayGradient.scalePercent}
                 aria-label="グラデーション拡大率"
                 data-testid="gradient-scale-slider"
-                onChange={(e) => updateGradient({ scalePercent: Number(e.target.value) })}
-                className="st-range h-3 w-full"
+                {...sliderDrafts.bindRange(
+                  "grad.scalePercent",
+                  gradient.scalePercent,
+                  undefined,
+                  (val) => commitGradientPatch({ scalePercent: val }),
+                )}
+                className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
               />
               <span className="text-right font-mono text-[10px] tabular-nums">
-                {gradient.scalePercent}%
+                {displayGradient.scalePercent}%
               </span>
             </label>
 
@@ -580,18 +726,23 @@ export function GradientPatternPanel({
                 max={100}
                 step={1}
                 disabled={disabled}
-                value={Math.round(gradient.opacity * 100)}
+                value={Math.round(displayGradient.opacity * 100)}
                 aria-label="グラデーション不透明度"
                 data-testid="gradient-opacity-slider"
-                onChange={(e) => updateGradient({ opacity: Number(e.target.value) / 100 })}
-                className="st-range h-3 w-full"
+                {...sliderDrafts.bindRange(
+                  "grad.opacityPct",
+                  Math.round(gradient.opacity * 100),
+                  undefined,
+                  (val) => commitGradientPatch({ opacity: val / 100 }),
+                )}
+                className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
               />
               <span className="text-right font-mono text-[10px] tabular-nums">
-                {Math.round(gradient.opacity * 100)}%
+                {Math.round(displayGradient.opacity * 100)}%
               </span>
             </label>
 
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-2.5">
               <label className="grid grid-cols-[34px_minmax(0,1fr)_28px] items-center gap-1 text-[10px]">
                 <span className="truncate text-[var(--text-secondary)]">中心X</span>
                 <input
@@ -600,14 +751,19 @@ export function GradientPatternPanel({
                   max={100}
                   step={1}
                   disabled={disabled}
-                  value={Math.round(gradient.centerX * 100)}
+                  value={Math.round(displayGradient.centerX * 100)}
                   aria-label="グラデーション中心X"
                   data-testid="gradient-center-x-slider"
-                  onChange={(e) => updateGradient({ centerX: Number(e.target.value) / 100 })}
-                  className="st-range h-3 w-full"
+                  {...sliderDrafts.bindRange(
+                    "grad.centerXPct",
+                    Math.round(gradient.centerX * 100),
+                    undefined,
+                    (val) => commitGradientPatch({ centerX: val / 100 }),
+                  )}
+                  className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
                 />
-                <span className="text-right font-mono text-[9px] tabular-nums">
-                  {Math.round(gradient.centerX * 100)}
+                <span className="text-right font-mono text-[10px] tabular-nums">
+                  {Math.round(displayGradient.centerX * 100)}
                 </span>
               </label>
 
@@ -619,14 +775,19 @@ export function GradientPatternPanel({
                   max={100}
                   step={1}
                   disabled={disabled}
-                  value={Math.round(gradient.centerY * 100)}
+                  value={Math.round(displayGradient.centerY * 100)}
                   aria-label="グラデーション中心Y"
                   data-testid="gradient-center-y-slider"
-                  onChange={(e) => updateGradient({ centerY: Number(e.target.value) / 100 })}
-                  className="st-range h-3 w-full"
+                  {...sliderDrafts.bindRange(
+                    "grad.centerYPct",
+                    Math.round(gradient.centerY * 100),
+                    undefined,
+                    (val) => commitGradientPatch({ centerY: val / 100 }),
+                  )}
+                  className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
                 />
-                <span className="text-right font-mono text-[9px] tabular-nums">
-                  {Math.round(gradient.centerY * 100)}
+                <span className="text-right font-mono text-[10px] tabular-nums">
+                  {Math.round(displayGradient.centerY * 100)}
                 </span>
               </label>
             </div>
@@ -660,7 +821,7 @@ export function GradientPatternPanel({
                 data-testid="gradient-reverse-toggle"
                 aria-pressed={gradient.reverse}
                 onClick={() => updateGradient({ reverse: !gradient.reverse })}
-                className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLASS} ${
                   gradient.reverse
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -681,14 +842,15 @@ export function GradientPatternPanel({
                 type="button"
                 disabled={disabled || gradient.stops.length >= 5}
                 data-testid="gradient-add-stop-btn"
-                onClick={() =>
+                onClick={() => {
+                  if (disabled) return;
                   onChange({
                     ...config,
                     activeTab: "gradient",
                     gradient: addGradientStop(gradient),
-                  })
-                }
-                className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                  });
+                }}
+                className={`flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLASS}`}
               >
                 <Plus className="h-2.5 w-2.5 shrink-0" />
                 <span>中継点を追加</span>
@@ -696,78 +858,84 @@ export function GradientPatternPanel({
             </div>
 
             <div className="space-y-1">
-              {(() => {
-                const seenKeys = new Map<string, number>();
-                return gradient.stops.map((stop, idx) => {
-                  const baseKey = `${Math.round(stop.offset * 1000)}-${stop.color}`;
-                  const dupCount = seenKeys.get(baseKey) ?? 0;
-                  seenKeys.set(baseKey, dupCount + 1);
-                  const rowKey = dupCount === 0 ? baseKey : `${baseKey}-${dupCount}`;
-                  return (
-                    <div
-                      key={rowKey}
-                      data-testid={`gradient-stop-row-${idx}`}
-                      className="grid grid-cols-[22px_minmax(0,1fr)_32px_20px] items-center gap-1 text-[10px]"
-                    >
-                      <input
-                        type="color"
-                        disabled={disabled}
-                        value={stop.color}
-                        aria-label={`中継点${idx + 1}の色`}
-                        data-testid={`gradient-stop-color-${idx}`}
-                        onChange={(e) =>
-                          onChange({
-                            ...config,
+              {gradient.stops.map((stop, idx) => {
+                const draftOffsetPct = Math.round(
+                  (displayGradient.stops[idx]?.offset ?? stop.offset) * 100,
+                );
+                return (
+                  <div
+                    // biome-ignore lint/suspicious/noArrayIndexKey: ドラッグ中は順序が固定され確定時のみ並べ替えられるためスロット添字が安定
+                    key={`stop-${idx}`}
+                    data-testid={`gradient-stop-row-${idx}`}
+                    className="grid grid-cols-[22px_minmax(0,1fr)_32px_20px] items-center gap-1 text-[10px]"
+                  >
+                    <input
+                      type="color"
+                      disabled={disabled}
+                      value={normalizeGradientColorInputHex(stop.color, "#4b8df8")}
+                      aria-label={`中継点${idx + 1}の色`}
+                      data-testid={`gradient-stop-color-${idx}`}
+                      onChange={(e) => {
+                        if (disabled) return;
+                        onChange({
+                          ...config,
+                          activeTab: "gradient",
+                          gradient: updateGradientStop(gradient, idx, { color: e.target.value }),
+                        });
+                      }}
+                      className="h-5 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
+                    />
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      disabled={disabled}
+                      value={draftOffsetPct}
+                      aria-label={`中継点${idx + 1}の位置`}
+                      data-testid={`gradient-stop-offset-${idx}`}
+                      {...sliderDrafts.bindRange(
+                        `grad.stop.${idx}`,
+                        Math.round(stop.offset * 100),
+                        undefined,
+                        (val) => {
+                          if (disabledRef.current) return;
+                          const latest = configRef.current;
+                          onChangeRef.current({
+                            ...latest,
                             activeTab: "gradient",
-                            gradient: updateGradientStop(gradient, idx, { color: e.target.value }),
-                          })
-                        }
-                        className="h-5 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
-                      />
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        disabled={disabled}
-                        value={Math.round(stop.offset * 100)}
-                        aria-label={`中継点${idx + 1}の位置`}
-                        data-testid={`gradient-stop-offset-${idx}`}
-                        onChange={(e) =>
-                          onChange({
-                            ...config,
-                            activeTab: "gradient",
-                            gradient: updateGradientStop(gradient, idx, {
-                              offset: Number(e.target.value) / 100,
+                            gradient: updateGradientStop(latest.gradient, idx, {
+                              offset: val / 100,
                             }),
-                          })
-                        }
-                        className="st-range h-3 w-full"
-                      />
-                      <span className="text-right font-mono text-[9px] tabular-nums">
-                        {Math.round(stop.offset * 100)}%
-                      </span>
-                      <button
-                        type="button"
-                        disabled={disabled || gradient.stops.length <= 2}
-                        data-testid={`gradient-stop-remove-${idx}`}
-                        aria-label={`中継点${idx + 1}を削除`}
-                        title="この中継点を削除"
-                        onClick={() =>
-                          onChange({
-                            ...config,
-                            activeTab: "gradient",
-                            gradient: removeGradientStop(gradient, idx),
-                          })
-                        }
-                        className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-                      >
-                        <Trash2 className="h-2.5 w-2.5" />
-                      </button>
-                    </div>
-                  );
-                });
-              })()}
+                          });
+                        },
+                      )}
+                      className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
+                    />
+                    <span className="text-right font-mono text-[10px] tabular-nums">
+                      {draftOffsetPct}%
+                    </span>
+                    <button
+                      type="button"
+                      disabled={disabled || gradient.stops.length <= 2}
+                      data-testid={`gradient-stop-remove-${idx}`}
+                      aria-label={`中継点${idx + 1}を削除`}
+                      title="この中継点を削除"
+                      onClick={() => {
+                        if (disabled) return;
+                        onChange({
+                          ...config,
+                          activeTab: "gradient",
+                          gradient: removeGradientStop(gradient, idx),
+                        });
+                      }}
+                      className={`flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_CONTROL_CLASS}`}
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -789,7 +957,7 @@ export function GradientPatternPanel({
                     aria-pressed={selected}
                     title={preset.description}
                     onClick={() => handlePatternPreset(preset.id)}
-                    className={`flex h-[26px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                    className={`flex h-[26px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLASS} ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -817,14 +985,16 @@ export function GradientPatternPanel({
                 max={96}
                 step={2}
                 disabled={disabled}
-                value={pattern.scalePx}
+                value={displayPattern.scalePx}
                 aria-label="模様の細かさ"
                 data-testid="pattern-scale-slider"
-                onChange={(e) => updatePattern({ scalePx: Number(e.target.value) })}
-                className="st-range h-3 w-full"
+                {...sliderDrafts.bindRange("pat.scalePx", pattern.scalePx, undefined, (val) =>
+                  commitPatternPatch({ scalePx: val }),
+                )}
+                className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
               />
               <span className="text-right font-mono text-[10px] tabular-nums">
-                {pattern.scalePx}px
+                {displayPattern.scalePx}px
               </span>
             </label>
 
@@ -836,14 +1006,16 @@ export function GradientPatternPanel({
                 max={180}
                 step={5}
                 disabled={disabled}
-                value={pattern.angleDeg}
+                value={displayPattern.angleDeg}
                 aria-label="模様の角度"
                 data-testid="pattern-angle-slider"
-                onChange={(e) => updatePattern({ angleDeg: Number(e.target.value) })}
-                className="st-range h-3 w-full"
+                {...sliderDrafts.bindRange("pat.angleDeg", pattern.angleDeg, undefined, (val) =>
+                  commitPatternPatch({ angleDeg: val }),
+                )}
+                className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
               />
               <span className="text-right font-mono text-[10px] tabular-nums">
-                {pattern.angleDeg}°
+                {displayPattern.angleDeg}°
               </span>
             </label>
 
@@ -855,14 +1027,19 @@ export function GradientPatternPanel({
                 max={100}
                 step={1}
                 disabled={disabled}
-                value={Math.round(pattern.opacity * 100)}
+                value={Math.round(displayPattern.opacity * 100)}
                 aria-label="模様の不透明度"
                 data-testid="pattern-opacity-slider"
-                onChange={(e) => updatePattern({ opacity: Number(e.target.value) / 100 })}
-                className="st-range h-3 w-full"
+                {...sliderDrafts.bindRange(
+                  "pat.opacityPct",
+                  Math.round(pattern.opacity * 100),
+                  undefined,
+                  (val) => commitPatternPatch({ opacity: val / 100 }),
+                )}
+                className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
               />
               <span className="text-right font-mono text-[10px] tabular-nums">
-                {Math.round(pattern.opacity * 100)}%
+                {Math.round(displayPattern.opacity * 100)}%
               </span>
             </label>
 
@@ -894,11 +1071,11 @@ export function GradientPatternPanel({
                 <input
                   type="color"
                   disabled={disabled}
-                  value={pattern.foregroundColor}
+                  value={normalizeGradientColorInputHex(pattern.foregroundColor, "#e6e8ec")}
                   aria-label="模様の前景色"
                   data-testid="pattern-fg-color"
                   onChange={(e) => updatePattern({ foregroundColor: e.target.value })}
-                  className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                  className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                 />
               </label>
 
@@ -907,11 +1084,11 @@ export function GradientPatternPanel({
                 <input
                   type="color"
                   disabled={disabled || pattern.backgroundColor === null}
-                  value={pattern.backgroundColor ?? "#0f172a"}
+                  value={normalizeGradientColorInputHex(pattern.backgroundColor, "#0f172a")}
                   aria-label="模様の背景色"
                   data-testid="pattern-bg-color"
                   onChange={(e) => updatePattern({ backgroundColor: e.target.value })}
-                  className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-40"
+                  className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                 />
                 <button
                   type="button"
@@ -923,7 +1100,7 @@ export function GradientPatternPanel({
                       backgroundColor: pattern.backgroundColor === null ? "#0f172a" : null,
                     })
                   }
-                  className={`h-[20px] whitespace-nowrap rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                  className={`h-[20px] whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLASS} ${
                     pattern.backgroundColor === null
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
