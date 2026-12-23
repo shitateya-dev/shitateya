@@ -26,6 +26,11 @@ pub enum TimelineMediaUser {
         overlay_id: String,
         name: String,
     },
+    CelTimesheetCell {
+        layer_id: String,
+        layer_name: String,
+        cell_key: String,
+    },
     ImageSequenceFrame {
         track_id: String,
         clip_id: String,
@@ -125,6 +130,24 @@ impl TimelineSequence {
                         name: tp.name.clone(),
                     },
                 });
+            }
+        }
+
+        // Cel timesheet drawing cells
+        if let Some(ref sheet) = self.cel_timesheet {
+            for layer in &sheet.layers {
+                for (cell_key, path) in &layer.cells {
+                    if !path.trim().is_empty() {
+                        out.push(TimelineMediaSource {
+                            path: path.clone(),
+                            user: TimelineMediaUser::CelTimesheetCell {
+                                layer_id: layer.id.clone(),
+                                layer_name: layer.name.clone(),
+                                cell_key: cell_key.clone(),
+                            },
+                        });
+                    }
+                }
             }
         }
 
@@ -257,6 +280,16 @@ impl TimelineSequence {
             if let Some(next) = tp.marker.image_path.as_ref().and_then(|p| remap.get(p)) {
                 tp.marker.image_path = Some(next.clone());
                 changed += 1;
+            }
+        }
+        if let Some(ref mut sheet) = self.cel_timesheet {
+            for layer in &mut sheet.layers {
+                for path in layer.cells.values_mut() {
+                    if let Some(next) = remap.get(path) {
+                        *path = next.clone();
+                        changed += 1;
+                    }
+                }
             }
         }
         for seq_spec in self.clip_image_sequences.values_mut() {
