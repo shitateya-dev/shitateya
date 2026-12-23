@@ -1717,7 +1717,7 @@ export function SharedAssetLibraryModal({
                                         : ""}
                                     </div>
                                   </div>
-                                  <span className="flex shrink-0 items-center gap-1 text-[10px] font-semibold text-[var(--accent-focus)]">
+                                  <span className="flex shrink-0 items-center gap-1 text-[10px] font-semibold text-[var(--tone-blue-fg)]">
                                     <span>設定を開く</span>
                                     <ExternalLink className="h-3 w-3" />
                                   </span>

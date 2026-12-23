@@ -5,6 +5,9 @@ import { join, resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { StudioStateController } from "../app/useStudioState";
+import { WorldBibleEditor } from "../features/bible/WorldBibleEditor";
+import { createWorldBibleEntry } from "../features/bible/worldBibleEngine";
 import { SmartFiltersPanel } from "../features/inspector/SmartFiltersPanel";
 import { ChromaKeyPanel } from "../features/keying/ChromaKeyPanel";
 import {
@@ -14,6 +17,8 @@ import {
 } from "../features/photo/smartFilterMath";
 import { SeriesAssignmentControls } from "../features/project/SeriesAssignmentControls";
 import { SeriesBoardView } from "../features/project/SeriesBoardView";
+import { recoveryStoreActions, resetRecoveryStore } from "../features/recovery/recoveryStore";
+import { StudioOverlays } from "../features/recovery/StudioOverlays";
 import type { DiscoveredProjectFileDto_Serialize, SeriesRecordDto } from "../generated/bindings";
 
 const TARGET_FILES = [
@@ -96,12 +101,48 @@ function parseToken(css: string, blockRe: RegExp, tokenName: string): Rgba {
   return parseColor(match[1]);
 }
 
+function extractClassNameBlocks(source: string): Array<{ line: number; value: string }> {
+  const blocks: Array<{ line: number; value: string }> = [];
+  let idx = 0;
+  while (idx < source.length) {
+    const start = source.indexOf("className=", idx);
+    if (start < 0) break;
+    const line = source.slice(0, start).split("\n").length;
+    const ch = source[start + "className=".length];
+    if (ch === '"') {
+      const end = source.indexOf('"', start + "className=".length + 1);
+      if (end > start) {
+        blocks.push({ line, value: source.slice(start + "className=".length + 1, end) });
+        idx = end + 1;
+        continue;
+      }
+    } else if (ch === "{") {
+      let depth = 0;
+      let end = start + "className=".length;
+      while (end < source.length) {
+        if (source[end] === "{") depth++;
+        else if (source[end] === "}") {
+          depth--;
+          if (depth === 0) break;
+        }
+        end++;
+      }
+      blocks.push({ line, value: source.slice(start + "className=".length + 1, end) });
+      idx = end + 1;
+      continue;
+    }
+    idx = start + "className=".length;
+  }
+  return blocks;
+}
+
 describe("Issue #645 UX v24 polish scenarios", () => {
-  it("対象 18 ファイルで極小文字・無効減衰・親減衰・固定配色・生 hex・強調/危険 text-white・border カスケード地雷が 0 件", () => {
+  it("対象 18 ファイルで極小文字・無効減衰・親減衰・固定配色・生 hex・強調/危険 text-white・複数行含む border カスケード地雷が 0 件", () => {
     const violations: string[] = [];
 
     for (const rel of TARGET_FILES) {
-      const lines = readRepoFile(rel).split("\n");
+      const src = readRepoFile(rel);
+      const lines = src.split("\n");
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         const loc = `${rel}:${i + 1}`;
@@ -161,15 +202,24 @@ describe("Issue #645 UX v24 polish scenarios", () => {
         ) {
           violations.push(`[hardcoded-palette] ${loc}: ${line.trim()}`);
         }
-        if (
-          line.includes("className=") &&
-          (line.includes("disabled:border-[var(--select-border-disabled)]") ||
-            line.includes("disabled:bg-[var(--select-bg-disabled)]"))
-        ) {
-          const ctx = lines.slice(i, i + 4).join(" ");
-          if (!/(?<![\w:-])border(?![\w:-])/.test(ctx)) {
-            violations.push(`[unreserved-border] ${loc}: ${line.trim()}`);
-          }
+      }
+
+      // Check full multiline className blocks for unreserved base `border`
+      // (skip purely decorative `rounded-full` pills and `h-2.5 w-2.5` anchor dots with no `disabled:` style)
+      for (const blk of extractClassNameBlocks(src)) {
+        const hasDisabledStyle =
+          blk.value.includes("disabled:border-[var(--select-border-disabled)]") ||
+          blk.value.includes("disabled:bg-[var(--select-bg-disabled)]");
+        const isSolidButton =
+          (blk.value.includes("bg-[var(--accent-focus)]") ||
+            blk.value.includes("bg-[var(--status-danger)]")) &&
+          !blk.value.includes("rounded-full") &&
+          !blk.value.includes("h-2.5 w-2.5");
+        const needsBorder = hasDisabledStyle || isSolidButton;
+        if (needsBorder && !/(?<![\w:-])border(?![\w:-])/.test(blk.value)) {
+          violations.push(
+            `[unreserved-border] ${rel}:${blk.line}: ${blk.value.replace(/\s+/g, " ").slice(0, 120)}`,
+          );
         }
       }
     }
@@ -209,13 +259,24 @@ describe("Issue #645 UX v24 polish scenarios", () => {
       );
     }
 
-    // StudioOverlays: shortcuts-help-modal uses ref+onClick; unsaved-guard-modal stays unclosable by backdrop
+    // StudioOverlays: shortcuts-help-modal uses ref+onMouseUp with button === 0 & target === currentTarget;
+    // unsaved-guard-modal stays unclosable by backdrop click
     const overlaysSrc = readRepoFile("src/features/recovery/StudioOverlays.tsx");
-    expect(overlaysSrc).toContain("shortcutsBackdropMouseDownRef.current =");
-    expect(overlaysSrc).toContain("shortcutsBackdropMouseDownRef.current = false;");
+    const shortcutsStart = overlaysSrc.indexOf('data-testid="shortcuts-help-modal"');
+    const shortcutsEnd = overlaysSrc.indexOf('className="flex max-h-[85vh]', shortcutsStart);
+    expect(shortcutsStart).toBeGreaterThanOrEqual(0);
+    expect(shortcutsEnd).toBeGreaterThan(shortcutsStart);
+    const shortcutsBlock = overlaysSrc.slice(shortcutsStart, shortcutsEnd);
+    expect(shortcutsBlock).toMatch(
+      /onMouseDown=\{\(event\) => \{\s*shortcutsBackdropMouseDownRef\.current =\s*event\.button === 0 && event\.target === event\.currentTarget;/,
+    );
+    expect(shortcutsBlock).toMatch(
+      /onMouseUp=\{\(event\) => \{\s*const startedOnBackdrop = shortcutsBackdropMouseDownRef\.current;\s*shortcutsBackdropMouseDownRef\.current = false;\s*if \(startedOnBackdrop && event\.button === 0 && event\.target === event\.currentTarget\)/,
+    );
     const unsavedBlock = overlaysSrc.match(/data-testid="unsaved-guard-modal"[\s\S]{0,400}>/)?.[0];
     expect(unsavedBlock).toBeTruthy();
     expect(unsavedBlock).not.toContain("onMouseDown");
+    expect(unsavedBlock).not.toContain("onMouseUp");
     expect(unsavedBlock).not.toContain("onClick");
 
     // AlignDistributePopover: IME & modal double-close guards
@@ -226,12 +287,33 @@ describe("Issue #645 UX v24 polish scenarios", () => {
     expect(alignSrc).toContain('document.querySelector(\'[role="dialog"][aria-modal="true"]\')');
   });
 
-  it("シナリオ 1 & 3: 条件付き状態を含む renderToStaticMarkup で極小文字・親減衰・固定色・disabled:opacity が 0 件", () => {
+  it("シナリオ 1 & 3: 条件付き状態を含む renderToStaticMarkup で極小文字・親減衰・固定色・disabled 欠落が 0 件", () => {
     const chromaHtml = renderToStaticMarkup(createElement(ChromaKeyPanel, { disabled: true }));
     expect(chromaHtml).not.toContain("opacity-60");
     expect(chromaHtml).not.toContain("text-white");
     expect(chromaHtml).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
     expect(chromaHtml).toContain("text-[var(--accent-on-solid)]");
+    expect(chromaHtml).toContain('data-keyer-mode="chroma"');
+    // Confirm disabled controls carry opaque disabled classes after removing root opacity-60
+    const disabledControls = chromaHtml.match(/<(?:button|input)[^>]*disabled=""[^>]*>/g) ?? [];
+    expect(disabledControls.length).toBeGreaterThanOrEqual(12);
+    for (const tag of disabledControls) {
+      if (tag.includes('type="range"') || tag.includes("opacity-0")) continue;
+      expect(tag, `ChromaKeyPanel disabled control lacks disabled styling: ${tag}`).toContain(
+        "disabled:cursor-not-allowed",
+      );
+      if (/\bborder\b/.test(tag) && !tag.includes("border-0")) {
+        expect(
+          tag,
+          `ChromaKeyPanel disabled control lacks disabled border token: ${tag}`,
+        ).toContain("disabled:border-[var(--select-border-disabled)]");
+      } else {
+        expect(
+          tag,
+          `ChromaKeyPanel borderless disabled label lacks disabled fg token: ${tag}`,
+        ).toContain("disabled:text-[var(--select-fg-disabled)]");
+      }
+    }
 
     let stack = createEmptySmartFilterStack();
     stack = addSmartFilter(stack, "motion_blur");
@@ -247,6 +329,7 @@ describe("Issue #645 UX v24 polish scenarios", () => {
     expect(smartFxHtml).not.toMatch(/disabled:opacity-(?!100\b)\d+/);
     expect(smartFxHtml).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
     expect(smartFxHtml).toContain("disabled:bg-[var(--select-bg-disabled)]");
+    expect(smartFxHtml).toContain("bg-[var(--tone-amber-bg)]");
 
     const sampleSeries: SeriesRecordDto = {
       id: "ser-1",
@@ -276,12 +359,21 @@ describe("Issue #645 UX v24 polish scenarios", () => {
           shareSeriesSettings: true,
         },
         onChange: () => {},
+        onCreateSeries: async () => null,
+        onAddEpisode: async () => null,
         disabled: true,
       }),
     );
     expect(seriesAssignHtml).not.toContain("text-white");
     expect(seriesAssignHtml).not.toContain("text-emerald-500");
     expect(seriesAssignHtml).not.toMatch(/disabled:opacity-(?!100\b)\d+/);
+    expect(seriesAssignHtml).toContain('data-testid="series-assignment-new-series-btn"');
+    const saDisabled = seriesAssignHtml.match(/<button[^>]*disabled=""[^>]*>/g) ?? [];
+    for (const tag of saDisabled) {
+      expect(tag, `SeriesAssignmentControls disabled button missing token: ${tag}`).toContain(
+        "disabled:bg-[var(--select-bg-disabled)]",
+      );
+    }
 
     const sampleProject: DiscoveredProjectFileDto_Serialize = {
       path: "/tmp/demo.sht",
@@ -334,11 +426,87 @@ describe("Issue #645 UX v24 polish scenarios", () => {
     expect(boardHtml).not.toContain("text-emerald-500");
     expect(boardHtml).not.toMatch(/disabled:opacity-(?!100\b)\d+/);
     expect(boardHtml).not.toMatch(/(?<!enabled:)hover:brightness-/);
+    const boardDisabled = boardHtml.match(/<button[^>]*disabled=""[^>]*>/g) ?? [];
+    expect(boardDisabled.length).toBeGreaterThanOrEqual(4);
+    for (const tag of boardDisabled) {
+      expect(tag, `SeriesBoardView disabled button missing token: ${tag}`).toContain(
+        "disabled:bg-[var(--select-bg-disabled)]",
+      );
+    }
+
+    // WorldBibleEditor conditional render
+    const wbEntry = createWorldBibleEntry({
+      entryId: "wb-test-1",
+      kind: "product",
+      scope: "project",
+      title: "テスト設定",
+      summary: "テスト要約",
+      projectId: "proj-1",
+      seriesId: null,
+    });
+    const wbHtml = renderToStaticMarkup(
+      createElement(WorldBibleEditor, {
+        entry: wbEntry,
+        context: {
+          projectId: "proj-1",
+          projectTitle: "デモ作品",
+          seriesId: null,
+          seriesTitle: null,
+          sharedScopeId: null,
+        },
+        isDuplicateTitle: false,
+        sameTitleEntries: [wbEntry],
+        libraryEntries: [],
+        resolveAssetThumbUrl: () => "",
+        onUpdateEntry: () => {},
+        onRemoveEntry: () => {},
+        onSelectEntry: () => {},
+        onLinkSample: () => {},
+        onUpdateSampleMeta: () => {},
+        onUnlinkSample: () => {},
+        onRebindSample: () => {},
+        onOpenLibraryAsset: () => {},
+        onCreateEntry: () => {},
+      }),
+    );
+    expect(wbHtml).not.toContain("text-white");
+    expect(wbHtml).not.toContain("text-[var(--status-danger)]");
+    expect(wbHtml).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
+    expect(wbHtml).toContain("border border-transparent");
+
+    // StudioOverlays conditional error toast + unsaved guard render
+    resetRecoveryStore();
+    try {
+      recoveryStoreActions.pushToast({
+        severity: "error",
+        title: "保存失敗",
+        message: "保存に失敗しました",
+        autoDismissMs: null,
+      });
+      const overlaysHtml = renderToStaticMarkup(
+        createElement(StudioOverlays, {
+          studio: {
+            lastError: "保存エラー",
+            statusMessage: "保存エラー",
+            isDirty: false,
+          } as unknown as StudioStateController,
+        }),
+      );
+      expect(overlaysHtml).toContain("text-[var(--btn-danger-fg)]");
+      expect(overlaysHtml).toContain("border-[var(--btn-danger-border)]");
+      expect(overlaysHtml).not.toContain("text-[var(--status-danger)]");
+    } finally {
+      resetRecoveryStore();
+    }
 
     // Confirm ProEditsInspectorTab preserves draggable attribute on aria-disabled transition buttons
     const proEditsSrc = readRepoFile("src/features/timeline/ProEditsInspectorTab.tsx");
     expect(proEditsSrc).toContain("aria-disabled={!selectedClip}");
     expect(proEditsSrc).toContain("draggable={true}");
+    // Confirm disabled LayerTransformEffectsPanel number/color inputs carry opaque disabled classes
+    const layerFxSrc = readRepoFile("src/features/inspector/LayerTransformEffectsPanel.tsx");
+    expect(layerFxSrc).not.toMatch(/disabled:opacity-(?!100\b)\d+/);
+    expect(layerFxSrc).toContain("disabled:border-[var(--select-border-disabled)]");
   });
 
   it("theme.css の実トークン値が Dark / Light 両方で WCAG AA (>= 4.5:1) を満たす", () => {
@@ -361,6 +529,8 @@ describe("Issue #645 UX v24 polish scenarios", () => {
       const btnDangerFg = parseToken(css, theme.re, "--btn-danger-fg");
       const toneAmberBg = parseToken(css, theme.re, "--tone-amber-bg");
       const toneAmberFg = parseToken(css, theme.re, "--tone-amber-fg");
+      const toneEmeraldBg = parseToken(css, theme.re, "--tone-emerald-bg");
+      const toneEmeraldFg = parseToken(css, theme.re, "--tone-emerald-fg");
       const selDisabledBg = parseToken(css, theme.re, "--select-bg-disabled");
       const selDisabledFg = parseToken(css, theme.re, "--select-fg-disabled");
 
@@ -373,6 +543,11 @@ describe("Issue #645 UX v24 polish scenarios", () => {
         ["btn-danger-fg / bg-surface", btnDangerFg, bgSurface],
         ["btn-danger-fg / bg-hover", btnDangerFg, bgHover],
         ["tone-amber-fg / tone-amber-bg on bg-panel", toneAmberFg, composite(toneAmberBg, bgPanel)],
+        [
+          "tone-emerald-fg / tone-emerald-bg on bg-panel",
+          toneEmeraldFg,
+          composite(toneEmeraldBg, bgPanel),
+        ],
         ["select-fg-disabled / select-bg-disabled", selDisabledFg, selDisabledBg],
       ];
 
@@ -383,7 +558,7 @@ describe("Issue #645 UX v24 polish scenarios", () => {
     }
   });
 
-  it("CI 実行順独立: 一時ディレクトリへの Tailwind v4 ビルド成果物でカスケード地雷が解消されている", () => {
+  it("CI 実行順独立: 一時ビルド成果物の Tailwind v4 カスケード順で disabled:* が base クラスより後に来る", () => {
     const tmpOut = mkdtempSync(join(tmpdir(), "shitateya-v24-css-"));
     try {
       execFileSync(
@@ -401,9 +576,22 @@ describe("Issue #645 UX v24 polish scenarios", () => {
       const cssFile = readdirSync(assetsDir).find((f) => f.endsWith(".css"));
       expect(cssFile).toBeTruthy();
       const compiled = readFileSync(join(assetsDir, cssFile as string), "utf8");
-      // Our fixed classes must not generate unscoped hover:brightness or disabled:opacity-45 regressions
-      expect(compiled).toContain("--select-bg-disabled");
-      expect(compiled).toContain("--accent-on-solid");
+
+      const borderTransIdx = compiled.search(/\.border-transparent[,{]/);
+      const disBorderIdx = compiled.indexOf(
+        ".disabled\\:border-\\[var\\(--select-border-disabled\\)\\]",
+      );
+      const bgAccentIdx = compiled.search(/\.bg-\\\[var\\\(--accent-focus\\\)\\\][,{]/);
+      const disBgIdx = compiled.indexOf(".disabled\\:bg-\\[var\\(--select-bg-disabled\\)\\]");
+      const textOnSolidIdx = compiled.search(/\.text-\\\[var\\\(--accent-on-solid\\\)\\\][,{]/);
+      const disTextIdx = compiled.indexOf(".disabled\\:text-\\[var\\(--select-fg-disabled\\)\\]");
+
+      expect(borderTransIdx).toBeGreaterThanOrEqual(0);
+      expect(disBorderIdx).toBeGreaterThan(borderTransIdx);
+      expect(bgAccentIdx).toBeGreaterThanOrEqual(0);
+      expect(disBgIdx).toBeGreaterThan(bgAccentIdx);
+      expect(textOnSolidIdx).toBeGreaterThanOrEqual(0);
+      expect(disTextIdx).toBeGreaterThan(textOnSolidIdx);
       expect(compiled).toContain(".enabled\\:hover\\:brightness-110");
     } finally {
       rmSync(tmpOut, { recursive: true, force: true });

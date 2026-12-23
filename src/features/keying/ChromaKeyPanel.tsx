@@ -283,7 +283,7 @@ export function ChromaKeyPanel({
             title={config.enabled ? "キーイング有効（クリックでバイパス）" : "バイパス中"}
             className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.enabled
-                ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
+                ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >
@@ -319,10 +319,10 @@ export function ChromaKeyPanel({
           title="クロマキー（色抜き）"
           disabled={disabled}
           onClick={() => handleModeChange("chroma")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.mode === "chroma"
-              ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              ? "border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
+              : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Pipette className="h-3 w-3 shrink-0" strokeWidth={1.75} />
@@ -336,10 +336,10 @@ export function ChromaKeyPanel({
           title="ルマキー（輝度抜き）"
           disabled={disabled}
           onClick={() => handleModeChange("luma")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.mode === "luma"
-              ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              ? "border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
+              : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Contrast className="h-3 w-3 shrink-0" strokeWidth={1.75} />
@@ -363,7 +363,7 @@ export function ChromaKeyPanel({
                 data-keyer-preset={preset.id}
                 title={preset.description}
                 onClick={() => handleSelectPreset(preset.id)}
-                className={`flex items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors ${
+                className={`flex items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   isActive
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -482,7 +482,7 @@ export function ChromaKeyPanel({
                   title={`背景: ${bg.label}`}
                   aria-label={`背景 ${bg.label}`}
                   onClick={() => setBackdropId(bg.id)}
-                  className={`h-3.5 w-3.5 rounded-[2px] border ${
+                  className={`h-3.5 w-3.5 rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100 ${
                     backdropId === bg.id
                       ? "border-[var(--accent-focus)] ring-1 ring-[var(--accent-focus)]"
                       : "border-[var(--border-default)]"
@@ -518,7 +518,7 @@ export function ChromaKeyPanel({
                     setHexDraft(null);
                     updateConfig({ keyColorHex: e.target.value }, true);
                   }}
-                  className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                  className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                 />
                 <input
                   type="text"
@@ -532,7 +532,7 @@ export function ChromaKeyPanel({
                     if (e.key === "Enter") commitHexDraft();
                     if (e.key === "Escape") setHexDraft(null);
                   }}
-                  className="font-timecode w-[68px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                  className="font-timecode w-[68px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
                 <button
                   type="button"
@@ -541,7 +541,7 @@ export function ChromaKeyPanel({
                   aria-pressed={eyedropperActive}
                   title="プレビューからキー色をスポイト採取"
                   onClick={() => setEyedropperActive((prev) => !prev)}
-                  className={`flex h-5 w-5 items-center justify-center rounded-[2px] border transition-colors ${
+                  className={`flex h-5 w-5 items-center justify-center rounded-[2px] border transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     eyedropperActive
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -570,7 +570,7 @@ export function ChromaKeyPanel({
                       setHexDraft(null);
                       updateConfig({ keyColorHex: swatch.hex }, true);
                     }}
-                    className={`h-4 flex-1 rounded-[2px] border transition-transform ${
+                    className={`h-4 flex-1 rounded-[2px] border transition-transform disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100 ${
                       selected
                         ? "border-white ring-1 ring-[var(--accent-focus)]"
                         : "border-black/40 hover:scale-[1.04]"
@@ -638,7 +638,7 @@ export function ChromaKeyPanel({
                   data-luma-mode={opt.id}
                   aria-pressed={selected}
                   onClick={() => updateConfig({ lumaMode: opt.id }, true)}
-                  className={`whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     selected
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"

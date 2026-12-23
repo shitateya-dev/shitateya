@@ -135,7 +135,7 @@ export function SmartFiltersPanel({
           onClick={handleToggleBypass}
           className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             stack.bypass
-              ? "border-[var(--status-warn)] bg-[rgba(224,168,58,0.16)] text-[var(--status-warn)]"
+              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -193,7 +193,7 @@ export function SmartFiltersPanel({
       {stack.bypass && stack.filters.length > 0 && (
         <div
           data-testid="smart-filters-bypass-banner"
-          className="rounded-[2px] border border-[var(--status-warn)] bg-[rgba(224,168,58,0.1)] px-2 py-1 text-[10px] text-[var(--status-warn)]"
+          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           全体バイパス中：全スマートフィルターを一時的に無効化しています
         </div>

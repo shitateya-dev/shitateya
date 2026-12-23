@@ -449,7 +449,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                       "#ffffff"
                     }
                     onChange={(e) => handleUpdateTransitionParams({ colorHex: e.target.value })}
-                    className="h-5 w-14 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+                    className="h-5 w-14 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
                   />
                 </label>
               )}

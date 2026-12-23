@@ -1390,7 +1390,7 @@ export function LayerTransformEffectsPanel({
                                 });
                               }
                             }}
-                            className="w-10 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none"
+                            className="w-10 rounded-[2px] border border-transparent bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <label className="flex flex-1 items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5">
@@ -1408,7 +1408,7 @@ export function LayerTransformEffectsPanel({
                                 });
                               }
                             }}
-                            className="w-10 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none"
+                            className="w-10 rounded-[2px] border border-transparent bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <input
@@ -1422,7 +1422,7 @@ export function LayerTransformEffectsPanel({
                               effect: { ...fx, colorHex: e.target.value },
                             })
                           }
-                          className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                          className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                         />
                       </div>
                       <InspectorSlider
@@ -1475,7 +1475,7 @@ export function LayerTransformEffectsPanel({
                                 effect: { ...fx, colorHex: e.target.value },
                               })
                             }
-                            className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                            className="h-5 w-6 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                           />
                         </div>
                       </div>

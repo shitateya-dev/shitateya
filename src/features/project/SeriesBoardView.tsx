@@ -208,7 +208,7 @@ export function SeriesBoardView({
               disabled={busy}
               onClick={() => openInlineAssignment(item)}
               title="所属シリーズ・話・本編/予告を変更"
-              className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+              className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <SlidersHorizontal className="h-3 w-3" />
               <span>所属変更</span>
@@ -252,7 +252,7 @@ export function SeriesBoardView({
                 data-testid="series-work-assignment-save-btn"
                 disabled={busy}
                 onClick={() => void applyInlineAssignment(item.path)}
-                className="border border-transparent h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                className="border border-transparent h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 所属を反映
               </button>
@@ -290,7 +290,7 @@ export function SeriesBoardView({
                   data-testid="series-rename-confirm-btn"
                   disabled={busy || !seriesTitleDraft.trim()}
                   onClick={() => void handleConfirmSeriesRename()}
-                  className="border border-transparent flex h-[26px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)]"
+                  className="border border-transparent flex h-[26px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Check className="h-3 w-3" />
                   保存
@@ -320,7 +320,7 @@ export function SeriesBoardView({
                     setRenamingSeries(true);
                   }}
                   title="シリーズ名を変更（各話の紐づけは維持されます）"
-                  className="flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Pencil className="h-2.5 w-2.5" />
                   <span>名前変更</span>
@@ -375,7 +375,7 @@ export function SeriesBoardView({
               data-testid="series-new-episode-confirm-btn"
               disabled={busy || !newEpisodeTitle.trim()}
               onClick={() => void handleConfirmAddEpisode()}
-              className="border border-transparent h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="border border-transparent h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               追加
             </button>
@@ -436,7 +436,7 @@ export function SeriesBoardView({
                           data-testid={`series-episode-rename-confirm-${ep.id}`}
                           disabled={busy || !episodeTitleDraft.trim()}
                           onClick={() => void handleConfirmEpisodeRename(ep.id)}
-                          className="border border-transparent h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)]"
+                          className="border border-transparent h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           保存
                         </button>
@@ -494,7 +494,7 @@ export function SeriesBoardView({
                           setEpisodeTitleDraft(ep.title);
                         }}
                         title="話の題名を変更"
-                        className="flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                        className="flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <Pencil className="h-2.5 w-2.5" />
                         <span>改名</span>

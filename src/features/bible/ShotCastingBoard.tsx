@@ -225,7 +225,7 @@ function FieldOverrideRow({
             onClick={() => handleSelectMode("override")}
             className={`rounded-[2px] px-2 py-0.5 font-medium transition-colors ${
               currentMode === "override"
-                ? "bg-[var(--tone-amber-bg)] text-[var(--badge-trailer-fg)]"
+                ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >

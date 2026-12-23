@@ -196,7 +196,7 @@ export function SeriesAssignmentControls({
                 data-testid="series-assignment-new-series-btn"
                 disabled={disabled || inlineBusy}
                 onClick={() => setCreatingSeries((prev) => !prev)}
-                className="flex h-[28px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                className="flex h-[28px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Plus className="h-3 w-3" />
                 <span>新規シリーズ</span>
@@ -262,7 +262,7 @@ export function SeriesAssignmentControls({
                   disabled={disabled || inlineBusy}
                   onClick={() => setCreatingEpisode((prev) => !prev)}
                   title="このシリーズに新しい話を追加"
-                  className="flex h-[28px] shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                  className="flex h-[28px] shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Plus className="h-3 w-3" />
                   <span>話追加</span>

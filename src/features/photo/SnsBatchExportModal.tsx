@@ -302,7 +302,7 @@ function SnsVariantPreviewCard({
             aspectRatio: `${variant.width} / ${variant.height}`,
           }}
         />
-        <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white/95 tabular-nums">
+        <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--canvas-hud-fg)] tabular-nums">
           {fitMeta.shortLabelJa}
           {variant.fitMode === "cover_crop" && layoutInfo.isCropped
             ? ` · 表示 ${layoutInfo.visibleAreaPct}%`
