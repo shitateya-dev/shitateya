@@ -95,16 +95,14 @@ fn normalize_zero_f32(v: f32) -> f32 {
 /// stays strictly within the parent directory and contains no control chars, drive prefixes,
 /// URI schemes, or `..` traversal segments.
 fn is_safe_relative_asset_path(raw: &str) -> bool {
-    if raw.is_empty() || raw.chars().any(char::is_control) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || raw.chars().any(char::is_control) {
         return false;
     }
-    if raw.starts_with('/') || raw.starts_with('\\') {
+    if trimmed.starts_with(['/', '\\']) || raw.contains(':') {
         return false;
     }
-    if raw.contains(':') {
-        return false;
-    }
-    raw.split(['/', '\\']).all(|seg| seg != "..")
+    raw.split(['/', '\\']).all(|seg| seg.trim() != "..")
 }
 
 fn is_valid_display_name(raw: &str) -> bool {
@@ -1497,6 +1495,14 @@ where
         return Err(Scene3DError::ParseError(
             "glTF document contains no meshes".to_string(),
         ));
+    }
+
+    if let Some(scene_idx) = doc.scene {
+        if scene_idx >= doc.scenes.len() {
+            return Err(Scene3DError::ParseError(format!(
+                "glTF active scene index {scene_idx} out of bounds"
+            )));
+        }
     }
 
     // Collect (mesh_index, world_matrix, optional_node_name) placements from active scene graph.
