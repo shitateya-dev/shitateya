@@ -20,6 +20,7 @@ export const DEFAULT_CLIP_SCOPE_ID = "default-clip" as const;
 
 export interface CinemaRackFocusScopeSnapshot {
   readonly scopeKey: string;
+  readonly hasSavedScope: boolean;
   readonly settings: CinemaRackFocusSettings;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -466,18 +467,20 @@ function createCinemaRackFocusStore() {
     const scopeKey = makeCinemaRackFocusScopeKey(projectId, clipId);
     const cached = snapshotCache.get(scopeKey);
     if (cached) return cached;
-    const bucket = buckets.get(scopeKey) ?? defaultBucket();
+    const bucket = buckets.get(scopeKey);
+    const effective = bucket ?? defaultBucket();
     const snap: CinemaRackFocusScopeSnapshot = {
       scopeKey,
-      settings: bucket.settings,
-      canUndo: bucket.past.length > 0,
-      canRedo: bucket.future.length > 0,
-      historyDepth: bucket.past.length,
-      futureDepth: bucket.future.length,
-      corrupted: bucket.corrupted,
-      quarantined: bucket.quarantined,
+      hasSavedScope: Boolean(bucket && !bucket.quarantined && !bucket.corrupted),
+      settings: effective.settings,
+      canUndo: effective.past.length > 0,
+      canRedo: effective.future.length > 0,
+      historyDepth: effective.past.length,
+      futureDepth: effective.future.length,
+      corrupted: effective.corrupted,
+      quarantined: effective.quarantined,
       globalCorrupted,
-      errorMessage: globalCorrupted ? globalCorruptMessage : bucket.errorMessage,
+      errorMessage: globalCorrupted ? globalCorruptMessage : effective.errorMessage,
     };
     snapshotCache.set(scopeKey, snap);
     return snap;

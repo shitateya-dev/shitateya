@@ -167,12 +167,10 @@ export function CinemaRackFocusStudioPanel({
     () => makeCinemaRackFocusScopeKey(projectId, clipId),
     [projectId, clipId],
   );
+  const hasExplicitClipDuration =
+    typeof clipDurationSec === "number" && Number.isFinite(clipDurationSec) && clipDurationSec > 0;
   const effectiveDefaultDuration = useMemo(() => {
-    if (
-      typeof clipDurationSec === "number" &&
-      Number.isFinite(clipDurationSec) &&
-      clipDurationSec > 0
-    ) {
+    if (hasExplicitClipDuration) {
       return clampFinite(
         clipDurationSec,
         MIN_CLIP_DURATION_SEC,
@@ -181,7 +179,7 @@ export function CinemaRackFocusStudioPanel({
       );
     }
     return DEFAULT_CLIP_DURATION_SEC;
-  }, [clipDurationSec]);
+  }, [hasExplicitClipDuration, clipDurationSec]);
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => cinemaRackFocusStore.subscribe(onStoreChange),
@@ -192,7 +190,17 @@ export function CinemaRackFocusStudioPanel({
     [projectId, clipId],
   );
   const snapshot = useSyncExternalStore(subscribe, getSnap, getSnap);
-  const settings = snapshot.settings;
+  const settings = useMemo<CinemaRackFocusSettings>(() => {
+    if (!snapshot.hasSavedScope && hasExplicitClipDuration) {
+      return { ...snapshot.settings, clipDurationSec: effectiveDefaultDuration };
+    }
+    return snapshot.settings;
+  }, [
+    snapshot.hasSavedScope,
+    snapshot.settings,
+    hasExplicitClipDuration,
+    effectiveDefaultDuration,
+  ]);
 
   const isLocked = Boolean(disabled || snapshot.quarantined || snapshot.globalCorrupted);
   const [open, setOpen] = useState(defaultOpen);
@@ -369,14 +377,12 @@ export function CinemaRackFocusStudioPanel({
   }, [settings.apertureBladeShape, settings.anamorphicSqueeze, optics.catEyeCompression]);
 
   const handleToggleOpen = () => {
-    setOpen((prev) => {
-      const next = !prev;
-      if (!next) {
-        abortActiveReader();
-        setConfirmModal((modal) => (modal && isBodyOnlyConfirm(modal.kind) ? null : modal));
-      }
-      return next;
-    });
+    const next = !open;
+    setOpen(next);
+    if (!next) {
+      abortActiveReader();
+      setConfirmModal((modal) => (modal && isBodyOnlyConfirm(modal.kind) ? null : modal));
+    }
   };
 
   // Button keyboard guard: prevent Enter/Space under IME / 229 / repeat / modifiers without blocking Ctrl+S / Alt+1 / Cmd+S.
@@ -413,7 +419,9 @@ export function CinemaRackFocusStudioPanel({
     applyUpdate(
       {
         ...preset.settings,
-        clipDurationSec: preset.settings.clipDurationSec || effectiveDefaultDuration,
+        clipDurationSec: hasExplicitClipDuration
+          ? effectiveDefaultDuration
+          : preset.settings.clipDurationSec,
         keyframes: preset.settings.keyframes.map((kf) => ({ ...kf })),
       },
       `見本「${preset.label}」を適用しました。`,
@@ -520,13 +528,23 @@ export function CinemaRackFocusStudioPanel({
     if (modal.kind === "clear_global") {
       const res = cinemaRackFocusStore.clearGlobalCorruption();
       setNotice({ tone: res.ok ? "info" : "error", text: res.message });
-      if (res.ok) setConfirmModal(null);
+      if (res.ok) {
+        setConfirmModal(null);
+      } else {
+        // Issue a fresh token so the user can retry after storage recovers.
+        setConfirmModal({ ...modal, token: {} });
+      }
       return;
     }
     if (modal.kind === "clear_quarantine") {
       const res = cinemaRackFocusStore.clearScopeQuarantine(projectId, clipId);
       setNotice({ tone: res.ok ? "info" : "error", text: res.message });
-      if (res.ok) setConfirmModal(null);
+      if (res.ok) {
+        setConfirmModal(null);
+      } else {
+        // Issue a fresh token so the user can retry after storage recovers.
+        setConfirmModal({ ...modal, token: {} });
+      }
       return;
     }
     if (modal.kind === "reset_scope") {

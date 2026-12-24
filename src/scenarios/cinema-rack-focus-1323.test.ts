@@ -772,6 +772,12 @@ describe("Issue #1323: シネマレンズ光学ボケ・フォーカス送りス
     );
     expect(sanitizeMarkdownCell("vbscript&newline;:msgbox(1)")).toBe("[blocked-scheme]");
     expect(sanitizeMarkdownCell("data&nbsp;:text/html,hi")).toBe("[blocked-scheme]");
+    // Double-encoded, C0 numeric entities, and bound exhaustion (fail-closed)
+    expect(sanitizeMarkdownCell("&amp;#106;avascript&amp;colon;alert(1)")).toBe("[blocked-scheme]");
+    expect(sanitizeMarkdownCell("j&#0;avascript:alert(1)")).toBe("[blocked-scheme]");
+    expect(sanitizeMarkdownCell("j&#1;avascript:alert(1)")).toBe("[blocked-scheme]");
+    const overBound = `${"&amp;".repeat(10)}#106;avascript:alert(1)`;
+    expect(sanitizeMarkdownCell(overBound)).toBe("[blocked-scheme]");
     expect(sanitizeMarkdownCell(Number.NaN)).toBe("—");
     const mdRes = exportCinemaRackFocusMarkdown(wide);
     expect(mdRes.ok).toBe(true);
@@ -955,6 +961,34 @@ describe("Issue #1323: シネマレンズ光学ボケ・フォーカス送りス
     expect(hasActiveModalEscapeHandler()).toBe(true);
 
     // Double-click confirm with two distinct events executes only ONCE
+    // First test Cancel leaves quarantined & re-open works
+    const cancelBtn = must(
+      mounted.container.querySelector('[data-testid="cinema-rack-focus-confirm-cancel"]'),
+      "confirm-cancel",
+    );
+    await act(async () => {
+      clickButton(cancelBtn);
+    });
+    expect(cinemaRackFocusStore.getSnapshot("proj", "clip-corrupt").quarantined).toBe(true);
+    await act(async () => {
+      clickButton(clearBtn);
+    });
+
+    // Test failure rollback issues a fresh token so retrying after recovery succeeds
+    storage.failSetItem = true;
+    const okBtnFail = must(
+      mounted.container.querySelector('[data-testid="cinema-rack-focus-confirm-ok"]'),
+      "confirm-ok-fail",
+    );
+    await act(async () => {
+      clickButton(okBtnFail);
+    });
+    expect(cinemaRackFocusStore.getSnapshot("proj", "clip-corrupt").quarantined).toBe(true);
+    expect(
+      mounted.container.querySelector('[data-testid="cinema-rack-focus-confirm-modal"]'),
+    ).not.toBeNull();
+    storage.failSetItem = false;
+
     const okBtn = must(
       mounted.container.querySelector('[data-testid="cinema-rack-focus-confirm-ok"]'),
       "confirm-ok",
@@ -1145,6 +1179,43 @@ describe("Issue #1323: シネマレンズ光学ボケ・フォーカス送りス
     await mounted.unmount();
     expect(revokeSpy).toHaveBeenCalledWith("blob:http://localhost/test-1323");
     expect(hasActiveModalEscapeHandler()).toBe(false);
+
+    // 8) Explicit clipDurationSec prop is reflected on unsaved scope with 0 setItem calls
+    storage.clear();
+    storage.resetCounters();
+    cinemaRackFocusStore.resetStoreForTests();
+    const durMount = await mountPanel(
+      doc,
+      { projectId: "proj-dur", clipId: "clip-10s", clipDurationSec: 10, defaultOpen: true },
+      true,
+    );
+    expect(storage.setItemCalls).toBe(0);
+    const durInput = must(
+      durMount.container.querySelector('[data-testid="cinema-input-clipDurationSec"]'),
+      "dur-input",
+    );
+    expect(durInput.value).toBe("10");
+    // Clicking a preset preserves explicit clipDurationSec=10, and playhead=50% computes 1.07 m/s
+    const portraitPresetBtn = must(
+      durMount.container.querySelector('[data-testid="cinema-rack-focus-preset-portrait_rack_bg"]'),
+      "portrait-preset-btn",
+    );
+    await act(async () => {
+      clickButton(portraitPresetBtn);
+    });
+    expect(cinemaRackFocusStore.getSnapshot("proj-dur", "clip-10s").settings.clipDurationSec).toBe(
+      10,
+    );
+    await act(async () => {
+      const cur = cinemaRackFocusStore.getSnapshot("proj-dur", "clip-10s").settings;
+      cinemaRackFocusStore.updateSettings("proj-dur", "clip-10s", { ...cur, playheadPct: 50 });
+    });
+    const focusMetric = must(
+      durMount.container.querySelector('[data-testid="cinema-metric-focus"]'),
+      "focus-metric",
+    );
+    expect(focusMetric.textContent).toContain("1.07 m/s");
+    await durMount.unmount();
   });
 
   it("テーマ規約・DepthCameraPanel 統合・既存契約確認", () => {

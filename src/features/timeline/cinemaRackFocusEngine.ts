@@ -1809,7 +1809,9 @@ function decodeHtmlEntitiesOnce(input: string): string {
 }
 
 const DANGEROUS_SCHEME_RE = /(?:javascript|vbscript|data)\s*:/gi;
-const BLOCKED_MARKER = "\u0000BLK\u0000";
+const CONTROL_CHARS_MD_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Markdown export explicitly strips C0/C1 control chars.
+  /[\u0000-\u001f\u007f-\u009f]/g;
 
 export function sanitizeMarkdownCell(raw: unknown): string {
   if (typeof raw === "number") {
@@ -1820,56 +1822,47 @@ export function sanitizeMarkdownCell(raw: unknown): string {
     return raw === null || raw === undefined ? "—" : sanitizeMarkdownCell(String(raw));
   }
   // 1) Scrub local paths FIRST.
-  let s = stripLocalAbsolutePaths(raw);
-  // 2) Bounded loop: strip invisible chars, flatten whitespace/newlines, decode HTML entities,
-  //    and neutralize dangerous schemes. If still mutating at the bound, block safely.
-  let changed = true;
-  let iterations = 0;
+  const scrubbed = stripLocalAbsolutePaths(raw);
+  // 2) Bounded iterative inspection: decode HTML entities + strip invisible & C0/C1 control
+  //    chars repeatedly, carrying `inspect` forward each iteration. Block on dangerous
+  //    scheme OR fail closed if the bound is exhausted before convergence.
+  let inspect = scrubbed;
+  let converged = false;
   const maxIterations = 8;
-  while (changed && iterations < maxIterations) {
-    const before = s;
-    const stripped = s.replace(INVISIBLE_MD_CHARS_RE, "").replace(/[\r\n\t]+/g, " ");
-    const decoded = decodeHtmlEntitiesOnce(stripped)
+  for (let i = 0; i < maxIterations; i += 1) {
+    const compacted = inspect
       .replace(INVISIBLE_MD_CHARS_RE, "")
-      .replace(/[\r\n\t ]+/g, (m) => (m.includes(" ") ? " " : ""));
-    if (DANGEROUS_SCHEME_RE.test(decoded.replace(/\s+/g, ""))) {
-      s = stripped.replace(/[\s]+/g, " ");
-      DANGEROUS_SCHEME_RE.lastIndex = 0;
-      const compacted = decodeHtmlEntitiesOnce(s)
-        .replace(INVISIBLE_MD_CHARS_RE, "")
-        .replace(/\s+/g, "");
-      if (DANGEROUS_SCHEME_RE.test(compacted)) {
-        return "[blocked-scheme]";
-      }
-      s = s.replace(DANGEROUS_SCHEME_RE, `${BLOCKED_MARKER}`);
-    } else {
-      s = stripped;
-    }
+      .replace(CONTROL_CHARS_MD_RE, "")
+      .replace(/\s+/g, "");
     DANGEROUS_SCHEME_RE.lastIndex = 0;
-    changed = s !== before;
-    iterations += 1;
+    if (DANGEROUS_SCHEME_RE.test(compacted)) {
+      return "[blocked-scheme]";
+    }
+    const next = decodeHtmlEntitiesOnce(inspect)
+      .replace(INVISIBLE_MD_CHARS_RE, "")
+      .replace(CONTROL_CHARS_MD_RE, "");
+    const nextCompacted = next.replace(/\s+/g, "");
+    DANGEROUS_SCHEME_RE.lastIndex = 0;
+    if (DANGEROUS_SCHEME_RE.test(nextCompacted)) {
+      return "[blocked-scheme]";
+    }
+    if (next === inspect) {
+      converged = true;
+      break;
+    }
+    inspect = next;
   }
-  if (changed) {
-    // Bounded re-check exhausted without stabilizing -> fail closed.
+  if (!converged) {
     return "[blocked-scheme]";
   }
-  // Re-verify compacted text has no lingering dangerous scheme.
-  DANGEROUS_SCHEME_RE.lastIndex = 0;
-  if (
-    DANGEROUS_SCHEME_RE.test(
-      decodeHtmlEntitiesOnce(s).replace(INVISIBLE_MD_CHARS_RE, "").replace(/\s+/g, ""),
-    )
-  ) {
-    return "[blocked-scheme]";
-  }
-  // 3) Single-pass escape without double-escaping internal marker.
-  const escaped = s
+  // 3) Single-pass escape on sanitized display string (flatten newlines/tabs, drop invisible/control chars).
+  const escaped = scrubbed
     .replaceAll("\r", " ")
     .replaceAll("\n", " ")
     .replaceAll("\t", " ")
     .replace(INVISIBLE_MD_CHARS_RE, "")
-    .replace(/[\\|<>[\]()_`*]/g, (ch) => `\\${ch}`)
-    .replaceAll(BLOCKED_MARKER, "[blocked-scheme]:");
+    .replace(CONTROL_CHARS_MD_RE, "")
+    .replace(/[\\|<>[\]()_`*]/g, (ch) => `\\${ch}`);
 
   const trimmed = escaped.trim();
   if (trimmed === "NaN" || trimmed === "Infinity" || trimmed === "-Infinity") return "—";
