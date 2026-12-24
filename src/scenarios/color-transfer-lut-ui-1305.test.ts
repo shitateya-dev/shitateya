@@ -41,6 +41,7 @@ import {
   sanitizeCubeTitle,
   serializeColorTransferCube,
   srgbFloatToLab,
+  stripLocalPaths,
   utf8ByteLength,
 } from "../features/color/colorTransferLutEngine";
 import {
@@ -1121,6 +1122,88 @@ describe("Issue #1305: 参照スチール CIELAB 共分散整合カラーマッ�
     expect(md).not.toContain("NaN");
     expect(md).not.toContain("Infinity");
 
+    // Must 2 & 3 regression tests: Markdown backslash/link/mid-scheme BOM & LOCAL_PATH_RE cases
+    const md2 = exportTransferReportToMarkdown({
+      config: {
+        ...createDefaultColorTransferConfig(),
+        customTitle:
+          "a\\|b [link](https://evil.test) java\uFEFFscript:alert(1) javascript\u200B:alert(2)",
+      },
+      metrics: {
+        beforeDeltaE: 1,
+        afterDeltaE: 1,
+        improvement: 0,
+        sampleCount: 1,
+        hasData: true,
+      },
+      referenceLabel: "T&O",
+    });
+    expect(md2).toContain("a\\\\\\|b");
+    expect(md2).toContain("\\[link\\]\\(https://evil.test\\)");
+    expect(md2).not.toMatch(/javascript\s*:/i);
+    expect(md2.match(/\[blocked-scheme\]:/g)?.length).toBe(2);
+
+    expect(stripLocalPaths("file://localhost/Users/alice/secret.cube")).toBe("[local-path]");
+    expect(stripLocalPaths("C:/Users/alice/secret.cube")).toBe("[local-path]");
+    expect(stripLocalPaths("C:\\Users\\alice\\secret.cube")).toBe("[local-path]");
+    const kept = stripLocalPaths("file:///Users/alice/project v1.0 and 1/2");
+    expect(kept).not.toContain("/Users/alice");
+    expect(kept).toContain("and 1/2");
+
+    // Should 3: .cube DOMAIN_MIN strict float format rejects hex 0x0 and normalizes -0
+    expect(parseStrictCube3dLut("LUT_3D_SIZE 2\nDOMAIN_MIN 0x0 0 0\nDOMAIN_MAX 1 1 1").ok).toBe(
+      false,
+    );
+    const negZeroDom = parseStrictCube3dLut(
+      [
+        "LUT_3D_SIZE 2",
+        "DOMAIN_MIN -0 0 0",
+        "DOMAIN_MAX 1 1 1",
+        "0 0 0",
+        "1 0 0",
+        "0 1 0",
+        "1 1 0",
+        "0 0 1",
+        "1 0 1",
+        "0 1 1",
+        "1 1 1",
+      ].join("\n"),
+    );
+    expect(negZeroDom.ok).toBe(true);
+    if (negZeroDom.ok) {
+      expect(Object.is(negZeroDom.lut.domainMin[0], 0)).toBe(true);
+    }
+
+    // Should 4: Tetrahedral boundary point (dr === dg) & lattice vertex accuracy < 1e-5
+    const bLut: ParsedLut = {
+      id: "boundary",
+      title: "Boundary",
+      kind: "3d",
+      size: 2,
+      domainMin: [0, 0, 0],
+      domainMax: [1, 1, 1],
+      data: new Float32Array([
+        0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 0.5, 1, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1,
+      ]),
+      source: "custom",
+      category: "custom",
+    };
+    const bRes = sampleLut3dTetrahedral(bLut, 0.5, 0.5, 0.2);
+    expect(Math.abs(bRes[0] - (0.3 * 0.5 + 0.2 * 1))).toBeLessThan(1e-5);
+    expect(Math.abs(bRes[1] - (0.3 * 0.5 + 0.2 * 1))).toBeLessThan(1e-5);
+    expect(Math.abs(bRes[2] - (0.3 * 1 + 0.2 * 1))).toBeLessThan(1e-5);
+
+    const p17 = distillColorTransferLut(
+      must(computeLabStatsFromRgba(buildStudioLutTestPlate(16, 8)), "p17 src"),
+      COLOR_TRANSFER_REFERENCES[0].stats,
+      { ...createDefaultColorTransferConfig(), lutSize: 17 },
+    );
+    const vGot = sampleLut3dTetrahedral(p17, 0.5, 0.25, 0.75);
+    const vIdx = (12 * 17 * 17 + 4 * 17 + 8) * 3;
+    expect(Math.abs(vGot[0] - p17.data[vIdx])).toBeLessThan(1e-5);
+    expect(Math.abs(vGot[1] - p17.data[vIdx + 1])).toBeLessThan(1e-5);
+    expect(Math.abs(vGot[2] - p17.data[vIdx + 2])).toBeLessThan(1e-5);
+
     // SVG export HEX resolution, no var(--, finite coords, XML escaping
     const svgDark = exportRgbSliceSvgMarkup(
       [
@@ -1455,12 +1538,97 @@ describe("Issue #1305: 参照スチール CIELAB 共分散整合カラーマッ�
     doc.onAnchorClick = () => {
       throw new Error("download blocked");
     };
+    const anchorsBefore = doc.body.childNodes.filter(
+      (n) => n instanceof MiniElement && n.tagName === "A",
+    ).length;
     await act(async () => {
       container.querySelector('[data-testid="ctlut-export-cube-btn"]')?.click();
     });
+    const anchorsAfter = doc.body.childNodes.filter(
+      (n) => n instanceof MiniElement && n.tagName === "A",
+    ).length;
+    expect(anchorsAfter).toBe(anchorsBefore); // Must 5: no leaked <a> element
     expect(revoked).toHaveLength(6);
     expect(container.querySelector('[data-testid="ctlut-notice"]')).toBeNull();
     expect(container.querySelector('[data-testid="ctlut-alert"]')).not.toBeNull();
+
+    // Must 1: Top-level corrupt storage reset failure rolls back completely (keeps quarantined + role="alert")
+    await act(async () => {
+      storage.setItem(COLOR_TRANSFER_STORAGE_KEY, "{broken");
+      colorTransferActions.rehydrate();
+      storage.failNextSetItem = true;
+      const topFail = colorTransferActions.clearQuarantineAndReset("proj1", "brandNewScope");
+      expect(topFail.ok).toBe(false);
+    });
+    expect(getColorTransferBucket("proj1", "brandNewScope").quarantined).toBe(true);
+    expect(getColorTransferBucket("proj1", "brandNewScope").storageError).toBeTruthy();
+
+    // Should 2: Nested __quarantined key inside config is quarantined while sibling scope survives
+    const nsGood = normalizeNamespaceKey("proj1", "healthy");
+    const nsNest = normalizeNamespaceKey("proj1", "nestedBad");
+    await act(async () => {
+      storage.setItem(
+        COLOR_TRANSFER_STORAGE_KEY,
+        JSON.stringify({
+          schema: COLOR_TRANSFER_SCHEMA,
+          scopes: {
+            [nsGood]: {
+              config: { ...createDefaultColorTransferConfig(), intensity: 33 },
+              customReferenceStats: null,
+            },
+            [nsNest]: {
+              config: { ...createDefaultColorTransferConfig(), __quarantined: true },
+              customReferenceStats: null,
+            },
+          },
+        }),
+      );
+      colorTransferActions.rehydrate();
+    });
+    expect(getColorTransferBucket("proj1", "healthy").quarantined).toBe(false);
+    expect(getColorTransferBucket("proj1", "nestedBad").quarantined).toBe(true);
+
+    // Should 4: Prototype-like scopeKeys (__proto__, constructor, hasOwnProperty, valueOf) stay isolated
+    for (const pk of ["__proto__", "constructor", "hasOwnProperty", "valueOf"]) {
+      const r = colorTransferActions.commitConfig("proj1", pk, { intensity: 11 + pk.length });
+      expect(r.ok).toBe(true);
+      expect(getColorTransferBucket("proj1", pk).config.intensity).toBe(11 + pk.length);
+    }
+
+    // Must 4: Clip switch while title input remains focused allows editing & committing on Clip B
+    await rerenderStudio({ projectId: "proj1", scopeKey: "clipX", initialOpen: true, onImportLut });
+    const titleEl = must(container.querySelector('[data-testid="ctlut-title-input"]'), "titleEl");
+    await act(async () => {
+      fireProp(titleEl, "onFocus");
+      titleEl.value = "ClipX未確定";
+      fireProp(titleEl, "onChange");
+    });
+    await rerenderStudio({ projectId: "proj1", scopeKey: "clipY", initialOpen: true, onImportLut });
+    await act(async () => {
+      titleEl.value = "ClipY確定";
+      fireProp(titleEl, "onChange");
+    });
+    await act(async () => {
+      fireProp(titleEl, "onKeyDown", { key: "Enter" });
+    });
+    expect(getColorTransferBucket("proj1", "clipY").config.customTitle).toBe("ClipY確定");
+    expect(getColorTransferBucket("proj1", "clipX").config.customTitle).not.toBe("ClipX未確定");
+
+    // URL.createObjectURL exception handled safely (no success notice, single role="alert")
+    vi.stubGlobal("URL", {
+      ...origUrl,
+      createObjectURL: () => {
+        throw new Error("oom");
+      },
+      revokeObjectURL: (u: string) => {
+        revoked.push(u);
+      },
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="ctlut-export-json-btn"]')?.click();
+    });
+    expect(container.querySelector('[data-testid="ctlut-alert"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="ctlut-notice"]')).toBeNull();
 
     // Unmount cleans up escape handlers
     await act(async () => {

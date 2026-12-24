@@ -163,9 +163,23 @@ function isQuarantinedMarker(value: unknown): boolean {
     value &&
       typeof value === "object" &&
       !Array.isArray(value) &&
+      Object.keys(value as Record<string, unknown>).length === 1 &&
       Object.hasOwn(value, "__quarantined") &&
       (value as Record<string, unknown>).__quarantined === true,
   );
+}
+
+function hasQuarantinedKeyDeep(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    return value.some(hasQuarantinedKeyDeep);
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key === "__quarantined") return true;
+    if (hasQuarantinedKeyDeep(obj[key])) return true;
+  }
+  return false;
 }
 
 function makeQuarantineError(scopeMessage?: string): string {
@@ -182,6 +196,9 @@ function parseBucketEntry(
   | { readonly ok: false; readonly quarantined: boolean } {
   if (isQuarantinedMarker(raw)) {
     return { ok: false, quarantined: true };
+  }
+  if (hasQuarantinedKeyDeep(raw)) {
+    return { ok: false, quarantined: false };
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, quarantined: false };
@@ -548,8 +565,8 @@ export const colorTransferActions = {
   ): StoreMutationResult {
     if (!state.hydrated) readAndHydrateInternal();
     const nsKey = normalizeNamespaceKey(projectId, clipScopeKey);
-    const prevBucket = state.buckets.get(nsKey);
-    const prevMarker = state.rawQuarantinedEntries.get(nsKey);
+    const prevBuckets = new Map(state.buckets);
+    const prevRawQuarantined = new Map(state.rawQuarantinedEntries);
     const prevTopErr = state.storageTopLevelError;
 
     // If top-level storage itself was corrupt, explicit reset initializes a clean envelope
@@ -565,8 +582,8 @@ export const colorTransferActions = {
     const persisted = persistToStorage();
     if (!persisted.ok) {
       setTopLevelError(prevTopErr);
-      if (prevBucket) state.buckets.set(nsKey, prevBucket);
-      if (prevMarker !== undefined) state.rawQuarantinedEntries.set(nsKey, prevMarker);
+      state.buckets = prevBuckets;
+      state.rawQuarantinedEntries = prevRawQuarantined;
       emit();
       return { ok: false, message: persisted.message };
     }

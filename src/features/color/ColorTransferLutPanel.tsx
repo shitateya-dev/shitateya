@@ -184,6 +184,7 @@ export function ColorTransferLutPanel({
     setTitleError(null);
     skipTitleBlurRef.current = true;
     titleFocusedRef.current = false;
+    titleFocusNsKeyRef.current = null;
     setTitleDraft(bucket.config.customTitle);
   }, [nsKey, abortActiveReader, bucket.config.customTitle]);
 
@@ -299,6 +300,9 @@ export function ColorTransferLutPanel({
 
   const handleTitleChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (disabled) return;
+    titleFocusedRef.current = true;
+    titleFocusNsKeyRef.current = nsKeyRef.current;
+    skipTitleBlurRef.current = false;
     const nextRaw = e.currentTarget.value;
     setTitleDraft(nextRaw);
     const check = sanitizeLutTitleForDisplay(nextRaw);
@@ -339,22 +343,29 @@ export function ColorTransferLutPanel({
       }
 
       let url: string | null = null;
+      let anchor: HTMLAnchorElement | null = null;
       try {
         const blob = new Blob([content], { type: mimeType });
         url = URL.createObjectURL(blob);
         activeBlobUrlsRef.current.add(url);
-        const anchor = document.createElement("a");
+        anchor = document.createElement("a");
         anchor.href = url;
         anchor.download = filename;
         document.body.appendChild(anchor);
         anchor.click();
-        document.body.removeChild(anchor);
         setLocalAlert(null);
         setLocalNotice(successMessage);
       } catch {
         setLocalNotice(null);
         setLocalAlert("ファイルの書き出し中にエラーが発生しました。");
       } finally {
+        if (anchor?.parentNode) {
+          try {
+            anchor.parentNode.removeChild(anchor);
+          } catch {
+            // Ignore removeChild error
+          }
+        }
         if (url !== null) {
           activeBlobUrlsRef.current.delete(url);
           try {
@@ -1122,6 +1133,7 @@ export function ColorTransferLutPanel({
                 aria-label="転写設定を元に戻す"
                 disabled={disabled || bucket.historyPast.length === 0}
                 onClick={() => {
+                  if (disabled || bucket.historyPast.length === 0) return;
                   const res = colorTransferActions.undo(projectId, scopeKey);
                   if (!res.ok) setLocalAlert(res.message);
                 }}
@@ -1140,6 +1152,7 @@ export function ColorTransferLutPanel({
                 aria-label="転写設定をやり直す"
                 disabled={disabled || bucket.historyFuture.length === 0}
                 onClick={() => {
+                  if (disabled || bucket.historyFuture.length === 0) return;
                   const res = colorTransferActions.redo(projectId, scopeKey);
                   if (!res.ok) setLocalAlert(res.message);
                 }}
@@ -1188,6 +1201,7 @@ export function ColorTransferLutPanel({
               data-testid="ctlut-reset-defaults-btn"
               disabled={disabled}
               onClick={() => {
+                if (disabled) return;
                 const res = colorTransferActions.clearQuarantineAndReset(projectId, scopeKey);
                 if (res.ok) {
                   setLocalAlert(null);

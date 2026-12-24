@@ -1229,15 +1229,22 @@ export function parseStrictCube3dLut(
         }
         const nums: number[] = [];
         for (const part of parts) {
-          const n = Number(part);
-          if (!part || !Number.isFinite(n)) {
+          if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(part)) {
             return {
               ok: false,
               line: lineNo,
               message: `${keyword} に不正な数値があります（${lineNo} 行目）。`,
             };
           }
-          nums.push(n);
+          const n = Number(part);
+          if (!Number.isFinite(n)) {
+            return {
+              ok: false,
+              line: lineNo,
+              message: `${keyword} に不正な数値があります（${lineNo} 行目）。`,
+            };
+          }
+          nums.push(normalizeSignedZero(n));
         }
         if (isMin) domainMin = [nums[0], nums[1], nums[2]];
         else domainMax = [nums[0], nums[1], nums[2]];
@@ -1919,10 +1926,13 @@ export function parseStrictTransferJsonPack(
 // Export sanitizers: CSV / Markdown / SVG
 // ---------------------------------------------------------------------------
 
-// Single-pass regex stripping local filesystem paths (including extensionless file:///Users/... v1.0)
-// while preserving http(s)://, v1.0, and 1/2.
+// Single-pass regex stripping local filesystem paths:
+// - file:///... and file://localhost/... (including extensionless `file:///Users/alice/project v1.0` without swallowing trailing `and 1/2` or `https://...`)
+// - Unix /Users|home|var|tmp|etc|opt|mnt|Volumes|private/...
+// - Windows C:\... and C:/...
+// while preserving http(s)://, standalone v1.0, and 1/2.
 const LOCAL_PATH_RE =
-  /file:\/\/\/(?:(?!\s+https?:\/\/)[^\r\n"'<>|])+|(?<![A-Za-z0-9:/])(?:\/(?:Users|home|var|tmp|etc|opt|mnt|Volumes|private)\/[^\s"'<>|]+|[A-Za-z]:\\[^\s"'<>|]+)/gi;
+  /file:\/\/(?:localhost)?\/[^\s"'<>|]+(?:\s+v\d+(?:\.\d+)*)?|(?<![A-Za-z0-9:/])(?:\/(?:Users|home|var|tmp|etc|opt|mnt|Volumes|private)\/[^\s"'<>|]+|[A-Za-z]:[\\/][^\s"'<>|]+)/gi;
 
 export function stripLocalPaths(text: string): string {
   return text.replace(LOCAL_PATH_RE, "[local-path]");
@@ -1992,20 +2002,28 @@ export function exportTransferReportToCsv(params: {
   return `\uFEFF${csvBody.replace(/^\uFEFF+/, "")}\r\n`;
 }
 
+const INVISIBLE_GAP = "[\\uFEFF\\u200B-\\u200D\\x00-\\x1F\\x7F\\s]*";
+const DANGEROUS_SCHEME_RE = new RegExp(
+  `${INVISIBLE_GAP}(?:j${INVISIBLE_GAP}a${INVISIBLE_GAP}v${INVISIBLE_GAP}a${INVISIBLE_GAP}s${INVISIBLE_GAP}c${INVISIBLE_GAP}r${INVISIBLE_GAP}i${INVISIBLE_GAP}p${INVISIBLE_GAP}t|d${INVISIBLE_GAP}a${INVISIBLE_GAP}t${INVISIBLE_GAP}a|v${INVISIBLE_GAP}b${INVISIBLE_GAP}s${INVISIBLE_GAP}c${INVISIBLE_GAP}r${INVISIBLE_GAP}i${INVISIBLE_GAP}p${INVISIBLE_GAP}t)${INVISIBLE_GAP}:`,
+  "gi",
+);
+
 function sanitizeMarkdownInline(raw: string): string {
   // 1) Remove local paths FIRST
   let text = stripLocalPaths(raw);
-  // 2) Neutralize BOM-injected dangerous URL schemes
-  text = text.replace(
-    /[\uFEFF\u200B-\u200D\s]*(?:javascript|data|vbscript)\s*:/gi,
-    "[blocked-scheme]:",
-  );
-  // 3) Single-pass escape & newline neutralization (no double-escaping)
-  return text.replace(/[\r\n]+|[\\`*_{}[\]()#+\-.!|<>]/g, (m) => {
+  // 2) Neutralize dangerous URL schemes even when BOM / zero-width / control chars are injected inside scheme letters
+  text = text.replace(DANGEROUS_SCHEME_RE, "[blocked-scheme]:");
+  // 3) Single-pass escape & newline neutralization (preserve our internal markers, zero double-escaping)
+  return text.replace(/\[(?:local-path|blocked-scheme)\]|[\r\n]+|[\\`*_{}[\]()#+\-.!|<>]/g, (m) => {
+    if (m === "[local-path]" || m === "[blocked-scheme]") return m;
     if (m.startsWith("\r") || m.startsWith("\n")) return " ";
     if (m === "<") return "&lt;";
     if (m === ">") return "&gt;";
     if (m === "|") return "\\|";
+    if (m === "\\") return "\\\\";
+    if (m === "[" || m === "]" || m === "(" || m === ")" || m === "`" || m === "*" || m === "_") {
+      return `\\${m}`;
+    }
     return m;
   });
 }
