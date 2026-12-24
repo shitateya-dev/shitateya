@@ -1681,7 +1681,7 @@ const ALLOWED_PACK_KEYS: ReadonlySet<string> = new Set([
  * - Preserves versions and ratios like v1.0 and 1/2
  */
 const SINGLE_PASS_PATH_SCRUB_RE =
-  /(https?:\/\/[^\s"'<>|]+)|(?:file:\/\/[^\s"'<>|]*|(?:^|(?<=[\s"'<>|,;:]))(?:\/(?:Users|home)\/[^\s"'<>|]+|[A-Za-z]:[\\/][^\s"'<>|]*))/g;
+  /(https?:\/\/[^\s"'<>|]+)|(?:file:\/\/[^\s"'<>|]*|(?:^|(?<=[\s"'<>|,;:]))(?:\/(?:Users|home)\/[^\s"'<>|]+|[A-Za-z]:[\\/][^\s"'<>|]*))/gi;
 
 export function scrubLocalPathsSinglePass(text: string): string {
   return text.replace(SINGLE_PASS_PATH_SCRUB_RE, (_match, httpUrl: string | undefined) => {
@@ -1693,9 +1693,10 @@ export function scrubLocalPathsSinglePass(text: string): string {
 // Pure negative number check (rejects "-1+1", "-cmd", " -1")
 const PURE_NEGATIVE_NUMBER_RE = /^-(?:\d+(?:\.\d+)?|\.\d+)$/;
 
-// Invisible prefix chars skipped for CSV formula detection — deliberately EXCLUDES \t, \r, \n!
+// Invisible/space prefix chars skipped for CSV formula detection — deliberately EXCLUDES \t, \r, \n!
 function isCsvInvisibleSkipChar(c: number): boolean {
   return (
+    c === 0x0020 ||
     c === 0x00a0 ||
     c === 0x00ad ||
     c === 0x034f ||
@@ -1783,7 +1784,7 @@ function stripMdInvisibleChars(text: string): string {
       (c >= 0x200b && c <= 0x200f) ||
       (c >= 0x2028 && c <= 0x202f) ||
       c === 0x205f ||
-      (c >= 0x2061 && c <= 0x2064) ||
+      (c >= 0x2060 && c <= 0x2069) ||
       c === 0x3000 ||
       c === 0xfeff;
     if (invisible) {

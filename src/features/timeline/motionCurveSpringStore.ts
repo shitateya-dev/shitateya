@@ -33,6 +33,7 @@ import {
   motionParamsEqual,
   POLLUTED_KEYS,
   parseStrictJsonObject,
+  scanStrictJson,
   utf8ByteLength,
   validateMotionParams,
 } from "./motionCurveSpringEngine";
@@ -207,10 +208,16 @@ function buildQuarantinePayload(qMap: Map<string, unknown>): string | null {
   return JSON.stringify(envelope);
 }
 
-function countJsonNodesIterative(text: string): { ok: boolean; error: string | null } {
+function parseStorageWithNodeCount(
+  text: string,
+):
+  | { readonly ok: true; readonly value: unknown; readonly nodeCount: number }
+  | { readonly ok: false; readonly error: string } {
+  const scan = scanStrictJson(text, getStorageJsonScanLimits());
+  if (!scan.ok) return scan;
   const parsed = parseStrictJsonObject(text, getStorageJsonScanLimits());
-  if (!parsed.ok) return { ok: false, error: parsed.error };
-  return { ok: true, error: null };
+  if (!parsed.ok) return parsed;
+  return { ok: true, value: parsed.value, nodeCount: scan.nodeCount };
 }
 
 /**
@@ -248,15 +255,22 @@ export function hydrateMotionStoreFromStorage(): void {
     corrErr = `保存データ合計サイズ（${totalBytes} B）が上限（${MOTION_LIMITS.maxStorageBytes} B）を超えています。`;
   }
 
+  let combinedNodes = 0;
+
   // Parse quarantine key first (non-destructive restore)
   if (!corrupted && quarRead.raw !== null) {
-    const qParsed = parseStrictJsonObject(quarRead.raw, getStorageJsonScanLimits());
+    const qParsed = parseStorageWithNodeCount(quarRead.raw);
     if (!qParsed.ok || !isPlainRecord(qParsed.value)) {
       corrupted = true;
       corrErr = qParsed.ok
         ? "隔離データ形式が破損しています。"
         : `隔離データが破損しています: ${qParsed.error}`;
     } else {
+      combinedNodes += qParsed.nodeCount;
+      if (combinedNodes > MOTION_LIMITS.maxStorageNodes) {
+        corrupted = true;
+        corrErr = `保存データ合計ノード数が上限（${MOTION_LIMITS.maxStorageNodes}）を超えています。`;
+      }
       const qEnv = qParsed.value;
       for (const k of Object.keys(qEnv)) {
         if (POLLUTED_KEYS.has(k) || !ALLOWED_QUARANTINE_ENVELOPE_KEYS.has(k)) {
@@ -314,13 +328,18 @@ export function hydrateMotionStoreFromStorage(): void {
 
   // Parse normal key
   if (!corrupted && normalRead.raw !== null) {
-    const nParsed = parseStrictJsonObject(normalRead.raw, getStorageJsonScanLimits());
+    const nParsed = parseStorageWithNodeCount(normalRead.raw);
     if (!nParsed.ok || !isPlainRecord(nParsed.value)) {
       corrupted = true;
       corrErr = nParsed.ok
         ? "保存データ形式が破損しています。"
         : `保存データが破損しています: ${nParsed.error}`;
     } else {
+      combinedNodes += nParsed.nodeCount;
+      if (combinedNodes > MOTION_LIMITS.maxStorageNodes) {
+        corrupted = true;
+        corrErr = `保存データ合計ノード数が上限（${MOTION_LIMITS.maxStorageNodes}）を超えています。`;
+      }
       const nEnv = nParsed.value;
       for (const k of Object.keys(nEnv)) {
         if (POLLUTED_KEYS.has(k) || !ALLOWED_NORMAL_ENVELOPE_KEYS.has(k)) {
@@ -418,6 +437,13 @@ function persistWithRollback(
   const prevRawNormalCache = rawNormalCache;
   const prevRawQuarantineCache = rawQuarantineCache;
 
+  if (!hydrated) {
+    return {
+      ok: false,
+      error: "ストレージの初期化が完了していないため書き込めません。",
+    };
+  }
+
   if (prevCorrupted && !options?.allowWhileCorrupted) {
     return {
       ok: false,
@@ -432,6 +458,12 @@ function persistWithRollback(
 
   const prevNormalRead = safeReadKey(storage, MOTION_STORAGE_KEY);
   const prevQuarRead = safeReadKey(storage, MOTION_QUARANTINE_KEY);
+  if (!prevNormalRead.ok || !prevQuarRead.ok) {
+    return {
+      ok: false,
+      error: "書込前の既存ストレージ読み取りに失敗したため、保護のため書込を中断しました。",
+    };
+  }
 
   let normalPayload: string;
   let quarPayload: string | null;
@@ -454,15 +486,23 @@ function persistWithRollback(
       error: `保存データ合計サイズ（${totalBytes} B）が上限（${MOTION_LIMITS.maxStorageBytes} B）を超えるため保存を中断しました。`,
     };
   }
-  const nCheck = countJsonNodesIterative(normalPayload);
+  const nCheck = parseStorageWithNodeCount(normalPayload);
   if (!nCheck.ok) {
     return { ok: false, error: `通常保存データの検証に失敗しました: ${nCheck.error}` };
   }
+  let totalNodes = nCheck.nodeCount;
   if (quarPayload !== null) {
-    const qCheck = countJsonNodesIterative(quarPayload);
+    const qCheck = parseStorageWithNodeCount(quarPayload);
     if (!qCheck.ok) {
       return { ok: false, error: `隔離保存データの検証に失敗しました: ${qCheck.error}` };
     }
+    totalNodes += qCheck.nodeCount;
+  }
+  if (totalNodes > MOTION_LIMITS.maxStorageNodes) {
+    return {
+      ok: false,
+      error: `保存データ合計ノード数（${totalNodes}）が上限（${MOTION_LIMITS.maxStorageNodes}）を超えるため保存を中断しました。`,
+    };
   }
 
   // Optimistically update memory state so commit is atomic on success, rolled back on ANY failure
@@ -559,6 +599,9 @@ export function useMotionScopeSnapshot(scopeKey: string): MotionScopeSnapshot {
 export const motionCurveSpringStoreActions = {
   commit(scopeKey: string, nextRaw: MotionCurveParams): MotionStoreResult {
     ensureHydrated();
+    if (!hydrated) {
+      return { ok: false, error: "ストレージの初期化が完了していないため編集できません。" };
+    }
     if (readOnlyCacheCorrupted) {
       return { ok: false, error: "保存データ全体が破損して読取専用保護中のため編集できません。" };
     }
@@ -590,6 +633,9 @@ export const motionCurveSpringStoreActions = {
 
   undo(scopeKey: string): MotionStoreResult {
     ensureHydrated();
+    if (!hydrated) {
+      return { ok: false, error: "ストレージの初期化が完了していないため操作できません。" };
+    }
     if (readOnlyCacheCorrupted) {
       return { ok: false, error: "保存データ全体が破損して読取専用保護中のため操作できません。" };
     }
@@ -615,6 +661,9 @@ export const motionCurveSpringStoreActions = {
 
   redo(scopeKey: string): MotionStoreResult {
     ensureHydrated();
+    if (!hydrated) {
+      return { ok: false, error: "ストレージの初期化が完了していないため操作できません。" };
+    }
     if (readOnlyCacheCorrupted) {
       return { ok: false, error: "保存データ全体が破損して読取専用保護中のため操作できません。" };
     }
@@ -637,6 +686,9 @@ export const motionCurveSpringStoreActions = {
 
   clearScopeQuarantine(scopeKey: string): MotionStoreResult {
     ensureHydrated();
+    if (!hydrated) {
+      return { ok: false, error: "ストレージの初期化が完了していないため解除できません。" };
+    }
     if (readOnlyCacheCorrupted) {
       return { ok: false, error: "保存データ全体が破損中のため個別隔離のみを解除できません。" };
     }
@@ -652,6 +704,9 @@ export const motionCurveSpringStoreActions = {
 
   clearTopLevelCorruption(): MotionStoreResult {
     ensureHydrated();
+    if (!hydrated) {
+      return { ok: false, error: "ストレージの初期化が完了していないため解除できません。" };
+    }
     const nextBuckets = new Map<string, MotionScopeBucket>();
     const nextQuarantined = new Map<string, unknown>();
     return persistWithRollback(nextBuckets, nextQuarantined, false, null, {

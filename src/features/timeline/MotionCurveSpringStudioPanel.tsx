@@ -293,7 +293,7 @@ export function MotionCurveSpringStudioPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeReaderRef = useRef<FileReader | null>(null);
   const readerGenRef = useRef(0);
-  const selfAbortRef = useRef(false);
+  const selfAbortedReadersRef = useRef<WeakSet<FileReader>>(new WeakSet());
   const confirmLockRef = useRef(false);
   const pendingObjectUrlsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const blockedKeyTargetRef = useRef<EventTarget | null>(null);
@@ -304,7 +304,9 @@ export function MotionCurveSpringStudioPanel({
     const reader = activeReaderRef.current;
     activeReaderRef.current = null;
     if (reader) {
-      selfAbortRef.current = isSelfAbort;
+      if (isSelfAbort) {
+        selfAbortedReadersRef.current.add(reader);
+      }
       try {
         reader.abort();
       } catch {
@@ -652,8 +654,8 @@ export function MotionCurveSpringStudioPanel({
   const handleFileChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
       const input = e.target;
-      const files = input.files;
-      // ALWAYS abort any in-flight reader BEFORE 0B / size checks
+      // Snapshot BEFORE abortActiveReader() because real-browser live FileList is cleared if value="" runs during sync onabort
+      const selectedFile = input.files && input.files.length > 0 ? input.files[0] : null;
       abortActiveReader(true);
 
       const resetInput = () => {
@@ -664,7 +666,7 @@ export function MotionCurveSpringStudioPanel({
         }
       };
 
-      if (!files || files.length === 0) {
+      if (!selectedFile) {
         resetInput();
         return;
       }
@@ -673,7 +675,7 @@ export function MotionCurveSpringStudioPanel({
         setAlertNotice("保護中または操作無効状態のため JSON を読み込めません。");
         return;
       }
-      const file = files[0];
+      const file = selectedFile;
       if (file.size <= 0) {
         resetInput();
         setAlertNotice("空ファイル（0 B）は読み込めません。");
@@ -729,20 +731,20 @@ export function MotionCurveSpringStudioPanel({
       };
 
       reader.onabort = () => {
+        const isSelf = selfAbortedReadersRef.current.has(reader);
+        selfAbortedReadersRef.current.delete(reader);
         if (activeReaderRef.current === reader) activeReaderRef.current = null;
-        resetInput();
-        if (selfAbortRef.current) {
-          selfAbortRef.current = false;
-          return;
-        }
-        if (mountedRef.current && myGen === readerGenRef.current) {
-          setAlertNotice("JSON ファイルの読み込みが中断されました。");
+        if (!isSelf && myGen === readerGenRef.current) {
+          resetInput();
+          if (mountedRef.current) {
+            setAlertNotice("JSON ファイルの読み込みが中断されました。");
+          }
         }
       };
 
       reader.onerror = () => {
         if (activeReaderRef.current === reader) activeReaderRef.current = null;
-        resetInput();
+        if (myGen === readerGenRef.current) resetInput();
         if (mountedRef.current && myGen === readerGenRef.current) {
           setAlertNotice("JSON ファイルの読み込みに失敗しました。");
         }

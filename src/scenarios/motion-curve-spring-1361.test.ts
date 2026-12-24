@@ -712,6 +712,15 @@ describe("Issue #1361: Motion Curve, Spring Physics & Anime Koma Studio", () => 
         ...highEv.continuousSamples.filter((s) => s.normalizedT > 0.25).map((s) => s.value),
       );
       expect(minHigh).toBeLessThan(minAfterDrop);
+
+      // Impact velocity reversal & restitution decay ratio: vAfter / vBefore === -e
+      const totalW = 1 + 2 * (e + e ** 2 + e ** 3 + e ** 4);
+      const tImpact = (1 / totalW) * T;
+      const vBefore = evaluateElasticBounce(tImpact - 1e-7, T, e, bounceCount).velocity;
+      const vAfter = evaluateElasticBounce(tImpact + 1e-7, T, e, bounceCount).velocity;
+      expect(vBefore).toBeGreaterThan(0);
+      expect(vAfter).toBeLessThan(0);
+      expect(Math.abs(vAfter / vBefore + e)).toBeLessThan(1e-3);
     });
 
     it("6種プロ演出見本の物理特性が仕様通り（unstable_oscillation_warn は厳密に fail）", () => {
@@ -800,6 +809,10 @@ describe("Issue #1361: Motion Curve, Spring Physics & Anime Koma Studio", () => 
       expect(sanitizeCsvCell("-12.5")).toBe("-12.5");
       expect(sanitizeCsvCell("-1+1")).toBe("'-1+1");
       expect(sanitizeCsvCell("-cmd")).toBe("'-cmd");
+      expect(sanitizeCsvCell(" -1")).toBe("' -1");
+      expect(sanitizeCsvCell(" =1+1")).toBe("' =1+1");
+      expect(sanitizeCsvCell("   \t=1+1")).toBe("'   \t=1+1");
+      expect(sanitizeCsvCell("FILE:///etc/passwd")).toBe("[path-redacted]");
       expect(sanitizeCsvCell("\t=SUM(A1)")).toBe("'\t=SUM(A1)");
       expect(sanitizeCsvCell("\r=1+1")).toBe('"\'\\r=1+1"'.replace("\\r", "\r"));
       expect(sanitizeCsvCell("\n=1+1")).toBe('"\'\\n=1+1"'.replace("\\n", "\n"));
@@ -812,6 +825,7 @@ describe("Issue #1361: Motion Curve, Spring Physics & Anime Koma Studio", () => 
     it("Markdown: 危険スキーム・二重参照・未収束で fail-closed、HTML参照/C0-C1/サロゲート/&nbsp;/&tab;/&newline; 無害化", () => {
       expect(sanitizeMarkdownCell("java&#x73;cript&colon;alert(1)").ok).toBe(false);
       expect(sanitizeMarkdownCell("java&amp;#x73;cript&colon;alert(1)").ok).toBe(false);
+      expect(sanitizeMarkdownCell("java&#x2060;script:alert(1)").ok).toBe(false);
       expect(sanitizeMarkdownCell("vbscript:msgbox(1)").ok).toBe(false);
       expect(sanitizeMarkdownCell("data:text/html,hi").ok).toBe(false);
       expect(sanitizeMarkdownCell("file:///etc/passwd").ok).toBe(true); // scrubbed to [path-redacted] first
@@ -1001,13 +1015,24 @@ describe("Issue #1361: Motion Curve, Spring Physics & Anime Koma Studio", () => 
       hydrateMotionStoreFromStorage();
       expect(motionCurveSpringStoreActions.__getDebugStateForTests().hydrated).toBe(false);
 
-      // getItem throws SecurityError
+      // getItem throws SecurityError -> hydrated=false AND all writes refuse with 0 setItem calls
       const errStorage = createMockStorage();
+      errStorage.seed(MOTION_STORAGE_KEY, '{"preserve":"raw"}');
       errStorage.throwOnGet = true;
       vi.stubGlobal("localStorage", errStorage.storage);
       motionCurveSpringStoreActions.__resetForTests();
       hydrateMotionStoreFromStorage();
       expect(motionCurveSpringStoreActions.__getDebugStateForTests().hydrated).toBe(false);
+      expect(
+        motionCurveSpringStoreActions.commit(
+          makeMotionScopeKey("p1", "c1"),
+          createDefaultMotionParams(),
+        ).ok,
+      ).toBe(false);
+      expect(motionCurveSpringStoreActions.clearTopLevelCorruption().ok).toBe(false);
+      expect(errStorage.setItemCalls).toBe(0);
+      expect(errStorage.removeItemCalls).toBe(0);
+      expect(errStorage.map.get(MOTION_STORAGE_KEY)).toBe('{"preserve":"raw"}');
 
       // Corrupted top-level -> read-only hydrate performs 0 writes
       const corrStorage = createMockStorage();
@@ -1076,6 +1101,16 @@ describe("Issue #1361: Motion Curve, Spring Physics & Anime Koma Studio", () => 
       mockStorage.seed(
         MOTION_QUARANTINE_KEY,
         JSON.stringify({ version: 1, quarantined: [{ scopeKey: "x" }] }),
+      );
+      hydrateMotionStoreFromStorage();
+      expect(getMotionScopeSnapshot("x").readOnlyCacheCorrupted).toBe(true);
+
+      // Missing `params` in normal envelope -> top-level corruption
+      motionCurveSpringStoreActions.__resetForTests();
+      mockStorage.map.clear();
+      mockStorage.seed(
+        MOTION_STORAGE_KEY,
+        JSON.stringify({ version: 1, scopes: [{ scopeKey: "x" }] }),
       );
       hydrateMotionStoreFromStorage();
       expect(getMotionScopeSnapshot("x").readOnlyCacheCorrupted).toBe(true);
@@ -1255,11 +1290,29 @@ describe("Issue #1361: Motion Curve, Spring Physics & Anime Koma Studio", () => 
       });
       expect(mockStorage.setItemCalls - callsBefore).toBe(1);
 
-      // FileReader: 0B aborts prior active reader first
+      // FileReader: simulate real-browser live FileList where value="" clears input.files!
       const fileInput = must(
         mounted.container.querySelector('[data-testid="motion-import-file-input"]'),
         "file input",
       );
+      let liveFiles: File[] | null = null;
+      Object.defineProperty(fileInput, "files", {
+        configurable: true,
+        get: () => liveFiles,
+        set: (v: File[] | null) => {
+          liveFiles = v;
+        },
+      });
+      const origValueDesc = Object.getOwnPropertyDescriptor(fileInput, "value");
+      Object.defineProperty(fileInput, "value", {
+        configurable: true,
+        get: () => origValueDesc?.value ?? "",
+        set: (v: string) => {
+          if (origValueDesc) origValueDesc.value = v;
+          if (v === "") liveFiles = [];
+        },
+      });
+
       fileInput.files = [new File(['{"ok":1}'], "valid.json", { type: "application/json" })];
       await act(async () => {
         fileInput.dispatchEvent({ type: "change", bubbles: true, target: fileInput });
@@ -1267,13 +1320,44 @@ describe("Issue #1361: Motion Curve, Spring Physics & Anime Koma Studio", () => 
       const firstReader = FakeFileReader.instances[0];
       expect(firstReader.readStarted).toBe(true);
 
-      // Trigger 0B file -> aborts firstReader BEFORE rejecting 0B
+      // Trigger 0B file -> snapshots file BEFORE aborting firstReader, then rejects 0B cleanly!
       fileInput.files = [new File([], "empty.json", { type: "application/json" })];
       await act(async () => {
         fileInput.dispatchEvent({ type: "change", bubbles: true, target: fileInput });
       });
       expect(firstReader.aborted).toBe(true);
-      expect(mounted.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      const emptyAlert = must(
+        mounted.container.querySelector('[data-testid="motion-curve-spring-alert"]'),
+        "empty file alert",
+      );
+      expect(emptyAlert.textContent).toContain("0 B");
+
+      // External onabort on a new reader MUST emit alert (not suppressed by prior selfAbort!)
+      fileInput.files = [
+        new File(
+          [
+            exportMotionJson(
+              { ...createDefaultMotionParams(), stiffness: 555 },
+              makeMotionScopeKey("p1", "c1"),
+            ),
+          ],
+          "ext.json",
+          { type: "application/json" },
+        ),
+      ];
+      await act(async () => {
+        fileInput.dispatchEvent({ type: "change", bubbles: true, target: fileInput });
+      });
+      const extReader = FakeFileReader.instances[1];
+      await act(async () => {
+        extReader.abort();
+      });
+      expect(
+        must(
+          mounted.container.querySelector('[data-testid="motion-curve-spring-alert"]'),
+          "abort alert",
+        ).textContent,
+      ).toContain("中断");
 
       // FileReader.onload re-checks protection state (if storage corrupted mid-flight, ignore)
       fileInput.files = [
@@ -1291,20 +1375,118 @@ describe("Issue #1361: Motion Curve, Spring Physics & Anime Koma Studio", () => 
       await act(async () => {
         fileInput.dispatchEvent({ type: "change", bubbles: true, target: fileInput });
       });
-      const secondReader = FakeFileReader.instances[1];
+      const thirdReader = FakeFileReader.instances[2];
       mockStorage.seed(MOTION_STORAGE_KEY, "{broken-midflight");
       motionCurveSpringStoreActions.__resetForTests();
       hydrateMotionStoreFromStorage();
-      secondReader.result = exportMotionJson(
+      thirdReader.result = exportMotionJson(
         { ...createDefaultMotionParams(), stiffness: 555 },
         makeMotionScopeKey("p1", "c1"),
       );
       await act(async () => {
-        secondReader.onload?.();
+        thirdReader.onload?.();
       });
       // Must NOT open import confirm modal while protected
       expect(mounted.container.querySelector('[data-testid="motion-confirm-modal"]')).toBeNull();
       expect(keydownListenersAddedToWindow).toBe(0);
+    });
+
+    it("確認モーダル失敗後リトライ・スコープ切替自動閉鎖・blob URL 不正非 revoke＆アンマウント回収を検証する", async () => {
+      const doc = installDom();
+      const origCreate = URL.createObjectURL;
+      const origRevoke = URL.revokeObjectURL;
+      const revokedUrls: string[] = [];
+      let nextUrl = "javascript:alert(1)";
+      URL.createObjectURL = vi.fn(() => nextUrl);
+      URL.revokeObjectURL = vi.fn((u: string) => {
+        revokedUrls.push(u);
+      });
+      try {
+        const mounted = await mountStudio(doc, {
+          projectId: "pR",
+          clipId: "c1",
+          defaultOpen: true,
+        });
+
+        // Apply non-default preset first so reset actually writes
+        await act(async () => {
+          must(
+            mounted.container.querySelector('[data-testid="motion-preset-snappy_ui_spring"]'),
+            "snappy preset",
+          ).click();
+        });
+        expect(getMotionScopeSnapshot(makeMotionScopeKey("pR", "c1")).params.mode).toBe(
+          "spring_physics",
+        );
+
+        // Open reset confirm modal -> force write failure -> verify rollback + retry succeeds with fresh token
+        await act(async () => {
+          must(
+            mounted.container.querySelector('[data-testid="motion-reset-btn"]'),
+            "reset",
+          ).click();
+        });
+        mockStorage.throwOnSetKey = MOTION_STORAGE_KEY;
+        await act(async () => {
+          must(mounted.container.querySelector('[data-testid="motion-confirm-ok"]'), "ok").click();
+        });
+        expect(getMotionScopeSnapshot(makeMotionScopeKey("pR", "c1")).params.mode).toBe(
+          "spring_physics",
+        );
+        expect(
+          mounted.container.querySelector('[data-testid="motion-confirm-modal"]'),
+        ).not.toBeNull();
+
+        mockStorage.throwOnSetKey = null;
+        await act(async () => {
+          must(
+            mounted.container.querySelector('[data-testid="motion-confirm-ok"]'),
+            "ok retry",
+          ).click();
+        });
+        expect(mounted.container.querySelector('[data-testid="motion-confirm-modal"]')).toBeNull();
+        expect(getMotionScopeSnapshot(makeMotionScopeKey("pR", "c1")).params.mode).toBe(
+          "cubic_bezier",
+        );
+
+        // Open modal -> scope switch auto-closes modal
+        await act(async () => {
+          must(
+            mounted.container.querySelector('[data-testid="motion-reset-btn"]'),
+            "reset 2",
+          ).click();
+        });
+        expect(
+          mounted.container.querySelector('[data-testid="motion-confirm-modal"]'),
+        ).not.toBeNull();
+        await mounted.rerender({ projectId: "pR", clipId: "c2", defaultOpen: true });
+        expect(mounted.container.querySelector('[data-testid="motion-confirm-modal"]')).toBeNull();
+
+        // Invalid blob URL is NOT revoked & triggers alert
+        const csvBtn = must(
+          mounted.container.querySelector('[data-testid="motion-export-csv"]'),
+          "export csv",
+        );
+        await act(async () => {
+          csvBtn.click();
+        });
+        expect(revokedUrls).toHaveLength(0);
+        expect(mounted.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+        // Valid blob URL IS revoked cleanly on unmount
+        nextUrl = "blob:http://localhost/valid-1361";
+        await act(async () => {
+          csvBtn.click();
+        });
+        await act(async () => {
+          mounted.root.unmount();
+        });
+        activeRoots = activeRoots.filter((r) => r !== mounted.root);
+        expect(revokedUrls).toEqual(["blob:http://localhost/valid-1361"]);
+      } finally {
+        URL.createObjectURL = origCreate;
+        URL.revokeObjectURL = origRevoke;
+      }
     });
 
     it("静的テーマ規約・SpeedRampPanel 既定折りたたみ統合・禁止パターンゼロを確認する", () => {
