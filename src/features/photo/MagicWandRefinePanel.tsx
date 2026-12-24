@@ -26,6 +26,7 @@ import {
 import { type ChangeEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { InspectorSlider } from "../inspector/InspectorSlider";
+import { AlphaMattingRefineStudioPanel } from "./AlphaMattingRefineStudioPanel";
 import {
   areMagicWandConfigsEqual,
   copyMagicWandToClipboard,
@@ -1331,6 +1332,13 @@ export function MagicWandRefinePanel({
           </div>
         )}
       </section>
+      <AlphaMattingRefineStudioPanel
+        projectId={scopeKey}
+        sourceRgba={sampleRgba}
+        sourceWidth={sampleWidth}
+        sourceHeight={sampleHeight}
+        disabled={disabled}
+      />
     </section>
   );
 }
