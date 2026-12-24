@@ -251,10 +251,10 @@ fn normalize_signed_zero(v: f64) -> f64 {
 /// and yields bit-identical results across macOS arm64 and Ubuntu x86_64.
 #[inline]
 fn rational_exp_neg(x: f64) -> f64 {
-    if !x.is_finite() || x <= 0.0 {
+    if x.is_nan() || x <= 0.0 {
         return 1.0;
     }
-    if x >= 32.0 {
+    if !x.is_finite() || x >= 32.0 {
         return 0.0;
     }
     let mut t = 1.0 + x * (1.0 / 64.0);
@@ -361,13 +361,18 @@ impl DoubleSat {
     }
 
     #[inline]
-    fn rect_sum(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> f64 {
+    fn rect_sum_signed(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> f64 {
         let s = self.stride;
         let ex = x1 + 1;
         let ey = y1 + 1;
-        let sum = self.data[ey * s + ex] + self.data[y0 * s + x0]
+        self.data[ey * s + ex] + self.data[y0 * s + x0]
             - self.data[y0 * s + ex]
-            - self.data[ey * s + x0];
+            - self.data[ey * s + x0]
+    }
+
+    #[inline]
+    fn rect_sum_nonneg(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> f64 {
+        let sum = self.rect_sum_signed(x0, y0, x1, y1);
         if sum > 0.0 {
             sum
         } else {
@@ -544,11 +549,11 @@ fn run_nlm_pass(
 
                     let rx0 = x.saturating_sub(pr).max(xs);
                     let rx1 = (x + pr).min(xe);
-                    let sum_m = scratch.sat_mask.rect_sum(rx0, ry0, rx1, ry1);
+                    let sum_m = scratch.sat_mask.rect_sum_nonneg(rx0, ry0, rx1, ry1);
                     if sum_m <= WEIGHT_EPS {
                         continue;
                     }
-                    let mse = scratch.sat_diff.rect_sum(rx0, ry0, rx1, ry1) / sum_m;
+                    let mse = scratch.sat_diff.rect_sum_nonneg(rx0, ry0, rx1, ry1) / sum_m;
                     let weight = rational_exp_neg(mse * inv_h2);
                     if weight <= WEIGHT_EPS {
                         continue;
@@ -781,9 +786,9 @@ fn alpha_box_mean(
             }
             let x0 = x.saturating_sub(radius);
             let x1 = (x + radius).min(width - 1);
-            let msum = sat_m.rect_sum(x0, y0, x1, y1);
+            let msum = sat_m.rect_sum_nonneg(x0, y0, x1, y1);
             if msum > WEIGHT_EPS {
-                out[idx] = sat_v.rect_sum(x0, y0, x1, y1) / msum;
+                out[idx] = sat_v.rect_sum_signed(x0, y0, x1, y1) / msum;
             } else {
                 out[idx] = values[idx];
             }

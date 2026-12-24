@@ -811,9 +811,30 @@ fn s5_dehaze_recovers_colored_atmospheric_light_and_nonuniform_transmission_with
         .count();
     let crush_ratio = crushed as f64 / (w * h) as f64;
 
+    // Direct horizon/depth boundary halo check (y = 14..26 spans sky/horizon y<20 and foreground y>=20).
+    // If Guided Filter clamps negative linear slope `a < 0`, transmission spikes near 1.0 on both sides,
+    // leaving haze residue (huge MAE) around the horizon edge instead of clearing it.
+    let band_mae = |buf: &[u8]| -> f64 {
+        let mut s = 0.0;
+        let mut cnt = 0_usize;
+        for y in 14..26 {
+            for x in 0..w {
+                let b = (y * w + x) * 4;
+                for c in 0..3 {
+                    s += (f64::from(buf[b + c]) - f64::from(clean[b + c])).abs();
+                    cnt += 1;
+                }
+            }
+        }
+        s / cnt as f64
+    };
+    let hazy_band_mae = band_mae(&hazy);
+    let out_band_mae = band_mae(&res.rgba8);
+
     let est_a = res.stats.estimated_atmospheric_light;
     println!(
         "[S5] mae: hazy={hazy_mae:.2} out={out_mae:.2} | rmse: hazy={hazy_rmse:.2} out={out_rmse:.2} | \
+         edge_band_mae: hazy={hazy_band_mae:.2} out={out_band_mae:.2} | \
          contrast_std: hazy={hazy_std:.2} out={out_std:.2} | sat: hazy={hazy_sat:.4} out={out_sat:.4} | \
          est_A=[{:.3},{:.3},{:.3}] true_A=[{:.3},{:.3},{:.3}] | mean_t={:.3} | full_crush={:.3}%",
         est_a[0], est_a[1], est_a[2], true_atm[0], true_atm[1], true_atm[2],
@@ -823,6 +844,10 @@ fn s5_dehaze_recovers_colored_atmospheric_light_and_nonuniform_transmission_with
     assert!(
         out_mae <= hazy_mae * 0.55 && out_rmse <= hazy_rmse * 0.60,
         "Dehaze must dramatically reduce MAE/RMSE vs hazy input: hazy=({hazy_mae:.2},{hazy_rmse:.2}) out=({out_mae:.2},{out_rmse:.2})"
+    );
+    assert!(
+        out_band_mae <= hazy_band_mae * 0.50,
+        "Dehaze guided filter must clear haze across horizon/depth boundary without bright-halo spike: hazy={hazy_band_mae:.2} out={out_band_mae:.2}"
     );
     assert!(
         out_std >= hazy_std * 1.4,
@@ -1140,29 +1165,14 @@ fn s7_straight_alpha_isolation_edge_dims_and_all_api_error_guards() {
         ));
     }
 
-    let bad_denoise = [
-        NlmDenoiseConfig {
-            luma_strength: f32::NAN,
-            ..zero_denoise
-        },
-        NlmDenoiseConfig {
-            luma_strength: f32::INFINITY,
-            ..zero_denoise
-        },
-        NlmDenoiseConfig {
-            luma_strength: f32::NEG_INFINITY,
-            ..zero_denoise
-        },
+    let non_finite = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+    let mut bad_denoise = vec![
         NlmDenoiseConfig {
             luma_strength: -0.01,
             ..zero_denoise
         },
         NlmDenoiseConfig {
             luma_strength: 1.01,
-            ..zero_denoise
-        },
-        NlmDenoiseConfig {
-            chroma_strength: f32::NAN,
             ..zero_denoise
         },
         NlmDenoiseConfig {
@@ -1190,6 +1200,16 @@ fn s7_straight_alpha_isolation_edge_dims_and_all_api_error_guards() {
             ..zero_denoise
         },
     ];
+    for nf in non_finite {
+        bad_denoise.push(NlmDenoiseConfig {
+            luma_strength: nf,
+            ..zero_denoise
+        });
+        bad_denoise.push(NlmDenoiseConfig {
+            chroma_strength: nf,
+            ..zero_denoise
+        });
+    }
     for bc in bad_denoise {
         assert!(matches!(
             denoise_image_nlm(&valid_buf, 4, 4, &bc),
@@ -1209,25 +1229,13 @@ fn s7_straight_alpha_isolation_edge_dims_and_all_api_error_guards() {
         ));
     }
 
-    let bad_detail = [
-        PhotoDetailConfig {
-            sharpen_amount: f32::NAN,
-            ..zero_detail
-        },
-        PhotoDetailConfig {
-            sharpen_amount: f32::INFINITY,
-            ..zero_detail
-        },
+    let mut bad_detail = vec![
         PhotoDetailConfig {
             sharpen_amount: -0.01,
             ..zero_detail
         },
         PhotoDetailConfig {
             sharpen_amount: 2.01,
-            ..zero_detail
-        },
-        PhotoDetailConfig {
-            sharpen_radius: f32::NAN,
             ..zero_detail
         },
         PhotoDetailConfig {
@@ -1239,19 +1247,11 @@ fn s7_straight_alpha_isolation_edge_dims_and_all_api_error_guards() {
             ..zero_detail
         },
         PhotoDetailConfig {
-            sharpen_threshold: f32::NEG_INFINITY,
-            ..zero_detail
-        },
-        PhotoDetailConfig {
             sharpen_threshold: -0.001,
             ..zero_detail
         },
         PhotoDetailConfig {
             sharpen_threshold: 0.26,
-            ..zero_detail
-        },
-        PhotoDetailConfig {
-            clarity: f32::NAN,
             ..zero_detail
         },
         PhotoDetailConfig {
@@ -1263,10 +1263,6 @@ fn s7_straight_alpha_isolation_edge_dims_and_all_api_error_guards() {
             ..zero_detail
         },
         PhotoDetailConfig {
-            dehaze: f32::INFINITY,
-            ..zero_detail
-        },
-        PhotoDetailConfig {
             dehaze: -0.01,
             ..zero_detail
         },
@@ -1275,6 +1271,28 @@ fn s7_straight_alpha_isolation_edge_dims_and_all_api_error_guards() {
             ..zero_detail
         },
     ];
+    for nf in non_finite {
+        bad_detail.push(PhotoDetailConfig {
+            sharpen_amount: nf,
+            ..zero_detail
+        });
+        bad_detail.push(PhotoDetailConfig {
+            sharpen_radius: nf,
+            ..zero_detail
+        });
+        bad_detail.push(PhotoDetailConfig {
+            sharpen_threshold: nf,
+            ..zero_detail
+        });
+        bad_detail.push(PhotoDetailConfig {
+            clarity: nf,
+            ..zero_detail
+        });
+        bad_detail.push(PhotoDetailConfig {
+            dehaze: nf,
+            ..zero_detail
+        });
+    }
     for bc in bad_detail {
         assert!(matches!(
             enhance_photo_detail(&valid_buf, 4, 4, &bc),
