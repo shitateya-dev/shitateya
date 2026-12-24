@@ -1,6 +1,7 @@
 mod filter_chain;
 mod frequency_response;
 mod presets;
+mod spectral_denoise;
 mod stem_export;
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,15 @@ pub use frequency_response::{
 pub use presets::{
     builtin_audio_dsp_presets, find_audio_dsp_preset_by_slug, find_builtin_audio_dsp_preset,
     AudioDspPreset, AudioDspPresetId,
+};
+pub use spectral_denoise::{
+    estimate_noise_profile, restore_voice_pcm, DeEsserConfig, DePlosiveConfig, HumRemovalConfig,
+    NoiseProfile, PowerLineFrequency, SpectralDenoiseConfig, VoiceRestorationConfig,
+    VoiceRestorationReport, VoiceRestorationResult, DEFAULT_RESTORE_FFT_SIZE,
+    MAX_AUTO_NOISE_PERCENTILE, MAX_RESTORE_CHANNELS, MAX_RESTORE_FFT_SIZE, MAX_RESTORE_SAMPLES,
+    MAX_SENSITIVITY, MAX_SMOOTHING, MAX_SPECTRAL_FLOOR_DB, MAX_SPECTRAL_REDUCTION_DB,
+    MIN_AUTO_NOISE_PERCENTILE, MIN_RESTORE_FFT_SIZE, MIN_SENSITIVITY, MIN_SMOOTHING,
+    MIN_SPECTRAL_FLOOR_DB, MIN_SPECTRAL_REDUCTION_DB,
 };
 pub use stem_export::{
     apply_lufs_and_true_peak_limiter, builtin_stem_delivery_presets, check_pcm_buffer_budget,
