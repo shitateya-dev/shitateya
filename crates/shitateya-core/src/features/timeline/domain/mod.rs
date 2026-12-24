@@ -22,6 +22,7 @@ pub mod particle;
 pub mod planar_homography;
 pub mod preview_cache;
 pub mod pro_edits;
+pub mod procedural_expressions;
 pub mod pse_broadcast_qc;
 pub mod rational_time;
 pub mod render_plan;
@@ -100,6 +101,17 @@ pub use planar_homography::{
     SupersampleMode, WarpFilterMode, DEFAULT_RANSAC_SEED, MAX_EDGE_FEATHER_PX,
     MAX_PLANAR_KEYFRAMES, MAX_PLANAR_WARP_PIXELS, MAX_RANSAC_CORRESPONDENCES,
     MAX_RANSAC_ITERATIONS, MAX_REFINE_ITERATIONS, MIN_QUAD_AREA_PX2,
+};
+pub use procedural_expressions::{
+    analyze_audio_reactive_envelopes, compile_expression, evaluate_expression_sequence,
+    validate_audio_budget, AudioReactiveFrame, AudioReactiveInput, CompiledExpression,
+    ExpressionKeyframe, ExpressionSequenceResult, ExpressionSequenceSpec, LoopOutMode,
+    AUDIO_HIGH_CROSSOVER_HZ, AUDIO_LOW_CROSSOVER_HZ, DEFAULT_ATTACK_MS, DEFAULT_RELEASE_MS,
+    MAX_ATTACK_MS, MAX_AUDIO_SAMPLES, MAX_AUDIO_SAMPLE_RATE, MAX_EXPRESSION_BYTES,
+    MAX_EXPRESSION_DEPTH, MAX_EXPRESSION_FPS, MAX_EXPRESSION_FRAMES, MAX_EXPRESSION_KEYFRAMES,
+    MAX_EXPRESSION_NODES, MAX_EXPRESSION_TOKENS, MAX_POSTERIZE_FPS, MAX_RELEASE_MS,
+    MAX_SMOOTH_SAMPLES, MAX_WIGGLE_OCTAVES, MAX_WIGGLE_SEED_ABS, MIN_ATTACK_MS,
+    MIN_AUDIO_SAMPLE_RATE, MIN_EXPRESSION_FPS, MIN_RELEASE_MS, SILENCE_RMS_EPS,
 };
 pub use pse_broadcast_qc::{
     analyze_sequence, mitigate_sequence, PseAnalysisReport, PseMitigationResult,
