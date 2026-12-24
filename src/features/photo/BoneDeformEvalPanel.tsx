@@ -57,6 +57,7 @@ import {
   toggleFavoriteBonePreset,
   undoBoneHistory,
 } from "./boneDeformInlinePresetStore";
+import { SkeletonIkRigStudioPanel } from "./SkeletonIkRigStudioPanel";
 
 export interface BoneDeformEvalPanelProps {
   readonly projectId: string | null;
@@ -847,6 +848,7 @@ export function BoneDeformEvalPanel({ projectId, disabled = false }: BoneDeformE
         projectId={projectId}
         onClose={() => boneDeformEvalActions.setStudioModalOpen(false)}
       />
+      <SkeletonIkRigStudioPanel projectId={projectId} disabled={disabled} />
     </div>
   );
 }
