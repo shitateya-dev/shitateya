@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use shitateya_core::app::{
-    parse_checksheet_format_strict, parse_individual_stem_role_strict,
-    parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
-    parse_stem_solo_policy_strict, ProjectStemExportOptions,
+    execute_restore_voice_audio_file, parse_checksheet_format_strict,
+    parse_individual_stem_role_strict, parse_stem_ducking_mode_strict, parse_stem_preset_strict,
+    parse_stem_role_strict, parse_stem_solo_policy_strict, ProjectStemExportOptions,
+    RestoreVoiceAudioFileRequest, RestoreWavBitDepth,
 };
 use shitateya_core::features::audio_dsp::adapters::FfmpegAudioProcessor;
 use shitateya_core::features::audio_dsp::application::flows::{
@@ -17,15 +18,16 @@ use shitateya_core::features::audio_dsp::application::ports::{
 };
 use shitateya_core::features::audio_dsp::domain::{
     builtin_audio_dsp_presets, AudioDspChain, AudioDspError, AudioDspPresetId,
-    FrequencyResponsePoint, SpectrumBandMeasurement, StemBitDepth, StemDuckingMode, StemSoloPolicy,
+    FrequencyResponsePoint, PowerLineFrequency, SpectrumBandMeasurement, StemBitDepth,
+    StemDuckingMode, StemSoloPolicy, VoiceRestorationConfig,
 };
 use specta::Type;
 use tauri::State;
 
 use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
-    AppError, ExportAudioStemsInput, ExportAudioStemsResultDto, StemCheckSheetDto,
-    StemRenderReportDto, StemTrackClassificationDto,
+    AppError, ExportAudioStemsInput, ExportAudioStemsResultDto, RestoreVoiceAudioInput,
+    RestoreVoiceAudioResultDto, StemCheckSheetDto, StemRenderReportDto, StemTrackClassificationDto,
 };
 
 const DEFAULT_CURVE_POINTS: u32 = 64;
@@ -550,4 +552,146 @@ fn to_export_stems_dto(
             overall_pass: sheet.overall_pass,
         },
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_voice_audio(
+    input: RestoreVoiceAudioInput,
+) -> Result<RestoreVoiceAudioResultDto, AppError> {
+    run_blocking(move || {
+        let output_bit_depth = match input.output_bit_depth.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                Some(RestoreWavBitDepth::parse_strict(raw).map_err(map_audio_dsp_error)?)
+            }
+            _ => None,
+        };
+
+        let mut config = VoiceRestorationConfig::default();
+        if let Some(v) = input.denoise_enabled {
+            config.spectral_denoise.enabled = v;
+        }
+        if let Some(v) = input.fft_size {
+            config.spectral_denoise.fft_size = v as usize;
+        }
+        if let Some(v) = input.reduction_db {
+            config.spectral_denoise.reduction_db = v;
+        }
+        if let Some(v) = input.sensitivity {
+            config.spectral_denoise.sensitivity = v;
+        }
+        if let Some(v) = input.smoothing {
+            config.spectral_denoise.smoothing = v;
+        }
+        if let Some(v) = input.spectral_floor_db {
+            config.spectral_denoise.spectral_floor_db = v;
+        }
+        if let Some(v) = input.auto_noise_floor {
+            config.spectral_denoise.auto_noise_floor = v;
+        }
+        if let Some(v) = input.auto_noise_percentile {
+            config.spectral_denoise.auto_noise_percentile = v;
+        }
+        if let Some(v) = input.link_stereo_gain {
+            config.spectral_denoise.link_stereo_gain = v;
+        }
+        if let Some(v) = input.hum_enabled {
+            config.hum_removal.enabled = v;
+        }
+        if let Some(v) = input.hum_frequency_hz {
+            config.hum_removal.fundamental = match v {
+                50 => PowerLineFrequency::Hz50,
+                60 => PowerLineFrequency::Hz60,
+                other => {
+                    return Err(AppError::InvalidInput(format!(
+                        "hum_frequency_hz は 50 または 60 を指定してください（指定値: {other}）。"
+                    )));
+                }
+            };
+        }
+        if let Some(v) = input.hum_harmonics {
+            config.hum_removal.harmonics = u8::try_from(v)
+                .map_err(|_| AppError::InvalidInput(format!("hum_harmonics が範囲外です: {v}")))?;
+        }
+        if let Some(v) = input.hum_q {
+            config.hum_removal.q = v;
+        }
+        if let Some(v) = input.hum_stages {
+            config.hum_removal.stages = u8::try_from(v)
+                .map_err(|_| AppError::InvalidInput(format!("hum_stages が範囲外です: {v}")))?;
+        }
+        if let Some(v) = input.de_plosive_enabled {
+            config.de_plosive.enabled = v;
+        }
+        if let Some(v) = input.de_plosive_cutoff_hz {
+            config.de_plosive.cutoff_hz = v;
+        }
+        if let Some(v) = input.de_plosive_threshold_db {
+            config.de_plosive.threshold_db = v;
+        }
+        if let Some(v) = input.de_plosive_max_reduction_db {
+            config.de_plosive.max_reduction_db = v;
+        }
+        if let Some(v) = input.de_plosive_attack_ms {
+            config.de_plosive.attack_ms = v;
+        }
+        if let Some(v) = input.de_plosive_release_ms {
+            config.de_plosive.release_ms = v;
+        }
+        if let Some(v) = input.de_esser_enabled {
+            config.de_esser.enabled = v;
+        }
+        if let Some(v) = input.de_esser_low_hz {
+            config.de_esser.low_hz = v;
+        }
+        if let Some(v) = input.de_esser_high_hz {
+            config.de_esser.high_hz = v;
+        }
+        if let Some(v) = input.de_esser_threshold_db {
+            config.de_esser.threshold_db = v;
+        }
+        if let Some(v) = input.de_esser_ratio {
+            config.de_esser.ratio = v;
+        }
+        if let Some(v) = input.de_esser_max_reduction_db {
+            config.de_esser.max_reduction_db = v;
+        }
+        if let Some(v) = input.de_esser_attack_ms {
+            config.de_esser.attack_ms = v;
+        }
+        if let Some(v) = input.de_esser_release_ms {
+            config.de_esser.release_ms = v;
+        }
+
+        let req = RestoreVoiceAudioFileRequest {
+            input_path: PathBuf::from(input.input_path),
+            output_path: PathBuf::from(input.output_path),
+            config,
+            noise_profile_start_sec: input.noise_profile_start_sec,
+            noise_profile_end_sec: input.noise_profile_end_sec,
+            output_bit_depth,
+            overwrite: input.overwrite.unwrap_or(false),
+        };
+        let report = execute_restore_voice_audio_file(&req).map_err(|err| match err {
+            shitateya_core::app::CoreError::AudioDsp(dsp_err) => map_audio_dsp_error(dsp_err),
+            other => AppError::IoError(other.to_string()),
+        })?;
+        Ok(RestoreVoiceAudioResultDto {
+            output_path: report.output_path,
+            sample_rate_hz: report.sample_rate_hz,
+            channels: report.channels,
+            frames: report.frames,
+            output_bit_depth: report.output_bit_depth,
+            processed_stft_frames: report.processed_stft_frames,
+            used_auto_noise_profile: report.used_auto_noise_profile,
+            noise_profile_frames: report.noise_profile_frames,
+            applied_hum_harmonics_hz: report.applied_hum_harmonics_hz,
+            max_de_plosive_reduction_db: report.max_de_plosive_reduction_db,
+            max_de_esser_reduction_db: report.max_de_esser_reduction_db,
+            input_rms_db: report.input_rms_db,
+            output_rms_db: report.output_rms_db,
+            peak_db: report.peak_db,
+        })
+    })
+    .await
 }

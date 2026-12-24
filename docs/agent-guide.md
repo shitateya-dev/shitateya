@@ -20,7 +20,7 @@ shitateya cli info
 利用可能な全 MCP ツール定義（JSON Schema 付き）は以下で確認できます。
 
 ```bash
-# 全 145 カタログ操作を一覧・検索（MCP コンテキスト消費ゼロ）
+# 全 146 カタログ操作を一覧・検索（MCP コンテキスト消費ゼロ）
 shitateya cli list-ops
 shitateya cli list-ops --category keying_tracking
 shitateya cli list-ops --query "背景透過" --json
@@ -43,15 +43,15 @@ shitateya cli tools
 
 コンテキストウィンドウの圧迫やツール数上限（例: 128 ツール）を避けるため、既定の `shitateya mcp` は `tools/list` に **常駐 10 ツールのみ（12,000 バイト以下）** を公開します。
 
-- **発見・実行用メタツール 3 件**: `search_tools`（14 カテゴリ・日英キーワード検索）／ `describe_tool`（1〜10 件の厳密 `inputSchema` と `accepted_keys` 取得）／ `call_tool`（全 145 カタログ操作を同一検証・Undo/Redo・`.sht` 保存で実行。メタツールの再帰呼び出しは拒否）
+- **発見・実行用メタツール 3 件**: `search_tools`（14 カテゴリ・日英キーワード検索）／ `describe_tool`（1〜10 件の厳密 `inputSchema` と `accepted_keys` 取得）／ `call_tool`（全 146 カタログ操作を同一検証・Undo/Redo・`.sht` 保存で実行。メタツールの再帰呼び出しは拒否）
 - **高頻度コア 7 件**: `create_project`, `inspect_project`, `batch_edit`, `render_timeline_frame`, `export_video`, `export_image`, `get_editing_recipes`
-- **後方互換**: `compact` モードのままでも、全 145 カタログツールを `tools/call` で直接呼び出せば従来どおり動作します（`batch_edit` も常に全 145 カタログを検証対象とします）。
+- **後方互換**: `compact` モードのままでも、全 146 カタログツールを `tools/call` で直接呼び出せば従来どおり動作します（`batch_edit` も常に全 146 カタログを検証対象とします）。
 
 起動オプションで公開範囲を切り替えられます（環境変数 `SHITATEYA_MCP_TOOL_EXPOSURE=compact|full` はフォールバックで、CLI 引数が優先されます）:
 
 ```bash
 shitateya mcp                              # 既定: compact（10 ツール）
-shitateya mcp --tool-exposure full         # 全 145 カタログ + メタ 3 件 = 148 ツール
+shitateya mcp --tool-exposure full         # 全 146 カタログ + メタ 3 件 = 149 ツール
 shitateya mcp --toolset core,color         # メタ 3 件 + 指定分野（core / video / 14 カテゴリ）
 ```
 
@@ -426,9 +426,9 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 
 ---
 
-## 5. MCP ツール一覧（全 145 ツール）
+## 5. MCP ツール一覧（全 146 ツール）
 
-`default_mcp_tools()`（および `shitateya cli tools` / `--tool-exposure full`）に含まれる全 145 カタログツールの一覧です。既定の `shitateya mcp`（`compact`）では、発見メタツール 3 件（`search_tools` / `describe_tool` / `call_tool`）＋コア 7 件の計 10 ツールのみを `tools/list` に公開し、残りは `search_tools` → `describe_tool` → `call_tool`（または直接 `tools/call`）で利用できます。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
+`default_mcp_tools()`（および `shitateya cli tools` / `--tool-exposure full`）に含まれる全 146 カタログツールの一覧です。既定の `shitateya mcp`（`compact`）では、発見メタツール 3 件（`search_tools` / `describe_tool` / `call_tool`）＋コア 7 件の計 10 ツールのみを `tools/list` に公開し、残りは `search_tools` → `describe_tool` → `call_tool`（または直接 `tools/call`）で利用できます。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
@@ -440,7 +440,7 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | **タイムライン・トラック・クリップ配置** | `add_timeline_track`, `set_track_state`, `add_timeline_clip`, `append_media_clips`, `move_timeline_clip`, `trim_timeline_clip`, `split_timeline_clip`, `remove_timeline_clip`, `set_clip_fit_mode`, `export_timeline_interchange`, `import_timeline_interchange` | トラック追加・状態切替（ミュート／ソロ／表示／音量／既定フィット方式）、`append`/`overlay`/`exact` 衝突防止配置、移動・トリム・分割・削除、クリップ単位のフレーム収まり指定（`cover`/`contain`/`auto`）、CMX 3600 EDL・FCPXML 1.11 往復書き出し＆読み込み |
 | **クリップ演出・トランジション・速度・調整クリップ** | `update_clip_transform`, `update_clip_adjustment`, `set_clip_blend_mode`, `set_clip_transition`, `set_styled_transition`, `remove_styled_transition`, `upsert_clip_keyframe`, `update_clip_keyframe`, `remove_clip_keyframe`, `add_clip_effect`, `remove_clip_effect`, `set_clip_speed_ramp`, `remove_clip_speed_ramp`, `upsert_adjustment_clip`, `remove_adjustment_clip` | クロップ・ズーム・パン・回転・不透明度、クリップ色調補正、重ね合成モード（`normal`/`screen`/`add`/`multiply`/`overlay`/`darken`/`lighten`）、標準／11 種スタイル付きトランジション、汎用キーフレーム補間（`cubic_bezier` 加減速・その場更新対応）、スタック可能なエフェクト（`gaussian_blur`, `glow`, `drop_shadow`, `border`, `vignette`, `speed`, `chroma_key`）、可変速度ランプ、カット跨ぎ調整クリップ |
 | **マーカー・ビート検出** | `add_timeline_marker`, `remove_timeline_marker`, `snap_to_nearest_marker`, `detect_audio_beats_to_markers` | 手動／ビート／セクションマーカーの追加・削除、最寄りマーカーへのスナップ時刻取得、音声の BPM 推定とビートマーカー自動配置 |
-| **マルチトラック音声・ダッキング・J/L カット** | `set_track_audio_mix`, `set_clip_audio_mix`, `set_audio_split_edit`, `remove_audio_split_edit`, `upsert_ducking_rule`, `set_audio_mix_preset`, `export_audio_stems` | トラック単位のゲイン／ステレオパン、クリップ単位の音量・フェード・音だけ消音（`muted: true` は映像を残す。詳細は 4.4 節）・音量オートメーションキーフレーム（`volume_keyframes`）・3バンド EQ（`eq`）・コンプレッサー＆リミッター（`compressor`）・雑音低減（`noise_reduction`）・ステレオ残響リバーブ（`reverb`：`room`/`hall`/`plate`/`ambient`）・ステレオ／ピンポンエコー（`echo`）・時間変化する定電力パンオートメーション（`pan_keyframes`）・尺維持ピッチシフト（`pitch_semitones`：`-12..+12` 半音）・等電力クロスフェード（`crossfade_in_ms` / `crossfade_out_ms` / `crossfade_ms`）、J/L カット・分離音声配置、声連動の BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替、`.sht` からの役割別 16/24-bit WAV ステム一括書き出し＋納品チェックシート（JSON/MD/CSV）生成 |
+| **マルチトラック音声・ダッキング・J/L カット** | `set_track_audio_mix`, `set_clip_audio_mix`, `set_audio_split_edit`, `remove_audio_split_edit`, `upsert_ducking_rule`, `set_audio_mix_preset`, `export_audio_stems`, `restore_voice_audio` | トラック単位のゲイン／ステレオパン、クリップ単位の音量・フェード・音だけ消音（`muted: true` は映像を残す。詳細は 4.4 節）・音量オートメーションキーフレーム（`volume_keyframes`）・3バンド EQ（`eq`）・コンプレッサー＆リミッター（`compressor`）・雑音低減（`noise_reduction`）・ステレオ残響リバーブ（`reverb`：`room`/`hall`/`plate`/`ambient`）・ステレオ／ピンポンエコー（`echo`）・時間変化する定電力パンオートメーション（`pan_keyframes`）・尺維持ピッチシフト（`pitch_semitones`：`-12..+12` 半音）・等電力クロスフェード（`crossfade_in_ms` / `crossfade_out_ms` / `crossfade_ms`）、J/L カット・分離音声配置、声連動の BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替、`.sht` からの役割別 16/24-bit WAV ステム一括書き出し＋納品チェックシート（JSON/MD/CSV）生成、純 Rust スペクトルノイズ除去・50/60Hz 電源ハム除去・デプロッシブ・ディエッサー音声修復（1〜8ch・16/24-bit PCM／32-bit float・原子的 WAV 出力） |
 | **汎用字幕・SRT** | `upsert_subtitle_cue`, `remove_subtitle_cue`, `import_subtitles_srt`, `export_subtitles_srt` | スタイル＆アニメーション付き日本語字幕キュー管理、標準 `.srt` 双方向入出力 |
 | **プリセット・独自マクロ** | `list_presets`, `apply_preset_to_clip`, `tune_preset`, `save_custom_macro`, `duplicate_preset`, `delete_preset`, `export_preset_json`, `import_preset_json` | 組み込み／独自プリセット検索、クリップへの 1 ステップ一括適用、パラメータ微調整、独自マクロ保存・複製・削除、ポータブル JSON 入出力 |
 | **汎用シーン構成プリセット・既定字幕** | `list_scene_composition_presets`, `save_scene_composition_preset`, `capture_timeline_range_as_scene_preset`, `apply_scene_composition_preset`, `apply_subtitle_default_preset` | 任意 N スロット（画像・動画・3D 混在）の配置・重なり順・時間差ベジェ軌道・映画フィルム枠／シネマ黒帯／分割線オーバーレイ・全体色調・字幕既定をまとめたシーン構成プリセットの一覧／自由作成／既存タイムライン区間からの逆変換保存／素材差し替え一発展開、および字幕トラック既定スタイルの設定と既存キュー一括反映 |
@@ -462,9 +462,9 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | :--- | :--- |
 | `shitateya [project.sht]` | デスクトップ GUI を起動（`.sht` 指定時はそのまま開いてライブ同期） |
 | `shitateya --version` | バージョン出力（導入・スモーク確認） |
-| `shitateya mcp [--tool-exposure compact\|full] [--toolset <csv>]` | stdio JSON-RPC 2.0 MCP サーバーを起動（既定 `compact`: 10 ツール／`full`: 148 ツール／`--toolset`: メタ 3 件＋指定分野） |
+| `shitateya mcp [--tool-exposure compact\|full] [--toolset <csv>]` | stdio JSON-RPC 2.0 MCP サーバーを起動（既定 `compact`: 10 ツール／`full`: 149 ツール／`--toolset`: メタ 3 件＋指定分野） |
 | `shitateya cli info` | エンジン機能・`ffmpeg` / `ffprobe` 有無を JSON 出力 |
-| `shitateya cli list-ops [--category <c>] [--query <q>] [--json]` | 全 145 カタログ操作を日英キーワード・カテゴリで一覧／検索（0 MCP トークン） |
+| `shitateya cli list-ops [--category <c>] [--query <q>] [--json]` | 全 146 カタログ操作を日英キーワード・カテゴリで一覧／検索（0 MCP トークン） |
 | `shitateya cli describe-op <name> [--json]` | 1 操作の完全な `inputSchema`（camelCase）・`accepted_keys`・必須キー・補足を出力 |
 | `shitateya cli tools` | 利用可能な全 MCP ツール定義を JSON 出力（後方互換・`input_schema` snake_case） |
 | `shitateya cli init <project.sht> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]` | 新規 `.sht` プロジェクトを作成 |
