@@ -431,7 +431,16 @@ fn s3_ms_stereo_imager_solo_mute_bypass_soft_knee_and_dry_wet() {
         );
     }
 
-    // dry_wet_mix = 0.0 exact bit-pass-through
+    // Pure solo check: non-soloed bands must report zero output, -120 dBFS, and 0.0 correlation
+    for (idx, b) in solo_l_res.report.bands.iter().enumerate() {
+        if idx != 0 {
+            assert_eq!(b.peak_gain_reduction_db, 0.0, "non-solo band {idx} gr");
+            assert_eq!(b.rms_out_dbfs, -120.0, "non-solo band {idx} rms_out");
+            assert_eq!(b.stereo_correlation, 0.0, "non-solo band {idx} corr");
+        }
+    }
+
+    // dry_wet_mix = 0.0 exact bit-pass-through and dry-consistent band telemetry
     let mut mix0_cfg = MultibandDynamicsConfig::default();
     mix0_cfg.bands[0].threshold_db = -40.0;
     mix0_cfg.bands[0].ratio = 10.0;
@@ -442,6 +451,13 @@ fn s3_ms_stereo_imager_solo_mute_bypass_soft_knee_and_dry_wet() {
             a.to_bits(),
             b.to_bits(),
             "dry_wet_mix=0.0 must be bit-exact dry"
+        );
+    }
+    for (idx, b) in mix0_res.report.bands.iter().enumerate() {
+        assert_eq!(b.peak_gain_reduction_db, 0.0, "mix=0.0 band {idx} gr");
+        assert_eq!(
+            b.rms_out_dbfs, b.rms_in_dbfs,
+            "mix=0.0 band {idx} rms parity"
         );
     }
 
@@ -680,7 +696,7 @@ fn s5_boundaries_invalid_inputs_oom_budget_and_determinism() {
     assert!(process_multiband_dynamics(&[0.1; 4], SR, 2, &bad_ceil).is_err());
 
     // Silence including -0.0 -> all output +0.0 (to_bits() == 0)
-    let silence_in = vec![0.0_f32, -0.0_f32, -0.0_f32, 0.0_f32];
+    let silence_in = [0.0_f32, -0.0_f32, -0.0_f32, 0.0_f32];
     let silence_res = process_multiband_dynamics(&silence_in, SR, 2, &valid_cfg).unwrap();
     assert!(silence_res.samples.iter().all(|&s| s.to_bits() == 0));
     assert_eq!(silence_res.report.peak_linear.to_bits(), 0);
