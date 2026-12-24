@@ -68,6 +68,7 @@ import {
   saveCropStraightenRecipe,
   toggleCropStraightenFavorite,
 } from "./cropStraightenPresetStore";
+import { PhotoExportPreflightStudioPanel } from "./PhotoExportPreflightStudioPanel";
 
 export interface CropStraightenPanelProps {
   canvasWidth: number;
@@ -1461,6 +1462,12 @@ export function CropStraightenPanel({
           )}
         </div>
       </div>
+      <PhotoExportPreflightStudioPanel
+        projectId={scopeKey}
+        sourceWidthPx={canvasWidth}
+        sourceHeightPx={canvasHeight}
+        disabled={disabled}
+      />
     </section>
   );
 }
