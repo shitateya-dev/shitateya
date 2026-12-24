@@ -314,7 +314,7 @@ class MemoryStorage implements Storage {
   private readonly map = new Map<string, string>();
   failGet = false;
   failSet = false;
-  corruptReadBack = false;
+  corruptReadBackOnce = false;
   failRollbackSet = false;
   setItemCalls = 0;
 
@@ -341,7 +341,8 @@ class MemoryStorage implements Storage {
       this.failSet = false;
       throw new Error("quota exceeded");
     }
-    if (this.corruptReadBack) {
+    if (this.corruptReadBackOnce) {
+      this.corruptReadBackOnce = false;
       this.map.set(key, `${value}_CORRUPT`);
       return;
     }
@@ -785,15 +786,12 @@ describe("Issue #1307: カスタムブラシ力学・筆圧カーブ・入り抜
     expect(svgDual).toContain('data-dual-scale="90"');
     expect(svgDual).toContain('data-dual-density="45"');
 
-    // スタンプ上限到達（600）
-    const densePts = [
-      { x: 0, y: 0, pressure: 1 },
-      { x: 1000, y: 0, pressure: 1 },
-    ];
-    const capped = simulateBrushStroke(
-      { ...DEFAULT_BRUSH_DYNAMICS_SETTINGS, sizePx: 1, spacingPct: 5 },
-      densePts,
-    );
+    // 既定見本曲線でも高密度設定（sizePx: 1, spacingPct: 5）でスタンプ上限 600 に到達
+    const capped = simulateBrushStroke({
+      ...DEFAULT_BRUSH_DYNAMICS_SETTINGS,
+      sizePx: 1,
+      spacingPct: 5,
+    });
     expect(capped.effectiveStampCount).toBe(MAX_BRUSH_STAMPS);
     expect(capped.stampCapReached).toBe(true);
     expect(
@@ -862,7 +860,17 @@ describe("Issue #1307: カスタムブラシ力学・筆圧カーブ・入り抜
     expect(scanStrictJson('{"k":1e309}', { limits: PACK_JSON_LIMITS }).ok).toBe(false);
     expect(parseBrushPackJson(`${okBase} trailing`).ok).toBe(false);
 
-    // 型厳格拒否（文字列数値・null・boolean・小数 windowSize・負 seed）
+    // 型厳格拒否（文字列数値・null・boolean・小数 windowSize・負 seed・前後制御文字 presetName）
+    expect(
+      parseBrushPackJson(
+        JSON.stringify({
+          format: BRUSH_DYNAMICS_FORMAT,
+          version: BRUSH_DYNAMICS_VERSION,
+          presetName: "\nGペン\r\t",
+          settings: DEFAULT_BRUSH_DYNAMICS_SETTINGS,
+        }),
+      ).ok,
+    ).toBe(false);
     const badSettingsCases = [
       { ...DEFAULT_BRUSH_DYNAMICS_SETTINGS, sizePx: "12" },
       { ...DEFAULT_BRUSH_DYNAMICS_SETTINGS, sizePx: null },
@@ -882,7 +890,7 @@ describe("Issue #1307: カスタムブラシ力学・筆圧カーブ・入り抜
     }
 
     // CSV 防御（単一 BOM、不可視空白スキップなし数式防御、純負数保持、URL保護＆拡張子なしローカルパス除去）
-    const csv = exportBrushPackCsv("テスト", DEFAULT_BRUSH_DYNAMICS_SETTINGS, sim);
+    const csv = exportBrushPackCsv("\uFEFFテスト\uFEFF", DEFAULT_BRUSH_DYNAMICS_SETTINGS, sim);
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv.slice(1)).not.toContain("\uFEFF");
     expect(sanitizeCsvCell(-45)).toBe('"-45"');
@@ -892,6 +900,9 @@ describe("Issue #1307: カスタムブラシ力学・筆圧カーブ・入り抜
     expect(sanitizeCsvCell("\u00A0=SUM(A1)")).toBe('"\'\u00A0=SUM(A1)"');
     expect(sanitizeCsvCell("\u3000+1")).toBe('"\'\u3000+1"');
     expect(sanitizeCsvCell("\u200B-1+1")).toBe('"\'\u200B-1+1"');
+    expect(sanitizeCsvCell(" \tfoo")).toBe('"\' \tfoo"');
+    expect(sanitizeCsvCell("\u00A0\tfoo")).toBe('"\'\u00A0\tfoo"');
+    expect(sanitizeCsvCell("\u200B\rfoo")).toBe('"\'\u200B\rfoo"');
     expect(sanitizeCsvCell("\t@cmd")).toBe('"\'\t@cmd"');
     expect(sanitizeCsvCell("\r=1")).toBe('"\'\r=1"');
     expect(sanitizeCsvCell('a"b,c')).toBe('"a""b,c"');
@@ -901,10 +912,13 @@ describe("Issue #1307: カスタムブラシ力学・筆圧カーブ・入り抜
     );
     expect(sanitizeCsvCell(Number.NaN)).toBe('"—"');
 
-    // Markdown 防御（先パス除去→単一パスエスケープ、危険スキーム遮断、非有限 "—"）
+    // Markdown 防御（先パス除去→単一パスエスケープ、危険スキーム遮断（名前付き文字参照含む）、非有限 "—"）
     expect(sanitizeMarkdownText(Number.POSITIVE_INFINITY)).toBe("—");
     expect(sanitizeMarkdownText("\uFEFFJa\u200BVaScRiPt:alert(1)")).not.toMatch(/javascript:/i);
     expect(sanitizeMarkdownText("&#106;avascript:alert(1)")).not.toMatch(/javascript:/i);
+    expect(sanitizeMarkdownText("javascript&colon;alert(1)")).toBe("\\[blocked-scheme\\]");
+    expect(sanitizeMarkdownText("java&Tab;script:alert(1)")).toBe("\\[blocked-scheme\\]");
+    expect(sanitizeMarkdownText("java&NewLine;script&colon;alert(1)")).toBe("\\[blocked-scheme\\]");
     expect(sanitizeMarkdownText("file:///Users/alice/secret v1.0")).toBe("\\[local-path\\]");
     const md = exportBrushPackMarkdown("a|b\nc<d>", DEFAULT_BRUSH_DYNAMICS_SETTINGS, sim);
     expect(md).not.toContain("<d>");
@@ -970,13 +984,33 @@ describe("Issue #1307: カスタムブラシ力学・筆圧カーブ・入り抜
     expect(applyBrushPreset(okScope, "scatter_spatter").ok).toBe(false);
     expect(getBrushDynamicsSnapshot(okScope).state.presetName).toBe(beforeRollback);
 
-    // read-back 不一致ロールバック
+    // read-back 不一致ロールバック（localStorage 内容まで厳密復元を検証）
     storage.failSet = false;
     storage.failRollbackSet = false;
-    storage.corruptReadBack = true;
+    const prevRaw = storage.getItem(BRUSH_DYNAMICS_STORAGE_KEY);
+    storage.corruptReadBackOnce = true;
     expect(applyBrushPreset(okScope, "soft_airbrush").ok).toBe(false);
     expect(getBrushDynamicsSnapshot(okScope).state.presetName).toBe(beforeRollback);
-    storage.corruptReadBack = false;
+    expect(storage.getItem(BRUSH_DYNAMICS_STORAGE_KEY)).toBe(prevRaw);
+
+    // 未知キーや __quarantined: false を含むスコープは隔離される
+    clearBrushDynamicsStoreForTests();
+    const extraKeyScope = buildBrushDynamicsScopeKey("p_extra", "l_extra");
+    storage.setItem(
+      BRUSH_DYNAMICS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        scopes: {
+          [extraKeyScope]: {
+            presetName: "Gペン",
+            settings: DEFAULT_BRUSH_DYNAMICS_SETTINGS,
+            unexpectedKey: 1,
+            __quarantined: false,
+          },
+        },
+      }),
+    );
+    expect(getBrushDynamicsSnapshot(extraKeyScope).quarantined).toBe(true);
 
     // トップレベル破損保護（別スコープ書込で生データを消去しない）
     clearBrushDynamicsStoreForTests();
@@ -1061,10 +1095,12 @@ describe("Issue #1307: カスタムブラシ力学・筆圧カーブ・入り抜
     await act(async () => mustFind("brush-dyn-clear-quarantine-btn").click());
     const applyBtn = mustFind("brush-dyn-confirm-apply-btn");
     const applyProps = getReactProps(applyBtn);
+    storage.setItemCalls = 0;
     await act(async () => {
       applyProps.onClick({ nativeEvent: { id: 1 } });
       applyProps.onClick({ nativeEvent: { id: 2 } });
     });
+    expect(storage.setItemCalls).toBe(1);
     expect(getBrushDynamicsSnapshot(badScope).quarantined).toBe(false);
     // info 通知時は role="alert" が残らない（排他性）
     expect(dom.container.findAllByRole("alert")).toHaveLength(0);
@@ -1180,6 +1216,73 @@ describe("Issue #1307: カスタムブラシ力学・筆圧カーブ・入り抜
     await dom.render(createElement(BrushDynamicsStudioPanel, { projectId: "p2", layerName: "l2" }));
     expect(dom.container.findByTestId("brush-dyn-confirm-modal")).toBeNull();
     expect(hasActiveModalEscapeHandler()).toBe(false);
+
+    // 高密度設定（sizePx: 1, spacingPct: 5）の UI 指標に「600（上限）」が表示される
+    const denseScope = buildBrushDynamicsScopeKey("p_cap", "l_cap");
+    commitBrushDynamicsState(denseScope, {
+      presetName: "高密度テスト",
+      settings: { ...DEFAULT_BRUSH_DYNAMICS_SETTINGS, sizePx: 1, spacingPct: 5 },
+    });
+    await dom.render(
+      createElement(BrushDynamicsStudioPanel, { projectId: "p_cap", layerName: "l_cap" }),
+    );
+    expect(dom.container.findByTestId("brush-dyn-metric-stamps")?.textContent).toBe("600（上限）");
+
+    // 復号後マルチバイト UTF-8 境界（1,048,576 B 許可 / 1,048,577 B 拒否）
+    const p2Input = getReactProps(mustFind("brush-dyn-file-input"));
+    const basePack = `{"format":"${BRUSH_DYNAMICS_FORMAT}","version":${BRUSH_DYNAMICS_VERSION},"presetName":"あ","settings":${JSON.stringify(DEFAULT_BRUSH_DYNAMICS_SETTINGS)}}`;
+    const baseBytes = new TextEncoder().encode(basePack).byteLength;
+    const exactUtf8Pack = `${basePack}${" ".repeat(PACK_JSON_LIMITS.maxBytes - baseBytes)}`;
+    expect(new TextEncoder().encode(exactUtf8Pack).byteLength).toBe(PACK_JSON_LIMITS.maxBytes);
+
+    await act(async () => p2Input.onChange(makeEv(500)));
+    const rUtfOk = readers[readers.length - 1];
+    rUtfOk.result = exactUtf8Pack;
+    await act(async () => rUtfOk.onload?.());
+    expect(dom.container.findByTestId("brush-dyn-confirm-modal")).not.toBeNull();
+    await act(async () => mustFind("brush-dyn-confirm-cancel-btn").click());
+
+    await act(async () => p2Input.onChange(makeEv(500)));
+    const rUtfNg = readers[readers.length - 1];
+    rUtfNg.result = `${exactUtf8Pack} `;
+    await act(async () => rUtfNg.onload?.());
+    expect(dom.container.findByTestId("brush-dyn-alert")?.textContent).toContain("1 MiB");
+
+    // onerror 通知
+    await act(async () => p2Input.onChange(makeEv(200)));
+    const rErr = readers[readers.length - 1];
+    await act(async () => rErr.onerror?.());
+    expect(dom.container.findByTestId("brush-dyn-alert")?.textContent).toContain("エラーが発生");
+
+    // disabled 切替で進行中リーダーを abort()
+    await act(async () => p2Input.onChange(makeEv(200)));
+    const rDis = readers[readers.length - 1];
+    await dom.render(
+      createElement(BrushDynamicsStudioPanel, {
+        projectId: "p_cap",
+        layerName: "l_cap",
+        disabled: true,
+      }),
+    );
+    expect(rDis.aborted).toBe(true);
+
+    // 同期例外（readAsText が throw）でも固着せずエラー通知
+    await dom.render(
+      createElement(BrushDynamicsStudioPanel, {
+        projectId: "p_cap",
+        layerName: "l_cap",
+        disabled: false,
+      }),
+    );
+    const origReadAsText = MockFileReader.prototype.readAsText;
+    MockFileReader.prototype.readAsText = () => {
+      throw new Error("sync boom");
+    };
+    await act(async () => getReactProps(mustFind("brush-dyn-file-input")).onChange(makeEv(100)));
+    MockFileReader.prototype.readAsText = origReadAsText;
+    expect(dom.container.findByTestId("brush-dyn-alert")?.textContent).toContain(
+      "開始できませんでした",
+    );
 
     // 5. blob: URL 3点検証・createObjectURL 例外・anchor.click() 例外 try/finally・失敗時成功通知抑止
     const revoked: string[] = [];

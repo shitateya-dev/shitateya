@@ -357,6 +357,7 @@ export function BrushDynamicsStudioPanel({
   };
 
   const handleExport = (format: ExportFormat) => {
+    if (disabled) return;
     let content = "";
     let mime = "text/plain;charset=utf-8";
     let ext = "txt";

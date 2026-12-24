@@ -270,9 +270,11 @@ function parseEnvelope(raw: string): {
       continue;
     }
 
+    const entryKeys = Object.keys(entry);
+    const hasUnexpectedKey = entryKeys.some((k) => k !== "presetName" && k !== "settings");
     const labelRes = validatePresetLabel(entry.presetName);
     const settingsRes = validateBrushSettingsStrict(entry.settings);
-    if (!labelRes.ok || !settingsRes.ok) {
+    if (hasUnexpectedKey || !labelRes.ok || !settingsRes.ok) {
       const def = createDefaultState();
       const bucket: InternalScopeBucket = {
         state: def,

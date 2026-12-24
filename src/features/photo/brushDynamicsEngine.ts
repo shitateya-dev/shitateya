@@ -980,7 +980,7 @@ export function simulateBrushStroke(
     cumLen.push(totalLen);
   }
 
-  const spacingStep = Math.max(1.2, settings.sizePx * (settings.spacingPct / 100));
+  const spacingStep = Math.max(0.2, settings.sizePx * (settings.spacingPct / 100));
   const rng = createMulberry32(settings.seed);
   const stamps: BrushStamp[] = [];
   let stampCapReached = false;
@@ -1483,6 +1483,8 @@ function stripInvisiblePrefix(text: string): string {
   let idx = 0;
   while (idx < text.length) {
     const code = text.charCodeAt(idx);
+    // Keep \t (0x09) and \r (0x0d) so sanitizeCsvCell catches them as formula starters
+    if (code === 0x09 || code === 0x0d) break;
     const isInvisible =
       code <= 0x20 ||
       code === 0x7f ||
@@ -1500,12 +1502,13 @@ export function validatePresetLabel(raw: unknown): ValidationResult<string> {
   if (typeof raw !== "string") {
     return { ok: false, error: "ブラシ名は文字列で指定してください。" };
   }
+  // Check raw string BEFORE trim() so leading/trailing \n / \r / \t cannot bypass control-char rejection
+  if (hasControlChar(raw) || hasLoneSurrogate(raw)) {
+    return { ok: false, error: "ブラシ名に制御文字または不正な文字は使用できません。" };
+  }
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > 40) {
     return { ok: false, error: "ブラシ名は1〜40文字で指定してください。" };
-  }
-  if (hasControlChar(trimmed) || hasLoneSurrogate(trimmed)) {
-    return { ok: false, error: "ブラシ名に制御文字または不正な文字は使用できません。" };
   }
   return { ok: true, value: trimmed };
 }
@@ -1641,6 +1644,7 @@ export function sanitizeCsvCell(raw: string | number | boolean): string {
 
   // Preserve pure negative numeric literal ONLY if no leading/trailing invisible prefix
   const isPureNeg = PURE_NEG_NUMBER_RE.test(text);
+  let needsQuotePrefix = false;
   if (!isPureNeg) {
     const firstRaw = text[0];
     const stripped = stripInvisiblePrefix(text);
@@ -1661,18 +1665,34 @@ export function sanitizeCsvCell(raw: string | number | boolean): string {
       firstEff === "\r" ||
       (firstRaw !== undefined && stripped !== text && /^-/.test(stripped))
     ) {
-      text = `'${text}`;
+      needsQuotePrefix = true;
     }
+  }
+  // Remove embedded BOMs after formula inspection so output keeps a single leading UTF-8 BOM
+  text = text.replace(/\ufeff/g, "");
+  if (needsQuotePrefix) {
+    text = `'${text}`;
   }
   return `"${text.replace(/"/g, '""')}"`;
 }
 
 function decodeBasicHtmlEntities(text: string): string {
-  return text.replace(/&#(?:x([0-9a-f]+)|([0-9]+));?/gi, (m, hex?: string, dec?: string) => {
-    const code = hex ? Number.parseInt(hex, 16) : dec ? Number.parseInt(dec, 10) : Number.NaN;
-    if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return m;
-    return String.fromCodePoint(code);
+  const namedDecoded = text.replace(/&(colon|tab|newline|nbsp);?/gi, (_m, name: string) => {
+    const lower = name.toLowerCase();
+    if (lower === "colon") return ":";
+    if (lower === "tab") return "\t";
+    if (lower === "newline") return "\n";
+    if (lower === "nbsp") return " ";
+    return "";
   });
+  return namedDecoded.replace(
+    /&#(?:x([0-9a-f]+)|([0-9]+));?/gi,
+    (m, hex?: string, dec?: string) => {
+      const code = hex ? Number.parseInt(hex, 16) : dec ? Number.parseInt(dec, 10) : Number.NaN;
+      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return m;
+      return String.fromCodePoint(code);
+    },
+  );
 }
 
 export function sanitizeMarkdownText(raw: string | number | boolean): string {
@@ -1683,16 +1703,13 @@ export function sanitizeMarkdownText(raw: string | number | boolean): string {
   let text = stripLocalPathsProtectingLeadingUrl(String(raw ?? ""));
   text = stripControlCharsToSpace(text);
 
-  // Block dangerous schemes including BOM / invisible whitespace / mixed case / HTML entity smuggling
+  // Block dangerous schemes including BOM / invisible whitespace / mixed case / numeric & named HTML entity smuggling
   const normalizedForScheme = decodeBasicHtmlEntities(text).replace(
     /[\s\u00a0\u3000\u200b-\u200d\ufeff]+/g,
     "",
   );
   if (/(?:javascript|vbscript|data|file):/i.test(normalizedForScheme)) {
-    text = text.replace(/(?:javascript|vbscript|data|file)\s*:/gi, "[blocked-scheme]");
-    if (/(?:javascript|vbscript|data|file):/i.test(normalizedForScheme)) {
-      text = "[blocked-scheme]";
-    }
+    text = "[blocked-scheme]";
   }
 
   return text.replace(/[\\|*_`<>[\]!()]/g, (ch) => `\\${ch}`);
