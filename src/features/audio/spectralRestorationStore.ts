@@ -705,12 +705,15 @@ function persistWithRollback(
     return { ok: true, error: null };
   }
 
+  let prevReadOk = false;
   let hadPrevRaw = false;
   let prevRawFromStorage: string | null = null;
   try {
     prevRawFromStorage = storage.getItem(SPECTRAL_STORAGE_KEY);
     hadPrevRaw = prevRawFromStorage !== null;
+    prevReadOk = true;
   } catch {
+    prevReadOk = false;
     hadPrevRaw = false;
     prevRawFromStorage = null;
   }
@@ -733,14 +736,26 @@ function persistWithRollback(
     else recoveryNotices[pid] = prevNotice;
     invalidateSnapshot(pid);
     try {
-      if (!hadPrevRaw) {
-        storage.removeItem(SPECTRAL_STORAGE_KEY);
-      } else if (corruptedRawSnapshot !== null) {
-        storage.setItem(SPECTRAL_STORAGE_KEY, corruptedRawSnapshot);
-      } else if (knownGoodPrevRaw !== null) {
-        storage.setItem(SPECTRAL_STORAGE_KEY, knownGoodPrevRaw);
-      } else if (prevRawFromStorage !== null) {
-        storage.setItem(SPECTRAL_STORAGE_KEY, prevRawFromStorage);
+      if (prevReadOk) {
+        if (!hadPrevRaw) {
+          storage.removeItem(SPECTRAL_STORAGE_KEY);
+        } else if (
+          prevRawFromStorage !== null &&
+          !validateSpectralRawJson(prevRawFromStorage, {
+            maxBytes: MAX_SPECTRAL_STORAGE_BYTES,
+            maxNodes: MAX_SPECTRAL_STORAGE_NODES,
+            maxDepth: MAX_SPECTRAL_STORAGE_DEPTH,
+          }).ok
+        ) {
+          // Preserve corrupted raw bytes over serialized defaults
+          storage.setItem(SPECTRAL_STORAGE_KEY, prevRawFromStorage);
+        } else if (corruptedRawSnapshot !== null) {
+          storage.setItem(SPECTRAL_STORAGE_KEY, corruptedRawSnapshot);
+        } else if (knownGoodPrevRaw !== null) {
+          storage.setItem(SPECTRAL_STORAGE_KEY, knownGoodPrevRaw);
+        } else if (prevRawFromStorage !== null) {
+          storage.setItem(SPECTRAL_STORAGE_KEY, prevRawFromStorage);
+        }
       }
     } catch {
       // Swallow rollback failure so app never crashes
@@ -824,18 +839,29 @@ function commitMutation(pid: string, nextParams: SpectralRestorationParams): Spe
   );
 }
 
+const FORBIDDEN_SNAPSHOT_OK: SpectralProjectSnapshot = Object.freeze({
+  params: Object.freeze(createDefaultSpectralParams()),
+  canUndo: false,
+  canRedo: false,
+  historyCount: 0,
+  recoveryNotice: "不正な作品 ID が指定されたため初期値を表示しています。",
+  readOnlyCacheCorrupted: false,
+});
+
+const FORBIDDEN_SNAPSHOT_RO: SpectralProjectSnapshot = Object.freeze({
+  params: Object.freeze(createDefaultSpectralParams()),
+  canUndo: false,
+  canRedo: false,
+  historyCount: 0,
+  recoveryNotice: "不正な作品 ID が指定されたため初期値を表示しています。",
+  readOnlyCacheCorrupted: true,
+});
+
 export function getSpectralProjectSnapshot(projectId?: string | null): SpectralProjectSnapshot {
   hydrateFromStorage();
   const pid = normalizeProjectId(projectId);
   if (FORBIDDEN_KEYS.has(pid)) {
-    return {
-      params: createDefaultSpectralParams(),
-      canUndo: false,
-      canRedo: false,
-      historyCount: 0,
-      recoveryNotice: "不正な作品 ID が指定されたため初期値を表示しています。",
-      readOnlyCacheCorrupted,
-    };
+    return readOnlyCacheCorrupted ? FORBIDDEN_SNAPSHOT_RO : FORBIDDEN_SNAPSHOT_OK;
   }
   const cached = snapshotCache.get(pid);
   if (cached) return cached;

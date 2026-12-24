@@ -987,12 +987,45 @@ export function stripLocalAbsolutePaths(text: string): string {
     .trim();
 }
 
+export interface SpectrogramCanvasPalette {
+  readonly bg: string;
+  readonly fg: string;
+  readonly muted: string;
+  readonly grid: string;
+  readonly accent: string;
+  readonly learn: string;
+}
+
+export function getSpectrogramCanvasPalette(
+  theme: "dark" | "light" = "dark",
+): SpectrogramCanvasPalette {
+  if (theme === "light") {
+    return {
+      bg: "#f6f8fb",
+      fg: "#0f172a",
+      muted: "#475569",
+      grid: "#cbd5e1",
+      accent: "#1d4ed8",
+      learn: "#0284c7",
+    };
+  }
+  return {
+    bg: "#101216",
+    fg: "#e6e8ec",
+    muted: "#939aa9",
+    grid: "#343841",
+    accent: "#4b8df8",
+    learn: "#38bdf8",
+  };
+}
+
 function stripLeadingInvisibleAndWs(input: string): string {
   let i = 0;
   while (i < input.length) {
     const ch = input.charCodeAt(i);
+    // Do NOT skip \t (0x09) or \r (0x0d): they are CSV formula/injection starters
     if (
-      ch <= 0x20 ||
+      (ch <= 0x20 && ch !== 0x09 && ch !== 0x0d) ||
       ch === 0x7f ||
       ch === 0x00a0 || // NBSP
       ch === 0x3000 || // fullwidth space
@@ -1094,22 +1127,28 @@ export function sanitizeMarkdownText(raw: unknown): string {
   const str = typeof raw === "string" ? raw : String(raw ?? "");
   const noPaths = stripLocalAbsolutePaths(str.replace(/\uFEFF/g, ""));
   const flat = stripControlCharsKeepNone(noPaths);
-  // Detect obfuscated schemes with stripped whitespace/control chars
+  // Detect obfuscated schemes with stripped whitespace, BOM, and control chars
   let compactForScheme = "";
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f || code === 0x00a0 || code === 0x3000) continue;
-    compactForScheme += str[i];
+  for (let i = 0; i < noPaths.length; i += 1) {
+    const code = noPaths.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f || code === 0x00a0 || code === 0x3000 || code === 0xfeff) {
+      continue;
+    }
+    compactForScheme += noPaths[i];
   }
   let working = flat;
+  DANGEROUS_SCHEME_RE.lastIndex = 0;
   if (DANGEROUS_SCHEME_RE.test(compactForScheme)) {
     DANGEROUS_SCHEME_RE.lastIndex = 0;
     working = working.replace(
-      /j[\s]*a[\s]*v[\s]*a[\s]*s[\s]*c[\s]*r[\s]*i[\s]*p[\s]*t[\s]*:/gi,
+      /j[\s\uFEFF]*a[\s\uFEFF]*v[\s\uFEFF]*a[\s\uFEFF]*s[\s\uFEFF]*c[\s\uFEFF]*r[\s\uFEFF]*i[\s\uFEFF]*p[\s\uFEFF]*t[\s\uFEFF]*:/gi,
       "[blocked]:",
     );
-    working = working.replace(/d[\s]*a[\s]*t[\s]*a[\s]*:/gi, "[blocked]:");
-    working = working.replace(/v[\s]*b[\s]*s[\s]*c[\s]*r[\s]*i[\s]*p[\s]*t[\s]*:/gi, "[blocked]:");
+    working = working.replace(/d[\s\uFEFF]*a[\s\uFEFF]*t[\s\uFEFF]*a[\s\uFEFF]*:/gi, "[blocked]:");
+    working = working.replace(
+      /v[\s\uFEFF]*b[\s\uFEFF]*s[\s\uFEFF]*c[\s\uFEFF]*r[\s\uFEFF]*i[\s\uFEFF]*p[\s\uFEFF]*t[\s\uFEFF]*:/gi,
+      "[blocked]:",
+    );
   }
   DANGEROUS_SCHEME_RE.lastIndex = 0;
   return working.replace(/[\\|<>[\]`&]/g, (ch) => {

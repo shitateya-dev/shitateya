@@ -32,6 +32,7 @@ import {
   formatFiniteOrDash,
   getHumHarmonicFrequencies,
   getSpectralPreset,
+  getSpectrogramCanvasPalette,
   SPECTRAL_DEFAULT_SAMPLE_RATE_HZ,
   SPECTRAL_DURATION_SEC,
   SPECTRAL_MAX_HARMONICS,
@@ -137,8 +138,35 @@ function clampMeterPct(value: number, maxDb: number): number {
   return Math.max(0, Math.min(100, (value / maxDb) * 100));
 }
 
+function resolveCanvasPaletteFromTheme(
+  el: HTMLElement | null,
+  theme: "dark" | "light",
+): { bg: string; fg: string; muted: string; grid: string; accent: string; learn: string } {
+  const fallback = getSpectrogramCanvasPalette(theme);
+  try {
+    if (typeof getComputedStyle !== "function") return fallback;
+    const host = el ?? (typeof document !== "undefined" ? document.documentElement : null);
+    if (!host) return fallback;
+    const style = getComputedStyle(host);
+    const read = (name: string, fb: string) => {
+      const val = style.getPropertyValue(name)?.trim();
+      return val && val.length > 0 ? val : fb;
+    };
+    return {
+      bg: read("--meter-well-bg", fallback.bg),
+      fg: read("--text-primary", fallback.fg),
+      muted: read("--text-muted", fallback.muted),
+      grid: read("--border-default", fallback.grid),
+      accent: read("--accent-focus", fallback.accent),
+      learn: read("--tone-cyan-fg", fallback.learn),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export function SpectralRestorationPanel({
-  projectId = "default",
+  projectId,
   projectName = "Shitateya作品",
   disabled = false,
   defaultOpen = false,
@@ -148,6 +176,8 @@ export function SpectralRestorationPanel({
   compact = false,
   className = "",
 }: SpectralRestorationPanelProps) {
+  const effectiveProjectId =
+    typeof projectId === "string" && projectId.trim().length > 0 ? projectId.trim() : "__default__";
   const { params, canUndo, canRedo, historyCount, recoveryNotice, readOnlyCacheCorrupted } =
     useSpectralRestorationState(projectId);
 
@@ -341,12 +371,13 @@ export function SpectralRestorationPanel({
     const plotW = Math.max(10, width - padL - padR);
     const plotH = Math.max(10, height - padT - padB);
 
-    const bgHex = theme === "light" ? "#f6f8fb" : "#101216";
-    const fgHex = theme === "light" ? "#0f172a" : "#e6e8ec";
-    const mutedHex = theme === "light" ? "#475569" : "#939aa9";
-    const gridHex = theme === "light" ? "#cbd5e1" : "#343841";
-    const accentHex = theme === "light" ? "#1d4ed8" : "#4b8df8";
-    const learnHex = theme === "light" ? "#0284c7" : "#38bdf8";
+    const palette = resolveCanvasPaletteFromTheme(rootRef.current, theme);
+    const bgHex = theme === "light" ? getSpectrogramCanvasPalette("light").bg : palette.bg;
+    const fgHex = palette.fg;
+    const mutedHex = palette.muted;
+    const gridHex = palette.grid;
+    const accentHex = palette.accent;
+    const learnHex = palette.learn;
 
     ctx.fillStyle = bgHex;
     ctx.fillRect(0, 0, width, height);
@@ -460,11 +491,13 @@ export function SpectralRestorationPanel({
           await ctx.resume();
         }
       } catch (err) {
-        if (activeCtxRef.current === ctx) activeCtxRef.current = null;
-        try {
-          Promise.resolve(ctx.close?.()).catch(() => {});
-        } catch {
-          // ignore
+        if (activeCtxRef.current === ctx) {
+          activeCtxRef.current = null;
+          try {
+            Promise.resolve(ctx.close?.()).catch(() => {});
+          } catch {
+            // ignore
+          }
         }
         if (mountedRef.current && playGenRef.current === myGen) {
           setIsPlaying(false);
@@ -477,12 +510,14 @@ export function SpectralRestorationPanel({
 
       // Generation guard after await ctx.resume()
       if (!mountedRef.current || playGenRef.current !== myGen) {
-        try {
-          Promise.resolve(ctx.close?.()).catch(() => {});
-        } catch {
-          // ignore
+        if (activeCtxRef.current === ctx) {
+          activeCtxRef.current = null;
+          try {
+            Promise.resolve(ctx.close?.()).catch(() => {});
+          } catch {
+            // ignore
+          }
         }
-        if (activeCtxRef.current === ctx) activeCtxRef.current = null;
         return;
       }
 
@@ -642,16 +677,7 @@ export function SpectralRestorationPanel({
       setErrorMsg(res.error ?? `${label}の更新に失敗しました。`);
       return;
     }
-    setDrafts((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    setInvalidFields((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
+    clearAllDrafts();
     setErrorMsg(null);
   };
 
@@ -723,23 +749,53 @@ export function SpectralRestorationPanel({
   };
 
   const handleExportJson = () => {
-    const json = exportSpectralPackJson(projectId, projectName);
-    triggerDownload(json, "application/json;charset=utf-8", `spectral-rx-${projectId}.json`);
+    const json = exportSpectralPackJson(effectiveProjectId, projectName);
+    triggerDownload(
+      json,
+      "application/json;charset=utf-8",
+      `spectral-rx-${effectiveProjectId}.json`,
+    );
   };
 
   const handleExportCsv = () => {
-    const csv = exportSpectralReportCsv({ projectId, projectName, params, result, theme });
-    triggerDownload(csv, "text/csv;charset=utf-8", `spectral-rx-report-${projectId}.csv`);
+    const csv = exportSpectralReportCsv({
+      projectId: effectiveProjectId,
+      projectName,
+      params,
+      result,
+      theme,
+    });
+    triggerDownload(csv, "text/csv;charset=utf-8", `spectral-rx-report-${effectiveProjectId}.csv`);
   };
 
   const handleExportMarkdown = () => {
-    const md = exportSpectralReportMarkdown({ projectId, projectName, params, result, theme });
-    triggerDownload(md, "text/markdown;charset=utf-8", `spectral-rx-report-${projectId}.md`);
+    const md = exportSpectralReportMarkdown({
+      projectId: effectiveProjectId,
+      projectName,
+      params,
+      result,
+      theme,
+    });
+    triggerDownload(
+      md,
+      "text/markdown;charset=utf-8",
+      `spectral-rx-report-${effectiveProjectId}.md`,
+    );
   };
 
   const handleExportSvg = () => {
-    const svg = exportSpectralReportSvg({ projectId, projectName, params, result, theme });
-    triggerDownload(svg, "image/svg+xml;charset=utf-8", `spectral-rx-spectrogram-${projectId}.svg`);
+    const svg = exportSpectralReportSvg({
+      projectId: effectiveProjectId,
+      projectName,
+      params,
+      result,
+      theme,
+    });
+    triggerDownload(
+      svg,
+      "image/svg+xml;charset=utf-8",
+      `spectral-rx-spectrogram-${effectiveProjectId}.svg`,
+    );
   };
 
   const handleFileChange = (ev: ChangeEvent<HTMLInputElement>) => {
@@ -815,9 +871,15 @@ export function SpectralRestorationPanel({
     };
 
     reader.onabort = () => {
-      if (activeReaderRef.current === reader) {
-        activeReaderRef.current = null;
+      if (
+        !mountedRef.current ||
+        readerGenRef.current !== myGen ||
+        activeReaderRef.current !== reader
+      ) {
+        return;
       }
+      activeReaderRef.current = null;
+      setErrorMsg("ファイルの読み込みが中断されました。");
     };
 
     try {
@@ -838,7 +900,6 @@ export function SpectralRestorationPanel({
       keepPresetId: true,
     });
     setPendingImport(null);
-    confirmLockRef.current = false;
     if (!res.ok) {
       setErrorMsg(res.error ?? "レシピの反映に失敗しました。");
       return;

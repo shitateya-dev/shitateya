@@ -42,6 +42,7 @@ import {
   MAX_SPECTRAL_PACK_BYTES,
   MAX_SPECTRAL_PACK_NODES,
   MAX_SPECTRAL_STORAGE_BYTES,
+  MAX_SPECTRAL_STORAGE_NODES,
   resetSpectralRestorationStoreForTesting,
   SPECTRAL_PACK_FORMAT,
   SPECTRAL_PACK_VERSION,
@@ -59,6 +60,7 @@ class MemoryStorage implements Storage {
   failSetItem = false;
   failGetItem = false;
   failReadBackMismatch = false;
+  private wroteSinceRead = false;
   failRollback = false;
   removedKeys: string[] = [];
 
@@ -73,7 +75,9 @@ class MemoryStorage implements Storage {
       throw new Error("SecurityError: storage denied");
     }
     const v = this.map.get(key) ?? null;
-    if (this.failReadBackMismatch && v !== null) {
+    const shouldCorrupt = this.failReadBackMismatch && this.wroteSinceRead && v !== null;
+    this.wroteSinceRead = false;
+    if (shouldCorrupt) {
       return `${v}_CORRUPT`;
     }
     return v;
@@ -90,10 +94,12 @@ class MemoryStorage implements Storage {
     if (this.failSetItem) throw new Error("QuotaExceededError");
     if (this.failRollback && this.failReadBackMismatch) {
       this.map.set(key, value);
+      this.wroteSinceRead = true;
       this.failSetItem = true;
       return;
     }
     this.map.set(key, value);
+    this.wroteSinceRead = true;
   }
   rawGet(key: string): string | null {
     return this.map.get(key) ?? null;
@@ -742,12 +748,49 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
       const savedAfterHeal = JSON.parse(qMem.rawGet(SPECTRAL_STORAGE_KEY) || "{}");
       expect(savedAfterHeal.__quarantined).toBeUndefined();
 
-      // 7. Pre-write combined storage 4 MiB limit enforced
-      const bigOk = validateSpectralRawJson(
-        JSON.stringify({ version: 1, projects: { p: createDefaultSpectralParams() } }),
-        { maxBytes: MAX_SPECTRAL_STORAGE_BYTES },
+      // 7. Pre-write combined storage 4 MiB / 100,000 nodes limits enforced
+      const overStorageBytes = `{"a":"${"x".repeat(MAX_SPECTRAL_STORAGE_BYTES)}"}`;
+      expect(
+        validateSpectralRawJson(overStorageBytes, {
+          maxBytes: MAX_SPECTRAL_STORAGE_BYTES,
+          maxNodes: MAX_SPECTRAL_STORAGE_NODES,
+        }).ok,
+      ).toBe(false);
+      const overStorageNodes = `[${Array(MAX_SPECTRAL_STORAGE_NODES).fill("0").join(",")}]`;
+      expect(
+        validateSpectralRawJson(overStorageNodes, {
+          maxBytes: MAX_SPECTRAL_STORAGE_BYTES,
+          maxNodes: MAX_SPECTRAL_STORAGE_NODES,
+        }).ok,
+      ).toBe(false);
+
+      // 8. Rollback: getItem exception during persist does NOT call removeItem
+      const roErrMem = new MemoryStorage();
+      env.win.localStorage = roErrMem;
+      resetSpectralRestorationStoreForTesting();
+      expect(getSpectralProjectSnapshot("pReadErr").params.reductionDb).toBe(12);
+      roErrMem.removedKeys = [];
+      roErrMem.failGetItem = true;
+      roErrMem.failSetItem = true;
+      expect(spectralRestorationActions.updateParams("pReadErr", { reductionDb: 28 }).ok).toBe(
+        false,
       );
-      expect(bigOk.ok).toBe(true);
+      expect(roErrMem.removedKeys.length).toBe(0);
+
+      // 9. Rollback: corrupted raw storage bytes preserved over knownGoodPrevRaw
+      const rawCorruptMem = new MemoryStorage();
+      env.win.localStorage = rawCorruptMem;
+      resetSpectralRestorationStoreForTesting();
+      expect(spectralRestorationActions.updateParams("pKeep", { reductionDb: 19 }).ok).toBe(true);
+      rawCorruptMem.rawSet(SPECTRAL_STORAGE_KEY, "{external-corrupt");
+      rawCorruptMem.failReadBackMismatch = true;
+      expect(spectralRestorationActions.updateParams("pKeep", { reductionDb: 27 }).ok).toBe(false);
+      expect(rawCorruptMem.rawGet(SPECTRAL_STORAGE_KEY)).toBe("{external-corrupt");
+
+      // 10. Forbidden projectId snapshot is referentially stable (no useSyncExternalStore loop)
+      const protoSnap1 = getSpectralProjectSnapshot("__proto__");
+      const protoSnap2 = getSpectralProjectSnapshot("__proto__");
+      expect(protoSnap1).toBe(protoSnap2);
     } finally {
       env.restore();
     }
@@ -838,6 +881,8 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
     expect(sanitizeCsvCell("\u00A0=SUM(A1)").startsWith("'")).toBe(true);
     expect(sanitizeCsvCell("\u3000+1+2").startsWith("'")).toBe(true);
     expect(sanitizeCsvCell("\uFEFF-1+cmd").startsWith("'")).toBe(true);
+    expect(sanitizeCsvCell("\u0001\tfoo").startsWith("'")).toBe(true);
+    expect(sanitizeCsvCell("\r=1+1").startsWith("'")).toBe(true);
     expect(sanitizeCsvCell("-12+SUM(A1)").startsWith("'")).toBe(true);
     expect(sanitizeCsvCell("--1").startsWith("'")).toBe(true);
     expect(sanitizeCsvCell("-1e999").startsWith("'")).toBe(true);
@@ -858,11 +903,13 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
     expect(csv.slice(1).includes("\uFEFF")).toBe(false);
     expect(csv.includes("/Users/secret")).toBe(false);
 
-    // Markdown single-pass escape, dangerous schemes, non-finite "—"
+    // Markdown single-pass escape, dangerous schemes (incl. embedded BOM), non-finite "—"
     const mdBad = sanitizeMarkdownText("JaVa\tScRiPt:alert(1) <script> | a\nb");
     expect(mdBad).not.toContain("<script>");
     expect(mdBad).toContain("\\|");
     expect(mdBad.toLowerCase()).toContain("\\[blocked\\]");
+    const mdBomScheme = sanitizeMarkdownText("ja\uFEFFvascript:alert(1)");
+    expect(mdBomScheme.toLowerCase()).toContain("\\[blocked\\]");
     const md = exportSpectralReportMarkdown({
       projectId: "proj1",
       projectName: "テスト案件",
@@ -1036,6 +1083,24 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
       });
       const draw100 = canvas.canvasCalls.join("|");
       expect(draw0).not.toBe(draw100);
+      await act(async () => {
+        canvas.canvasCalls = [];
+        setInputValueAndFireChange(wipeSlider, "50");
+      });
+      const draw50 = canvas.canvasCalls.join("|");
+      expect(draw50).not.toBe(draw0);
+      expect(draw50).not.toBe(draw100);
+
+      // Theme change redraws canvas with light palette
+      await act(async () => {
+        env.doc.documentElement.setAttribute("data-theme", "light");
+        canvas.canvasCalls = [];
+        setInputValueAndFireChange(wipeSlider, "49");
+      });
+      env.doc.documentElement.removeAttribute("data-theme");
+      await act(async () => {
+        setInputValueAndFireChange(wipeSlider, "50");
+      });
 
       await act(async () => {
         setInputValueAndFireChange(wipeSlider, "0");
@@ -1048,11 +1113,13 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
         requireEl(container, '[data-testid="spectral-rx-ab-after"]').click();
       });
 
-      // 4. Temporary invalid draft sets aria-invalid="true" & preserves previous valid value; single alert maintained
+      // 4. Temporary invalid draft sets aria-invalid="true" & preserves previous valid value;
+      //    changing another numeric field clears stale invalid draft across fields!
       await act(async () => {
         requireEl(container, '[data-testid="spectral-rx-learn-manual"]').click();
       });
       const startInput = requireEl(container, '[data-testid="spectral-rx-learn-start"]');
+      const endInput = requireEl(container, '[data-testid="spectral-rx-learn-end"]');
       const prevStartVal = getSpectralProjectSnapshot("dom-p1").params.learnStartSec;
       await act(async () => {
         setInputValueAndFireChange(startInput, "");
@@ -1060,6 +1127,11 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
       expect(startInput.getAttribute("aria-invalid")).toBe("true");
       expect(container.querySelectorAll('[role="alert"]').length).toBe(1);
       expect(getSpectralProjectSnapshot("dom-p1").params.learnStartSec).toBe(prevStartVal);
+      // Changing endInput to valid value clears startInput's stale invalid draft
+      await act(async () => {
+        setInputValueAndFireChange(endInput, "1.2");
+      });
+      expect(startInput.getAttribute("aria-invalid")).toBe("false");
       // Reversed start >= end rejected
       await act(async () => {
         setInputValueAndFireChange(startInput, "3.9");
@@ -1072,6 +1144,8 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
       expect(startInput.getAttribute("aria-invalid")).toBe("false");
 
       // 5. Web Audio generation guard: stop BEFORE deferred resume resolves -> source.start() NOT called
+      //    AND ctx.close() called EXACTLY ONCE (no double-close)
+      const closesBefore = audioCalls.closes;
       const previewBtn = requireEl(container, '[data-testid="spectral-rx-preview-btn"]');
       await act(async () => {
         previewBtn.click();
@@ -1087,7 +1161,7 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
         await Promise.resolve();
       });
       expect(audioCalls.starts).toBe(0);
-      expect(audioCalls.closes).toBeGreaterThanOrEqual(1);
+      expect(audioCalls.closes - closesBefore).toBe(1);
 
       // Immediate resume -> start + natural onended releases cleanly
       shouldDeferResume = false;
@@ -1100,10 +1174,54 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
         lastCreatedSource?.onended?.();
       });
 
+      // AudioContext missing / resume reject shows single role="alert"
+      await act(async () => {
+        root?.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(SpectralRestorationPanel, {
+              projectId: "dom-p2",
+              defaultOpen: true,
+              audioContextFactory: () => null,
+            }),
+          ),
+        );
+      });
+      await act(async () => {
+        requireEl(container, '[data-testid="spectral-rx-preview-btn"]').click();
+      });
+      expect(container.querySelectorAll('[role="alert"]').length).toBe(1);
+      await act(async () => {
+        root?.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(SpectralRestorationPanel, {
+              projectId: "dom-p2",
+              defaultOpen: true,
+              audioContextFactory: () =>
+                ({
+                  destination: {},
+                  resume: () => Promise.reject(new Error("resume blocked")),
+                  close: () => Promise.resolve(),
+                }) as never,
+            }),
+          ),
+        );
+      });
+      await act(async () => {
+        requireEl(container, '[data-testid="spectral-rx-preview-btn"]').click();
+        await Promise.resolve();
+      });
+      expect(container.querySelectorAll('[role="alert"]').length).toBe(1);
+      await renderPanel("dom-p2");
+
       // 6. FileReader: 0 B & 1,048,577 B rejected before readAsText; 1,048,576 B accepted; abort on switch
       const fileInput = requireEl(container, '[data-testid="spectral-rx-import-file"]');
       const fireFile = async (file: File) => {
         fileInput.files = [file];
+        fileInput.value = "picked.json";
         const props = getReactProps(fileInput);
         await act(async () => {
           (props.onChange as (ev: unknown) => void)({
@@ -1111,6 +1229,7 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
             target: fileInput,
           });
         });
+        expect(fileInput.value).toBe("");
       };
 
       await fireFile(new File([""], "empty.json", { type: "application/json" }));
@@ -1125,14 +1244,42 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
       expect(MockFileReader.instances.length).toBe(0);
       expect(container.querySelector('[role="alert"]')?.textContent).toContain("上限");
 
+      // FileReader onerror, external onabort, non-string result, whitespace-only text
+      await fireFile(new File(["{}"], "err.json", { type: "application/json" }));
+      await act(async () => {
+        MockFileReader.instances[MockFileReader.instances.length - 1].triggerError();
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("エラー");
+
+      await fireFile(new File(["{}"], "abort.json", { type: "application/json" }));
+      await act(async () => {
+        MockFileReader.instances[MockFileReader.instances.length - 1].onabort?.();
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("中断");
+
+      await fireFile(new File(["{}"], "bin.json", { type: "application/json" }));
+      await act(async () => {
+        MockFileReader.instances[MockFileReader.instances.length - 1].triggerLoad(
+          new ArrayBuffer(4),
+        );
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("テキスト形式以外");
+
+      await fireFile(new File(["   "], "blank.json", { type: "application/json" }));
+      await act(async () => {
+        MockFileReader.instances[MockFileReader.instances.length - 1].triggerLoad("   ");
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("空");
+
       // Exact 1,048,576 B enters FileReader; abort on project switch ignores late onload
+      const beforeBoundaryCount = MockFileReader.instances.length;
       await fireFile(
         new File([new Uint8Array(MAX_SPECTRAL_PACK_BYTES)], "boundary.json", {
           type: "application/json",
         }),
       );
-      expect(MockFileReader.instances.length).toBe(1);
-      const r1 = MockFileReader.instances[0];
+      expect(MockFileReader.instances.length).toBe(beforeBoundaryCount + 1);
+      const r1 = MockFileReader.instances[MockFileReader.instances.length - 1];
       await renderPanel("dom-p1");
       expect(r1.aborted).toBe(true);
       await act(async () => {
@@ -1168,16 +1315,49 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
       });
       expect(container.querySelector('[data-testid="spectral-rx-confirm-modal"]')).toBeNull();
 
-      // Re-open confirm modal -> Confirm applies atomically
+      // Cancel leaves state/history/storage unchanged
+      await fireFile(new File([packText], "cancel.json", { type: "application/json" }));
+      await act(async () => {
+        MockFileReader.instances[MockFileReader.instances.length - 1].triggerLoad(packText);
+      });
+      const histBeforeCancel = getSpectralProjectSnapshot("dom-p1").historyCount;
+      const rawBeforeCancel = storage.rawGet(SPECTRAL_STORAGE_KEY);
+      await act(async () => {
+        requireEl(container, '[data-testid="spectral-rx-confirm-cancel"]').click();
+      });
+      expect(getSpectralProjectSnapshot("dom-p1").historyCount).toBe(histBeforeCancel);
+      expect(storage.rawGet(SPECTRAL_STORAGE_KEY)).toBe(rawBeforeCancel);
+
+      // Re-open confirm modal -> Confirm applies atomically ONCE even on rapid double click
       await fireFile(new File([packText], "ok2.json", { type: "application/json" }));
       await act(async () => {
         MockFileReader.instances[MockFileReader.instances.length - 1].triggerLoad(packText);
       });
+      const histBeforeConfirm = getSpectralProjectSnapshot("dom-p1").historyCount;
       await act(async () => {
-        requireEl(container, '[data-testid="spectral-rx-confirm-apply"]').click();
+        const applyBtn = requireEl(container, '[data-testid="spectral-rx-confirm-apply"]');
+        applyBtn.click();
+        applyBtn.click();
       });
       expect(getSpectralProjectSnapshot("dom-p1").params.presetId).toBe("podcast");
       expect(getSpectralProjectSnapshot("dom-p1").params.reductionDb).toBe(22);
+      expect(getSpectralProjectSnapshot("dom-p1").historyCount).toBe(histBeforeConfirm + 1);
+
+      // Omitted projectId maps to __default__, and __proto__ renders without infinite loop
+      await act(async () => {
+        root?.render(createElement(StrictMode, null, createElement(SpectralRestorationPanel, {})));
+      });
+      expect(container.querySelector('[data-testid="spectral-restoration-panel"]')).not.toBeNull();
+      await act(async () => {
+        root?.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(SpectralRestorationPanel, { projectId: "__proto__" }),
+          ),
+        );
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("不正な作品 ID");
 
       // 7. blob: tracking & anchor.click() exception try/finally + unmount revocation
       env.doc.onAnyAnchorClick = () => {
@@ -1214,9 +1394,10 @@ describe("Issue #1279: リアルタイム・スペクトル修復＆前後比較
     );
     const themeSrc = readFileSync(resolve(repoRoot, "src/styles/theme.css"), "utf8");
 
-    // Zero disabled:opacity- (including disabled:opacity-100!), zero rgba(, zero <10px fonts
+    // Zero disabled:opacity- (including disabled:opacity-100!), zero rgba(, zero hardcoded hex, zero <10px fonts
     expect(panelSrc).not.toContain("disabled:opacity-");
     expect(panelSrc).not.toContain("rgba(");
+    expect(panelSrc).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(panelSrc).not.toMatch(/text-\[[0-9]px\]/);
 
     // Every var(--...) referenced in TSX is defined in theme.css
