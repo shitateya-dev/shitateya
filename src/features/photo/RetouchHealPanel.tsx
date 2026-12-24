@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
+import { BrushDynamicsStudioPanel } from "./BrushDynamicsStudioPanel";
 import {
   hasActiveRetouchHeal,
   type LayerRetouchHealState,
@@ -64,6 +65,7 @@ import type { RetouchBrushParamsPatch } from "./retouchHealStore";
 
 export interface RetouchHealPanelProps {
   state: LayerRetouchHealState;
+  projectId?: string;
   layerName?: string;
   paintActive: boolean;
   pickingCloneSource: boolean;
@@ -178,6 +180,7 @@ const COMPACT_BTN_ACTIVE_CLASS =
  */
 export function RetouchHealPanel({
   state,
+  projectId,
   layerName,
   paintActive,
   pickingCloneSource,
@@ -239,6 +242,7 @@ export function RetouchHealPanel({
   const [shareNotice, setShareNotice] = useState<{ kind: "info" | "error"; text: string } | null>(
     null,
   );
+  const [brushDynamicsOpen, setBrushDynamicsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -1217,6 +1221,27 @@ export function RetouchHealPanel({
           )}
         </div>
       )}
+
+      <details
+        data-testid="brush-dynamics-studio-disclosure"
+        open={brushDynamicsOpen}
+        onToggle={(e) => setBrushDynamicsOpen((e.currentTarget as HTMLDetailsElement).open)}
+        className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      >
+        <summary className="cursor-pointer select-none break-words px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+          ブラシ力学・手ぶれ補正スタジオ
+        </summary>
+        {brushDynamicsOpen && (
+          <div className="p-1">
+            <BrushDynamicsStudioPanel
+              projectId={projectId}
+              layerName={layerName}
+              disabled={disabled}
+              onRequestClose={() => setBrushDynamicsOpen(false)}
+            />
+          </div>
+        )}
+      </details>
     </section>
   );
 }
