@@ -1759,6 +1759,7 @@ function isMdInvisibleCode(code: number): boolean {
   return (
     code <= 0x1f ||
     (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00a0 ||
     code === 0x00ad ||
     code === 0x034f ||
     code === 0x1680 ||
@@ -1781,9 +1782,9 @@ function stripMdInvisibles(str: string): string {
 
 const NAMED_ENTITY_MAP: Record<string, string> = {
   colon: ":",
-  tab: " ",
-  newline: " ",
-  nbsp: " ",
+  tab: "\t",
+  newline: "\n",
+  nbsp: "\u00a0",
   amp: "&",
   lt: "<",
   gt: ">",
@@ -1791,7 +1792,8 @@ const NAMED_ENTITY_MAP: Record<string, string> = {
   apos: "'",
 };
 const HTML_ENTITY_RE = /&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|([a-zA-Z]{2,10}));?/g;
-const DANGEROUS_SCHEME_RE = /(?:javascript|vbscript|data|file)\s*:/gi;
+const DANGEROUS_SCHEME_TEST_RE = /(?:javascript|vbscript|data|file)\s*:/i;
+const DANGEROUS_SCHEME_REPLACE_RE = /(?:javascript|vbscript|data|file)\s*:/gi;
 const MD_ESCAPE_RE = /[\\|<>[\]()_`*]/g;
 
 function decodeHtmlEntitiesForCheck(str: string): string {
@@ -1821,20 +1823,26 @@ export function sanitizeMarkdownCell(raw: string): string {
   let s = stripLocalPaths(raw).replace(/[\r\n]+/g, " ");
   // Decode entities + strip invisibles + neutralize dangerous schemes in bounded loop (max 8 passes)
   let blockedHit = false;
+  let converged = false;
   for (let pass = 0; pass < 8; pass += 1) {
     const normalized = stripMdInvisibles(decodeHtmlEntitiesForCheck(s));
-    if (DANGEROUS_SCHEME_RE.test(normalized)) {
+    if (DANGEROUS_SCHEME_TEST_RE.test(normalized)) {
       blockedHit = true;
-      DANGEROUS_SCHEME_RE.lastIndex = 0;
-      s = normalized.replace(DANGEROUS_SCHEME_RE, "[blocked]:");
+      s = normalized.replace(DANGEROUS_SCHEME_REPLACE_RE, "[blocked]:");
       continue;
     }
-    if (normalized === s) break;
+    if (normalized === s) {
+      converged = true;
+      break;
+    }
     s = normalized;
   }
+  if (!converged) {
+    // Fail-closed when bounded normalization did not converge within 8 passes.
+    return "[blocked]";
+  }
   const finalCheck = stripMdInvisibles(decodeHtmlEntitiesForCheck(s));
-  DANGEROUS_SCHEME_RE.lastIndex = 0;
-  if (DANGEROUS_SCHEME_RE.test(finalCheck)) {
+  if (DANGEROUS_SCHEME_TEST_RE.test(finalCheck)) {
     return "[blocked]";
   }
   const clean = stripMdInvisibles(s);

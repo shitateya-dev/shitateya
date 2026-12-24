@@ -861,6 +861,19 @@ describe("Issue #1325: 色空間変換（CST）スタジオ — 色科学・永�
     expect(md).toContain(CST_PREVIEW_NOTICE);
     expect(md.toLowerCase()).not.toContain("javascript:");
     expect(sanitizeMarkdownCell("&#x6a;ava&colon;alert(1)")).not.toMatch(/javascript:/i);
+    expect(sanitizeMarkdownCell("java&tab;script:alert(1)")).toContain("\\[blocked\\]");
+    expect(sanitizeMarkdownCell("java&newline;script:alert(1)")).toContain("\\[blocked\\]");
+    expect(sanitizeMarkdownCell("java&nbsp;script:alert(1)")).toContain("\\[blocked\\]");
+    expect(sanitizeMarkdownCell("java\u00A0script:alert(1)")).toContain("\\[blocked\\]");
+    // 10-layer nested HTML entity encoding exceeds 8-pass limit => fail-closed "[blocked]"
+    let nestedEntity = "&#97;";
+    for (let i = 0; i < 9; i += 1) {
+      nestedEntity = nestedEntity.replace(/&/g, "&amp;");
+    }
+    const nested10 = `j${nestedEntity}vascript:alert(1)`;
+    expect(sanitizeMarkdownCell(nested10)).toBe("[blocked]");
+    // Verify subsequent call is never affected by sticky/global lastIndex
+    expect(sanitizeMarkdownCell("javascript:alert(2)")).toContain("\\[blocked\\]");
     expect(sanitizeMarkdownCell("a|b[c](d)*e_f`g")).toContain("\\|");
 
     // JSON export & round-trip
@@ -1196,6 +1209,7 @@ describe("Issue #1325: 色空間変換（CST）スタジオ — 色科学・永�
         evInput.blur();
       });
       expect(evInput.getAttribute("aria-invalid")).toBeNull();
+      expect(h.container.findAllByRole("alert")).toHaveLength(0);
     } finally {
       h.unmount();
     }

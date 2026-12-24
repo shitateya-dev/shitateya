@@ -1087,7 +1087,10 @@ export function ColorSpaceTransformStudioPanel({
                   }}
                   onBlur={() => {
                     setPeakDraft(String(params.peakNits));
-                    if (invalidField === "peak") setInvalidField(null);
+                    if (invalidField === "peak") {
+                      setInvalidField(null);
+                      setAlertError(null);
+                    }
                   }}
                   className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-panel)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none ${
                     invalidField === "peak"
@@ -1115,7 +1118,10 @@ export function ColorSpaceTransformStudioPanel({
                   }}
                   onBlur={() => {
                     setEvDraft(String(params.exposureEv));
-                    if (invalidField === "ev") setInvalidField(null);
+                    if (invalidField === "ev") {
+                      setInvalidField(null);
+                      setAlertError(null);
+                    }
                   }}
                   className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-panel)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none ${
                     invalidField === "ev"
@@ -1150,7 +1156,10 @@ export function ColorSpaceTransformStudioPanel({
                   }}
                   onBlur={() => {
                     setTempDraft(String(params.temperatureShift));
-                    if (invalidField === "temp") setInvalidField(null);
+                    if (invalidField === "temp") {
+                      setInvalidField(null);
+                      setAlertError(null);
+                    }
                   }}
                   className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-panel)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none ${
                     invalidField === "temp"
@@ -1185,7 +1194,10 @@ export function ColorSpaceTransformStudioPanel({
                   }}
                   onBlur={() => {
                     setTintDraft(String(params.tintShift));
-                    if (invalidField === "tint") setInvalidField(null);
+                    if (invalidField === "tint") {
+                      setInvalidField(null);
+                      setAlertError(null);
+                    }
                   }}
                   className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-panel)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none ${
                     invalidField === "tint"
