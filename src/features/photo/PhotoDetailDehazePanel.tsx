@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
+import { HdrBracketMergeStudioPanel } from "./HdrBracketMergeStudioPanel";
 import {
   hasActivePhotoDetailDehaze,
   hasNonZeroPhotoDetailParams,
@@ -1157,6 +1158,9 @@ export function PhotoDetailDehazePanel({
           </div>
         )}
       </div>
+
+      {/* 32-bit Multi-Exposure Bracket HDR Merge Studio (Issue #1387) */}
+      <HdrBracketMergeStudioPanel projectId={scopeKey ?? null} disabled={disabled} />
     </section>
   );
 }
