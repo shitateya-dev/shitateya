@@ -549,11 +549,56 @@ pub fn compute_auto_crop_zoom(
     }
 
     let padded = (hi * (1.0 + AUTO_CROP_SAFETY_MARGIN)).min(MAX_AUTO_CROP_ZOOM);
-    let result = if all_crop_samples_in_bounds(&geom, padded, &p)? {
+    let mut result = if all_crop_samples_in_bounds(&geom, padded, &p)? {
         padded
     } else {
         hi
     };
+
+    // Exhaustively verify every integer perimeter pixel so discrete lattice gaps
+    // on high-order non-monotonic polynomials can never leak out-of-bounds pixels.
+    let mut verified = all_perimeter_pixels_in_bounds(&geom, result, &p)?;
+    if !verified {
+        let mut grow_lo = result;
+        let mut grow_hi = (result * 1.005).min(MAX_AUTO_CROP_ZOOM);
+        let mut found = false;
+        while grow_lo < MAX_AUTO_CROP_ZOOM {
+            if all_perimeter_pixels_in_bounds(&geom, grow_hi, &p)?
+                && all_crop_samples_in_bounds(&geom, grow_hi, &p)?
+            {
+                found = true;
+                break;
+            }
+            if grow_hi >= MAX_AUTO_CROP_ZOOM {
+                break;
+            }
+            grow_lo = grow_hi;
+            grow_hi = (grow_hi * 1.02).min(MAX_AUTO_CROP_ZOOM);
+        }
+        if !found {
+            return Err(RenderError::InvalidRequest(format!(
+                "Auto-crop could not fit all perimeter pixels within source bounds up to zoom {MAX_AUTO_CROP_ZOOM}"
+            )));
+        }
+        for _ in 0..24 {
+            let mid = (grow_lo + grow_hi) * 0.5;
+            if all_perimeter_pixels_in_bounds(&geom, mid, &p)?
+                && all_crop_samples_in_bounds(&geom, mid, &p)?
+            {
+                grow_hi = mid;
+            } else {
+                grow_lo = mid;
+            }
+        }
+        result = grow_hi;
+        verified = all_perimeter_pixels_in_bounds(&geom, result, &p)?;
+    }
+    if !verified {
+        return Err(RenderError::InvalidRequest(
+            "Auto-crop perimeter verification failed".to_string(),
+        ));
+    }
+
     Ok(normalize_zero(result.max(1.0)))
 }
 
@@ -862,7 +907,7 @@ fn eval_distort_and_jacobian(
 
     let j00 = radial + x * dr_dx + 2.0 * p.p1 * y + 6.0 * p.p2 * x;
     let j01 = x * dr_dy + 2.0 * p.p1 * x + 2.0 * p.p2 * y;
-    let j10 = y * dr_dx + 2.0 * p.p1 * y + 2.0 * p.p2 * x;
+    let j10 = y * dr_dx + 2.0 * p.p1 * x + 2.0 * p.p2 * y;
     let j11 = radial + y * dr_dy + 6.0 * p.p1 * y + 2.0 * p.p2 * x;
 
     if !xd.is_finite()
@@ -962,6 +1007,56 @@ fn all_crop_samples_in_bounds(
                 return Ok(false);
             }
         }
+    }
+
+    Ok(true)
+}
+
+fn all_perimeter_pixels_in_bounds(
+    geom: &LensGeometry,
+    zoom: f64,
+    p: &LensOpticalProfile,
+) -> Result<bool, RenderError> {
+    const MAX_EXACT_PERIMETER_DIM: u32 = 32_768;
+    let max_oy = f64::from(geom.out_h - 1);
+    let max_ox = f64::from(geom.out_w - 1);
+
+    let step_x = if geom.out_w <= MAX_EXACT_PERIMETER_DIM {
+        1
+    } else {
+        geom.out_w.div_ceil(MAX_EXACT_PERIMETER_DIM)
+    };
+    let mut ox = 0_u32;
+    loop {
+        let ox_f = f64::from(ox);
+        if !check_sample_point_in_bounds(geom, ox_f, 0.0, zoom, p)?
+            || !check_sample_point_in_bounds(geom, ox_f, max_oy, zoom, p)?
+        {
+            return Ok(false);
+        }
+        if ox == geom.out_w - 1 {
+            break;
+        }
+        ox = (ox + step_x).min(geom.out_w - 1);
+    }
+
+    let step_y = if geom.out_h <= MAX_EXACT_PERIMETER_DIM {
+        1
+    } else {
+        geom.out_h.div_ceil(MAX_EXACT_PERIMETER_DIM)
+    };
+    let mut oy = 0_u32;
+    loop {
+        let oy_f = f64::from(oy);
+        if !check_sample_point_in_bounds(geom, 0.0, oy_f, zoom, p)?
+            || !check_sample_point_in_bounds(geom, max_ox, oy_f, zoom, p)?
+        {
+            return Ok(false);
+        }
+        if oy == geom.out_h - 1 {
+            break;
+        }
+        oy = (oy + step_y).min(geom.out_h - 1);
     }
 
     Ok(true)

@@ -130,6 +130,8 @@ fn s1_brown_conrady_roundtrip_identity_and_real_image_rectification() {
         (0.0, -0.45),
         (0.4, 0.3),
         (-0.5, 0.4),
+        (0.5, -0.5),
+        (-0.5, 0.5),
         (0.6, -0.45),
     ];
     let profiles = [
@@ -147,6 +149,16 @@ fn s1_brown_conrady_roundtrip_identity_and_real_image_rectification() {
             k3: -0.02,
             p1: 0.01,
             p2: -0.01,
+            ..Default::default()
+        },
+        LensOpticalProfile {
+            p1: MAX_TANGENTIAL_P,
+            p2: -MAX_TANGENTIAL_P,
+            ..Default::default()
+        },
+        LensOpticalProfile {
+            p1: -MAX_TANGENTIAL_P,
+            p2: MAX_TANGENTIAL_P,
             ..Default::default()
         },
     ];
@@ -633,6 +645,18 @@ fn s3_vignette_autocrop_anamorphic_and_filter_comparison() {
         apply_lens_optical_correction_rgba8(&grid, w, h, &non_mono).expect("nonmono");
     assert!(non_mono_res.report.auto_crop_zoom > 1.0);
     assert_eq!(non_mono_res.report.out_of_bounds_pixels, 0);
+
+    // Exhaustive perimeter verification across multiple dimensions for non-monotonic polynomial.
+    for (nw, nh) in [(200_u32, 200_u32), (400, 100), (512, 512)] {
+        let nb = vec![128_u8; (nw * nh * 4) as usize];
+        let nr =
+            apply_lens_optical_correction_rgba8(&nb, nw, nh, &non_mono).expect("nonmono extra dim");
+        assert!(nr.report.auto_crop_zoom > 1.0);
+        assert_eq!(
+            nr.report.out_of_bounds_pixels, 0,
+            "OOB leak on {nw}x{nh} non-monotonic auto_crop"
+        );
+    }
 
     let barrel_strong = apply_lens_optical_correction_rgba8(
         &grid,
