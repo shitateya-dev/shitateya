@@ -81,6 +81,7 @@ import {
   toggleLiquifyEnabled,
   undoLastLiquifyStroke,
 } from "./liquifyWarpEngine";
+import { PuppetMeshDeformStudioPanel } from "./PuppetMeshDeformStudioPanel";
 
 export interface LiquifyPanelProps {
   config: LiquifyConfig;
@@ -1602,6 +1603,7 @@ export function LiquifyPanel({
           )}
         </div>
       </details>
+      <PuppetMeshDeformStudioPanel layerName={layerName} disabled={disabled} />
     </section>
   );
 }
