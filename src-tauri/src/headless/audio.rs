@@ -5,12 +5,15 @@ use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 use shitateya_core::app::{
-    parse_checksheet_format_strict, parse_individual_stem_role_strict,
-    parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
-    parse_stem_solo_policy_strict, ProjectStemExportOptions,
+    execute_restore_voice_audio_file, parse_checksheet_format_strict,
+    parse_individual_stem_role_strict, parse_stem_ducking_mode_strict, parse_stem_preset_strict,
+    parse_stem_role_strict, parse_stem_solo_policy_strict, CoreError, ProjectStemExportOptions,
+    RestoreVoiceAudioFileRequest, RestoreWavBitDepth,
 };
 use shitateya_core::features::agent_bridge::domain::{format_missing_id_hint, AgentBridgeError};
-use shitateya_core::features::audio_dsp::domain::StemBitDepth;
+use shitateya_core::features::audio_dsp::domain::{
+    AudioDspError, PowerLineFrequency, StemBitDepth, VoiceRestorationConfig,
+};
 use shitateya_core::features::timeline::domain::{
     AudioPanKeyframe, AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe,
     BeatDetectionOptions, DuckingRule, AUDIO_PAN_EASINGS, AUDIO_REVERB_PRESETS, MAX_AUDIO_GAIN_DB,
@@ -32,6 +35,17 @@ use super::args::{
     strict_unsigned, validate_f64_range, validate_object_keys,
 };
 use super::ShitateyaMcpExecutor;
+
+pub(super) fn try_execute_stateless(
+    executor: &ShitateyaMcpExecutor<'_>,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Option<Result<Value, AgentBridgeError>> {
+    Some(match tool_name {
+        "restore_voice_audio" => executor.tool_restore_voice_audio(args),
+        _ => return None,
+    })
+}
 
 pub(super) fn try_execute(
     executor: &ShitateyaMcpExecutor<'_>,
@@ -55,6 +69,195 @@ pub(super) fn try_execute(
 }
 
 impl ShitateyaMcpExecutor<'_> {
+    fn tool_restore_voice_audio(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        validate_object_keys(
+            "restore_voice_audio",
+            args,
+            &[
+                "auto_noise_floor",
+                "auto_noise_percentile",
+                "de_esser_attack_ms",
+                "de_esser_enabled",
+                "de_esser_high_hz",
+                "de_esser_low_hz",
+                "de_esser_max_reduction_db",
+                "de_esser_ratio",
+                "de_esser_release_ms",
+                "de_esser_threshold_db",
+                "de_plosive_attack_ms",
+                "de_plosive_cutoff_hz",
+                "de_plosive_enabled",
+                "de_plosive_max_reduction_db",
+                "de_plosive_release_ms",
+                "de_plosive_threshold_db",
+                "denoise_enabled",
+                "fft_size",
+                "hum_enabled",
+                "hum_frequency_hz",
+                "hum_harmonics",
+                "hum_q",
+                "hum_stages",
+                "input_path",
+                "link_stereo_gain",
+                "noise_profile_end_sec",
+                "noise_profile_start_sec",
+                "output_bit_depth",
+                "output_path",
+                "overwrite",
+                "reduction_db",
+                "sensitivity",
+                "smoothing",
+                "spectral_floor_db",
+            ],
+        )?;
+        let input_path = PathBuf::from(required_str(args, "input_path")?);
+        let output_path = PathBuf::from(required_str(args, "output_path")?);
+        let output_bit_depth = match opt_str(args, "output_bit_depth")? {
+            Some(raw) => Some(
+                RestoreWavBitDepth::parse_strict(raw)
+                    .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?,
+            ),
+            None => None,
+        };
+
+        let mut config = VoiceRestorationConfig::default();
+        if let Some(v) = opt_bool(args, "denoise_enabled")? {
+            config.spectral_denoise.enabled = v;
+        }
+        if let Some(v) = opt_u32(args, "fft_size")? {
+            config.spectral_denoise.fft_size = v as usize;
+        }
+        if let Some(v) = opt_f64(args, "reduction_db")? {
+            config.spectral_denoise.reduction_db = v;
+        }
+        if let Some(v) = opt_f64(args, "sensitivity")? {
+            config.spectral_denoise.sensitivity = v;
+        }
+        if let Some(v) = opt_f64(args, "smoothing")? {
+            config.spectral_denoise.smoothing = v;
+        }
+        if let Some(v) = opt_f64(args, "spectral_floor_db")? {
+            config.spectral_denoise.spectral_floor_db = v;
+        }
+        if let Some(v) = opt_bool(args, "auto_noise_floor")? {
+            config.spectral_denoise.auto_noise_floor = v;
+        }
+        if let Some(v) = opt_f64(args, "auto_noise_percentile")? {
+            config.spectral_denoise.auto_noise_percentile = v;
+        }
+        if let Some(v) = opt_bool(args, "link_stereo_gain")? {
+            config.spectral_denoise.link_stereo_gain = v;
+        }
+        if let Some(v) = opt_bool(args, "hum_enabled")? {
+            config.hum_removal.enabled = v;
+        }
+        if let Some(v) = opt_u32(args, "hum_frequency_hz")? {
+            config.hum_removal.fundamental = match v {
+                50 => PowerLineFrequency::Hz50,
+                60 => PowerLineFrequency::Hz60,
+                other => {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "hum_frequency_hz は 50 または 60 を指定してください（指定値: {other}）。"
+                    )));
+                }
+            };
+        }
+        if let Some(v) = opt_u32(args, "hum_harmonics")? {
+            config.hum_removal.harmonics = u8::try_from(v).map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!("hum_harmonics が範囲外です: {v}"))
+            })?;
+        }
+        if let Some(v) = opt_f64(args, "hum_q")? {
+            config.hum_removal.q = v;
+        }
+        if let Some(v) = opt_u32(args, "hum_stages")? {
+            config.hum_removal.stages = u8::try_from(v).map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!("hum_stages が範囲外です: {v}"))
+            })?;
+        }
+        if let Some(v) = opt_bool(args, "de_plosive_enabled")? {
+            config.de_plosive.enabled = v;
+        }
+        if let Some(v) = opt_f64(args, "de_plosive_cutoff_hz")? {
+            config.de_plosive.cutoff_hz = v;
+        }
+        if let Some(v) = opt_f64(args, "de_plosive_threshold_db")? {
+            config.de_plosive.threshold_db = v;
+        }
+        if let Some(v) = opt_f64(args, "de_plosive_max_reduction_db")? {
+            config.de_plosive.max_reduction_db = v;
+        }
+        if let Some(v) = opt_f64(args, "de_plosive_attack_ms")? {
+            config.de_plosive.attack_ms = v;
+        }
+        if let Some(v) = opt_f64(args, "de_plosive_release_ms")? {
+            config.de_plosive.release_ms = v;
+        }
+        if let Some(v) = opt_bool(args, "de_esser_enabled")? {
+            config.de_esser.enabled = v;
+        }
+        if let Some(v) = opt_f64(args, "de_esser_low_hz")? {
+            config.de_esser.low_hz = v;
+        }
+        if let Some(v) = opt_f64(args, "de_esser_high_hz")? {
+            config.de_esser.high_hz = v;
+        }
+        if let Some(v) = opt_f64(args, "de_esser_threshold_db")? {
+            config.de_esser.threshold_db = v;
+        }
+        if let Some(v) = opt_f64(args, "de_esser_ratio")? {
+            config.de_esser.ratio = v;
+        }
+        if let Some(v) = opt_f64(args, "de_esser_max_reduction_db")? {
+            config.de_esser.max_reduction_db = v;
+        }
+        if let Some(v) = opt_f64(args, "de_esser_attack_ms")? {
+            config.de_esser.attack_ms = v;
+        }
+        if let Some(v) = opt_f64(args, "de_esser_release_ms")? {
+            config.de_esser.release_ms = v;
+        }
+
+        let noise_profile_start_sec = opt_f64(args, "noise_profile_start_sec")?;
+        let noise_profile_end_sec = opt_f64(args, "noise_profile_end_sec")?;
+        let overwrite = opt_bool(args, "overwrite")?.unwrap_or(false);
+
+        let req = RestoreVoiceAudioFileRequest {
+            input_path,
+            output_path,
+            config,
+            noise_profile_start_sec,
+            noise_profile_end_sec,
+            output_bit_depth,
+            overwrite,
+        };
+        let report = execute_restore_voice_audio_file(&req).map_err(|err| match err {
+            CoreError::AudioDsp(AudioDspError::InvalidConfig(msg)) => {
+                AgentBridgeError::InvalidRequest(msg)
+            }
+            other => AgentBridgeError::SyncFailure(other.to_string()),
+        })?;
+        Ok(json!({
+            "output_path": report.output_path,
+            "sample_rate_hz": report.sample_rate_hz,
+            "channels": report.channels,
+            "frames": report.frames,
+            "output_bit_depth": report.output_bit_depth,
+            "processed_stft_frames": report.processed_stft_frames,
+            "used_auto_noise_profile": report.used_auto_noise_profile,
+            "noise_profile_frames": report.noise_profile_frames,
+            "applied_hum_harmonics_hz": report.applied_hum_harmonics_hz,
+            "max_de_plosive_reduction_db": report.max_de_plosive_reduction_db,
+            "max_de_esser_reduction_db": report.max_de_esser_reduction_db,
+            "input_rms_db": report.input_rms_db,
+            "output_rms_db": report.output_rms_db,
+            "peak_db": report.peak_db,
+        }))
+    }
+
     fn tool_set_track_audio_mix(
         &self,
         project_path: &str,

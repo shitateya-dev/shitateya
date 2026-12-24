@@ -14,6 +14,7 @@ mod preview_cache_bridge;
 mod project_assets;
 mod scene3d_bridge;
 mod scene_presets_bridge;
+mod spectral_denoise_bridge;
 
 pub use audio_stems_bridge::{
     parse_checksheet_format_strict, parse_individual_stem_role_strict,
@@ -27,6 +28,10 @@ pub use content_aware_fill_bridge::{
 
 pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};
 pub use scene_presets_bridge::{ScenePresetApplicationOutcome, SubtitleDefaultPresetOutcome};
+pub use spectral_denoise_bridge::{
+    execute_restore_voice_audio_file, RestoreVoiceAudioFileReport, RestoreVoiceAudioFileRequest,
+    RestoreWavBitDepth, MAX_RESTORE_WAV_FILE_BYTES,
+};
 
 use std::path::PathBuf;
 use std::sync::Arc;

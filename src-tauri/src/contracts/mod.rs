@@ -14,6 +14,7 @@ pub mod photo;
 pub mod presets;
 pub mod project_hub;
 pub mod scene_presets;
+pub mod spectral_denoise;
 pub mod timeline;
 
 pub use agent_bridge::*;
@@ -26,4 +27,5 @@ pub use photo::*;
 pub use presets::*;
 pub use project_hub::*;
 pub use scene_presets::*;
+pub use spectral_denoise::*;
 pub use timeline::*;

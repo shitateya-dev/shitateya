@@ -31,7 +31,7 @@ fn main() {
             shitateya_lib::observability::shutdown();
             std::process::exit(code);
         }
-        Some("export-audio-stems") | Some("content-aware-fill") => {
+        Some("export-audio-stems") | Some("restore-voice") | Some("content-aware-fill") => {
             shitateya_lib::observability::init_cli();
             let code = shitateya_lib::headless::run_cli(&args[1..]);
             shitateya_lib::observability::shutdown();

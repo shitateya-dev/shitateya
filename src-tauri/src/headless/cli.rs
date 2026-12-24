@@ -33,7 +33,7 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "list-ops",
-        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 145 catalog operations without consuming MCP tokens",
+        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 146 catalog operations without consuming MCP tokens",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -89,6 +89,11 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     CliSubcommandSpec {
         name: "export-audio-stems",
         usage: "Usage: shitateya [cli] export-audio-stems --project <project.sht> --output-dir <dir> [--preset broadcast|program|web|me_international] [--stems dialogue,bgm,sfx,ambience,full_mix,me_mix] [--bit-depth 16|24] [--sample-rate <hz>] [--solo-policy ignore|respect] [--ducking-mode post|pre] [--target-lufs <db>] [--ceiling-dbtp <db>] [--no-normalize] [--no-limiter] [--role-override <track_id=role>] [--filename-template <tpl>] [--checksheet-base-name <name>] [--json]",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "restore-voice",
+        usage: "Usage: shitateya [cli] restore-voice --input <in.wav> --output <out.wav> [--bit-depth pcm16|pcm24|float32|16|24|32] [--noise-start <sec> --noise-end <sec>] [--no-denoise] [--fft-size <256..4096>] [--reduction-db <0..36>] [--sensitivity <0.5..4.0>] [--smoothing <0..0.98>] [--spectral-floor-db <-60..0>] [--no-auto-noise] [--auto-noise-percentile <0.05..0.5>] [--no-link-channels] [--hum-removal] [--hum-hz 50|60] [--hum-harmonics <1..5>] [--hum-q <5..100>] [--hum-stages <1..4>] [--de-plosive] [--de-plosive-cutoff-hz <60..200>] [--de-plosive-threshold-db <-60..0>] [--de-plosive-max-reduction-db <0..36>] [--de-plosive-attack-ms <0.2..30>] [--de-plosive-release-ms <5..300>] [--de-esser] [--de-esser-low-hz <2000..10000>] [--de-esser-high-hz <3000..16000>] [--de-esser-threshold-db <-60..0>] [--de-esser-ratio <1..12>] [--de-esser-max-reduction-db <0..36>] [--de-esser-attack-ms <0.1..20>] [--de-esser-release-ms <5..250>] [--overwrite] [--json]",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -192,7 +197,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "content-aware-fill", "bundle-projects", "extract-bundle-project"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "content-aware-fill", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -215,6 +220,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
         "export-video" => run_cli_export_video(&executor, sub_args),
         "export-audio-stems" => run_cli_export_audio_stems(&executor, sub_args, spec.usage),
+        "restore-voice" => run_cli_restore_voice(&executor, sub_args, spec.usage),
         "content-aware-fill" => run_cli_content_aware_fill(&executor, sub_args, spec.usage),
         "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
         "extract-bundle-project" => run_cli_extract_bundle_project(&executor, sub_args, spec.usage),
@@ -1513,6 +1519,239 @@ fn parse_cli_rect(raw: &str, flag: &str) -> Result<Value, String> {
     let width = parse_u32(parts[2], "width")?;
     let height = parse_u32(parts[3], "height")?;
     Ok(json!({ "x": x, "y": y, "width": width, "height": height }))
+}
+
+fn run_cli_restore_voice(executor: &ShitateyaMcpExecutor<'_>, args: &[String], usage: &str) -> i32 {
+    let mut payload = Map::new();
+    let mut input_path: Option<String> = None;
+    let mut output_path: Option<String> = None;
+    let mut as_json = false;
+
+    let parse_finite = |flag: &str, raw: &str| -> Result<f64, String> {
+        raw.parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("{flag} は有限の数値で指定してください（指定値: '{raw}'）。"))
+    };
+    let parse_u32 = |flag: &str, raw: &str| -> Result<u32, String> {
+        raw.parse::<u32>()
+            .map_err(|_| format!("{flag} は非負整数で指定してください（指定値: '{raw}'）。"))
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let take_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{flag} の値が不足しています。\n{usage}"))
+        };
+        let parsed = match args[i].as_str() {
+            "--input" => take_val(&mut i, "--input").map(|v| input_path = Some(v)),
+            "--output" => take_val(&mut i, "--output").map(|v| output_path = Some(v)),
+            "--bit-depth" => take_val(&mut i, "--bit-depth").map(|v| {
+                payload.insert("output_bit_depth".to_string(), Value::String(v));
+            }),
+            "--noise-start" => take_val(&mut i, "--noise-start")
+                .and_then(|v| parse_finite("--noise-start", &v))
+                .map(|n| {
+                    payload.insert("noise_profile_start_sec".to_string(), json!(n));
+                }),
+            "--noise-end" => take_val(&mut i, "--noise-end")
+                .and_then(|v| parse_finite("--noise-end", &v))
+                .map(|n| {
+                    payload.insert("noise_profile_end_sec".to_string(), json!(n));
+                }),
+            "--no-denoise" => {
+                payload.insert("denoise_enabled".to_string(), Value::Bool(false));
+                Ok(())
+            }
+            "--fft-size" => take_val(&mut i, "--fft-size")
+                .and_then(|v| parse_u32("--fft-size", &v))
+                .map(|n| {
+                    payload.insert("fft_size".to_string(), json!(n));
+                }),
+            "--reduction-db" => take_val(&mut i, "--reduction-db")
+                .and_then(|v| parse_finite("--reduction-db", &v))
+                .map(|n| {
+                    payload.insert("reduction_db".to_string(), json!(n));
+                }),
+            "--sensitivity" => take_val(&mut i, "--sensitivity")
+                .and_then(|v| parse_finite("--sensitivity", &v))
+                .map(|n| {
+                    payload.insert("sensitivity".to_string(), json!(n));
+                }),
+            "--smoothing" => take_val(&mut i, "--smoothing")
+                .and_then(|v| parse_finite("--smoothing", &v))
+                .map(|n| {
+                    payload.insert("smoothing".to_string(), json!(n));
+                }),
+            "--spectral-floor-db" => take_val(&mut i, "--spectral-floor-db")
+                .and_then(|v| parse_finite("--spectral-floor-db", &v))
+                .map(|n| {
+                    payload.insert("spectral_floor_db".to_string(), json!(n));
+                }),
+            "--no-auto-noise" => {
+                payload.insert("auto_noise_floor".to_string(), Value::Bool(false));
+                Ok(())
+            }
+            "--auto-noise-percentile" => take_val(&mut i, "--auto-noise-percentile")
+                .and_then(|v| parse_finite("--auto-noise-percentile", &v))
+                .map(|n| {
+                    payload.insert("auto_noise_percentile".to_string(), json!(n));
+                }),
+            "--no-link-channels" => {
+                payload.insert("link_stereo_gain".to_string(), Value::Bool(false));
+                Ok(())
+            }
+            "--hum-removal" => {
+                payload.insert("hum_enabled".to_string(), Value::Bool(true));
+                Ok(())
+            }
+            "--hum-hz" => take_val(&mut i, "--hum-hz")
+                .and_then(|v| parse_u32("--hum-hz", &v))
+                .map(|n| {
+                    payload.insert("hum_frequency_hz".to_string(), json!(n));
+                }),
+            "--hum-harmonics" => take_val(&mut i, "--hum-harmonics")
+                .and_then(|v| parse_u32("--hum-harmonics", &v))
+                .map(|n| {
+                    payload.insert("hum_harmonics".to_string(), json!(n));
+                }),
+            "--hum-q" => take_val(&mut i, "--hum-q")
+                .and_then(|v| parse_finite("--hum-q", &v))
+                .map(|n| {
+                    payload.insert("hum_q".to_string(), json!(n));
+                }),
+            "--hum-stages" => take_val(&mut i, "--hum-stages")
+                .and_then(|v| parse_u32("--hum-stages", &v))
+                .map(|n| {
+                    payload.insert("hum_stages".to_string(), json!(n));
+                }),
+            "--de-plosive" => {
+                payload.insert("de_plosive_enabled".to_string(), Value::Bool(true));
+                Ok(())
+            }
+            "--de-plosive-cutoff-hz" => take_val(&mut i, "--de-plosive-cutoff-hz")
+                .and_then(|v| parse_finite("--de-plosive-cutoff-hz", &v))
+                .map(|n| {
+                    payload.insert("de_plosive_cutoff_hz".to_string(), json!(n));
+                }),
+            "--de-plosive-threshold-db" => take_val(&mut i, "--de-plosive-threshold-db")
+                .and_then(|v| parse_finite("--de-plosive-threshold-db", &v))
+                .map(|n| {
+                    payload.insert("de_plosive_threshold_db".to_string(), json!(n));
+                }),
+            "--de-plosive-max-reduction-db" => take_val(&mut i, "--de-plosive-max-reduction-db")
+                .and_then(|v| parse_finite("--de-plosive-max-reduction-db", &v))
+                .map(|n| {
+                    payload.insert("de_plosive_max_reduction_db".to_string(), json!(n));
+                }),
+            "--de-plosive-attack-ms" => take_val(&mut i, "--de-plosive-attack-ms")
+                .and_then(|v| parse_finite("--de-plosive-attack-ms", &v))
+                .map(|n| {
+                    payload.insert("de_plosive_attack_ms".to_string(), json!(n));
+                }),
+            "--de-plosive-release-ms" => take_val(&mut i, "--de-plosive-release-ms")
+                .and_then(|v| parse_finite("--de-plosive-release-ms", &v))
+                .map(|n| {
+                    payload.insert("de_plosive_release_ms".to_string(), json!(n));
+                }),
+            "--de-esser" => {
+                payload.insert("de_esser_enabled".to_string(), Value::Bool(true));
+                Ok(())
+            }
+            "--de-esser-low-hz" => take_val(&mut i, "--de-esser-low-hz")
+                .and_then(|v| parse_finite("--de-esser-low-hz", &v))
+                .map(|n| {
+                    payload.insert("de_esser_low_hz".to_string(), json!(n));
+                }),
+            "--de-esser-high-hz" => take_val(&mut i, "--de-esser-high-hz")
+                .and_then(|v| parse_finite("--de-esser-high-hz", &v))
+                .map(|n| {
+                    payload.insert("de_esser_high_hz".to_string(), json!(n));
+                }),
+            "--de-esser-threshold-db" => take_val(&mut i, "--de-esser-threshold-db")
+                .and_then(|v| parse_finite("--de-esser-threshold-db", &v))
+                .map(|n| {
+                    payload.insert("de_esser_threshold_db".to_string(), json!(n));
+                }),
+            "--de-esser-ratio" => take_val(&mut i, "--de-esser-ratio")
+                .and_then(|v| parse_finite("--de-esser-ratio", &v))
+                .map(|n| {
+                    payload.insert("de_esser_ratio".to_string(), json!(n));
+                }),
+            "--de-esser-max-reduction-db" => take_val(&mut i, "--de-esser-max-reduction-db")
+                .and_then(|v| parse_finite("--de-esser-max-reduction-db", &v))
+                .map(|n| {
+                    payload.insert("de_esser_max_reduction_db".to_string(), json!(n));
+                }),
+            "--de-esser-attack-ms" => take_val(&mut i, "--de-esser-attack-ms")
+                .and_then(|v| parse_finite("--de-esser-attack-ms", &v))
+                .map(|n| {
+                    payload.insert("de_esser_attack_ms".to_string(), json!(n));
+                }),
+            "--de-esser-release-ms" => take_val(&mut i, "--de-esser-release-ms")
+                .and_then(|v| parse_finite("--de-esser-release-ms", &v))
+                .map(|n| {
+                    payload.insert("de_esser_release_ms".to_string(), json!(n));
+                }),
+            "--overwrite" => {
+                payload.insert("overwrite".to_string(), Value::Bool(true));
+                Ok(())
+            }
+            "--json" => {
+                as_json = true;
+                Ok(())
+            }
+            other if other.starts_with('-') => {
+                Err(format!("不明なオプション '{other}' です。\n{usage}"))
+            }
+            extra => Err(format!("想定外の位置引数 '{extra}' です。\n{usage}")),
+        };
+        if let Err(err) = parsed {
+            eprintln!("Error: {err}");
+            return 2;
+        }
+        i += 1;
+    }
+
+    let Some(input_path) = input_path else {
+        eprintln!("Error: --input <in.wav> が必須です。\n{usage}");
+        return 2;
+    };
+    let Some(output_path) = output_path else {
+        eprintln!("Error: --output <out.wav> が必須です。\n{usage}");
+        return 2;
+    };
+    payload.insert("input_path".to_string(), Value::String(input_path));
+    payload.insert("output_path".to_string(), Value::String(output_path));
+
+    match executor.execute_tool("restore_voice_audio", &Value::Object(payload)) {
+        Ok(result) => {
+            if as_json {
+                print_pretty_json(&result)
+            } else {
+                println!(
+                    "Voice restoration complete: {} ({} Hz, {} ch, {} frames, {}, stft_frames={}, in={:.2} dBFS, out={:.2} dBFS, peak={:.2} dBFS)",
+                    result["output_path"].as_str().unwrap_or(""),
+                    result["sample_rate_hz"].as_u64().unwrap_or(0),
+                    result["channels"].as_u64().unwrap_or(0),
+                    result["frames"].as_u64().unwrap_or(0),
+                    result["output_bit_depth"].as_str().unwrap_or(""),
+                    result["processed_stft_frames"].as_u64().unwrap_or(0),
+                    result["input_rms_db"].as_f64().unwrap_or(0.0),
+                    result["output_rms_db"].as_f64().unwrap_or(0.0),
+                    result["peak_db"].as_f64().unwrap_or(0.0),
+                );
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            1
+        }
+    }
 }
 
 fn run_cli_content_aware_fill(
