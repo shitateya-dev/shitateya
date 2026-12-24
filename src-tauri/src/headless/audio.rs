@@ -5,14 +5,17 @@ use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 use shitateya_core::app::{
-    execute_restore_voice_audio_file, parse_checksheet_format_strict,
-    parse_individual_stem_role_strict, parse_stem_ducking_mode_strict, parse_stem_preset_strict,
-    parse_stem_role_strict, parse_stem_solo_policy_strict, CoreError, ProjectStemExportOptions,
-    RestoreVoiceAudioFileRequest, RestoreWavBitDepth,
+    execute_pitch_time_stretch_file, execute_restore_voice_audio_file,
+    parse_checksheet_format_strict, parse_individual_stem_role_strict,
+    parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
+    parse_stem_solo_policy_strict, CoreError, PitchTimeMode, PitchTimeStretchFileRequest,
+    PitchTimeWavBitDepth, ProjectStemExportOptions, RestoreVoiceAudioFileRequest,
+    RestoreWavBitDepth,
 };
 use shitateya_core::features::agent_bridge::domain::{format_missing_id_hint, AgentBridgeError};
 use shitateya_core::features::audio_dsp::domain::{
     AudioDspError, PowerLineFrequency, StemBitDepth, VoiceRestorationConfig,
+    DEFAULT_PITCH_TIME_FFT_SIZE,
 };
 use shitateya_core::features::timeline::domain::{
     AudioPanKeyframe, AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe,
@@ -43,6 +46,7 @@ pub(super) fn try_execute_stateless(
 ) -> Option<Result<Value, AgentBridgeError>> {
     Some(match tool_name {
         "restore_voice_audio" => executor.tool_restore_voice_audio(args),
+        "audio_pitch_time_stretch" => executor.tool_audio_pitch_time_stretch(args),
         _ => return None,
     })
 }
@@ -254,6 +258,98 @@ impl ShitateyaMcpExecutor<'_> {
             "max_de_esser_reduction_db": report.max_de_esser_reduction_db,
             "input_rms_db": report.input_rms_db,
             "output_rms_db": report.output_rms_db,
+            "peak_db": report.peak_db,
+        }))
+    }
+
+    fn tool_audio_pitch_time_stretch(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        validate_object_keys(
+            "audio_pitch_time_stretch",
+            args,
+            &[
+                "dry_wet_mix",
+                "fft_size",
+                "input_path",
+                "limiter_ceiling_linear",
+                "mode",
+                "output_bit_depth",
+                "output_path",
+                "overwrite",
+                "pitch_semitones",
+                "preserve_transients",
+                "time_ratio",
+                "transient_sensitivity",
+            ],
+        )?;
+        let input_path = PathBuf::from(required_str(args, "input_path")?);
+        let output_path = PathBuf::from(required_str(args, "output_path")?);
+        let mode = match opt_str(args, "mode")? {
+            Some(raw) => PitchTimeMode::parse_strict(raw)
+                .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?,
+            None => PitchTimeMode::Auto,
+        };
+        let output_bit_depth = match opt_str(args, "output_bit_depth")? {
+            Some(raw) => Some(
+                PitchTimeWavBitDepth::parse_strict(raw)
+                    .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?,
+            ),
+            None => None,
+        };
+        let time_ratio = opt_f64(args, "time_ratio")?.unwrap_or(1.0);
+        let pitch_semitones = opt_f64(args, "pitch_semitones")?.unwrap_or(0.0);
+        let fft_size =
+            opt_u32(args, "fft_size")?.unwrap_or(DEFAULT_PITCH_TIME_FFT_SIZE as u32) as usize;
+        let preserve_transients = opt_bool(args, "preserve_transients")?.unwrap_or(true);
+        let transient_sensitivity = opt_f64(args, "transient_sensitivity")?.unwrap_or(1.5);
+        let dry_wet_mix = opt_f64(args, "dry_wet_mix")?.unwrap_or(1.0);
+        let limiter_ceiling_linear = opt_f64(args, "limiter_ceiling_linear")?;
+        let overwrite = opt_bool(args, "overwrite")?.unwrap_or(false);
+
+        let req = PitchTimeStretchFileRequest {
+            input_path,
+            output_path,
+            mode,
+            time_ratio,
+            pitch_semitones,
+            fft_size,
+            preserve_transients,
+            transient_sensitivity,
+            dry_wet_mix,
+            limiter_ceiling_linear,
+            output_bit_depth,
+            overwrite,
+        };
+        let report = execute_pitch_time_stretch_file(&req).map_err(|err| match err {
+            CoreError::AudioDsp(AudioDspError::InvalidConfig(msg)) => {
+                AgentBridgeError::InvalidRequest(msg)
+            }
+            other => AgentBridgeError::SyncFailure(other.to_string()),
+        })?;
+        Ok(json!({
+            "output_path": report.output_path,
+            "sample_rate_hz": report.sample_rate_hz,
+            "channels": report.channels,
+            "input_frames": report.input_frames,
+            "output_frames": report.output_frames,
+            "input_duration_sec": report.input_duration_sec,
+            "output_duration_sec": report.output_duration_sec,
+            "actual_time_ratio": report.actual_time_ratio,
+            "output_bit_depth": report.output_bit_depth,
+            "requested_mode": report.requested_mode,
+            "resolved_algorithm": report.resolved_algorithm,
+            "mode_selection_reason": report.mode_selection_reason,
+            "time_ratio": report.time_ratio,
+            "pitch_semitones": report.pitch_semitones,
+            "pitch_factor": report.pitch_factor,
+            "processed_frames": report.processed_frames,
+            "transient_resets": report.transient_resets,
+            "limiter_engaged": report.limiter_engaged,
+            "input_rms_db": report.input_rms_db,
+            "output_rms_db": report.output_rms_db,
+            "peak_linear": report.peak_linear,
             "peak_db": report.peak_db,
         }))
     }

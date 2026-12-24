@@ -184,7 +184,7 @@ fn scenario_mcp_four_asset_library_tools_end_to_end() {
     let app = ShitateyaApp::with_in_memory_presets().with_asset_library_dir(&lib_dir);
     let mcp = McpClient::new(&app);
 
-    // 1. tools/list in full exposure mode advertises 151 tools (148 catalog + 3 discovery meta-tools)
+    // 1. tools/list in full exposure mode advertises 152 tools (149 catalog + 3 discovery meta-tools)
     let full_session = shitateya_lib::headless::McpSession::with_exposure(
         &app,
         shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
@@ -195,7 +195,7 @@ fn scenario_mcp_four_asset_library_tools_end_to_end() {
     let tools = tools_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 151);
+    assert_eq!(tools.len(), 152);
     for expected_name in [
         "save_to_asset_library",
         "search_asset_library",

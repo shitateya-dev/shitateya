@@ -33,6 +33,7 @@ fn main() {
         }
         Some("export-audio-stems")
         | Some("restore-voice")
+        | Some("pitch-time-stretch")
         | Some("content-aware-fill")
         | Some("photo-restore")
         | Some("color-transfer") => {

@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use shitateya_core::app::{
-    execute_restore_voice_audio_file, parse_checksheet_format_strict,
-    parse_individual_stem_role_strict, parse_stem_ducking_mode_strict, parse_stem_preset_strict,
-    parse_stem_role_strict, parse_stem_solo_policy_strict, ProjectStemExportOptions,
-    RestoreVoiceAudioFileRequest, RestoreWavBitDepth,
+    execute_pitch_time_stretch_file, execute_restore_voice_audio_file,
+    parse_checksheet_format_strict, parse_individual_stem_role_strict,
+    parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
+    parse_stem_solo_policy_strict, PitchTimeMode, PitchTimeStretchFileRequest,
+    PitchTimeWavBitDepth, ProjectStemExportOptions, RestoreVoiceAudioFileRequest,
+    RestoreWavBitDepth,
 };
 use shitateya_core::features::audio_dsp::adapters::FfmpegAudioProcessor;
 use shitateya_core::features::audio_dsp::application::flows::{
@@ -19,15 +21,16 @@ use shitateya_core::features::audio_dsp::application::ports::{
 use shitateya_core::features::audio_dsp::domain::{
     builtin_audio_dsp_presets, AudioDspChain, AudioDspError, AudioDspPresetId,
     FrequencyResponsePoint, PowerLineFrequency, SpectrumBandMeasurement, StemBitDepth,
-    StemDuckingMode, StemSoloPolicy, VoiceRestorationConfig,
+    StemDuckingMode, StemSoloPolicy, VoiceRestorationConfig, DEFAULT_PITCH_TIME_FFT_SIZE,
 };
 use specta::Type;
 use tauri::State;
 
 use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
-    AppError, ExportAudioStemsInput, ExportAudioStemsResultDto, RestoreVoiceAudioInput,
-    RestoreVoiceAudioResultDto, StemCheckSheetDto, StemRenderReportDto, StemTrackClassificationDto,
+    AppError, ExportAudioStemsInput, ExportAudioStemsResultDto, PitchTimeStretchAudioInput,
+    PitchTimeStretchAudioResultDto, RestoreVoiceAudioInput, RestoreVoiceAudioResultDto,
+    StemCheckSheetDto, StemRenderReportDto, StemTrackClassificationDto,
 };
 
 const DEFAULT_CURVE_POINTS: u32 = 64;
@@ -688,6 +691,69 @@ pub async fn restore_voice_audio(
             max_de_esser_reduction_db: report.max_de_esser_reduction_db,
             input_rms_db: report.input_rms_db,
             output_rms_db: report.output_rms_db,
+            peak_db: report.peak_db,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn audio_pitch_time_stretch(
+    input: PitchTimeStretchAudioInput,
+) -> Result<PitchTimeStretchAudioResultDto, AppError> {
+    run_blocking(move || {
+        let mode = match input.mode.as_deref() {
+            Some(raw) => PitchTimeMode::parse_strict(raw).map_err(map_audio_dsp_error)?,
+            None => PitchTimeMode::Auto,
+        };
+        let output_bit_depth = match input.output_bit_depth.as_deref() {
+            Some(raw) => {
+                Some(PitchTimeWavBitDepth::parse_strict(raw).map_err(map_audio_dsp_error)?)
+            }
+            None => None,
+        };
+
+        let req = PitchTimeStretchFileRequest {
+            input_path: PathBuf::from(input.input_path),
+            output_path: PathBuf::from(input.output_path),
+            mode,
+            time_ratio: input.time_ratio.unwrap_or(1.0),
+            pitch_semitones: input.pitch_semitones.unwrap_or(0.0),
+            fft_size: input.fft_size.unwrap_or(DEFAULT_PITCH_TIME_FFT_SIZE as u32) as usize,
+            preserve_transients: input.preserve_transients.unwrap_or(true),
+            transient_sensitivity: input.transient_sensitivity.unwrap_or(1.5),
+            dry_wet_mix: input.dry_wet_mix.unwrap_or(1.0),
+            limiter_ceiling_linear: input.limiter_ceiling_linear,
+            output_bit_depth,
+            overwrite: input.overwrite.unwrap_or(false),
+        };
+        let report = execute_pitch_time_stretch_file(&req).map_err(|err| match err {
+            shitateya_core::app::CoreError::AudioDsp(dsp_err) => map_audio_dsp_error(dsp_err),
+            other => AppError::IoError(other.to_string()),
+        })?;
+        Ok(PitchTimeStretchAudioResultDto {
+            output_path: report.output_path,
+            sample_rate_hz: report.sample_rate_hz,
+            channels: report.channels,
+            input_frames: report.input_frames,
+            output_frames: report.output_frames,
+            input_duration_sec: report.input_duration_sec,
+            output_duration_sec: report.output_duration_sec,
+            actual_time_ratio: report.actual_time_ratio,
+            output_bit_depth: report.output_bit_depth,
+            requested_mode: report.requested_mode,
+            resolved_algorithm: report.resolved_algorithm,
+            mode_selection_reason: report.mode_selection_reason,
+            time_ratio: report.time_ratio,
+            pitch_semitones: report.pitch_semitones,
+            pitch_factor: report.pitch_factor,
+            processed_frames: report.processed_frames,
+            transient_resets: report.transient_resets,
+            limiter_engaged: report.limiter_engaged,
+            input_rms_db: report.input_rms_db,
+            output_rms_db: report.output_rms_db,
+            peak_linear: report.peak_linear,
             peak_db: report.peak_db,
         })
     })

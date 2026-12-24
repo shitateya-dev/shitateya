@@ -162,6 +162,7 @@ export const commands = {
 	processAudioDspFile: (input: ProcessAudioDspFileInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProcessAudioDspFileResultDto_Serialize>("process_audio_dsp_file", { input }, options),
 	exportAudioStems: (input: ExportAudioStemsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportAudioStemsResultDto_Serialize>("export_audio_stems", { input }, options),
 	restoreVoiceAudio: (input: RestoreVoiceAudioInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RestoreVoiceAudioResultDto>("restore_voice_audio", { input }, options),
+	audioPitchTimeStretch: (input: PitchTimeStretchAudioInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PitchTimeStretchAudioResultDto>("audio_pitch_time_stretch", { input }, options),
 	measureAudioDspSpectrum: (input: MeasureAudioDspSpectrumInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AudioSpectrumAnalysisDto_Serialize>("measure_audio_dsp_spectrum", { input }, options),
 	getNativeAudioStatus: (options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("get_native_audio_status", undefined, options),
 	nativeAudioStartTimeline: (input: NativeAudioStartTimelineInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<NativeAudioStatusDto_Serialize>("native_audio_start_timeline", { input }, options),
@@ -3461,6 +3462,63 @@ export type PhotoHistogramDto = {
 	luma: number[],
 	meanLuminance: number | null,
 	pixelCount: number | null,
+};
+
+export type PitchTimeStretchAudioInput = PitchTimeStretchAudioInput_Serialize | PitchTimeStretchAudioInput_Deserialize;
+
+export type PitchTimeStretchAudioInput_Deserialize = {
+	inputPath: string,
+	outputPath: string,
+	mode?: string | null,
+	timeRatio?: number | null,
+	pitchSemitones?: number | null,
+	fftSize?: number | null,
+	preserveTransients?: boolean | null,
+	transientSensitivity?: number | null,
+	dryWetMix?: number | null,
+	limiterCeilingLinear?: number | null,
+	outputBitDepth?: string | null,
+	overwrite?: boolean | null,
+};
+
+export type PitchTimeStretchAudioInput_Serialize = {
+	inputPath: string,
+	outputPath: string,
+	mode: string | null,
+	timeRatio: number | null,
+	pitchSemitones: number | null,
+	fftSize: number | null,
+	preserveTransients: boolean | null,
+	transientSensitivity: number | null,
+	dryWetMix: number | null,
+	limiterCeilingLinear: number | null,
+	outputBitDepth: string | null,
+	overwrite: boolean | null,
+};
+
+export type PitchTimeStretchAudioResultDto = {
+	outputPath: string,
+	sampleRateHz: number,
+	channels: number,
+	inputFrames: number,
+	outputFrames: number,
+	inputDurationSec: number | null,
+	outputDurationSec: number | null,
+	actualTimeRatio: number | null,
+	outputBitDepth: string,
+	requestedMode: string,
+	resolvedAlgorithm: string,
+	modeSelectionReason: string,
+	timeRatio: number | null,
+	pitchSemitones: number | null,
+	pitchFactor: number | null,
+	processedFrames: number,
+	transientResets: number,
+	limiterEngaged: boolean,
+	inputRmsDb: number | null,
+	outputRmsDb: number | null,
+	peakLinear: number | null,
+	peakDb: number | null,
 };
 
 export type PlaceCompoundClipReferenceInput = PlaceCompoundClipReferenceInput_Serialize | PlaceCompoundClipReferenceInput_Deserialize;

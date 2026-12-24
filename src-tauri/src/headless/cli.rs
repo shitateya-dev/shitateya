@@ -97,6 +97,11 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
         positional_args: &[],
     },
     CliSubcommandSpec {
+        name: "pitch-time-stretch",
+        usage: "Usage: shitateya [cli] pitch-time-stretch --input <in.wav> --output <out.wav> [--mode auto|speech_wsola|wsola|music_phase_vocoder|phase_vocoder_locked] [--time-ratio <0.25..4.0>] [--pitch-semitones <-24..24>] [--fft-size 1024|2048|4096] [--no-preserve-transients] [--transient-sensitivity <0.5..5.0>] [--dry-wet-mix <0..1>] [--limiter-ceiling-linear <0<v<=1>] [--bit-depth pcm16|pcm24|float32|16|24|32] [--overwrite] [--json]",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
         name: "content-aware-fill",
         usage: "Usage: shitateya [cli] content-aware-fill --input <in.png> --output <out.png> [--fill-mask <mask.png>] [--exclusion-mask <ex.png>] [--fill-rect x,y,w,h]... [--exclude-rect x,y,w,h]... [--patch-radius <2-15>] [--search-radius <8-256>] [--color-adaptation <0-1>] [--feather <0-8>] [--seed <u64>] [--max-iterations <n>] [--overwrite] [--json]",
         positional_args: &[],
@@ -207,7 +212,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "content-aware-fill", "photo-restore", "color-transfer", "bundle-projects", "extract-bundle-project"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "pitch-time-stretch", "content-aware-fill", "photo-restore", "color-transfer", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -231,6 +236,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         "export-video" => run_cli_export_video(&executor, sub_args),
         "export-audio-stems" => run_cli_export_audio_stems(&executor, sub_args, spec.usage),
         "restore-voice" => run_cli_restore_voice(&executor, sub_args, spec.usage),
+        "pitch-time-stretch" => run_cli_pitch_time_stretch(&executor, sub_args, spec.usage),
         "content-aware-fill" => run_cli_content_aware_fill(&executor, sub_args, spec.usage),
         "photo-restore" => run_cli_photo_restore(&executor, sub_args, spec.usage),
         "color-transfer" => run_cli_color_transfer(&executor, sub_args, spec.usage),
@@ -1752,6 +1758,163 @@ fn run_cli_restore_voice(executor: &ShitateyaMcpExecutor<'_>, args: &[String], u
                     result["frames"].as_u64().unwrap_or(0),
                     result["output_bit_depth"].as_str().unwrap_or(""),
                     result["processed_stft_frames"].as_u64().unwrap_or(0),
+                    result["input_rms_db"].as_f64().unwrap_or(0.0),
+                    result["output_rms_db"].as_f64().unwrap_or(0.0),
+                    result["peak_db"].as_f64().unwrap_or(0.0),
+                );
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            1
+        }
+    }
+}
+
+fn run_cli_pitch_time_stretch(
+    executor: &ShitateyaMcpExecutor<'_>,
+    args: &[String],
+    usage: &str,
+) -> i32 {
+    let mut payload = Map::new();
+    let mut input_path: Option<String> = None;
+    let mut output_path: Option<String> = None;
+    let mut seen_flags = std::collections::HashSet::new();
+    let mut as_json = false;
+
+    let parse_finite = |flag: &str, raw: &str| -> Result<f64, String> {
+        let v = raw
+            .parse::<f64>()
+            .map_err(|_| format!("{flag} は有限の数値で指定してください: '{raw}'"))?;
+        if !v.is_finite() {
+            return Err(format!("{flag} は有限の数値で指定してください: '{raw}'"));
+        }
+        Ok(v)
+    };
+    let parse_u32 = |flag: &str, raw: &str| -> Result<u32, String> {
+        raw.parse::<u32>()
+            .map_err(|_| format!("{flag} は非負整数で指定してください: '{raw}'"))
+    };
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let take_val = |idx: &mut usize, name: &str| -> Result<String, String> {
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{name} の値が不足しています。\n{usage}"))
+        };
+        let reject_dup =
+            |set: &mut std::collections::HashSet<String>, name: &str| -> Result<(), String> {
+                if !set.insert(name.to_string()) {
+                    return Err(format!("{name} は複数回指定できません。\n{usage}"));
+                }
+                Ok(())
+            };
+        let parsed = match flag {
+            "--input" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .map(|v| input_path = Some(v)),
+            "--output" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .map(|v| output_path = Some(v)),
+            "--mode" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .map(|v| {
+                    payload.insert("mode".to_string(), Value::String(v));
+                }),
+            "--bit-depth" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .map(|v| {
+                    payload.insert("output_bit_depth".to_string(), Value::String(v));
+                }),
+            "--time-ratio" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .and_then(|v| parse_finite(flag, &v))
+                .map(|n| {
+                    payload.insert("time_ratio".to_string(), json!(n));
+                }),
+            "--pitch-semitones" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .and_then(|v| parse_finite(flag, &v))
+                .map(|n| {
+                    payload.insert("pitch_semitones".to_string(), json!(n));
+                }),
+            "--fft-size" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .and_then(|v| parse_u32(flag, &v))
+                .map(|n| {
+                    payload.insert("fft_size".to_string(), json!(n));
+                }),
+            "--no-preserve-transients" => reject_dup(&mut seen_flags, flag).map(|_| {
+                payload.insert("preserve_transients".to_string(), Value::Bool(false));
+            }),
+            "--transient-sensitivity" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .and_then(|v| parse_finite(flag, &v))
+                .map(|n| {
+                    payload.insert("transient_sensitivity".to_string(), json!(n));
+                }),
+            "--dry-wet-mix" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .and_then(|v| parse_finite(flag, &v))
+                .map(|n| {
+                    payload.insert("dry_wet_mix".to_string(), json!(n));
+                }),
+            "--limiter-ceiling-linear" => reject_dup(&mut seen_flags, flag)
+                .and_then(|_| take_val(&mut i, flag))
+                .and_then(|v| parse_finite(flag, &v))
+                .map(|n| {
+                    payload.insert("limiter_ceiling_linear".to_string(), json!(n));
+                }),
+            "--overwrite" => reject_dup(&mut seen_flags, flag).map(|_| {
+                payload.insert("overwrite".to_string(), Value::Bool(true));
+            }),
+            "--json" => reject_dup(&mut seen_flags, flag).map(|_| {
+                as_json = true;
+            }),
+            other if other.starts_with('-') => {
+                Err(format!("不明なオプション '{other}' です。\n{usage}"))
+            }
+            extra => Err(format!("想定外の位置引数 '{extra}' です。\n{usage}")),
+        };
+        if let Err(err) = parsed {
+            eprintln!("Error: {err}");
+            return 2;
+        }
+        i += 1;
+    }
+
+    let Some(input_path) = input_path else {
+        eprintln!("Error: --input <in.wav> が必須です。\n{usage}");
+        return 2;
+    };
+    let Some(output_path) = output_path else {
+        eprintln!("Error: --output <out.wav> が必須です。\n{usage}");
+        return 2;
+    };
+    payload.insert("input_path".to_string(), Value::String(input_path));
+    payload.insert("output_path".to_string(), Value::String(output_path));
+
+    match executor.execute_tool("audio_pitch_time_stretch", &Value::Object(payload)) {
+        Ok(result) => {
+            if as_json {
+                print_pretty_json(&result)
+            } else {
+                println!(
+                    "Pitch/time stretch complete: {} ({} Hz, {} ch, {} -> {} frames, ratio={:.4}, pitch={:+.2} st, mode={} -> {}, {}, in={:.2} dBFS, out={:.2} dBFS, peak={:.2} dBFS)",
+                    result["output_path"].as_str().unwrap_or(""),
+                    result["sample_rate_hz"].as_u64().unwrap_or(0),
+                    result["channels"].as_u64().unwrap_or(0),
+                    result["input_frames"].as_u64().unwrap_or(0),
+                    result["output_frames"].as_u64().unwrap_or(0),
+                    result["actual_time_ratio"].as_f64().unwrap_or(1.0),
+                    result["pitch_semitones"].as_f64().unwrap_or(0.0),
+                    result["requested_mode"].as_str().unwrap_or(""),
+                    result["resolved_algorithm"].as_str().unwrap_or(""),
+                    result["output_bit_depth"].as_str().unwrap_or(""),
                     result["input_rms_db"].as_f64().unwrap_or(0.0),
                     result["output_rms_db"].as_f64().unwrap_or(0.0),
                     result["peak_db"].as_f64().unwrap_or(0.0),
