@@ -34,8 +34,8 @@
   - **異なる頂点数の補間方式（単一固定）**：始端 `a`・終端 `b` で `t === 0` なら `a`、`t === 1` なら `b` をそのまま返す。`0 < t < 1` かつ頂点数が異なる場合は、まず両多角形を反時計回り（CCW）へ正規化した上で、目標頂点数 `N = min(16, max(a.length, b.length))` で**周囲長等間隔リサンプリング**を行い、先頭頂点（最小 `(y, x)` に最も近い点）を基準に循環シフトして線形補間する。補間結果が自己交差・面積潰れ等の検証に落ちる場合は始端 `a` へ安全フォールバックする。
 - **アルファ合成評価（単位・基準解像度・優先順・面積率）**：
   - 画素 `(x, y)` の正規化サンプリング中心座標は `u = (x + 0.5) / width`、`v = (y + 0.5) / height`。
-  - 基準解像度は **評価グリッド短辺基準 `refSpan = Math.max(1, Math.min(width, height))`** とし、`1080px` 基準パラメータをグリッドへ換算する（`scale = refSpan / 1080`、ただしプレビュー小解像度でも効きが確認できるよう `expansionNorm = (expansionPx / 1080)`・`featherNorm = (featherPx / 1080)` を正規化距離単位へ直接換算し、`expansionPx` / `featherPx` は符号付き正規化距離 `sd`［内側正・外側負］と比較する）。
-    - 具体的には `shiftedSd = sd + expansionPx / 320`（`+32px` で正規化座標 `0.10` 膨張、`-32px` で `0.10` 収縮）、`featherWidth = featherPx / 320`（`featherPx === 0` なら `shiftedSd >= 0 ? 1 : 0`、`> 0` なら `clamp(0.5 + shiftedSd / featherWidth, 0, 1)`）。これにより `64×36` グリッドでも `1920×1080` でも同一比率で一貫して機能し、`featherPx = 24` や `expansionPx = 32` が極端な全画面塗り潰し・無効化を起こさない。
+  - 基準距離換算：符号付き正規化距離 `sd`（内側正・外側負）に対し、解像度に依存せず一貫した効きになるよう **正規化距離基準 `320`** で換算する。
+    - `shiftedSd = sd + expansionPx / 320`（`+32px` で正規化座標 `0.10` 膨張、`-32px` で `0.10` 収縮）、`featherWidth = featherPx / 320`（`featherPx === 0` なら `shiftedSd >= 0 ? 1 : 0`、`> 0` なら `clamp(0.5 + shiftedSd / featherWidth, 0, 1)`）。これにより `64×36` グリッドでも `1920×1080` でも同一比率で一貫して機能し、`featherPx = 24` や `expansionPx = 32` が極端な全画面塗り潰し・無効化を起こさない。
   - `opacityNorm = clamp(opacity, 0, 100) / 100`。
   - `inverted === true` のときは評価済み `rawMaskAlpha` を `maskAlpha = 1 - rawMaskAlpha` へ反転してから合成する。
   - `baseAlpha` 内の非有限値や `[0, 1]` 外の値は `0..1` へ安全クランプする。配列長不足（`baseAlpha.length < width * height`）、`width <= 0`、`height <= 0`、または `width * height > 262_144` の過大入力は 0 画素（全指標 `0`・例外/`NaN` なし）として扱う。
