@@ -25,6 +25,7 @@ import {
 } from "react";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import { CelSceneLightingStudioPanel } from "./CelSceneLightingStudioPanel";
 import {
   buildCellColorMap,
   type CelCharacterPalette,
@@ -1840,6 +1841,8 @@ export function CelPaletteStudioPanel({
           })}
         </div>
       </div>
+
+      <CelSceneLightingStudioPanel projectId={normProjectId} />
     </div>
   );
 }
