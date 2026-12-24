@@ -27,6 +27,7 @@ import {
 } from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import { PrintCmykPreflightStudioPanel } from "./PrintCmykPreflightStudioPanel";
 import {
   BLEND_MODE_OPTIONS,
   CENTER_MAX,
@@ -1794,6 +1795,12 @@ export function ScreentonePanel({
           </div>
         </div>
       )}
+      <PrintCmykPreflightStudioPanel
+        projectId={projectId}
+        disabled={disabled}
+        storage={storage}
+        blobRevokeGraceMs={blobRevokeGraceMs}
+      />
     </div>
   );
 }
