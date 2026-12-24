@@ -15,6 +15,7 @@ pub mod photo_restoration;
 pub mod presets;
 pub mod psd_writer;
 pub mod selection;
+pub mod skeleton_ik_skinning;
 pub mod svg_vector;
 pub mod transform;
 pub mod vector_layer;
@@ -101,6 +102,13 @@ pub use selection::{
     apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
     blend_canvas_with_selection, build_selection_mask, SelectionMask, SelectionShape,
     SelectionSpec,
+};
+pub use skeleton_ik_skinning::{
+    deform_rgba8_with_skeleton, evaluate_fk, solve_fabrik_ik, solve_two_bone_ik, validate_skeleton,
+    Affine2D, BendDirection, BoneDef, BoneWorldTransform, FabrikIkResult, Point2D, SkinningConfig,
+    SkinningFilter, SkinningReport, SkinningResult, SkinningWeightSource, TwoBoneIkResult,
+    MAX_FABRIK_CHAIN_BONES, MAX_FABRIK_ITERATIONS, MAX_FALLOFF_POWER, MAX_MESH_DIVISIONS,
+    MAX_SKELETON_BONES, MAX_SKINNING_PIXELS, MAX_SKINNING_VERTICES, MIN_FABRIK_CHAIN_BONES,
 };
 pub use svg_vector::{
     compute_svg_content_hash, is_svg_path, is_svgz_bytes, looks_like_svg_bytes, probe_svg_bytes,
