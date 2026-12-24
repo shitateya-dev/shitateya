@@ -1028,6 +1028,32 @@ fn commit_image_and_cube_atomic(
     cube_bytes: &[u8],
     overwrite: bool,
 ) -> Result<(), CoreError> {
+    commit_image_and_cube_atomic_with_rename(
+        image_excluded,
+        image_path,
+        image_bytes,
+        cube_excluded,
+        cube_path,
+        cube_bytes,
+        overwrite,
+        |from, to| fs::rename(from, to),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_image_and_cube_atomic_with_rename<F>(
+    image_excluded: &[&Path],
+    image_path: &Path,
+    image_bytes: &[u8],
+    cube_excluded: &[&Path],
+    cube_path: &Path,
+    cube_bytes: &[u8],
+    overwrite: bool,
+    mut rename_fn: F,
+) -> Result<(), CoreError>
+where
+    F: FnMut(&Path, &Path) -> io::Result<()>,
+{
     let mut cube_tmp = stage_bytes_to_temp(cube_path, cube_bytes, "cube", "出力 .cube ファイル")?;
     let mut img_tmp = stage_bytes_to_temp(image_path, image_bytes, "img", "出力画像ファイル")?;
 
@@ -1048,7 +1074,7 @@ fn commit_image_and_cube_atomic(
     let mut cube_backup: Option<TempFileGuard> = if cube_existed {
         let (bak_guard, bak_file) = create_exclusive_temp_file(cube_path, "cubebak")?;
         drop(bak_file);
-        fs::rename(cube_path, &bak_guard.path).map_err(|err| {
+        rename_fn(cube_path, &bak_guard.path).map_err(|err| {
             backend(format!(
                 "既存 .cube ファイルの退避に失敗しました: '{}' ({err})",
                 cube_path.display()
@@ -1059,7 +1085,7 @@ fn commit_image_and_cube_atomic(
         None
     };
 
-    if let Err(err) = fs::rename(&cube_tmp.path, cube_path) {
+    if let Err(err) = rename_fn(&cube_tmp.path, cube_path) {
         if let Some(ref mut bak) = cube_backup {
             if fs::rename(&bak.path, cube_path).is_ok() {
                 bak.disarm();
@@ -1072,7 +1098,7 @@ fn commit_image_and_cube_atomic(
     }
     cube_tmp.disarm();
 
-    if let Err(err) = fs::rename(&img_tmp.path, image_path) {
+    if let Err(err) = rename_fn(&img_tmp.path, image_path) {
         if let Some(ref mut bak) = cube_backup {
             if fs::rename(&bak.path, cube_path).is_ok() {
                 bak.disarm();
@@ -1299,5 +1325,97 @@ pub fn execute_color_transfer_lut_file(
                 elapsed_ms,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count_lut_tmp(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".shitateya-lut-"))
+            .count()
+    }
+
+    #[test]
+    fn two_file_commit_rolls_back_new_and_existing_cube_on_image_rename_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "shitateya-lut-rollback-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create test dir");
+
+        let src_in = dir.join("src.png");
+        fs::write(&src_in, b"src").expect("write src");
+
+        // (a) New .cube file is removed when the second (image) rename fails.
+        let new_img = dir.join("new_out.png");
+        let new_cube = dir.join("new_out.cube");
+        let res_new = commit_image_and_cube_atomic_with_rename(
+            &[src_in.as_path()],
+            &new_img,
+            b"new-img-bytes",
+            &[src_in.as_path(), new_img.as_path()],
+            &new_cube,
+            b"new-cube-bytes",
+            false,
+            |from, to| {
+                if to == new_img {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "simulated second rename failure",
+                    ))
+                } else {
+                    fs::rename(from, to)
+                }
+            },
+        );
+        assert!(res_new.is_err());
+        assert!(!new_cube.exists(), "new .cube must be rolled back");
+        assert!(!new_img.exists(), "failed image output must not appear");
+        assert_eq!(count_lut_tmp(&dir), 0, "no temp remnants allowed");
+
+        // (b) Existing .cube and image keep their exact original bytes when overwrite fails on image rename.
+        let exist_img = dir.join("exist_out.png");
+        let exist_cube = dir.join("exist_out.cube");
+        fs::write(&exist_img, b"orig-img").expect("write orig img");
+        fs::write(&exist_cube, b"orig-cube").expect("write orig cube");
+        let res_exist = commit_image_and_cube_atomic_with_rename(
+            &[src_in.as_path()],
+            &exist_img,
+            b"updated-img-bytes",
+            &[src_in.as_path(), exist_img.as_path()],
+            &exist_cube,
+            b"updated-cube-bytes",
+            true,
+            |from, to| {
+                if to == exist_img {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "simulated overwrite second rename failure",
+                    ))
+                } else {
+                    fs::rename(from, to)
+                }
+            },
+        );
+        assert!(res_exist.is_err());
+        assert_eq!(
+            fs::read(&exist_cube).expect("read restored cube"),
+            b"orig-cube",
+            "existing .cube must be restored from backup"
+        );
+        assert_eq!(
+            fs::read(&exist_img).expect("read untouched img"),
+            b"orig-img",
+            "existing image must remain untouched"
+        );
+        assert_eq!(count_lut_tmp(&dir), 0, "no temp remnants allowed");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

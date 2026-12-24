@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use shitateya_core::app::ShitateyaApp;
 use shitateya_core::features::agent_bridge::domain::{default_mcp_tools, McpToolExposureConfig};
 use shitateya_core::features::render::domain::{
-    parse_cube_lut, srgb_u8_to_cielab, MAX_CUBE_LUT_TEXT_BYTES,
+    delta_e76, parse_cube_lut, srgb_u8_to_cielab, MAX_CUBE_LUT_TEXT_BYTES,
 };
 use shitateya_core::shared::image_io::{decode_avif_bytes, encode_avif_rgba8, is_avif_bytes};
 use shitateya_lib::commands::color_transfer_lut::shitateya_color_transfer_lut;
@@ -55,7 +55,7 @@ impl Drop for TempDir {
     }
 }
 
-fn sha256_hex(path: &Path) -> Vec<u8> {
+fn read_file_bytes(path: &Path) -> Vec<u8> {
     fs::read(path).expect("read file for exact byte comparison")
 }
 
@@ -269,20 +269,28 @@ fn make_alpha_test_image(w: u32, h: u32, hidden_rgb: [u8; 3]) -> RgbaImage {
     })
 }
 
-fn mean_luma_lab(img: &RgbaImage) -> f64 {
-    let mut sum = 0.0;
+fn mean_lab(img: &RgbaImage) -> [f64; 3] {
+    let mut sum = [0.0; 3];
     let mut n = 0_u64;
     for px in img.pixels() {
         if px[3] > 0 {
-            sum += srgb_u8_to_cielab([px[0], px[1], px[2]])[0];
+            let lab = srgb_u8_to_cielab([px[0], px[1], px[2]]);
+            sum[0] += lab[0];
+            sum[1] += lab[1];
+            sum[2] += lab[2];
             n += 1;
         }
     }
     if n == 0 {
-        0.0
+        [0.0; 3]
     } else {
-        sum / (n as f64)
+        let inv = 1.0 / (n as f64);
+        [sum[0] * inv, sum[1] * inv, sum[2] * inv]
     }
+}
+
+fn chroma_dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[1] - b[1]).hypot(a[2] - b[2])
 }
 
 fn compare_visible_rgb(a: &RgbaImage, b: &RgbaImage) -> (f64, u8) {
@@ -294,8 +302,8 @@ fn compare_visible_rgb(a: &RgbaImage, b: &RgbaImage) -> (f64, u8) {
         if pa[3] == 0 {
             continue;
         }
-        for c in 0..3 {
-            let d = pa[c].abs_diff(pb[c]);
+        for (&ca, &cb) in pa.0[..3].iter().zip(&pb.0[..3]) {
+            let d = ca.abs_diff(cb);
             max_diff = max_diff.max(d);
             sum += f64::from(d);
             count += 1;
@@ -425,7 +433,7 @@ fn s1_catalog_148_discovery_and_three_way_parity() {
     assert_eq!(default_mcp_tools().len(), 148);
 
     // MCP exposure modes: compact (10, hidden), full (151), toolset color (12), core,color (19)
-    let list_req = vec![json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})];
+    let list_req = [json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})];
     let (c_code, compact, _) = run_mcp_stdio(&[], &list_req);
     assert_eq!(c_code, 0);
     let compact_tools = compact[0]["result"]["tools"].as_array().unwrap();
@@ -581,17 +589,21 @@ fn s1_catalog_148_discovery_and_three_way_parity() {
     })
     .expect("ipc succeeds");
 
-    let expected_img_hash = sha256_hex(&cli_img);
-    let expected_cube_hash = sha256_hex(&cli_cube);
+    let expected_img_hash = read_file_bytes(&cli_img);
+    let expected_cube_hash = read_file_bytes(&cli_cube);
     for (label, img_p, cube_p) in [
         ("compat", &compat_img, &compat_cube),
         ("mcp", &mcp_img, &mcp_cube),
         ("mcp_direct", &mcp_direct_img, &mcp_direct_cube),
         ("ipc", &ipc_img, &ipc_cube),
     ] {
-        assert_eq!(sha256_hex(img_p), expected_img_hash, "{label} PNG mismatch");
         assert_eq!(
-            sha256_hex(cube_p),
+            read_file_bytes(img_p),
+            expected_img_hash,
+            "{label} PNG mismatch"
+        );
+        assert_eq!(
+            read_file_bytes(cube_p),
             expected_cube_hash,
             "{label} .cube mismatch"
         );
@@ -669,9 +681,9 @@ fn s1_catalog_148_discovery_and_three_way_parity() {
     })
     .expect("apply ipc succeeds");
 
-    let expected_apply_hash = sha256_hex(&a_cli);
-    assert_eq!(sha256_hex(&a_mcp), expected_apply_hash);
-    assert_eq!(sha256_hex(&a_ipc), expected_apply_hash);
+    let expected_apply_hash = read_file_bytes(&a_cli);
+    assert_eq!(read_file_bytes(&a_mcp), expected_apply_hash);
+    assert_eq!(read_file_bytes(&a_ipc), expected_apply_hash);
     let expected_apply_rep = strip_nondeterministic(&a_cli_rep, false);
     assert_reports_equal(
         &strip_nondeterministic(&a_mcp_rep, false),
@@ -765,6 +777,25 @@ fn s2_delta_e_lut_reapply_params_and_multiformat() {
     )
     .expect("reinhard transfer");
     assert!(rh_rep["delta_e_reduction_pct"].as_f64().unwrap() >= 50.0);
+    assert!(
+        rh_rep["cov_frobenius_after"].as_f64().unwrap()
+            < rh_rep["cov_frobenius_before"].as_f64().unwrap(),
+        "reinhard covariance Frobenius distance should decrease"
+    );
+
+    let src_lab = mean_lab(&src_img);
+    let ref_lab = mean_lab(&ref_img);
+    let src_de = delta_e76(src_lab, ref_lab);
+    let ot_dec = image::open(&ot_out).unwrap().to_rgba8();
+    let rh_dec = image::open(&rh_out).unwrap().to_rgba8();
+    assert!(
+        delta_e76(mean_lab(&ot_dec), ref_lab) < src_de * 0.25,
+        "decoded ot.png mean CIELAB must move strongly toward reference"
+    );
+    assert!(
+        delta_e76(mean_lab(&rh_dec), ref_lab) < src_de * 0.25,
+        "decoded rh.png mean CIELAB must move strongly toward reference"
+    );
 
     // 2. Strict parse of 33^3 .cube, sanitized title match, tetrahedral re-apply accuracy & report
     let cube_bytes = fs::read(&ot_cube).unwrap();
@@ -848,10 +879,31 @@ fn s2_delta_e_lut_reapply_params_and_multiformat() {
     let parsed17 = parse_cube_lut(&fs::read_to_string(&cube17_path).unwrap()).unwrap();
     assert_eq!(parsed17.grid_size, 17);
     assert_eq!(parsed17.entries.len(), 17 * 17 * 17);
+    let applied17_path = tmp.join("ot17_reapplied.png");
+    let apply17_rep = mcp_call_in_process(
+        &session,
+        "shitateya_color_transfer_lut",
+        json!({
+            "source_path": src_path.to_string_lossy(),
+            "apply_cube_lut_path": cube17_path.to_string_lossy(),
+            "output_path": applied17_path.to_string_lossy(),
+        }),
+    )
+    .expect("17^3 cube reapply");
+    assert_eq!(apply17_rep["lut_grid_size"], 17);
+    assert_eq!(apply17_rep["lut_applied"], true);
+    let (mean17, max17) = compare_visible_rgb(
+        &image::open(&out17_path).unwrap().to_rgba8(),
+        &image::open(&applied17_path).unwrap().to_rgba8(),
+    );
+    assert!(
+        mean17 <= 4.0 && max17 <= 32,
+        "17^3 .cube reapply drift too high: mean={mean17:.3}, max={max17}"
+    );
 
     // 3. preserve_luminance, strength == 0.0 (identity .cube), max_gain (1 vs 16), covariance_eps
     let pl_out = tmp.join("preserve_luma.png");
-    mcp_call_in_process(
+    let pl_rep = mcp_call_in_process(
         &session,
         "shitateya_color_transfer_lut",
         json!({
@@ -862,13 +914,20 @@ fn s2_delta_e_lut_reapply_params_and_multiformat() {
         }),
     )
     .expect("preserve_luminance transfer");
-    let src_l = mean_luma_lab(&src_img);
-    let pl_l = mean_luma_lab(&image::open(&pl_out).unwrap().to_rgba8());
-    let ot_l = mean_luma_lab(&direct_img);
+    let pl_lab = mean_lab(&image::open(&pl_out).unwrap().to_rgba8());
+    let ot_l = mean_lab(&direct_img)[0];
     assert!(
-        (pl_l - src_l).abs() + 0.5 < (ot_l - src_l).abs() || (pl_l - src_l).abs() <= 1.0,
-        "preserve_luminance must hold L*: src={src_l:.2}, pl={pl_l:.2}, ot={ot_l:.2}"
+        (pl_lab[0] - src_lab[0]).abs() + 0.5 < (ot_l - src_lab[0]).abs()
+            || (pl_lab[0] - src_lab[0]).abs() <= 1.0,
+        "preserve_luminance must hold L*: src={:.2}, pl={:.2}, ot={ot_l:.2}",
+        src_lab[0],
+        pl_lab[0]
     );
+    assert!(
+        chroma_dist(pl_lab, ref_lab) < chroma_dist(src_lab, ref_lab) * 0.25,
+        "preserve_luminance must still shift (a*, b*) strongly toward reference"
+    );
+    assert!(pl_rep["mean_abs_delta_rgb"].as_f64().unwrap() > 1.0);
 
     // strength == 0.0 writes identity .cube and keeps visible pixels bit-exact
     let z_out = tmp.join("zero.png");
@@ -974,10 +1033,37 @@ fn s2_delta_e_lut_reapply_params_and_multiformat() {
     )
     .expect("eps 100.0");
     assert_ne!(
-        sha256_hex(&eps_lo_cube),
-        sha256_hex(&eps_hi_cube),
+        read_file_bytes(&eps_lo_cube),
+        read_file_bytes(&eps_hi_cube),
         "covariance_eps must measurably affect output"
     );
+
+    // Transfer mode strength == 0.0 also normalizes alpha==0 hidden RGB to [0,0,0,0]
+    let z_alpha_src = tmp.join("z_alpha_src.png");
+    let z_alpha_out = tmp.join("z_alpha_out.png");
+    let z_alpha_img = make_alpha_test_image(24, 18, [255, 0, 128]);
+    write_png(&z_alpha_src, &z_alpha_img);
+    let z_alpha_rep = mcp_call_in_process(
+        &session,
+        "shitateya_color_transfer_lut",
+        json!({
+            "source_path": z_alpha_src.to_string_lossy(),
+            "reference_path": ref_path.to_string_lossy(),
+            "output_path": z_alpha_out.to_string_lossy(),
+            "strength": 0.0,
+        }),
+    )
+    .expect("transfer strength 0.0 on alpha image");
+    assert_eq!(z_alpha_rep["mean_abs_delta_rgb"], 0.0);
+    let z_alpha_dec = image::open(&z_alpha_out).unwrap().to_rgba8();
+    for (inp, out) in z_alpha_img.pixels().zip(z_alpha_dec.pixels()) {
+        assert_eq!(out[3], inp[3]);
+        if inp[3] == 0 {
+            assert_eq!(out.0, [0, 0, 0, 0]);
+        } else {
+            assert_eq!(out.0, inp.0);
+        }
+    }
 
     // 4. Multi-format roundtrip & real decoded alpha verification
     let alpha_red = RgbaImage::from_fn(24, 24, |x, _| {
@@ -1117,8 +1203,8 @@ fn s3_straight_alpha_isolation_and_zero_normalization() {
     .expect("alpha transfer b");
 
     // Reference hidden RGB in alpha==0 must NOT affect output PNG or .cube at all
-    assert_eq!(sha256_hex(&out_a), sha256_hex(&out_b));
-    assert_eq!(sha256_hex(&cube_a), sha256_hex(&cube_b));
+    assert_eq!(read_file_bytes(&out_a), read_file_bytes(&out_b));
+    assert_eq!(read_file_bytes(&cube_a), read_file_bytes(&cube_b));
 
     assert_eq!(rep_a["alpha_preserved"], true);
     // 24x18: 8*18 transparent, 8*18 semi-transparent, 8*18 opaque
@@ -1177,13 +1263,13 @@ fn s4_invalid_inputs_security_guards_and_zero_remnants() {
 
     let existing_out = tmp.join("existing.png");
     write_png(&existing_out, &ref_img);
-    let existing_out_hash = sha256_hex(&existing_out);
+    let existing_out_hash = read_file_bytes(&existing_out);
 
     let existing_cube = tmp.join("existing.cube");
     let valid_cube_body =
         "TITLE \"Valid\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
     fs::write(&existing_cube, valid_cube_body).unwrap();
-    let existing_cube_hash = sha256_hex(&existing_cube);
+    let existing_cube_hash = read_file_bytes(&existing_cube);
 
     // Prepare disguised / mismatched / corrupt / budget-exceeding files
     let svg_p = tmp.join("fake.png");
@@ -1567,8 +1653,124 @@ fn s4_invalid_inputs_security_guards_and_zero_remnants() {
         assert_rejected(label, args);
     }
 
-    // 5. Existing output image & .cube files untouched and zero temp remnants
-    assert_eq!(sha256_hex(&existing_out), existing_out_hash);
-    assert_eq!(sha256_hex(&existing_cube), existing_cube_hash);
+    // 5. CLI & Tauri IPC rejections (including non-finite NaN / Infinity)
+    for (flag, val) in [
+        ("--strength", "NaN"),
+        ("--max-gain", "inf"),
+        ("--covariance-eps", "-inf"),
+    ] {
+        let (code, _, _) = run_cli(&[
+            "cli",
+            "color-transfer",
+            "--source",
+            valid_src.to_str().unwrap(),
+            "--reference",
+            valid_ref.to_str().unwrap(),
+            "--output",
+            existing_out.to_str().unwrap(),
+            flag,
+            val,
+            "--overwrite",
+        ]);
+        assert_eq!(code, 2, "CLI must reject non-finite {flag}={val}");
+    }
+    let (cli_trav_code, _, _) = run_cli(&[
+        "cli",
+        "color-transfer",
+        "--source",
+        &format!("{}/../src.png", tmp.path.display()),
+        "--reference",
+        valid_ref.to_str().unwrap(),
+        "--output",
+        existing_out.to_str().unwrap(),
+        "--overwrite",
+    ]);
+    assert_eq!(cli_trav_code, 1, "CLI must reject traversal");
+    let (cli_no_ov_code, _, _) = run_cli(&[
+        "cli",
+        "color-transfer",
+        "--source",
+        valid_src.to_str().unwrap(),
+        "--reference",
+        valid_ref.to_str().unwrap(),
+        "--output",
+        existing_out.to_str().unwrap(),
+    ]);
+    assert_eq!(cli_no_ov_code, 1, "CLI must reject overwrite without flag");
+
+    for (label, bad_input) in [
+        (
+            "ipc_nan_strength",
+            ColorTransferLutInput {
+                source_path: valid_src.to_string_lossy().to_string(),
+                reference_path: Some(valid_ref.to_string_lossy().to_string()),
+                apply_cube_lut_path: None,
+                output_path: existing_out.to_string_lossy().to_string(),
+                method: None,
+                strength: Some(f64::NAN),
+                preserve_luminance: None,
+                max_gain: None,
+                covariance_eps: None,
+                lut_grid_size: None,
+                output_cube_lut_path: Some(existing_cube.to_string_lossy().to_string()),
+                lut_title: None,
+                output_format: None,
+                quality: None,
+                speed: None,
+                overwrite: Some(true),
+            },
+        ),
+        (
+            "ipc_inf_max_gain",
+            ColorTransferLutInput {
+                source_path: valid_src.to_string_lossy().to_string(),
+                reference_path: Some(valid_ref.to_string_lossy().to_string()),
+                apply_cube_lut_path: None,
+                output_path: existing_out.to_string_lossy().to_string(),
+                method: None,
+                strength: None,
+                preserve_luminance: None,
+                max_gain: Some(f64::INFINITY),
+                covariance_eps: None,
+                lut_grid_size: None,
+                output_cube_lut_path: Some(existing_cube.to_string_lossy().to_string()),
+                lut_title: None,
+                output_format: None,
+                quality: None,
+                speed: None,
+                overwrite: Some(true),
+            },
+        ),
+        (
+            "ipc_traversal",
+            ColorTransferLutInput {
+                source_path: format!("{}/../src.png", tmp.path.display()),
+                reference_path: Some(valid_ref.to_string_lossy().to_string()),
+                apply_cube_lut_path: None,
+                output_path: existing_out.to_string_lossy().to_string(),
+                method: None,
+                strength: None,
+                preserve_luminance: None,
+                max_gain: None,
+                covariance_eps: None,
+                lut_grid_size: None,
+                output_cube_lut_path: None,
+                lut_title: None,
+                output_format: None,
+                quality: None,
+                speed: None,
+                overwrite: Some(true),
+            },
+        ),
+    ] {
+        assert!(
+            call_ipc(bad_input).is_err(),
+            "expected IPC rejection for {label}"
+        );
+    }
+
+    // 6. Existing output image & .cube files untouched and zero temp remnants
+    assert_eq!(read_file_bytes(&existing_out), existing_out_hash);
+    assert_eq!(read_file_bytes(&existing_cube), existing_cube_hash);
     assert_eq!(count_temp_remnants(&tmp.path), 0);
 }
