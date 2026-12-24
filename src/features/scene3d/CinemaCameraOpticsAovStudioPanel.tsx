@@ -122,6 +122,7 @@ export function CinemaCameraOpticsAovStudioPanel({
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const isMountedRef = useRef<boolean>(true);
@@ -247,16 +248,10 @@ export function CinemaCameraOpticsAovStudioPanel({
     };
   }, [abortActiveReader]);
 
-  // ボタン IME / repeat / 修飾キー誤発動ガード
+  // ボタン IME / repeat / 修飾キー誤発動ガード（keydown で preventDefault せず非遮断とし click 側で消費）
   const handleGuardKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (isBlockedActivationKey(event)) {
       blockedKeyTargetRef.current = event.currentTarget;
-      if (event.key === " " || event.key === "Enter") {
-        // 修飾キー（Ctrl/Alt/Meta）付きショートカットは絶対に preventDefault しない
-        if (!event.altKey && !event.ctrlKey && !event.metaKey) {
-          event.preventDefault();
-        }
-      }
       return;
     }
     if (event.key === "Enter" || event.key === " ") {
@@ -372,24 +367,27 @@ export function CinemaCameraOpticsAovStudioPanel({
 
   // 状態更新ラッパー（相互検証＆単一範囲チェック）
   const applyValidatedState = useCallback(
-    (nextCandidate: CinemaCameraOpticsState, recordHistory = true) => {
-      if (disabledRef.current || isProtectedRef.current) return;
+    (nextCandidate: CinemaCameraOpticsState, recordHistory = true, fieldKey?: string): boolean => {
+      if (disabledRef.current || isProtectedRef.current) return false;
       const checked = validateCinemaCameraOpticsInput(nextCandidate);
       if (!checked.ok) {
         setValidationError(checked.error);
+        setInvalidField(fieldKey ?? null);
         setStatusMessage(null);
-        return;
+        return false;
       }
       setValidationError(null);
+      setInvalidField(null);
       const res = store.commitMutation(projectId, () => checked.state, {
         recordHistory,
         storage,
       });
       if (!res.ok) {
         setOpError(res.error ?? "設定の保存に失敗しました。");
-        return;
+        return false;
       }
       setActionError(null);
+      return true;
     },
     [projectId, storage, setOpError],
   );
@@ -400,15 +398,20 @@ export function CinemaCameraOpticsAovStudioPanel({
       const num = Number(raw);
       if (!Number.isFinite(num)) {
         setValidationError("有限の数値を入力してください。");
+        setInvalidField(key);
         setStatusMessage(null);
         return;
       }
-      applyValidatedState({
-        ...state,
-        presetId: "custom",
-        [key]: num,
-        updatedAt: new Date().toISOString(),
-      });
+      applyValidatedState(
+        {
+          ...state,
+          presetId: "custom",
+          [key]: num,
+          updatedAt: new Date().toISOString(),
+        },
+        true,
+        key,
+      );
     },
     [state, applyValidatedState],
   );
@@ -417,8 +420,10 @@ export function CinemaCameraOpticsAovStudioPanel({
     (presetId: CinemaOpticsPresetId) => {
       if (disabledRef.current || isProtectedRef.current) return;
       const next = createStateFromPreset(presetId, new Date().toISOString());
-      applyValidatedState(next, true);
-      setOkStatus(`見本「${next.label}」を適用しました。`);
+      const ok = applyValidatedState(next, true);
+      if (ok) {
+        setOkStatus(`見本「${next.label}」を適用しました。`);
+      }
     },
     [applyValidatedState, setOkStatus],
   );
@@ -447,9 +452,10 @@ export function CinemaCameraOpticsAovStudioPanel({
       if (!selectedFile) return;
       if (disabledRef.current || isProtectedRef.current || !isOpenRef.current) return;
 
-      // 先行退避してから既存リーダーを中断
+      // 先行退避してから既存リーダーを中断（同期 projectId 照合用にも退避）
       fileReadGenRef.current += 1;
       const myGen = fileReadGenRef.current;
+      const myProjectId = projectIdRef.current;
       abortActiveReader();
 
       if (selectedFile.size === 0) {
@@ -475,6 +481,7 @@ export function CinemaCameraOpticsAovStudioPanel({
       reader.onload = () => {
         if (selfAbortedReadersRef.current.has(reader)) return;
         if (fileReadGenRef.current !== myGen) return;
+        if (projectIdRef.current !== myProjectId) return;
         fileReaderRef.current = null;
         if (!isMountedRef.current) return;
         setImportingFile(false);
@@ -490,6 +497,7 @@ export function CinemaCameraOpticsAovStudioPanel({
       reader.onerror = () => {
         if (selfAbortedReadersRef.current.has(reader)) return;
         if (fileReadGenRef.current !== myGen) return;
+        if (projectIdRef.current !== myProjectId) return;
         fileReaderRef.current = null;
         if (!isMountedRef.current) return;
         setImportingFile(false);
@@ -499,6 +507,7 @@ export function CinemaCameraOpticsAovStudioPanel({
       reader.onabort = () => {
         if (selfAbortedReadersRef.current.has(reader)) return;
         if (fileReadGenRef.current !== myGen) return;
+        if (projectIdRef.current !== myProjectId) return;
         fileReaderRef.current = null;
         if (!isMountedRef.current) return;
         setImportingFile(false);
@@ -660,6 +669,11 @@ export function CinemaCameraOpticsAovStudioPanel({
       ? LIGHT_SVG_PALETTE
       : DARK_SVG_PALETTE;
 
+  const fieldInvalidProps = (key: string) => ({
+    "aria-invalid": invalidField === key ? ("true" as const) : undefined,
+    "aria-describedby": invalidField === key ? `${uid}-alert` : undefined,
+  });
+
   const renderConfirmModal = () => {
     if (!confirmAction) return null;
     const isClear = confirmAction.kind === "clear-quarantine";
@@ -793,6 +807,7 @@ export function CinemaCameraOpticsAovStudioPanel({
       {/* 単一 role="alert" 排他＋ role="status" */}
       {activeAlertMessage && (
         <div
+          id={`${uid}-alert`}
           role="alert"
           data-testid="cinema-cam-optics-alert"
           className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
@@ -919,6 +934,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={OPTICS_FIELD_RANGES.focalLengthMm.max}
                   step={1}
                   disabled={disabled || isProtected}
+                  {...fieldInvalidProps("focalLengthMm")}
                   value={state.focalLengthMm}
                   onChange={(e) => handleFieldNumberChange("focalLengthMm", e.currentTarget.value)}
                   className="st-range w-full"
@@ -937,6 +953,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={OPTICS_FIELD_RANGES.apertureFStop.max}
                   step={0.1}
                   disabled={disabled || isProtected}
+                  {...fieldInvalidProps("apertureFStop")}
                   value={state.apertureFStop}
                   onChange={(e) => handleFieldNumberChange("apertureFStop", e.currentTarget.value)}
                   className="st-range w-full"
@@ -958,6 +975,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                   )}
                   step={0.1}
                   disabled={disabled || isProtected}
+                  {...fieldInvalidProps("focusDistanceM")}
                   value={state.focusDistanceM}
                   onChange={(e) => handleFieldNumberChange("focusDistanceM", e.currentTarget.value)}
                   className="st-range w-full"
@@ -978,6 +996,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={OPTICS_FIELD_RANGES.backgroundDistanceM.max}
                   step={0.5}
                   disabled={disabled || isProtected}
+                  {...fieldInvalidProps("backgroundDistanceM")}
                   value={state.backgroundDistanceM}
                   onChange={(e) =>
                     handleFieldNumberChange("backgroundDistanceM", e.currentTarget.value)
@@ -1023,6 +1042,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                       max={300}
                       step={1}
                       disabled={disabled || isProtected}
+                      {...fieldInvalidProps("dollyBaseFocalMm")}
                       value={state.dollyBaseFocalMm}
                       onChange={(e) =>
                         handleFieldNumberChange("dollyBaseFocalMm", e.currentTarget.value)
@@ -1044,6 +1064,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                       max={Math.min(100, Math.max(1, state.backgroundDistanceM - 0.5))}
                       step={0.5}
                       disabled={disabled || isProtected}
+                      {...fieldInvalidProps("dollyBaseDistanceM")}
                       value={state.dollyBaseDistanceM}
                       onChange={(e) =>
                         handleFieldNumberChange("dollyBaseDistanceM", e.currentTarget.value)
@@ -1223,6 +1244,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={2}
                   step={0.05}
                   disabled={disabled || isProtected}
+                  {...fieldInvalidProps("aovDiffuseWeight")}
                   value={state.aovDiffuseWeight}
                   onChange={(e) =>
                     handleFieldNumberChange("aovDiffuseWeight", e.currentTarget.value)
@@ -1244,6 +1266,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={2}
                   step={0.05}
                   disabled={disabled || isProtected}
+                  {...fieldInvalidProps("aovSpecularWeight")}
                   value={state.aovSpecularWeight}
                   onChange={(e) =>
                     handleFieldNumberChange("aovSpecularWeight", e.currentTarget.value)
@@ -1265,6 +1288,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={2}
                   step={0.05}
                   disabled={disabled || isProtected}
+                  {...fieldInvalidProps("aovEmissionWeight")}
                   value={state.aovEmissionWeight}
                   onChange={(e) =>
                     handleFieldNumberChange("aovEmissionWeight", e.currentTarget.value)
@@ -1284,6 +1308,7 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={1}
                   step={0.05}
                   disabled={disabled || isProtected}
+                  {...fieldInvalidProps("aovAoStrength")}
                   value={state.aovAoStrength}
                   onChange={(e) => handleFieldNumberChange("aovAoStrength", e.currentTarget.value)}
                   className="st-range w-full"
@@ -1301,12 +1326,33 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={Math.min(100, Math.max(1, state.zFogFarM - 0.5))}
                   step={0.5}
                   disabled={disabled || isProtected}
+                  aria-invalid={invalidField === "zFogNearM" ? "true" : undefined}
+                  aria-describedby={invalidField === "zFogNearM" ? `${uid}-alert` : undefined}
                   value={state.zFogNearM}
                   onChange={(e) => handleFieldNumberChange("zFogNearM", e.currentTarget.value)}
                   className="st-range w-full"
                 />
               </label>
               <label className="block space-y-0.5">
+                <span className="flex justify-between text-[var(--text-secondary)]">
+                  <span>フォグ終了</span>
+                  <span className="font-mono tabular-nums">{state.zFogFarM.toFixed(1)}m</span>
+                </span>
+                <input
+                  data-testid="cinema-cam-optics-fog-far"
+                  type="range"
+                  min={1.0}
+                  max={300.0}
+                  step={1.0}
+                  disabled={disabled || isProtected}
+                  aria-invalid={invalidField === "zFogFarM" ? "true" : undefined}
+                  aria-describedby={invalidField === "zFogFarM" ? `${uid}-alert` : undefined}
+                  value={state.zFogFarM}
+                  onChange={(e) => handleFieldNumberChange("zFogFarM", e.currentTarget.value)}
+                  className="st-range w-full"
+                />
+              </label>
+              <label className="col-span-2 block space-y-0.5">
                 <span className="flex justify-between text-[var(--text-secondary)]">
                   <span>フォグ密度</span>
                   <span className="font-mono tabular-nums">{state.zFogDensity.toFixed(2)}</span>
@@ -1318,6 +1364,8 @@ export function CinemaCameraOpticsAovStudioPanel({
                   max={1}
                   step={0.05}
                   disabled={disabled || isProtected}
+                  aria-invalid={invalidField === "zFogDensity" ? "true" : undefined}
+                  aria-describedby={invalidField === "zFogDensity" ? `${uid}-alert` : undefined}
                   value={state.zFogDensity}
                   onChange={(e) => handleFieldNumberChange("zFogDensity", e.currentTarget.value)}
                   className="st-range w-full"

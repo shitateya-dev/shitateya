@@ -457,8 +457,8 @@ export function validateOpticsLabel(
   }
   for (let i = 0; i < raw.length; i += 1) {
     const code = raw.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return { ok: false, error: "ラベルに制御文字は使用できません。" };
+    if (code <= 0x1f || code === 0x7f || code === 0xfeff) {
+      return { ok: false, error: "ラベルに制御文字・BOM は使用できません。" };
     }
     if (code >= 0xd800 && code <= 0xdbff) {
       if (i + 1 >= raw.length) {
@@ -978,9 +978,11 @@ export function buildOpticsFrustumDofSvg(
         ? p.warn
         : p.ok;
 
+  // SVG テキストは常に XML 5 文字エスケープ（label 含む属性値とテキストの二重安全性）
   const labelText = escapeXml(
     `${evalResult.sensor.shortLabel} ${svgNum(state.focalLengthMm, 0)}mm f/${svgNum(state.apertureFStop, 1)} | HFOV ${svgNum(evalResult.hfovDeg, 1)}°`,
   );
+  const titleText = escapeXml(state.label);
   const dofText = escapeXml(
     evalResult.farFocusInfinite
       ? `DoF: ${fmtSafe(evalResult.nearFocusM, 2)}m - ∞`
@@ -996,6 +998,7 @@ export function buildOpticsFrustumDofSvg(
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${escapeXml("俯瞰カメラ視錐台と被写界深度図")}">`,
+    `<title>${titleText}</title>`,
     `<rect x="0" y="0" width="${w}" height="${h}" fill="${p.bg}" rx="4"/>`,
     `<rect x="6" y="6" width="${w - 12}" height="${h - 12}" fill="${p.surface}" stroke="${p.border}" stroke-width="1" rx="3"/>`,
     `<text x="14" y="21" fill="${p.textPrimary}" font-size="10" font-weight="600" font-family="sans-serif">${labelText}</text>`,
@@ -1262,7 +1265,10 @@ export function validateStrictJsonText(
           if (isKey) {
             fail("JSON キー内に短縮制御文字エスケープは許可されていません。");
           }
-          fail("JSON 文字列内に制御文字エスケープは許可されていません。");
+          // 値（例: 隔離レコードの整形済み rawPayload）では RFC 8259 の \n / \r / \t を復号許可する
+          if (esc === 0x6e) out += "\n";
+          else if (esc === 0x72) out += "\r";
+          else out += "\t";
         } else if (esc === 0x75) {
           const code = parseHex4();
           if (code === 0xfeff) {
@@ -1635,7 +1641,7 @@ export function parseCinemaCameraOpticsJsonPack(
 
 // 単一パス /gi でローカルパス（file:// 含む）を除去しつつ https?://・v1.0・1/2・f/1.4・1/48s を保持
 const LOCAL_PATH_SINGLE_PASS_RE =
-  /https?:\/\/[^\s"'<>|]+|file:\/\/[^\s"'<>]*|\\\\[^\s"'<>\\/]+\\[^\s"'<>\\/]+(?:\\[^\s"'<>|]*)?|[A-Za-z]:\\(?:[^\s"'<>|]+\\)*[^\s"'<>|]*|[A-Za-z]:\/(?:[^\s"'<>|]+\/)*[^\s"'<>|]*|(?<![A-Za-z0-9:/])\/(?:Users|home|tmp|var|private|opt|etc)\/[^\s"'<>|,;)]+/gi;
+  /https?:\/\/[^\s"'<>|]+|file:\/\/[^\s"'<>]*|\\\\[^\s"'<>\\/]+\\[^\s"'<>\\/]+(?:\\[^\s"'<>|]*)?|(?<![A-Za-z0-9])[A-Za-z]:\\(?:[^\s"'<>|]+\\)*[^\s"'<>|]*|(?<![A-Za-z0-9])[A-Za-z]:\/(?:[^\s"'<>|]+\/)*[^\s"'<>|]*|(?<![A-Za-z0-9:/])\/(?:Users|home|tmp|var|private|opt|etc)\/[^\s"'<>|,;)]+/gi;
 
 export function stripLocalPaths(text: string): string {
   const src = typeof text === "string" ? text : "";
@@ -1666,7 +1672,7 @@ function isCsvIgnorableLeadChar(code: number): boolean {
 }
 
 function isCsvFormulaLeading(value: string): boolean {
-  if (PURE_NEGATIVE_NUMBER_RE.test(value.trim())) return false;
+  if (PURE_NEGATIVE_NUMBER_RE.test(value)) return false;
   let i = 0;
   while (i < value.length && isCsvIgnorableLeadChar(value.charCodeAt(i))) {
     i += 1;

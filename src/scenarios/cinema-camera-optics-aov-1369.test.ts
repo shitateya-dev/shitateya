@@ -536,6 +536,50 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
       expect(ev.auditStatus).toBe(preset.expectedStatus);
     }
 
+    const ff = evaluateCinemaCameraOptics(createStateFromPreset("ff_portrait_85mm_f14"));
+    expect(ff.rawWeightSum).toBeCloseTo(1.75, 10);
+    expect(ff.totalCompositeEnergy).toBeCloseTo(0.7625, 10);
+
+    const vertigo = evaluateCinemaCameraOptics(createStateFromPreset("vertigo_dolly_zoom"));
+    expect(vertigo.effectiveCameraDistanceM).toBeCloseTo(5.0 * (85 / 35), 8);
+    expect(vertigo.bgScaleRatio).toBeCloseTo(1.889, 2);
+
+    const imax = evaluateCinemaCameraOptics(createStateFromPreset("imax_epic_wide"));
+    expect(imax.farFocusInfinite).toBe(true);
+    expect(imax.farFocusM).toBeNull();
+    expect(imax.dofWidthM).toBeNull();
+
+    // ドリーズーム極端距離 warn / fail
+    const dollyWarn = evaluateCinemaCameraOptics({
+      ...base,
+      dollyBaseFocalMm: 20,
+      dollyBaseDistanceM: 20,
+      focalLengthMm: 120,
+      backgroundDistanceM: 80,
+    });
+    expect(dollyWarn.effectiveCameraDistanceM).toBeCloseTo(120, 6);
+    expect(dollyWarn.auditStatus).toBe("warn");
+
+    const dollyFailHigh = evaluateCinemaCameraOptics({
+      ...base,
+      dollyBaseFocalMm: 12,
+      dollyBaseDistanceM: 50,
+      focalLengthMm: 200,
+      backgroundDistanceM: 120,
+    });
+    expect(dollyFailHigh.effectiveCameraDistanceM).toBeGreaterThan(500);
+    expect(dollyFailHigh.auditStatus).toBe("fail");
+
+    const dollyFailLow = evaluateCinemaCameraOptics({
+      ...base,
+      dollyBaseFocalMm: 200,
+      dollyBaseDistanceM: 1.0,
+      focalLengthMm: 12,
+      backgroundDistanceM: 20,
+    });
+    expect(dollyFailLow.effectiveCameraDistanceM).toBeLessThan(0.15);
+    expect(dollyFailLow.auditStatus).toBe("fail");
+
     const s35 = evaluateCinemaCameraOptics(createStateFromPreset("s35_cinema_50mm"));
     expect(s35.rawWeightSum).toBeCloseTo(1.7, 10);
     expect(s35.totalCompositeEnergy).toBeCloseTo(0.785, 10);
@@ -550,11 +594,12 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
 
     // 相互検証: parse/validate は拒否、evaluate は例外を投げず fail
     const badBg = {
-      ...(s35 && createDefaultCinemaCameraOpticsState()),
+      ...createDefaultCinemaCameraOpticsState(),
       focusDistanceM: 10,
       backgroundDistanceM: 5,
     };
     expect(validateCinemaCameraOpticsInput(badBg).ok).toBe(false);
+    expect(parseCinemaCameraOpticsJsonPack(buildCinemaCameraOpticsJsonPack(badBg)).ok).toBe(false);
     expect(evaluateCinemaCameraOptics(badBg).auditStatus).toBe("fail");
 
     const badDollyBg = {
@@ -593,12 +638,21 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
         assertWellFormedXml(svg);
       }
     }
+    const frustumSvg = buildOpticsFrustumDofSvg(st, ev, DARK_SVG_PALETTE);
+    expect(frustumSvg).toContain(
+      "<title>テスト &amp; &lt;script&gt; &quot;f/1.4&quot; 1/48s v1.0 1/2</title>",
+    );
 
-    // CSV: 単一 BOM・不可視スキップ (0x0020/0x2060)・\t/\r/\n 非スキップ・純負数保持・file:// 除去・https/f/1.4/1/48s 保持
+    // CSV: 単一 BOM・不可視スキップ (0x0020/0x2060)・\t/\r/\n 非スキップ・純負数保持（空白/制御付き負数はガード）
     const csv = buildCinemaCameraOpticsCsv(st, ev);
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv.slice(1)).not.toContain("\uFEFF");
     expect(sanitizeCsvCell("-1.25")).toBe("-1.25");
+    expect(sanitizeCsvCell("\t-1.25")).toBe("'\t-1.25");
+    expect(sanitizeCsvCell("\r-1.25")).toContain("'\r-1.25");
+    expect(sanitizeCsvCell("\n-1.25")).toContain("'\n-1.25");
+    expect(sanitizeCsvCell(" -1.25")).toBe("' -1.25");
+    expect(sanitizeCsvCell("\uFEFF-1.25")).toBe("'\uFEFF-1.25");
     expect(sanitizeCsvCell(" \u2060=1+1")).toBe("' \u2060=1+1");
     expect(sanitizeCsvCell("\t=1+1")).toBe("'\t=1+1");
     expect(sanitizeCsvCell("\r=1+1")).toContain("'\r=1+1");
@@ -608,6 +662,8 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
         "file:///Users/me/secret.json https://example.com f/1.4 f/2.8 1/48s v1.0 1/2",
       ),
     ).toBe("[local-path-removed] https://example.com f/1.4 f/2.8 1/48s v1.0 1/2");
+    expect(stripLocalPaths("file:/Users/me")).not.toContain("fil[local-path-removed]");
+    expect(validateCinemaCameraOpticsInput({ ...st, label: "a\uFEFFb" }).ok).toBe(false);
     expect(sanitizeCsvCell("file:///tmp/x.json =1+1")).toBe("[local-path-removed] =1+1");
     expect(sanitizeCsvCell("=1+1 file:///tmp/x.json")).toBe("'=1+1 [local-path-removed]");
 
@@ -653,18 +709,42 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
     expect(validateStrictJsonText('{"a":'.repeat(20), PACK_JSON_LIMITS).ok).toBe(false);
     expect(validateStrictJsonText('{"a":'.repeat(50_000), PACK_JSON_LIMITS).ok).toBe(false);
 
-    // ノード上限 10,000
-    const arrOver = `{"x":[${"1,".repeat(10_000)}1]}`;
+    // ノード上限 10,000（ルート {} = 1, 配列 [] = 1, 要素 9,998 → 合計 10,000 受理 / 9,999 → 10,001 拒否）
+    const arrExact = `{"x":[${"1,".repeat(9_997)}1]}`;
+    expect(validateStrictJsonText(arrExact, PACK_JSON_LIMITS).ok).toBe(true);
+    const arrOver = `{"x":[${"1,".repeat(9_998)}1]}`;
     expect(validateStrictJsonText(arrOver, PACK_JSON_LIMITS).ok).toBe(false);
 
-    // 制御文字・キー短縮 5 種・値 \b/\f・孤立サロゲート・重複復号キー
-    expect(validateStrictJsonText(`{"a\\nb":1}`, PACK_JSON_LIMITS).ok).toBe(false);
-    expect(validateStrictJsonText(`{"a\\bb":1}`, PACK_JSON_LIMITS).ok).toBe(false);
+    // 値では \n / \r / \t 復号許可（整形済み rawPayload 対応）、\b / \f 拒否、キー短縮 5 種すべて拒否
+    expect(validateStrictJsonText(`{"a":"line1\\nline2\\r\\tend"}`, PACK_JSON_LIMITS).ok).toBe(
+      true,
+    );
+    for (const esc of ["\\b", "\\f", "\\n", "\\r", "\\t"]) {
+      expect(validateStrictJsonText(`{"a${esc}b":1}`, PACK_JSON_LIMITS).ok).toBe(false);
+    }
     expect(validateStrictJsonText(`{"a":"\\b"}`, PACK_JSON_LIMITS).ok).toBe(false);
     expect(validateStrictJsonText(`{"a":"\\f"}`, PACK_JSON_LIMITS).ok).toBe(false);
+    expect(validateStrictJsonText(`{"a":"\x00"}`, PACK_JSON_LIMITS).ok).toBe(false);
+    expect(validateStrictJsonText(`{"a":"\\u0000"}`, PACK_JSON_LIMITS).ok).toBe(false);
+    expect(validateStrictJsonText(`{"a":"\\u007f"}`, PACK_JSON_LIMITS).ok).toBe(false);
+    expect(validateStrictJsonText(`{"a":"\uD800"}`, PACK_JSON_LIMITS).ok).toBe(false);
     expect(validateStrictJsonText(`{"a":"\\uD800"}`, PACK_JSON_LIMITS).ok).toBe(false);
     expect(validateStrictJsonText(`{"a":"\\uD83D\\uDE00"}`, PACK_JSON_LIMITS).ok).toBe(true);
     expect(validateStrictJsonText(`{"a":1,"\\u0061":2}`, PACK_JSON_LIMITS).ok).toBe(false);
+
+    // 未知キー・非 boolean・-1e309 / NaN / Infinity
+    expect(validateStrictJsonText(`{"a":-1e309}`, PACK_JSON_LIMITS).ok).toBe(false);
+    expect(validateStrictJsonText(`{"a":NaN}`, PACK_JSON_LIMITS).ok).toBe(false);
+    expect(validateStrictJsonText(`{"a":Infinity}`, PACK_JSON_LIMITS).ok).toBe(false);
+    const parsedPack = JSON.parse(pack) as Record<string, unknown>;
+    expect(parseCinemaCameraOpticsJsonPack(JSON.stringify({ ...parsedPack, extra: 1 })).ok).toBe(
+      false,
+    );
+    const badBool = {
+      ...parsedPack,
+      state: { ...(parsedPack.state as Record<string, unknown>), dollyZoomEnabled: "yes" },
+    };
+    expect(parseCinemaCameraOpticsJsonPack(JSON.stringify(badBool)).ok).toBe(false);
 
     // 汚染キー 6 種（\uXXXX 含む） & __quarantined（ネスト・エスケープ含む）
     for (const k of [
@@ -729,25 +809,81 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
       );
     }
     expect(store.getSnapshot("p1").undoCount).toBe(MAX_OPTICS_HISTORY_STEPS);
-    // 同値変更は履歴・Redo 非変更
+    // 同値変更は履歴・Redo 非変更、新規変更で Redo クリア
     expect(store.undo("p1").ok).toBe(true);
     expect(store.getSnapshot("p1").redoCount).toBe(1);
     const sameRes = store.commitMutation("p1", (prev) => ({ ...prev }));
     expect(sameRes.ok).toBe(true);
     expect(store.getSnapshot("p1").redoCount).toBe(1);
+    expect(store.commitMutation("p1", (prev) => ({ ...prev, focalLengthMm: 120 })).ok).toBe(true);
+    expect(store.getSnapshot("p1").redoCount).toBe(0);
 
-    // 隔離キー非破壊復元＆解除後リロード往復
+    // 不在キー (prevRaw === null) の commitMutation 失敗ロールバック → removeItem 復元（"null" 非書込）
+    const absentBacking = createMemoryStorage();
+    const removedKeys: string[] = [];
+    let throwOnWrite = false;
+    let throwOnRollback = false;
+    const flakyAbsent = createMemoryStorage({
+      getItem: (k: string) => absentBacking.getItem(k),
+      setItem: (k: string, v: string) => {
+        if (throwOnWrite) {
+          throwOnWrite = false;
+          absentBacking.setItem(k, "PARTIAL");
+          throw new Error("quota");
+        }
+        absentBacking.setItem(k, v);
+      },
+      removeItem: (k: string) => {
+        removedKeys.push(k);
+        if (throwOnRollback) throw new Error("secondary-error");
+        absentBacking.removeItem(k);
+      },
+    });
+    const absStore = createCinemaCameraOpticsAovStore(flakyAbsent);
+    absStore.hydrateFromStorage("p-abs");
+    throwOnWrite = true;
+    expect(absStore.commitMutation("p-abs", () => createStateFromPreset("imax_epic_wide")).ok).toBe(
+      false,
+    );
+    expect(removedKeys).toContain(getOpticsDataKey("p-abs"));
+    expect(absentBacking.getItem(getOpticsDataKey("p-abs"))).toBeNull();
+    // 二次例外耐性（removeItem も投げるケース）
+    throwOnWrite = true;
+    throwOnRollback = true;
+    expect(absStore.commitMutation("p-abs", () => createStateFromPreset("imax_epic_wide")).ok).toBe(
+      false,
+    );
+    expect(absStore.getSnapshot("p-abs").state.presetId).toBe("s35_cinema_50mm");
+
+    // 事前 getItem 失敗早期拒否
+    const brokenRead = createMemoryStorage({
+      getItem: () => {
+        throw new Error("read-fail");
+      },
+    });
+    expect(
+      absStore.commitMutation("p-abs", () => createStateFromPreset("imax_epic_wide"), {
+        storage: brokenRead,
+      }).ok,
+    ).toBe(false);
+
+    // 隔離キー非破壊復元（整形済み \n 入り rawPayload 含む）＆解除後リロード往復
     const qMem = createMemoryStorage();
     const qKey = getOpticsQuarantineKey("p-q");
     const dKey = getOpticsDataKey("p-q");
     qMem.setItem(dKey, "{corrupt json");
     qMem.setItem(
       qKey,
-      JSON.stringify({ __quarantined: true, reason: "テスト隔離", rawPayload: "{corrupt json" }),
+      JSON.stringify({
+        __quarantined: true,
+        reason: "テスト隔離",
+        rawPayload: '{\n  "broken": true\n}',
+      }),
     );
     const qStore = createCinemaCameraOpticsAovStore(qMem);
     const qSnap = qStore.getSnapshot("p-q");
     expect(qSnap.isQuarantined).toBe(true);
+    expect(qSnap.quarantineReason).toBe("テスト隔離");
     expect(qSnap.isTopLevelCorrupted).toBe(true);
     expect(qStore.commitMutation("p-q", () => createStateFromPreset("imax_epic_wide")).ok).toBe(
       false,
@@ -786,15 +922,28 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
     expect(reloaded.getSnapshot("p-q").isQuarantined).toBe(false);
     expect(reloaded.getSnapshot("p-q").isTopLevelCorrupted).toBe(false);
 
-    // 合算 4 MiB 書込前拒否
+    // 合算 4 MiB 書込前検査（hydrate 完了後に外部から qKey へ巨大データが書き込まれた実シナリオ）
     const bigMem = createMemoryStorage();
     const bigKeyQ = getOpticsQuarantineKey("p-big");
-    bigMem.setItem(bigKeyQ, "x".repeat(STORAGE_JSON_LIMITS.maxBytes));
     const bigStore = createCinemaCameraOpticsAovStore(bigMem);
     bigStore.hydrateFromStorage("p-big");
-    expect(bigStore.commitMutation("p-big", () => createStateFromPreset("imax_epic_wide")).ok).toBe(
-      false,
+    expect(bigStore.getSnapshot("p-big").isQuarantined).toBe(false);
+    bigMem.setItem(bigKeyQ, "x".repeat(STORAGE_JSON_LIMITS.maxBytes));
+    const bigRes = bigStore.commitMutation("p-big", () => createStateFromPreset("imax_epic_wide"));
+    expect(bigRes.ok).toBe(false);
+    expect(bigRes.error).toContain("上限");
+
+    // 合算 100,000 ノード書込前検査（hydrate 完了後に外部から巨大ノード JSON を投入）
+    const nodeMem = createMemoryStorage();
+    const nodeKeyQ = getOpticsQuarantineKey("p-nodes");
+    const nodeStore = createCinemaCameraOpticsAovStore(nodeMem);
+    nodeStore.hydrateFromStorage("p-nodes");
+    nodeMem.setItem(nodeKeyQ, `{"arr":[${"1,".repeat(100_000)}1]}`);
+    const nodeRes = nodeStore.commitMutation("p-nodes", () =>
+      createStateFromPreset("imax_epic_wide"),
     );
+    expect(nodeRes.ok).toBe(false);
+    expect(nodeRes.error).toContain("ノード");
   });
 
   it("S6: React 19 createRoot + <StrictMode> 実 DOM 検証（折りたたみ書込0・隔離バナー常時可視・確認モーダル2連打・LIFO Escape・FileReader・Blob・IME）", async () => {
@@ -966,9 +1115,10 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
       expect(container.allByRole("alert")).toHaveLength(0);
     }
 
-    // IME / Ctrl+S 非遮断 & blockedKeyTargetRef
+    // IME / repeat / Ctrl+S 非遮断（preventDefault しない）& blockedKeyTargetRef + click 抑止 + keyup 解除
     const toggleBtn = container.byTestId("cinema-cam-optics-toggle");
     const onKeyDown = toggleBtn?.getReactProps()?.onKeyDown as ((ev: unknown) => void) | undefined;
+    const onKeyUp = toggleBtn?.getReactProps()?.onKeyUp as ((ev: unknown) => void) | undefined;
     let ctrlPrevented = false;
     onKeyDown?.({
       key: " ",
@@ -983,7 +1133,61 @@ describe("Issue #1369 シネマカメラ光学・DoF・ドリーズーム連動�
       },
     });
     expect(ctrlPrevented).toBe(false);
+    let imePrevented = false;
+    onKeyDown?.({
+      key: "Enter",
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      isComposing: true,
+      currentTarget: toggleBtn,
+      preventDefault() {
+        imePrevented = true;
+      },
+    });
+    expect(imePrevented).toBe(false);
+    // 直後の click は抑止され、開閉状態が変わらない
+    const expandedBefore = toggleBtn?.getAttribute("aria-expanded");
+    await act(async () => {
+      toggleBtn?.click();
+    });
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe(expandedBefore);
+    // keyup で解除される
+    onKeyUp?.({ currentTarget: toggleBtn });
     expect(harness.windowKeydownCalls).toHaveLength(0);
+
+    // プリセット保存失敗時にエラーが成功通知で上書きされないことを確認
+    let failPresetWrite = false;
+    const origSet = storage.setItem.bind(storage);
+    storage.setItem = (k: string, v: string) => {
+      if (failPresetWrite) throw new Error("disk-full");
+      origSet(k, v);
+    };
+    failPresetWrite = true;
+    await act(async () => {
+      container.byTestId("cinema-cam-optics-preset-imax_epic_wide")?.click();
+    });
+    expect(container.allByRole("alert")).toHaveLength(1);
+    expect(container.byTestId("cinema-cam-optics-status")).toBeNull();
+    failPresetWrite = false;
+    storage.setItem = origSet;
+
+    // 違反入力時に aria-invalid="true" & aria-describedby が付与されること
+    const fogFarInput = container.byTestId("cinema-cam-optics-fog-far");
+    expect(fogFarInput).not.toBeNull();
+    await act(async () => {
+      const onChangeFogFar = fogFarInput?.getReactProps()?.onChange as
+        | ((ev: unknown) => void)
+        | undefined;
+      onChangeFogFar?.({ currentTarget: { value: "1" } });
+    });
+    expect(container.byTestId("cinema-cam-optics-fog-far")?.getAttribute("aria-invalid")).toBe(
+      "true",
+    );
+    expect(
+      container.byTestId("cinema-cam-optics-fog-far")?.getAttribute("aria-describedby"),
+    ).toBeTruthy();
   });
 
   it("S7: 静的テーマ規約検査（直色・rgb/rgba・10px未満・disabled:opacity-(!=100)・truncate・maxLength・bg/text/border-(white|black) ゼロ）", () => {
