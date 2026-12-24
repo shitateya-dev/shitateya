@@ -572,6 +572,49 @@ fn scenario_preflight_project_detects_issues_and_clears_after_fix() {
             .len(),
         0
     );
+    // #1402: 表示中に一瞬だけ現れる装飾と、最終コマを過ぎて初めて現れる装飾を区別。
+    let point = |id: &str, time: u32, value: f64, easing: &str| {
+        call_ok(
+            &session,
+            20,
+            "upsert_clip_keyframe",
+            json!({
+                "project_path":project_path,"track_id":"v1","clip_id":"clip_video_ok",
+                "id":id,"property":"opacity","time_ms":time,"value":value,"easing":easing
+            }),
+        );
+    };
+    let invisible =
+        || {
+            let report = call_ok(
+                &session,
+                21,
+                "preflight_project",
+                json!({"project_path":project_path}),
+            );
+            report["issues"].as_array().unwrap().iter().any(|item| {
+                item["code"] == "invisible_clip" && item["target_id"] == "clip_video_ok"
+            })
+        };
+    point("off", 0, 0.0, "hold");
+    point("late", 2999, 1.0, "linear");
+    assert!(invisible(), "the first opaque frame lies beyond the clip");
+    call_ok(
+        &session,
+        22,
+        "update_clip_transform",
+        json!({
+            "project_path":project_path,"track_id":"v1","clip_id":"clip_video_ok","opacity":0.0
+        }),
+    );
+    point("one_frame", 400, 1.0, "hold");
+    point("off_again", 432, 0.0, "hold");
+    assert!(!invisible(), "one visible frame at 2.4s is sufficient");
+    point("one_frame", 400, 0.0, "hold");
+    assert!(invisible(), "fully transparent again");
+    point("off", 0, 0.0, "linear");
+    point("on", 150, 1.0, "linear");
+    assert!(!invisible(), "visible after the fade in");
 }
 
 /// シナリオ 3:
