@@ -476,23 +476,43 @@ fn scenario_2_ibl_presets_rotation_custom_lobes_roughness_fresnel_energy_and_ao(
             }
         }
     }
-    // Pure metal with black albedo cannot leak diffuse even under bright irradiance.
-    let black_metal = IblSurfaceParams {
-        normal: [0.0, 1.0, 0.0],
-        view_dir: [0.0, 1.0, 0.0],
-        albedo: [0.0, 0.0, 0.0],
+    // Pure metal (albedo=[1,1,1], metallic=1.0) where normal faces NoirKey bright light
+    // while reflection vector R points away into dark space must NOT leak diffuse irradiance.
+    let noir_cfg = IblConfig {
+        preset: StudioIblPreset::NoirKey,
+        intensity: 1.0,
+        rotation_rad: 0.0,
+        custom_lobes: Vec::new(),
+    };
+    let n_key = normalize3([0.65, 0.58, 0.49]);
+    let tangent_dir = normalize3([-0.49, 0.0, 0.65]);
+    // Grazing view so R reflects far off the key lobe into dark studio backdrop.
+    let v_miss = normalize3([
+        n_key[0] * 0.25 + tangent_dir[0] * 0.97,
+        n_key[1] * 0.25 + tangent_dir[1] * 0.97,
+        n_key[2] * 0.25 + tangent_dir[2] * 0.97,
+    ]);
+    let metal_dark_r = IblSurfaceParams {
+        normal: n_key,
+        view_dir: v_miss,
+        albedo: [1.0, 1.0, 1.0],
         metallic: 1.0,
-        roughness: 0.9,
+        roughness: 0.05,
         ao: 1.0,
     };
-    let bm_out = evaluate_ibl_pbr_uniform_radiance([1.0, 1.0, 1.0], &black_metal, 1.0).unwrap();
-    // Only tiny Fresnel specular reflectance (<= 0.05), zero white diffuse leak.
+    let diel_same = IblSurfaceParams {
+        metallic: 0.0,
+        ..metal_dark_r
+    };
+    let m_lum = lum(evaluate_ibl_pbr(&noir_cfg, &metal_dark_r).unwrap());
+    let d_lum = lum(evaluate_ibl_pbr(&noir_cfg, &diel_same).unwrap());
+    println!("[IBL kD==0 NoirKey] metal_dark_R={m_lum:.4}, dielectric_same={d_lum:.4}");
     assert!(
-        lum(bm_out) < 0.08,
-        "black metal should not leak diffuse (got {bm_out:?})"
+        m_lum < 0.05 && d_lum > 0.20,
+        "pure metal must not leak diffuse irradiance (metal={m_lum}, dielectric={d_lum})"
     );
 
-    // 2G. AO multiplication: diffuse == 0 when ao == 0, specular attenuated vs ao == 1.
+    // 2G. AO multiplication: ao=0.0 zeroes diffuse (dielectric) and attenuates specular (metal).
     let ao1 = evaluate_ibl_pbr(&softbox_cfg, &surf_aligned).unwrap();
     let ao0 = evaluate_ibl_pbr(
         &softbox_cfg,
@@ -502,9 +522,35 @@ fn scenario_2_ibl_presets_rotation_custom_lobes_roughness_fresnel_energy_and_ao(
         },
     )
     .unwrap();
-    println!("[IBL AO] ao=1.0: {:.4}, ao=0.0: {:.4}", lum(ao1), lum(ao0));
+    let diel_ao1 = evaluate_ibl_pbr(
+        &softbox_cfg,
+        &IblSurfaceParams {
+            metallic: 0.0,
+            ao: 1.0,
+            ..surf_aligned
+        },
+    )
+    .unwrap();
+    let diel_ao0 = evaluate_ibl_pbr(
+        &softbox_cfg,
+        &IblSurfaceParams {
+            metallic: 0.0,
+            ao: 0.0,
+            ..surf_aligned
+        },
+    )
+    .unwrap();
+    println!(
+        "[IBL AO] metal 1->0: {:.4}->{:.4} | dielectric 1->0: {:.4}->{:.4}",
+        lum(ao1),
+        lum(ao0),
+        lum(diel_ao1),
+        lum(diel_ao0)
+    );
     assert!(lum(ao0) < lum(ao1));
     assert!(ao0.iter().all(|&c| c.is_finite() && c >= 0.0));
+    assert!(lum(diel_ao1) > 0.10);
+    assert_eq!(diel_ao0, [0.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -590,7 +636,25 @@ fn scenario_3_hdr_soft_knee_bloom_radial_falloff_mip_radius_and_alpha_weight() {
         "bloom halo must decay radially"
     );
 
-    // 3D. Radius & mip_levels responsiveness at far distance.
+    // 3D. Decoupled mip_levels & radius_px responsiveness + zero-radius no-spread.
+    let out_zero_r = apply_hdr_postprocess(
+        &spot,
+        w,
+        h,
+        None,
+        &HdrPostprocessConfig {
+            bloom_radius_px: 0.0,
+            ..cfg_bloom
+        },
+    )
+    .unwrap();
+    assert_eq!(out_zero_r.rgba8, out_spot_base.rgba8);
+
+    // Fixed radius=6.0, vary mip_levels 1 vs 5.
+    let cfg_decoupled = HdrPostprocessConfig {
+        bloom_intensity: 3.0,
+        ..cfg_bloom
+    };
     let out_mip1 = apply_hdr_postprocess(
         &spot,
         w,
@@ -598,8 +662,8 @@ fn scenario_3_hdr_soft_knee_bloom_radial_falloff_mip_radius_and_alpha_weight() {
         None,
         &HdrPostprocessConfig {
             bloom_mip_levels: 1,
-            bloom_radius_px: 2.0,
-            ..cfg_bloom
+            bloom_radius_px: 6.0,
+            ..cfg_decoupled
         },
     )
     .unwrap();
@@ -610,15 +674,45 @@ fn scenario_3_hdr_soft_knee_bloom_radial_falloff_mip_radius_and_alpha_weight() {
         None,
         &HdrPostprocessConfig {
             bloom_mip_levels: 5,
-            bloom_radius_px: 12.0,
-            ..cfg_bloom
+            bloom_radius_px: 6.0,
+            ..cfg_decoupled
         },
     )
     .unwrap();
     let far_mip1 = sample_r(&out_mip1.rgba8, 10);
     let far_mip5 = sample_r(&out_mip5.rgba8, 10);
-    println!("[Bloom Mip/Radius] far@r10 mip1/r2={far_mip1}, mip5/r12={far_mip5}");
-    assert!(far_mip5 > far_mip1);
+    // Fixed mip_levels=1, vary radius_px 2.0 vs 12.0 (isolates Gaussian blur radius).
+    let out_r2 = apply_hdr_postprocess(
+        &spot,
+        w,
+        h,
+        None,
+        &HdrPostprocessConfig {
+            bloom_mip_levels: 1,
+            bloom_radius_px: 2.0,
+            ..cfg_decoupled
+        },
+    )
+    .unwrap();
+    let out_r12 = apply_hdr_postprocess(
+        &spot,
+        w,
+        h,
+        None,
+        &HdrPostprocessConfig {
+            bloom_mip_levels: 1,
+            bloom_radius_px: 12.0,
+            ..cfg_decoupled
+        },
+    )
+    .unwrap();
+    let far_r2 = sample_r(&out_r2.rgba8, 6);
+    let far_r12 = sample_r(&out_r12.rgba8, 6);
+    println!(
+        "[Bloom Decoupled] r=6 mip1/mip5@r10={far_mip1}/{far_mip5} | mip=1 r2/r12@r6={far_r2}/{far_r12}"
+    );
+    assert!(far_mip5 > far_mip1, "higher mip_levels must spread farther");
+    assert!(far_r12 > far_r2, "larger radius_px must spread farther");
 
     // 3E. Semi-transparent emitter (alpha=0.5) contributes strictly less bloom than opaque (alpha=1.0).
     let mut spot_half = vec![[0.05_f32, 0.05, 0.05, 1.0]; (w * h) as usize];
@@ -758,6 +852,51 @@ fn scenario_4_tonemap_modes_exposure_srgb_and_report_accuracy() {
     assert!((rep_out.report.min_ao - 0.25).abs() < 1e-5);
     assert!((rep_out.report.peak_hdr_luminance - 5.0).abs() < 1e-4);
     assert_eq!(rep_out.report.transparent_pixels, 1);
+
+    // Verify clipped_output_pixels > 0 when ACES saturates at HDR=10.0.
+    let clip_out = apply_hdr_postprocess(
+        &[[10.0, 10.0, 10.0, 1.0], [0.2, 0.2, 0.2, 1.0]],
+        2,
+        1,
+        None,
+        &HdrPostprocessConfig {
+            bloom_intensity: 0.0,
+            tone_map: ToneMapMode::AcesFilmic,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(clip_out.report.clipped_output_pixels, 1);
+
+    // Extreme finite HDR + +16 EV must saturate cleanly to white (zero Inf/Inf NaN black inversion).
+    for mode in [
+        ToneMapMode::AcesFilmic,
+        ToneMapMode::Reinhard,
+        ToneMapMode::Neutral,
+    ] {
+        let extreme = apply_hdr_postprocess(
+            &[[1.0e20, f32::MAX, 1.0e30, 1.0], [0.0, 0.0, 0.0, 1.0]],
+            2,
+            1,
+            None,
+            &HdrPostprocessConfig {
+                bloom_threshold: 1.0,
+                bloom_soft_knee: 0.5,
+                bloom_intensity: 2.0,
+                bloom_radius_px: 4.0,
+                bloom_mip_levels: 2,
+                exposure_ev: 16.0,
+                tone_map: mode,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            &extreme.rgba8[0..4],
+            &[255, 255, 255, 255],
+            "{mode:?} extreme HDR must saturate to white without NaN black inversion"
+        );
+        assert!(extreme.report.peak_hdr_luminance.is_finite());
+    }
 }
 
 #[test]
@@ -827,7 +966,7 @@ fn scenario_5_straight_alpha_isolation_determinism_and_tiny_odd_dimensions() {
         .unwrap();
         assert!(bg_ao.iter().all(|&v| v.to_bits() == 1.0_f32.to_bits()));
 
-        // All transparent HDR
+        // All transparent HDR (both None and Some(ao_buffer) must report mean_ao=1.0, min_ao=1.0).
         let tr =
             apply_hdr_postprocess(&vec![[99.0, 99.0, 99.0, 0.0]; len], dw, dh, None, &cfg).unwrap();
         assert!(tr.rgba8.iter().all(|&b| b == 0));
@@ -836,6 +975,16 @@ fn scenario_5_straight_alpha_isolation_determinism_and_tiny_odd_dimensions() {
         assert_eq!(tr.report.clipped_output_pixels, 0);
         assert_eq!(tr.report.mean_ao, 1.0);
         assert_eq!(tr.report.min_ao, 1.0);
+        let tr_ao = apply_hdr_postprocess(
+            &vec![[99.0, 99.0, 99.0, 0.0]; len],
+            dw,
+            dh,
+            Some(&vec![0.5_f32; len]),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(tr_ao.report.mean_ao, 1.0);
+        assert_eq!(tr_ao.report.min_ao, 1.0);
 
         // All zero HDR opaque
         let zr =

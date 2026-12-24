@@ -109,7 +109,16 @@ fn sanitize_nonneg_rgb(rgb: [f32; 3]) -> [f32; 3] {
 
 #[inline]
 fn rec709_luminance(rgb: [f32; 3]) -> f32 {
-    norm_pos_zero(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2])
+    let l = 0.2126_f64 * f64::from(rgb[0])
+        + 0.7152_f64 * f64::from(rgb[1])
+        + 0.0722_f64 * f64::from(rgb[2]);
+    if !l.is_finite() || l <= 0.0 {
+        return 0.0;
+    }
+    if l >= f64::from(f32::MAX) {
+        return f32::MAX;
+    }
+    norm_pos_zero(l as f32)
 }
 
 // ============================================================================
@@ -1128,23 +1137,32 @@ pub struct HdrPostprocessOutput {
 
 #[inline]
 fn extract_bloom_soft_knee(rgb: [f32; 3], threshold: f32, soft_knee: f32) -> [f32; 3] {
-    let lum = rec709_luminance(rgb);
-    if lum <= 0.0 {
+    let lum = 0.2126_f64 * f64::from(rgb[0])
+        + 0.7152_f64 * f64::from(rgb[1])
+        + 0.0722_f64 * f64::from(rgb[2]);
+    if !lum.is_finite() || lum <= 0.0 {
         return [0.0, 0.0, 0.0];
     }
-    let knee = threshold * soft_knee;
+    let thresh = f64::from(threshold);
+    let knee = thresh * f64::from(soft_knee);
     let contribution = if knee > 0.0 {
-        let soft = (lum - threshold + knee).clamp(0.0, 2.0 * knee);
+        let soft = (lum - thresh + knee).clamp(0.0, 2.0 * knee);
         let soft_term = (soft * soft) / (4.0 * knee + 1e-6);
-        (lum - threshold).max(soft_term)
+        (lum - thresh).max(soft_term)
     } else {
-        (lum - threshold).max(0.0)
+        (lum - thresh).max(0.0)
     };
-    if contribution <= 0.0 {
+    if !contribution.is_finite() || contribution <= 0.0 {
         return [0.0, 0.0, 0.0];
     }
-    let scale = contribution / lum;
-    [rgb[0] * scale, rgb[1] * scale, rgb[2] * scale]
+    let scale = (contribution / lum).clamp(0.0, 1.0);
+    // Cap extracted bloom values well below f32 overflow so multi-tap blurs/downsamples never Inf/NaN.
+    const MAX_BLOOM_CHANNEL: f64 = 1.0e12;
+    let clamp_ch = |c: f32| {
+        let v = (f64::from(c) * scale).clamp(0.0, MAX_BLOOM_CHANNEL);
+        norm_pos_zero(v as f32)
+    };
+    [clamp_ch(rgb[0]), clamp_ch(rgb[1]), clamp_ch(rgb[2])]
 }
 
 fn build_gaussian_kernel_1d(sigma: f32) -> Vec<f32> {
@@ -1277,31 +1295,54 @@ fn upsample_bilinear_add(
 fn tonemap_rgb(rgb: [f32; 3], mode: ToneMapMode) -> [f32; 3] {
     match mode {
         ToneMapMode::AcesFilmic => {
-            // Narkowicz (2015) ACES Filmic approximation.
+            // Narkowicz (2015) ACES Filmic approximation evaluated in f64 with +Inf saturation.
             let map = |x: f32| {
-                let v = x.max(0.0);
+                if !x.is_finite() {
+                    return if x.is_sign_positive() { 1.0 } else { 0.0 };
+                }
+                let v = f64::from(x.max(0.0));
+                if v > 1.0e12 {
+                    return 1.0;
+                }
                 let num = v * (2.51 * v + 0.03);
                 let den = v * (2.43 * v + 0.59) + 0.14;
-                (num / den).clamp(0.0, 1.0)
+                if !num.is_finite() || !den.is_finite() || den <= 0.0 {
+                    return 1.0;
+                }
+                norm_pos_zero((num / den).clamp(0.0, 1.0) as f32)
             };
             [map(rgb[0]), map(rgb[1]), map(rgb[2])]
         }
         ToneMapMode::Reinhard => {
             let map = |x: f32| {
-                let v = x.max(0.0);
-                (v / (1.0 + v)).clamp(0.0, 1.0)
+                if !x.is_finite() {
+                    return if x.is_sign_positive() { 1.0 } else { 0.0 };
+                }
+                let v = f64::from(x.max(0.0));
+                norm_pos_zero((v / (1.0 + v)).clamp(0.0, 1.0) as f32)
             };
             [map(rgb[0]), map(rgb[1]), map(rgb[2])]
         }
         ToneMapMode::Neutral => {
-            // Khronos PBR Neutral tone mapper.
-            const START_COMPRESSION: f32 = 0.8 - 0.04;
-            const DESATURATION: f32 = 0.15;
-            const D: f32 = 1.0 - START_COMPRESSION;
+            // Khronos PBR Neutral tone mapper evaluated in f64 with safe +Inf saturation.
+            const START_COMPRESSION: f64 = 0.8 - 0.04;
+            const DESATURATION: f64 = 0.15;
+            const D: f64 = 1.0 - START_COMPRESSION;
 
-            let r = rgb[0].max(0.0);
-            let g = rgb[1].max(0.0);
-            let b = rgb[2].max(0.0);
+            let sanitize = |c: f32| {
+                if !c.is_finite() {
+                    if c.is_sign_positive() {
+                        1.0e12
+                    } else {
+                        0.0
+                    }
+                } else {
+                    f64::from(c.max(0.0)).min(1.0e12)
+                }
+            };
+            let r = sanitize(rgb[0]);
+            let g = sanitize(rgb[1]);
+            let b = sanitize(rgb[2]);
             let x = r.min(g).min(b);
             let offset = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
             let cr = (r - offset).max(0.0);
@@ -1309,7 +1350,11 @@ fn tonemap_rgb(rgb: [f32; 3], mode: ToneMapMode) -> [f32; 3] {
             let cb = (b - offset).max(0.0);
             let peak = cr.max(cg).max(cb);
             if peak < START_COMPRESSION {
-                return [cr.clamp(0.0, 1.0), cg.clamp(0.0, 1.0), cb.clamp(0.0, 1.0)];
+                return [
+                    norm_pos_zero(cr.clamp(0.0, 1.0) as f32),
+                    norm_pos_zero(cg.clamp(0.0, 1.0) as f32),
+                    norm_pos_zero(cb.clamp(0.0, 1.0) as f32),
+                ];
             }
             let new_peak = 1.0 - (D * D) / (peak + D - START_COMPRESSION);
             let scale = new_peak / peak;
@@ -1318,9 +1363,9 @@ fn tonemap_rgb(rgb: [f32; 3], mode: ToneMapMode) -> [f32; 3] {
             let out_g = cg * scale;
             let out_b = cb * scale;
             [
-                (out_r + (new_peak - out_r) * desat).clamp(0.0, 1.0),
-                (out_g + (new_peak - out_g) * desat).clamp(0.0, 1.0),
-                (out_b + (new_peak - out_b) * desat).clamp(0.0, 1.0),
+                norm_pos_zero((out_r + (new_peak - out_r) * desat).clamp(0.0, 1.0) as f32),
+                norm_pos_zero((out_g + (new_peak - out_g) * desat).clamp(0.0, 1.0) as f32),
+                norm_pos_zero((out_b + (new_peak - out_b) * desat).clamp(0.0, 1.0) as f32),
             ]
         }
     }
@@ -1396,23 +1441,7 @@ pub fn apply_hdr_postprocess(
     let w = width as usize;
     let h = height as usize;
 
-    // 1. Compute AO report stats solely from `ao_buffer` (hidden RGB perturbation invariant).
-    let (mean_ao, min_ao) = match ao_buffer {
-        Some(ao) => {
-            let mut sum = 0.0_f64;
-            let mut min_v = 1.0_f32;
-            for &v in ao {
-                sum += f64::from(v);
-                if v < min_v {
-                    min_v = v;
-                }
-            }
-            (norm_pos_zero((sum / pixel_count as f64) as f32), min_v)
-        }
-        None => (1.0, 1.0),
-    };
-
-    // 2. Extract alpha-weighted soft-knee bloom buffer & visible peak HDR luminance.
+    // 1. Extract alpha-weighted soft-knee bloom buffer & visible peak HDR luminance.
     let mut bloom_src = vec![[0.0_f32; 3]; pixel_count];
     let mut bloom_active_pixels = 0_usize;
     let mut peak_hdr_luminance = 0.0_f32;
@@ -1438,6 +1467,30 @@ pub fn apply_hdr_postprocess(
             bloom_src[i] = [extracted[0] * a, extracted[1] * a, extracted[2] * a];
         }
     }
+
+    // 2. AO report stats: `1.0` when `ao_buffer == None` OR frame is all-transparent
+    //    (alpha-only gate keeps hidden RGB perturbation invariance intact).
+    let (mean_ao, min_ao) = if transparent_pixels == pixel_count {
+        (1.0, 1.0)
+    } else {
+        match ao_buffer {
+            Some(ao) => {
+                let mut sum = 0.0_f64;
+                let mut min_v = 1.0_f32;
+                for &v in ao {
+                    sum += f64::from(v);
+                    if v < min_v {
+                        min_v = v;
+                    }
+                }
+                (
+                    norm_pos_zero((sum / pixel_count as f64) as f32),
+                    norm_pos_zero(min_v),
+                )
+            }
+            None => (1.0, 1.0),
+        }
+    };
 
     // 3. Multi-stage separable Gaussian bloom pyramid.
     let bloom_composite = if bloom_active_pixels > 0
@@ -1500,10 +1553,11 @@ pub fn apply_hdr_postprocess(
             hdr[1] += b[1] * config.bloom_intensity;
             hdr[2] += b[2] * config.bloom_intensity;
         }
+        let scale_f64 = f64::from(exposure_scale);
         let exposed = [
-            hdr[0] * exposure_scale,
-            hdr[1] * exposure_scale,
-            hdr[2] * exposure_scale,
+            ((f64::from(hdr[0]) * scale_f64).min(1.0e12)) as f32,
+            ((f64::from(hdr[1]) * scale_f64).min(1.0e12)) as f32,
+            ((f64::from(hdr[2]) * scale_f64).min(1.0e12)) as f32,
         ];
         let mapped = tonemap_rgb(exposed, config.tone_map);
         let r8 = float_to_u8(linear_to_srgb(mapped[0]));
