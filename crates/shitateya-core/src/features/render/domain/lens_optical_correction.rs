@@ -514,7 +514,9 @@ pub fn compute_auto_crop_zoom(
         return Ok(1.0);
     }
 
-    if all_crop_samples_in_bounds(&geom, 1.0, &p)? {
+    if all_crop_samples_in_bounds(&geom, 1.0, &p)?
+        && all_perimeter_pixels_in_bounds(&geom, 1.0, &p)?
+    {
         return Ok(1.0);
     }
 

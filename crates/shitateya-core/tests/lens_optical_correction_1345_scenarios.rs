@@ -658,6 +658,23 @@ fn s3_vignette_autocrop_anamorphic_and_filter_comparison() {
         );
     }
 
+    // Sub-grid perimeter bulge right around zoom == 1.0 must never bypass early-return check.
+    let zoom1_gap = LensOpticalProfile {
+        k1: -0.114_355_94,
+        k2: 0.370_458,
+        k3: -0.3,
+        auto_crop: true,
+        ..Default::default()
+    };
+    let z1_buf = vec![128_u8; 512_usize * 512 * 4];
+    let z1_res =
+        apply_lens_optical_correction_rgba8(&z1_buf, 512, 512, &zoom1_gap).expect("zoom1 gap");
+    assert_eq!(
+        z1_res.report.out_of_bounds_pixels, 0,
+        "OOB leak on zoom==1.0 early-return path"
+    );
+    assert!(z1_res.report.auto_crop_zoom > 1.0);
+
     let barrel_strong = apply_lens_optical_correction_rgba8(
         &grid,
         w,
