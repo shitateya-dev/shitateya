@@ -788,6 +788,14 @@ describe("Issue #1347: 知覚均等 OKLab/OkLCH 配色ハーモニー＆色覚�
       scanStrictChcJson(over1M, { maxBytes: CHC_MAX_IMPORT_BYTES, maxNodes: 100, maxDepth: 4 }).ok,
     ).toBe(false);
 
+    // Exact UTF-8 1 MiB check BEFORE BOM stripping: BOM (3 bytes) + string (1,048,574 bytes) = 1,048,577 bytes -> reject
+    const bomOver1M = `\uFEFF"${"a".repeat(CHC_MAX_IMPORT_BYTES - 4)}"`;
+    expect(Buffer.byteLength(bomOver1M, "utf8")).toBe(CHC_MAX_IMPORT_BYTES + 1);
+    expect(
+      scanStrictChcJson(bomOver1M, { maxBytes: CHC_MAX_IMPORT_BYTES, maxNodes: 100, maxDepth: 4 })
+        .ok,
+    ).toBe(false);
+
     // Depth 16 WITH scalar leaf passes; depth 17 fails
     const depth16 = `${"[".repeat(CHC_MAX_SINGLE_DEPTH)}1${"]".repeat(CHC_MAX_SINGLE_DEPTH)}`;
     const depth17 = `${"[".repeat(CHC_MAX_SINGLE_DEPTH + 1)}1${"]".repeat(CHC_MAX_SINGLE_DEPTH + 1)}`;
@@ -1038,20 +1046,92 @@ describe("Issue #1347: 知覚均等 OKLab/OkLCH 配色ハーモニー＆色覚�
     expect(getColorHarmonyStoreDebugState().storageCorrupted).toBe(true);
     expect(getColorHarmonyStoreDebugState().corruptedRawCache).toBe(dupRaw);
 
-    // Over 4 MiB write check rejected cleanly
-    const hugePad = "x".repeat(CHC_MAX_STORAGE_BYTES);
+    // Unhydrated protection: storage holds corrupted data / another scope without prior hydrate
+    resetColorHarmonyStoreForTest();
+    storage.clear();
+    storage.setItem(CHC_STORAGE_KEY, "{broken-before-hydrate");
+    const callsBeforeUnhydrated = storage.setItemCalls;
+    expect(colorHarmonyActions.updateConfig("p_new", "l_new", { baseHueDeg: 200 }).ok).toBe(false);
+    expect(storage.setItemCalls).toBe(callsBeforeUnhydrated);
+    expect(getColorHarmonyStoreDebugState().storageCorrupted).toBe(true);
+
+    resetColorHarmonyStoreForTest();
+    storage.clear();
+    const otherPayload = JSON.stringify({
+      schema: CHC_STORAGE_SCHEMA,
+      version: 1,
+      entries: [
+        {
+          scopeKey: "p5:other|l5:layer",
+          config: { ...createDefaultChcConfig(), baseHueDeg: 210 },
+          updatedAt: "2026-12-24T00:00:00.000Z",
+        },
+      ],
+    });
+    storage.setItem(CHC_STORAGE_KEY, otherPayload);
+    expect(colorHarmonyActions.updateConfig("p_new", "l_new", { baseHueDeg: 100 }).ok).toBe(true);
+    hydrateColorHarmonyFromStorage();
+    expect(colorHarmonyActions.getSnapshot("other", "layer").config.baseHueDeg).toBe(210);
+    expect(colorHarmonyActions.getSnapshot("p_new", "l_new").config.baseHueDeg).toBe(100);
+
+    // Remaining 3-point rollback paths: undo / redo / clearScopeQuarantine
+    expect(colorHarmonyActions.updateConfig("rb", "l1", { baseHueDeg: 70 }).ok).toBe(true);
+    expect(colorHarmonyActions.updateConfig("rb", "l1", { baseHueDeg: 130 }).ok).toBe(true);
+    storage.failNextSetItem = true;
+    expect(colorHarmonyActions.undo("rb", "l1").ok).toBe(false);
+    expect(colorHarmonyActions.getSnapshot("rb", "l1").config.baseHueDeg).toBe(130);
+    expect(colorHarmonyActions.getSnapshot("rb", "l1").undoCount).toBe(2);
+    expect(colorHarmonyActions.getSnapshot("rb", "l1").redoCount).toBe(0);
+    expect(getColorHarmonyStoreDebugState().lastError).toBeNull();
+
+    expect(colorHarmonyActions.undo("rb", "l1").ok).toBe(true);
+    storage.readbackMismatchOnce = true;
+    expect(colorHarmonyActions.redo("rb", "l1").ok).toBe(false);
+    expect(colorHarmonyActions.getSnapshot("rb", "l1").config.baseHueDeg).toBe(70);
+    expect(colorHarmonyActions.getSnapshot("rb", "l1").redoCount).toBe(1);
+    expect(getColorHarmonyStoreDebugState().lastError).toBeNull();
+
     storage.setItem(
       CHC_STORAGE_KEY,
       JSON.stringify({
         schema: CHC_STORAGE_SCHEMA,
         version: 1,
-        entries: [
-          { scopeKey: "p4:huge|l4:huge", __quarantined: true, raw: hugePad, reason: "big" },
-        ],
+        entries: [{ scopeKey: "p1:q|l1:l", __quarantined: true, raw: { bad: 1 }, reason: "bad" }],
       }),
     );
     hydrateColorHarmonyFromStorage();
-    expect(getColorHarmonyStoreDebugState().storageCorrupted).toBe(true);
+    storage.failNextSetItem = true;
+    expect(colorHarmonyActions.clearScopeQuarantine("q", "l").ok).toBe(false);
+    expect(colorHarmonyActions.getSnapshot("q", "l").quarantined).toBe(true);
+    expect(getColorHarmonyStoreDebugState().lastError).toBeNull();
+
+    // True pre-write 4 MiB check: hydrate just under 4 MiB, then a new scope write exceeds 4 MiB
+    const nearLimitPayload = JSON.stringify({
+      schema: CHC_STORAGE_SCHEMA,
+      version: 1,
+      entries: [
+        {
+          scopeKey: "p4:huge|l4:huge",
+          __quarantined: true,
+          raw: "x".repeat(CHC_MAX_STORAGE_BYTES - 260),
+          reason: "near-limit",
+        },
+      ],
+    });
+    expect(Buffer.byteLength(nearLimitPayload, "utf8")).toBeLessThan(CHC_MAX_STORAGE_BYTES);
+    storage.setItem(CHC_STORAGE_KEY, nearLimitPayload);
+    hydrateColorHarmonyFromStorage();
+    expect(getColorHarmonyStoreDebugState().storageCorrupted).toBe(false);
+    const setCallsBefore4M = storage.setItemCalls;
+    const overWriteRes = colorHarmonyActions.updateConfig("extra_scope", "extra_layer", {
+      baseHueDeg: 250,
+    });
+    expect(overWriteRes.ok).toBe(false);
+    expect(storage.setItemCalls).toBe(setCallsBefore4M);
+    expect(colorHarmonyActions.getSnapshot("extra_scope", "extra_layer").config.baseHueDeg).toBe(
+      52,
+    );
+    expect(getColorHarmonyStoreDebugState().lastError).toBeNull();
   });
 
   it("6. 実 DOM + React 19 <StrictMode>: 初期折りたたみ0書込・破損可視解除・単一role=alert・LIFO Escape・FileReader・Confirm・Blob・Keyboard", async () => {
