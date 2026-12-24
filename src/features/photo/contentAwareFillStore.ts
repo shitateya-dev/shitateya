@@ -212,16 +212,20 @@ export const contentAwareFillActions = {
     x: number,
     y: number,
     overrideMode?: ContentAwareFillToolMode,
+    options?: { readonly recordUndo?: boolean },
   ): void {
     const current = getOrCreate(projectId, layerId);
     const mode = overrideMode ?? current.toolMode;
     if (mode === "none") return;
+    const recordUndo = options?.recordUndo ?? true;
     const radius = current.params.brushRadiusPx;
+    const applyPatch = (patch: Partial<ContentAwareFillLayerState>) =>
+      recordUndo ? pushUndo(current, patch) : { ...current, ...patch };
     if (mode === "fill") {
       setState(
         projectId,
         layerId,
-        pushUndo(current, {
+        applyPatch({
           fillMask: paintCircleOnMask(
             current.fillMask,
             current.width,
@@ -238,7 +242,7 @@ export const contentAwareFillActions = {
       setState(
         projectId,
         layerId,
-        pushUndo(current, {
+        applyPatch({
           exclusionMask: paintCircleOnMask(
             current.exclusionMask,
             current.width,
@@ -255,7 +259,7 @@ export const contentAwareFillActions = {
       setState(
         projectId,
         layerId,
-        pushUndo(current, {
+        applyPatch({
           fillMask: paintCircleOnMask(
             current.fillMask,
             current.width,

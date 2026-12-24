@@ -34,8 +34,8 @@ pub struct ContentAwareFillImageResultDto {
     pub output_path: String,
     pub width: u32,
     pub height: u32,
-    pub filled_pixels: f64,
-    pub excluded_pixels: f64,
+    pub filled_pixels: u32,
+    pub excluded_pixels: u32,
     pub iterations: u32,
     pub candidate_patches: u32,
 }

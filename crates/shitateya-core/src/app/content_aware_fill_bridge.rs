@@ -174,19 +174,15 @@ fn validate_io_paths(
             parent.display()
         )));
     }
-    if output_path.exists() {
-        let out_meta = fs::symlink_metadata(output_path).map_err(|err| {
-            invalid(format!(
-                "出力先の状態を確認できません: '{}' ({err})",
-                output_path.display()
-            ))
-        })?;
-        if out_meta.is_dir() {
-            return Err(invalid(format!(
-                "出力先パスがディレクトリです。ファイルパスを指定してください: '{}'",
-                output_path.display()
-            )));
-        }
+    let out_sym_meta = fs::symlink_metadata(output_path).ok();
+    let out_target_is_dir = fs::metadata(output_path)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if out_sym_meta.as_ref().is_some_and(|m| m.is_dir()) || out_target_is_dir {
+        return Err(invalid(format!(
+            "出力先パスがディレクトリです。ファイルパスを指定してください: '{}'",
+            output_path.display()
+        )));
     }
 
     let input_cmp = resolve_comparison_path(input_path);
@@ -196,7 +192,7 @@ fn validate_io_paths(
             "入力画像と同一のファイルへ上書き出力することはできません。別の出力パスを指定してください。",
         ));
     }
-    if output_path.exists() && !overwrite {
+    if out_sym_meta.is_some() && !overwrite {
         return Err(invalid(format!(
             "出力先ファイルはすでに存在します（上書きする場合は overwrite/--overwrite を指定してください）: '{}'",
             output_path.display()
@@ -269,7 +265,7 @@ fn decode_rgba8_bounded(path: &Path, label: &str) -> Result<RgbaImage, CoreError
             path.display()
         ))
     })?;
-    let mut reader = ImageReader::new(BufReader::new(file))
+    let reader = ImageReader::new(BufReader::new(file))
         .with_guessed_format()
         .map_err(|err| {
             invalid(format!(
@@ -277,7 +273,6 @@ fn decode_rgba8_bounded(path: &Path, label: &str) -> Result<RgbaImage, CoreError
                 path.display()
             ))
         })?;
-    reader.no_limits();
     let img = reader.decode().map_err(|err| {
         invalid(format!(
             "{label} をデコードできません（破損または非対応形式）: '{}' ({err})",
@@ -302,14 +297,14 @@ fn is_alpha_only_mask(rgba: &[u8]) -> bool {
     let mut any_alpha_zero = false;
     let mut any_alpha_nonzero = false;
     for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
+        if a == 0 {
+            any_alpha_zero = true;
+            continue;
+        }
+        any_alpha_nonzero = true;
         if r > 0 || g > 0 || b > 0 {
             any_rgb_nonzero = true;
             break;
-        }
-        if a == 0 {
-            any_alpha_zero = true;
-        } else {
-            any_alpha_nonzero = true;
         }
     }
     !any_rgb_nonzero && any_alpha_zero && any_alpha_nonzero

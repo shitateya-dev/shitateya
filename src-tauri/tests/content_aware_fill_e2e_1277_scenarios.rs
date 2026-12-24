@@ -397,16 +397,16 @@ fn s3_mcp_tool_discovery_schema_validation_and_e2e_output() {
     fs::write(&bad_png, b"not a valid png").unwrap();
     fs::create_dir(dir.join("dir_out")).unwrap();
 
-    // Black-foreground + transparent-background alpha-only mask test
+    // Black-foreground + white-hidden-RGB transparent-background alpha-only mask test
     let mut alpha_only: RgbaImage = ImageBuffer::new(64, 48);
     for y in 0..48_u32 {
         for x in 0..64_u32 {
-            let a = if fill_mask[(y * 64 + x) as usize] > 0 {
-                255
+            let px = if fill_mask[(y * 64 + x) as usize] > 0 {
+                Rgba([0, 0, 0, 255])
             } else {
-                0
+                Rgba([255, 255, 255, 0])
             };
-            alpha_only.put_pixel(x, y, Rgba([0, 0, 0, a]));
+            alpha_only.put_pixel(x, y, px);
         }
     }
     alpha_only.save(&alpha_mask_png).unwrap();
@@ -573,5 +573,41 @@ fn s2_cli_rejects_symlink_same_path_existing_dir_and_missing_parent() {
         "26,18,12,12",
     ]);
     assert_ne!(missing_parent.status.code(), Some(0));
+
+    // Dangling symlink must be rejected when --overwrite is absent
+    let dangling_link = dir.join("dangling_out.png");
+    std::os::unix::fs::symlink(dir.join("does_not_exist_target.png"), &dangling_link).unwrap();
+    let dangling_res = run_shitateya(&[
+        "cli",
+        "content-aware-fill",
+        "--input",
+        in_png.to_str().unwrap(),
+        "--output",
+        dangling_link.to_str().unwrap(),
+        "--fill-rect",
+        "26,18,12,12",
+    ]);
+    assert_ne!(dangling_res.status.code(), Some(0));
+    assert!(fs::symlink_metadata(&dangling_link).is_ok());
+
+    // Symlink pointing to a directory must be rejected even with --overwrite
+    let dir_link = dir.join("dir_link");
+    std::os::unix::fs::symlink(&sub_dir, &dir_link).unwrap();
+    let dir_link_res = run_shitateya(&[
+        "cli",
+        "content-aware-fill",
+        "--input",
+        in_png.to_str().unwrap(),
+        "--output",
+        dir_link.to_str().unwrap(),
+        "--overwrite",
+        "--fill-rect",
+        "26,18,12,12",
+    ]);
+    assert_ne!(dir_link_res.status.code(), Some(0));
+    assert!(fs::symlink_metadata(&dir_link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(count_tmp_residuals(&dir.path), 0);
 }

@@ -22,6 +22,7 @@ import {
 } from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import { commands } from "../../generated/bindings";
 import {
   CFILL_MAX_BRUSH_RADIUS_PX,
   CFILL_MAX_COLOR_ADAPT_PCT,
@@ -61,6 +62,12 @@ export interface ContentAwareFillPanelProps {
   readonly projectId: string | null;
   readonly layerId: string | null;
   readonly layerName?: string;
+  /** Whether the collapsible panel is currently open (gates global Escape registration). */
+  readonly isOpen?: boolean;
+  /** Local image file path for real Tauri IPC `content_aware_fill_image` execution. */
+  readonly sourceFilePath?: string | null;
+  /** Optional explicit output file path for real Tauri IPC `content_aware_fill_image`. */
+  readonly outputFilePath?: string | null;
   readonly disabled?: boolean;
   /** Optional native runner override (Tauri IPC `content_aware_fill_image`). */
   readonly onRunNativeFill?: (
@@ -68,6 +75,8 @@ export interface ContentAwareFillPanelProps {
   ) => Promise<{ rgba: Uint8ClampedArray; stats: ContentAwareFillRunStats }>;
   /** Optional callback fired when the user commits an applied fill result. */
   readonly onApplied?: (rgba: Uint8ClampedArray, stats: ContentAwareFillRunStats) => void;
+  /** Optional callback fired when real Tauri IPC writes a filled PNG to disk. */
+  readonly onNativeOutputWritten?: (outputPath: string, stats: ContentAwareFillRunStats) => void;
 }
 
 const BTN_BASE =
@@ -173,9 +182,13 @@ export function ContentAwareFillPanel({
   projectId,
   layerId,
   layerName,
+  isOpen = true,
+  sourceFilePath = null,
+  outputFilePath = null,
   disabled = false,
   onRunNativeFill,
   onApplied,
+  onNativeOutputWritten,
 }: ContentAwareFillPanelProps) {
   const state = useContentAwareFillLayerState(projectId, layerId);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -186,8 +199,15 @@ export function ContentAwareFillPanel({
   const [rectW, setRectW] = useState("20");
   const [rectH, setRectH] = useState("22");
   const [seedText, setSeedText] = useState(String(state.params.seed));
+  const [nativeRectNotice, setNativeRectNotice] = useState<string | null>(null);
 
-  const isTauri = Boolean(onRunNativeFill) || detectTauriRuntime();
+  const normalizedSourcePath = sourceFilePath?.trim() || "";
+  const derivedOutputPath =
+    outputFilePath?.trim() ||
+    (normalizedSourcePath ? normalizedSourcePath.replace(/(\.[^./\\]+)?$/, "-cfill.png") : "");
+  const canInvokeTauriIpc =
+    detectTauriRuntime() && Boolean(normalizedSourcePath) && Boolean(derivedOutputPath);
+  const canRunNative = Boolean(onRunNativeFill) || canInvokeTauriIpc;
   const isLocked = disabled || running;
 
   useEffect(() => {
@@ -266,7 +286,7 @@ export function ContentAwareFillPanel({
   errorRef.current = state.error;
   toolModeRef.current = state.toolMode;
 
-  const hasEscapeTarget = Boolean(state.error) || state.toolMode !== "none";
+  const hasEscapeTarget = isOpen && (Boolean(state.error) || state.toolMode !== "none");
   useEffect(() => {
     if (!hasEscapeTarget) return;
     return registerModalEscapeHandler(() => {
@@ -281,7 +301,7 @@ export function ContentAwareFillPanel({
   }, [hasEscapeTarget, projectId, layerId]);
 
   const paintFromPointer = useCallback(
-    (e: PointerEvent<HTMLCanvasElement>) => {
+    (e: PointerEvent<HTMLCanvasElement>, recordUndo: boolean) => {
       if (isLocked || state.toolMode === "none") return;
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -289,7 +309,7 @@ export function ContentAwareFillPanel({
       if (rect.width <= 0 || rect.height <= 0) return;
       const x = ((e.clientX - rect.left) / rect.width) * state.width;
       const y = ((e.clientY - rect.top) / rect.height) * state.height;
-      contentAwareFillActions.paintAt(projectId, layerId, x, y);
+      contentAwareFillActions.paintAt(projectId, layerId, x, y, undefined, { recordUndo });
     },
     [isLocked, layerId, projectId, state.height, state.toolMode, state.width],
   );
@@ -298,6 +318,7 @@ export function ContentAwareFillPanel({
     async (applyToLayer: boolean) => {
       if (isLocked) return;
       setRunning(true);
+      setNativeRectNotice(null);
       try {
         if (onRunNativeFill) {
           const colorAdaptation = toIpcColorAdaptation(state.params.colorAdaptationPct);
@@ -320,6 +341,47 @@ export function ContentAwareFillPanel({
           if (applyToLayer) {
             onApplied?.(outcome.rgba, outcome.stats);
           }
+          return;
+        }
+
+        if (canInvokeTauriIpc && applyToLayer) {
+          const x = Math.max(0, Math.round(Number(rectX) || 0));
+          const y = Math.max(0, Math.round(Number(rectY) || 0));
+          const w = Math.max(1, Math.round(Number(rectW) || 1));
+          const h = Math.max(1, Math.round(Number(rectH) || 1));
+          const colorAdaptation = toIpcColorAdaptation(state.params.colorAdaptationPct);
+          const res = await commands.contentAwareFillImage({
+            inputPath: normalizedSourcePath,
+            outputPath: derivedOutputPath,
+            fillMaskPath: null,
+            exclusionMaskPath: null,
+            fillRects: [{ x, y, width: w, height: h }],
+            exclusionRects: [],
+            patchRadius: state.params.patchRadius,
+            searchRadius: state.params.searchRadius,
+            colorAdaptation,
+            featherPx: state.params.featherPx,
+            seed: state.params.seed,
+            maxIterations: null,
+            overwrite: true,
+          });
+          const nativeStats: ContentAwareFillRunStats = {
+            backend: "tauri",
+            width: res.width,
+            height: res.height,
+            filledPixels: res.filledPixels,
+            excludedPixels: res.excludedPixels,
+            iterations: res.iterations,
+          };
+          setNativeRectNotice(`デスクトップ高精度補完を出力しました: ${res.outputPath}`);
+          onNativeOutputWritten?.(res.outputPath, nativeStats);
+          contentAwareFillActions.commitResult(
+            projectId,
+            layerId,
+            state.sourceRgba,
+            nativeStats,
+            true,
+          );
           return;
         }
 
@@ -355,7 +417,22 @@ export function ContentAwareFillPanel({
         setRunning(false);
       }
     },
-    [isLocked, layerId, onApplied, onRunNativeFill, projectId, state],
+    [
+      canInvokeTauriIpc,
+      derivedOutputPath,
+      isLocked,
+      layerId,
+      normalizedSourcePath,
+      onApplied,
+      onNativeOutputWritten,
+      onRunNativeFill,
+      projectId,
+      rectH,
+      rectW,
+      rectX,
+      rectY,
+      state,
+    ],
   );
 
   const handleAddRect = useCallback(
@@ -452,14 +529,24 @@ export function ContentAwareFillPanel({
         <span
           data-testid="cfill-backend-badge"
           className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
-            isTauri
+            canRunNative
               ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
               : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
           }`}
         >
-          {isTauri ? "デスクトップ高精度補完" : "ブラウザ簡易プレビュー"}
+          {canRunNative
+            ? "デスクトップ高精度補完"
+            : "ブラウザ簡易プレビュー（デスクトップ版で高精度補完）"}
         </span>
       </div>
+      {nativeRectNotice && (
+        <div
+          data-testid="cfill-native-notice"
+          className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)] break-all"
+        >
+          {nativeRectNotice}
+        </div>
+      )}
 
       {/* Single role="alert" banner */}
       {state.error && (
@@ -490,15 +577,28 @@ export function ContentAwareFillPanel({
           data-testid="cfill-preview-canvas"
           onPointerDown={(e) => {
             paintingRef.current = true;
-            paintFromPointer(e);
+            if (typeof e.currentTarget.setPointerCapture === "function") {
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {}
+            }
+            paintFromPointer(e, true);
           }}
           onPointerMove={(e) => {
-            if (paintingRef.current) paintFromPointer(e);
+            if (paintingRef.current) paintFromPointer(e, false);
           }}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
             paintingRef.current = false;
+            if (typeof e.currentTarget.releasePointerCapture === "function") {
+              try {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              } catch {}
+            }
           }}
           onPointerCancel={() => {
+            paintingRef.current = false;
+          }}
+          onPointerLeave={() => {
             paintingRef.current = false;
           }}
           className="block aspect-[3/2] w-full cursor-crosshair touch-none"
@@ -565,6 +665,9 @@ export function ContentAwareFillPanel({
             data-testid="cfill-clear-masks-btn"
             disabled={isLocked}
             onClick={() => contentAwareFillActions.clearMasks(projectId, layerId)}
+            onKeyDown={(e) =>
+              handleActionKeyDown(e, () => contentAwareFillActions.clearMasks(projectId, layerId))
+            }
             className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Trash2 className="h-3 w-3" />
@@ -615,6 +718,7 @@ export function ContentAwareFillPanel({
             data-testid="cfill-add-fill-rect-btn"
             disabled={isLocked}
             onClick={() => handleAddRect("fill")}
+            onKeyDown={(e) => handleActionKeyDown(e, () => handleAddRect("fill"))}
             className={BTN_BASE}
           >
             赤矩形を追加
@@ -624,6 +728,7 @@ export function ContentAwareFillPanel({
             data-testid="cfill-add-exclude-rect-btn"
             disabled={isLocked}
             onClick={() => handleAddRect("exclude")}
+            onKeyDown={(e) => handleActionKeyDown(e, () => handleAddRect("exclude"))}
             className={BTN_BASE}
           >
             緑矩形を追加
@@ -781,6 +886,9 @@ export function ContentAwareFillPanel({
           data-testid="cfill-undo-btn"
           disabled={isLocked || state.undoStack.length === 0}
           onClick={() => contentAwareFillActions.undo(projectId, layerId)}
+          onKeyDown={(e) =>
+            handleActionKeyDown(e, () => contentAwareFillActions.undo(projectId, layerId))
+          }
           className={BTN_BASE}
         >
           <Undo2 className="h-3 w-3 shrink-0" />
@@ -791,6 +899,9 @@ export function ContentAwareFillPanel({
           data-testid="cfill-redo-btn"
           disabled={isLocked || state.redoStack.length === 0}
           onClick={() => contentAwareFillActions.redo(projectId, layerId)}
+          onKeyDown={(e) =>
+            handleActionKeyDown(e, () => contentAwareFillActions.redo(projectId, layerId))
+          }
           className={BTN_BASE}
         >
           <Redo2 className="h-3 w-3 shrink-0" />
@@ -801,6 +912,9 @@ export function ContentAwareFillPanel({
           data-testid="cfill-reset-btn"
           disabled={isLocked}
           onClick={() => contentAwareFillActions.resetParams(projectId, layerId)}
+          onKeyDown={(e) =>
+            handleActionKeyDown(e, () => contentAwareFillActions.resetParams(projectId, layerId))
+          }
           className={BTN_BASE}
         >
           <RotateCcw className="h-3 w-3 shrink-0" />

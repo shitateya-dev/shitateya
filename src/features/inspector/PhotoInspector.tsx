@@ -2952,6 +2952,8 @@ export function PhotoInspector({
               projectId={project?.id ?? null}
               layerId={contentAwareFillLayerId}
               layerName={selectedLayer?.name}
+              isOpen={contentAwareFillOpen}
+              sourceFilePath={selectedLayer?.sourcePath ?? null}
             />
           )}
         </details>

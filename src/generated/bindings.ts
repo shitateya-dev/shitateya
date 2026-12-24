@@ -1552,8 +1552,8 @@ export type ContentAwareFillImageResultDto = {
 	outputPath: string,
 	width: number,
 	height: number,
-	filledPixels: number | null,
-	excludedPixels: number | null,
+	filledPixels: number,
+	excludedPixels: number,
 	iterations: number,
 	candidatePatches: number,
 };

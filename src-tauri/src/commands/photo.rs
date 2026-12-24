@@ -634,7 +634,7 @@ pub async fn content_aware_fill_image(
             config.search_radius = search_radius;
         }
         if let Some(color_adaptation) = input.color_adaptation {
-            if !color_adaptation.is_finite() {
+            if !color_adaptation.is_finite() || !(0.0..=1.0).contains(&color_adaptation) {
                 return Err(AppError::InvalidInput(
                     "color_adaptation は有限数（0.0〜1.0）で指定してください。".to_string(),
                 ));
@@ -681,13 +681,15 @@ pub async fn content_aware_fill_image(
         };
 
         let report = execute_content_aware_fill_image(&req)?;
+        let filled_pixels = u32::try_from(report.filled_pixels).unwrap_or(u32::MAX);
+        let excluded_pixels = u32::try_from(report.excluded_pixels).unwrap_or(u32::MAX);
         let candidate_patches = u32::try_from(report.candidate_patches).unwrap_or(u32::MAX);
         Ok(ContentAwareFillImageResultDto {
             output_path: report.output_path,
             width: report.width,
             height: report.height,
-            filled_pixels: report.filled_pixels as f64,
-            excluded_pixels: report.excluded_pixels as f64,
+            filled_pixels,
+            excluded_pixels,
             iterations: report.iterations,
             candidate_patches,
         })

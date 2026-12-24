@@ -616,6 +616,7 @@ describe("Issue #1277: コンテンツに応じた塗りつぶし・不要物除
       });
 
       root = createRoot(dom.container as unknown as Element);
+      // 0. Collapsed panel (isOpen=false) must NOT hijack global Escape even when toolMode === "fill"
       await act(async () => {
         root?.render(
           createElement(
@@ -625,6 +626,24 @@ describe("Issue #1277: コンテンツに応じた塗りつぶし・不要物除
               projectId: "proj-a",
               layerId: "layer-1",
               layerName: "看板.png",
+              isOpen: false,
+              onApplied,
+            }),
+          ),
+        );
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      await act(async () => {
+        root?.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(ContentAwareFillPanel, {
+              projectId: "proj-a",
+              layerId: "layer-1",
+              layerName: "看板.png",
+              isOpen: true,
               onApplied,
             }),
           ),
@@ -633,7 +652,7 @@ describe("Issue #1277: コンテンツに応じた塗りつぶし・不要物除
 
       // Browser fallback badge explicitly shown
       expect(dom.container.querySelector('[data-testid="cfill-backend-badge"]')?.textContent).toBe(
-        "ブラウザ簡易プレビュー",
+        "ブラウザ簡易プレビュー（デスクトップ版で高精度補完）",
       );
 
       // 1. Empty mask preview triggers single role="alert" banner
@@ -711,9 +730,13 @@ describe("Issue #1277: コンテンツに応じた塗りつぶし・不要物除
       });
       expect(getContentAwareFillLayerState("proj-a", "layer-1").applied).toBe(true);
 
-      // 7. Layer isolation: layer-2 stays completely clean
+      // 7. Layer isolation: layer-2 stays completely clean & drag coalescing creates 1 undo step
       expect(getContentAwareFillLayerState("proj-a", "layer-2").applied).toBe(false);
       expect(getContentAwareFillLayerState("proj-a", "layer-2").undoStack.length).toBe(0);
+      contentAwareFillActions.paintAt("proj-a", "layer-2", 10, 10, "fill", { recordUndo: true });
+      contentAwareFillActions.paintAt("proj-a", "layer-2", 12, 10, "fill", { recordUndo: false });
+      contentAwareFillActions.paintAt("proj-a", "layer-2", 14, 10, "fill", { recordUndo: false });
+      expect(getContentAwareFillLayerState("proj-a", "layer-2").undoStack.length).toBe(1);
 
       // 8. Native Tauri runner hook mode & badge
       await act(async () => {
