@@ -95,7 +95,7 @@
   - `reference_format`: `Option<String>`（転写モード時のみ `Some(...)`）
   - `method`: `Option<String>`（`"optimal_transport" | "reinhard_diagonal"`、`.cube` 適用モード時は `None`）
   - `strength`: `f64`
-  - `preserve_luminance`: `bool`
+  - `preserve_luminance`: `bool`（`apply_cube_lut` モードでは常に `false` 固定）
   - `max_gain`: `Option<f64>`（転写モード時のみ `Some(...)`）
   - `covariance_eps`: `Option<f64>`（転写モード時のみ `Some(...)`）
   - `valid_src_pixels`: `u64`（`alpha > 0` の入力画素数）
@@ -111,7 +111,7 @@
   - `lut_grid_size`: `Option<u32>`（`.cube` 書き出し／適用時 `Some(n)`）
   - `lut_bytes`: `Option<u64>`（`.cube` 書き出し／適用時のバイト数）
   - `output_cube_lut_path`: `Option<String>`
-  - `lut_title`: `Option<String>`（サニタイズ後のタイトル）
+  - `lut_title`: `Option<String>`（`.cube` 書き出し時はサニタイズ後タイトル、`.cube` 適用時はパース済みタイトル、`.cube` 未使用時は `None`）
   - `output_bytes`: `u64`（出力画像ファイル実バイト数）
 - **観測用フィールド（実行時間のため 3 経路完全一致比較から除外）**:
   - `elapsed_ms`: `u64`
@@ -123,8 +123,8 @@
 - すべての入出力パスで末端シンボリックリンク（ダングリング含む）および非通常ファイル（ディレクトリ・FIFO 等）を拒否する（`overwrite: true` 時も同様）。
 - `output_path` および `output_cube_lut_path` のそれぞれについて、正規化パス一致または Unix `dev`/`ino` 一致（ハードリンク含む）で入力ファイル群および互いとの同一性を `overwrite: true` 時でも拒否する。
 - 出力バイト列（画像および任意の `.cube` テキスト）をメモリ上で全生成した後、それぞれ同一親ディレクトリ内の排他一時ファイル（`.{file_name}.shitateya-lut-{pid}-{seq}.tmp`）へ書き込み・`flush()`・`sync_all()`（エラー時は握りつぶさず伝播）して `TempFileGuard` で保護する。
-- `fs::rename` 直前にすべての出力パスガードを再検証する。2 ファイル同時出力時に 2 つ目（画像）の `rename` が失敗し、かつ 1 つ目（`.cube`）が新規作成であった場合は 1 つ目をロールバック削除し、部分書き込み状態を残さない。
-- 検証・デコード・処理・エンコード・書き込み・同期・置換のいずれが失敗しても、`TempFileGuard` により一時ファイルを確実に削除し、既存出力ファイルの SHA-256 を変更しない。
+- `fs::rename` 直前にすべての出力パスガードを再検証する。2 ファイル同時出力時は、既存の `.cube` ファイルを上書きする場合（`overwrite: true`）に同一ディレクトリ内の一時バックアップへ退避したうえで `.cube` → 画像の順に配置する。2 つ目（画像）の `rename` が失敗した場合、新規作成だった `.cube` は削除し、上書きだった `.cube` はバックアップから復元する。両方の配置成功後にバックアップを削除し、`TempFileGuard` により失敗時の一時残骸を残さない。
+- 検証・デコード・処理・エンコード・書き込み・同期・置換のいずれが失敗しても、`TempFileGuard` とバックアップ復元により一時ファイルを確実に削除し、既存出力画像および既存 `.cube` ファイルの SHA-256 を変更しない。
 
 ## シナリオ一覧（受入条件）
 
@@ -135,37 +135,41 @@
    - `--tool-exposure full` が **151 ツール（カタログ 148 + メタ 3）**、`--toolset color` が **12 ツール（メタ 3 + color 9）**、`--toolset core,color` が **19 ツール（メタ 3 + core 7 + color 9）**、`shitateya cli list-ops` が **148 件**、`search_tools` の `limit.maximum` が **148** へ同期していること。
    - `shitateya_color_transfer_lut` が `color` カテゴリに所属し、`src-tauri/src/main.rs` の互換入口分岐に `"color-transfer"` が登録され、既存の全件数アサーションテスト・`scripts/arch-check.py`・`src/scenarios/mcp-docs-sync.test.ts` が通過すること。
 3. **Tauri IPC 経路**: `shitateya_color_transfer_lut` コマンド経由で同一入力・同一設定を実行できること。
-4. **3 経路完全一致**: 同一入力・同一設定（`optimal_transport`＋`33³ .cube` 書き出し）で CLI・MCP・Tauri IPC の 3 経路が**出力 PNG の SHA-256 完全一致**、**出力 `.cube` の SHA-256 完全一致**、および**`elapsed_ms`（別パス出力時は `output_path` / `output_cube_lut_path` も含む）を除く全レポート項目完全一致**を達成すること。
+4. **3 経路完全一致**:
+   - 転写＋`33³ .cube` 書き出しモード（`optimal_transport`）で CLI・MCP・Tauri IPC の 3 経路が**出力 PNG の SHA-256 完全一致**、**出力 `.cube` の SHA-256 完全一致**、および**`elapsed_ms`（別パス出力時は `output_path` / `output_cube_lut_path` も含む）を除く全レポート項目完全一致**を達成すること。
+   - 既存 `.cube` 適用モード（`apply_cube_lut_path`）でも CLI・MCP・Tauri IPC の 3 経路が**出力 PNG の SHA-256 完全一致**および**`elapsed_ms`（別パス出力時は `output_path` も含む）を除く全レポート項目完全一致**を達成すること。
 
 ### S2. 寒色→暖色 `ΔE` 大幅低減・方式差・`33³ .cube` 四面体再適用一致・多形式 I/O
 
 1. **寒色→暖色実画像転写（`optimal_transport` & `reinhard_diagonal`）**: 青み・低暖色の寒色シーン画像へ暖色（夕景・琥珀トーン）参照画像を転写したとき、両方式とも `delta_e_after < delta_e_before` かつ `delta_e_reduction_pct >= 50.0`、`cov_frobenius_after < cov_frobenius_before`（有効な分散差を持つ入力）となり、出力画像の実測平均 CIELAB が参照側へ大きく近づくこと。
-2. **`33³ .cube` 蒸留・厳格パース・四面体再適用一致**:
-   - `lut_grid_size: 33` で書き出した `.cube` ファイルが `parse_cube_lut` で厳格パース成功し、`grid_size == 33`・`entries.len() == 35_937`（`33^3`）・タイトル改行/制御文字サニタイズ済みであること。
-   - 書き出した `.cube` ファイルを `apply_cube_lut_path` モードで同じ元画像へ再適用した出力が、直接転写出力と高精度に一致（可視画素の平均絶対 RGB 差 `<= 2.0`・最大チャネル差が妥当な補間誤差内）すること。
+2. **`33³ .cube` 蒸留・厳格パース・四面体再適用一致・`lut_title` 反映**:
+   - `lut_grid_size: 33` と制御文字・改行を含むカスタム `lut_title` で書き出した `.cube` ファイルが `parse_cube_lut` で厳格パース成功し、`grid_size == 33`・`entries.len() == 35_937`（`33^3`）・サニタイズ済みタイトルがレポートの `lut_title` と `.cube` の `TITLE` 行の両方に一致反映されていること。
+   - 書き出した `.cube` ファイルを `apply_cube_lut_path` モードで同じ元画像へ再適用した出力が、直接転写出力と高精度に一致（可視画素の平均絶対 RGB 差 `<= 2.0`、最大チャネル差 `<= 16`）すること。
+   - 適用モードのレポートが `operation == "apply_cube_lut"`、`lut_applied == true`、`lut_generated == false`、`lut_grid_size == Some(33)`、`lut_bytes == Some(実ファイルサイズ)`、`lut_title == Some(パース済みタイトル)`、`preserve_luminance == false`、転写専用項目（`reference_format` / `method` / `max_gain` / `covariance_eps` / `valid_ref_pixels` / `delta_e_*` / `cov_frobenius_*`）がすべて `None` であること。
    - `lut_grid_size: 17` でも正常に蒸留・再適用でき、`entries.len() == 4_913`（`17^3`）であること。
-3. **`preserve_luminance`・`strength`・`max_gain`**:
+3. **`preserve_luminance`・`strength`・`max_gain`・`covariance_eps`**:
    - `preserve_luminance: true` では `preserve_luminance: false` と比べて輝度変化が大幅に抑えられ、色度（`a*, b*`）のみが参照側へ近づくこと。
-   - `strength == 0.0` では全可視画素がビット完全一致で不変（`mean_abs_delta_rgb == 0.0`、`alpha == 0` 画素は `[0, 0, 0, 0]` 正規化）。
-   - `max_gain == 1.0` と `max_gain == 16.0` でともに有限出力を返し、高コントラスト比入力でも過増幅・`NaN`/`Inf` が起きないこと。
-4. **多形式ラウンドトリップ**: PNG・JPEG・WebP・AVIF の各入力（`source_path` / `reference_path`）を読み込んで同形式・異形式で出力でき、正しいマジックバイト・寸法で再デコード可能であること。JPEG 出力時は `alpha_preserved == false` かつ完全透明赤 `(255, 0, 0, 0)` 領域が白マット合成（白付近）になること。PNG / WebP（可逆）/ AVIF 出力時は `alpha_preserved == true` であること。
+   - `strength == 0.0` ではエンジンをバイパスせず実行し、転写モードでは全可視画素ビット完全一致（`mean_abs_delta_rgb == 0.0`）・`alpha == 0` の `[0, 0, 0, 0]` 正規化・`output_cube_lut_path` 指定時は恒等 `.cube`（各格子点が入力 `(r, g, b)` と誤差 `<= 1e-5` で一致）が出力されること。`.cube` 適用モードの `strength == 0.0` でも全可視画素ビット完全一致かつ `alpha == 0` の `[0, 0, 0, 0]` 正規化が維持されること。
+   - 低分散の元画像＋高分散の参照画像に対し、`max_gain == 1.0` と `max_gain == 16.0` でともに有限出力を返し、`16.0` 側が `1.0` 側より大きく参照側の共分散へ近づくこと（`cov_frobenius_after(16.0) < cov_frobenius_after(1.0)` かつ `mean_abs_delta_rgb` に有意差）。
+   - `covariance_eps == 1e-4` と `covariance_eps == 100.0` の比較で、出力画像・`.cube` LUT に明確な差が生じること（パラメータがサイレント無視されていないこと）。
+4. **多形式ラウンドトリップ・実デコード透過検証**: PNG・JPEG・WebP・AVIF の各入力（`source_path` / `reference_path`）を読み込んで同形式・異形式で出力でき、正しいマジックバイト・寸法で再デコード可能であること。JPEG 出力時は `alpha_preserved == false` かつ完全透明赤 `(255, 0, 0, 0)` 領域が白マット合成（白付近）になること。PNG / WebP（可逆）/ AVIF 出力時は `alpha_preserved == true` かつ再デコード後の実 `alpha` チャネルが入力と整合（PNG・可逆 WebP はビット完全一致、AVIF は透過領域 `alpha <= 8`・不透明領域 `alpha >= 247`）すること。
 
 ### S3. 透過 PNG の Straight Alpha 保持契約
 
 1. `alpha == 0`（非ゼロの隠し RGB 例：`[255, 0, 128, 0]` を持つ完全透明領域）、`alpha == 128`（半透明領域）、`alpha == 255`（不透明領域）を含む PNG を `source_path` とし、同様に `alpha == 0` に極端な隠し RGB（例：`[0, 255, 0, 0]`）を持つ PNG を `reference_path` として転写する。
 2. 出力 PNG の全画素 `alpha` チャネルが入力と**ビット完全一致**し、`alpha == 0` 画素が **`[0, 0, 0, 0]` に正規化**され、半透明画素（`alpha == 128`）が **`valid_src_pixels` と `transparent_pixels` の両方**に正確に計上され、`alpha_preserved == true` であること。
 3. 参照画像の `alpha == 0` 領域の隠し RGB を大きく書き換えて再実行しても、出力 PNG と `.cube` ファイルが**ビット完全一致**すること（透明画素の統計混入ゼロ）。
-4. 既存 `.cube` 適用モードでも同様に全 `alpha` ビット一致・`alpha == 0` の `[0, 0, 0, 0]` 正規化が維持されること。
+4. 既存 `.cube` 適用モードでも（`strength == 0.0` を含め）同様に全 `alpha` ビット一致・`alpha == 0` の `[0, 0, 0, 0]` 正規化が維持されること。
 
 ### S4. 異常系・セキュリティ・非破壊拒否と一時残骸ゼロ
 
 CLI・MCP・Tauri IPC で以下すべてがエラー拒否され、既存出力画像・既存 `.cube` ファイルの SHA-256 が不変であり、親ディレクトリに `.shitateya-lut-` を含む一時ファイルが 0 件であること。
 
-1. **入力不正（画像）**: 不存在ファイル、空／空白パス、`..` を含むパストラバーサル、末端シンボリックリンク、ディレクトリ、非対応拡張子（`.txt` 等）、偽装 SVG、拡張子とマジックバイト不整合（`.png` に JPEG、`.jpg` に PNG、`.webp` に PNG、`.avif` に PNG 等）、破損 PNG / 不正 `.avif`、画素予算超過ヘッダー（例：5000x5000）、全画素 `alpha == 0` 画像（`source_path`・`reference_path` 両方）。
-2. **入力不正（`.cube`）**: 不存在、空／空白、`..`、末端シンボリックリンク、ディレクトリ、`.cube` 以外、非 UTF-8、`LUT_1D_SIZE`、要素数不足／過剰、範囲外値（`< 0.0` または `> 1.0`）、退化ドメイン、重複ヘッダー。
+1. **入力不正（画像）**: 不存在ファイル、空／空白パス、`..` を含むパストラバーサル、末端シンボリックリンク、ディレクトリ、非対応拡張子（`.txt` 等）、偽装 SVG、拡張子とマジックバイト不整合（`.png` に JPEG、`.jpg` に PNG、`.webp` に PNG、`.avif` に PNG 等）、破損 PNG / 不正 `.avif`、画素予算超過ヘッダー（例：5000x5000）、全画素 `alpha == 0` 画像（`source_path`・`reference_path` 両方、`strength == 0.0` 時も含む）。
+2. **入力不正（`.cube`）**: 不存在、空／空白、`..`、末端シンボリックリンク、ディレクトリ、`.cube` 以外、サイズ超過（`MAX_CUBE_LUT_TEXT_BYTES` = 32 MiB 超過）、非 UTF-8、`LUT_1D_SIZE`、制御文字（`\t` 以外）／セパレータ（`\u{2028}` / `\u{2029}` / 行中 `\u{feff}`）、未知キーワード、データ行後ヘッダー、要素数不足／過剰、範囲外値（`< 0.0` または `> 1.0`）、退化・逆転・非有限ドメイン（`DOMAIN_MIN >= DOMAIN_MAX` 等）、重複ヘッダー。
 3. **出力先不正（画像 & `.cube` 双方）**: 空／空白パス、`..`、非対応拡張子、`output_format` と拡張子の不整合、存在しない親ディレクトリ、ディレクトリ、末端シンボリックリンク（通常リンク・ダングリングとも `overwrite: true` でも拒否）、全入力および出力同士の同一ファイル（パス一致および Unix ハードリンク `dev`/`ino` 一致、`overwrite: true` でも拒否）、`!overwrite` 時の既存ファイル。
 4. **パラメータ・モード不正**: 未知 MCP キー、`reference_path` と `apply_cube_lut_path` の両方指定／両方欠落、`.cube` 適用モードへの転写系パラメータ混入、`output_cube_lut_path` なしでの `lut_grid_size` / `lut_title` 指定、未知 `method`、範囲外／非有限の `strength` / `max_gain` / `covariance_eps`、範囲外の `lut_grid_size`（`1` / `66`）/ `quality` / `speed`（`strength == 0.0` 時も拒否）。
-5. **`overwrite: true` 保護**: 既存出力画像・既存 `.cube` を上書き許可した状態で不正パラメータ・破損入力を実行した場合、両ファイルの SHA-256 が不変で一時ファイルが残らないこと。
+5. **`overwrite: true` 保護・2 ファイル原子的ロールバック**: 既存出力画像・既存 `.cube` を上書き許可した状態で不正パラメータ・破損入力を実行した場合、両ファイルの SHA-256 が不変で一時ファイルが残らないこと。また 2 ファイル同時出力（新規／上書きとも）で片方（画像）の置換が失敗した場合に、もう片方（`.cube`）が新規なら削除・上書きなら元内容へ復元され、部分書き込み状態が残らないこと（E2E シナリオテストまたはブリッジ検証）。
 
 ### S5. 静的契約・品質ゲート・非接触境界
 
