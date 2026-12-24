@@ -397,6 +397,7 @@ function persistDualKeyWithRollback(
   nextBucket: ProjectBucket,
   nextNormalRaw: string | null,
   nextQuarantineRaw: string | null,
+  options?: { readonly skipQuarantineBudgetScan?: boolean },
 ): ExpressionActionResult {
   const storage = resolveStorage();
   if (!storage) {
@@ -414,12 +415,16 @@ function persistDualKeyWithRollback(
     return { ok: false, error: "書き込み前の保存領域読み取りに失敗したため中止しました。" };
   }
 
-  // Combined 4 MiB / 100,000-node budget check BEFORE writing
-  const budget = checkCombinedStorageBudget(nextNormalRaw, nextQuarantineRaw);
-  if (!budget.ok) {
-    buckets.set(projectKey, cloneBucket(prevBucket));
-    emit();
-    return budget;
+  // Combined 4 MiB / 100,000-node budget check BEFORE writing.
+  // When clearing top-level normalKey corruption, do not re-parse an untouched corrupt quarantineKey
+  // (otherwise dual-key corruption would deadlock recovery).
+  if (!options?.skipQuarantineBudgetScan) {
+    const budget = checkCombinedStorageBudget(nextNormalRaw, nextQuarantineRaw);
+    if (!budget.ok) {
+      buckets.set(projectKey, cloneBucket(prevBucket));
+      emit();
+      return budget;
+    }
   }
 
   const rollback = (errorMsg: string): ExpressionActionResult => {
@@ -731,6 +736,7 @@ export const autoExpressionLipsyncActions = {
       nextBucket,
       null,
       qRead.raw,
+      { skipQuarantineBudgetScan: true },
     );
   },
 

@@ -655,8 +655,11 @@ export function AutoExpressionLipsyncStudioPanel({
         );
         return;
       }
+      if (!commitPatch({ scriptText: trimmed })) {
+        markFieldInvalid("scriptText", true);
+        return;
+      }
       markFieldInvalid("scriptText", false);
-      commitPatch({ scriptText: trimmed });
     },
     [disabled, isProtected, store.config.languageMode, commitPatch, showError, markFieldInvalid],
   );
@@ -671,8 +674,11 @@ export function AutoExpressionLipsyncStudioPanel({
         showError(`ラベルは 1〜${EXPRESSION_MAX_LABEL_LENGTH} 文字で入力してください。`);
         return;
       }
+      if (!commitPatch({ label: trimmed })) {
+        markFieldInvalid("label", true);
+        return;
+      }
       markFieldInvalid("label", false);
-      commitPatch({ label: trimmed });
     },
     [disabled, isProtected, commitPatch, showError, markFieldInvalid],
   );

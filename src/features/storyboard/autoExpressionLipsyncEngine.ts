@@ -325,7 +325,12 @@ function stripXmlInvalidControlChars(text: string): string {
       code === 0x09 ||
       code === 0x0a ||
       code === 0x0d ||
-      (code >= 0x20 && code !== 0x7f && !(code >= 0x80 && code <= 0x9f) && code !== 0xfeff)
+      (code >= 0x20 &&
+        code !== 0x7f &&
+        !(code >= 0x80 && code <= 0x9f) &&
+        code !== 0xfeff &&
+        code !== 0xfffe &&
+        code !== 0xffff)
     ) {
       out += text[i];
     }
@@ -633,8 +638,6 @@ function kataToHira(text: string): string {
     const code = ch.codePointAt(0) ?? 0;
     if (code >= 0x30a1 && code <= 0x30f6) {
       out += String.fromCodePoint(code - 0x60);
-    } else if (code === 0x30f4) {
-      out += "ゔ";
     } else {
       out += ch;
     }

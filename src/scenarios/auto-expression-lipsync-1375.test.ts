@@ -738,6 +738,8 @@ describe("Issue #1375 自動リップシンク音素・副次表情スタジオ 
     expect(csv).toContain("https://ex.com/v1.0");
     expect(csv).toContain("1/2");
 
+    expect(exportExpressionCsv({ ...cfg, label: "-12.3" }, ev)).toContain(",-12.3,");
+    expect(exportExpressionCsv({ ...cfg, label: " -12.3" }, ev)).toContain(",' -12.3,");
     expect(exportExpressionCsv({ ...cfg, label: "\t-42" }, ev)).toContain("'\t-42");
     expect(exportExpressionCsv({ ...cfg, label: "\u2060=1+1" }, ev)).toContain("'\u2060=1+1");
     expect(exportExpressionCsv({ ...cfg, label: "-1+cmd" }, ev)).toContain("'-1+cmd");
@@ -811,6 +813,16 @@ describe("Issue #1375 自動リップシンク音素・副次表情スタジオ 
     expect(utf8ByteLength(exact1Mb)).toBe(EXPRESSION_MAX_PACK_BYTES);
     expect(scanStrictExpressionJson(exact1Mb).ok).toBe(true);
     expect(scanStrictExpressionJson(`${exact1Mb} `).ok).toBe(false);
+
+    // Pre-BOM-strip UTF-8 1 MiB check: BOM (3B) + 1,048,573B = 1,048,576B (OK), +1B = 1,048,577B (NG)
+    const bomPadOk =
+      EXPRESSION_MAX_PACK_BYTES - 3 - utf8ByteLength(prefix) - utf8ByteLength(suffix);
+    const bomExact = `\uFEFF${prefix}${"x".repeat(bomPadOk)}${suffix}`;
+    expect(utf8ByteLength(bomExact)).toBe(EXPRESSION_MAX_PACK_BYTES);
+    expect(scanStrictExpressionJson(bomExact).ok).toBe(true);
+    const bomOver = `\uFEFF${prefix}${"x".repeat(bomPadOk + 1)}${suffix}`;
+    expect(utf8ByteLength(bomOver)).toBe(EXPRESSION_MAX_PACK_BYTES + 1);
+    expect(scanStrictExpressionJson(bomOver).ok).toBe(false);
 
     expect(scanStrictExpressionJson('\uFEFF{"a":1}').ok).toBe(true);
     expect(scanStrictExpressionJson("\uFEFF").ok).toBe(false);
@@ -959,9 +971,99 @@ describe("Issue #1375 自動リップシンク音素・副次表情スタジオ 
     autoExpressionLipsyncActions.resetForTesting(false);
     expect(getExpressionProjectSnapshot("projQ").quarantined).toBe(false);
 
-    // Combined 4 MiB / 100,000 node check enforced before write
+    // Dual-key simultaneous corruption must NOT deadlock recovery
+    const keysDual = resolveExpressionStorageKeys("projDual");
+    mem.map.set(keysDual.normalKey, "{corrupt-normal");
+    mem.map.set(keysDual.quarantineKey, "{corrupt-quarantine");
+    autoExpressionLipsyncActions.resetForTesting(false);
+    const dualSnap = getExpressionProjectSnapshot("projDual");
+    expect(dualSnap.storageCorrupted).toBe(true);
+    expect(dualSnap.quarantined).toBe(true);
+    expect(autoExpressionLipsyncActions.clearTopLevelCorruption("projDual").ok).toBe(true);
+    expect(getExpressionProjectSnapshot("projDual").storageCorrupted).toBe(false);
+    expect(getExpressionProjectSnapshot("projDual").quarantined).toBe(true);
+    expect(autoExpressionLipsyncActions.clearScopeQuarantine("projDual").ok).toBe(true);
+    expect(getExpressionProjectSnapshot("projDual").quarantined).toBe(false);
+    expect(mem.map.has(keysDual.quarantineKey)).toBe(false);
+
+    // Unknown envelope key / missing required key / version mismatch -> storageCorrupted
+    for (const [tag, badPayload] of [
+      [
+        "unknownKey",
+        {
+          version: AUTO_EXPRESSION_STORAGE_VERSION,
+          projectKey: resolveExpressionStorageKeys("projEnv-unknownKey").projectKey,
+          updatedAt: "2026-12-24T00:00:00.000Z",
+          config: createDefaultExpressionConfig(),
+          extraField: true,
+        },
+      ],
+      [
+        "missingKey",
+        {
+          version: AUTO_EXPRESSION_STORAGE_VERSION,
+          projectKey: resolveExpressionStorageKeys("projEnv-missingKey").projectKey,
+          config: createDefaultExpressionConfig(),
+        },
+      ],
+      [
+        "badVersion",
+        {
+          version: 99,
+          projectKey: resolveExpressionStorageKeys("projEnv-badVersion").projectKey,
+          updatedAt: "2026-12-24T00:00:00.000Z",
+          config: createDefaultExpressionConfig(),
+        },
+      ],
+    ] as const) {
+      const pid = `projEnv-${tag}`;
+      const ks = resolveExpressionStorageKeys(pid);
+      mem.map.set(ks.normalKey, JSON.stringify(badPayload));
+      autoExpressionLipsyncActions.resetForTesting(false);
+      expect(getExpressionProjectSnapshot(pid).storageCorrupted).toBe(true);
+    }
+
+    // Corrupt quarantineKey non-destructive restore (zero setItem/removeItem)
+    const keysBadQ = resolveExpressionStorageKeys("projBadQ");
+    mem.map.set(keysBadQ.quarantineKey, "{broken-q");
+    autoExpressionLipsyncActions.resetForTesting(false);
+    mem.resetCounters();
+    expect(getExpressionProjectSnapshot("projBadQ").quarantined).toBe(true);
+    expect(mem.setCalls).toBe(0);
+    expect(mem.removeCalls).toBe(0);
+
+    // Combined 4 MiB / 100,000 node check enforced before write (real scan test)
     expect(EXPRESSION_MAX_STORAGE_BYTES).toBe(4_194_304);
     expect(EXPRESSION_MAX_STORAGE_NODES).toBe(100_000);
+    const exact100k = `[${new Array(EXPRESSION_MAX_STORAGE_NODES - 1).fill("0").join(",")}]`;
+    const over100k = `[${new Array(EXPRESSION_MAX_STORAGE_NODES).fill("0").join(",")}]`;
+    expect(
+      scanStrictExpressionJson(exact100k, {
+        maxBytes: EXPRESSION_MAX_STORAGE_BYTES,
+        maxNodes: EXPRESSION_MAX_STORAGE_NODES,
+        maxDepth: 16,
+      }).ok,
+    ).toBe(true);
+    expect(
+      scanStrictExpressionJson(over100k, {
+        maxBytes: EXPRESSION_MAX_STORAGE_BYTES,
+        maxNodes: EXPRESSION_MAX_STORAGE_NODES,
+        maxDepth: 16,
+      }).ok,
+    ).toBe(false);
+
+    // Secondary exception thrown inside rollback setItem/removeItem must NOT leak
+    const keysRb = resolveExpressionStorageKeys("projRb");
+    autoExpressionLipsyncActions.resetForTesting(false);
+    expect(autoExpressionLipsyncActions.applyPreset("projRb", "anime_ja_dialogue").ok).toBe(true);
+    const origNormal = mem.map.get(keysRb.normalKey);
+    mem.setThrowOnSet(() => true);
+    const rbRes = autoExpressionLipsyncActions.applyPreset("projRb", "vtuber_en_fast");
+    expect(rbRes.ok).toBe(false);
+    expect(getExpressionProjectSnapshot("projRb").config.presetId).toBe("anime_ja_dialogue");
+    expect(mem.map.get(keysRb.normalKey)).toBe(origNormal);
+    mem.setThrowOnSet(null);
+
     const keysBig = resolveExpressionStorageKeys("projBig");
     mem.map.set(
       keysBig.normalKey,
@@ -1094,7 +1196,135 @@ describe("Issue #1375 自動リップシンク音素・副次表情スタジオ 
     ).toBe(false);
     expect(triggerKeyDown(expBtn, "Enter", { ctrlKey: true }).defaultPrevented).toBe(false);
 
-    // Quarantine banner ALWAYS visible even when collapsed and disabled={true}
+    // Locked / disabled button dual guard + release on keyup / blur / pointerdown
+    // First clear undo stack so redo/undo boundary is deterministic, then test locked undo button
+    const undoBtn = requireEl("auto-expression-undo-btn");
+    const undoSpy = vi.spyOn(autoExpressionLipsyncActions, "undo");
+    const initialUndoCount = getExpressionProjectSnapshot("ui-test").undoCount;
+    for (let i = 0; i < initialUndoCount; i += 1) {
+      act(() => {
+        autoExpressionLipsyncActions.undo("ui-test");
+      });
+    }
+    undoSpy.mockClear();
+    const lockedUndoBtn = requireEl("auto-expression-undo-btn");
+    expect(lockedUndoBtn.disabled).toBe(true);
+    const lockedKey = triggerKeyDown(lockedUndoBtn, "Enter");
+    expect(lockedKey.propagationStopped).toBe(true);
+    expect(lockedKey.defaultPrevented).toBe(false);
+    act(() => {
+      clickEl(lockedUndoBtn);
+    });
+    expect(undoSpy).not.toHaveBeenCalled();
+    act(() => {
+      fakeWin.dispatch("keyup", { key: "Enter" });
+      fakeWin.dispatch("blur");
+      fakeWin.dispatch("pointerdown");
+    });
+    void undoBtn;
+
+    // FileReader lifecycle: 0B / >1MiB pre-check, self-abort WeakSet, generation guard, project change & import confirm round-trip
+    const origFileReader = (globalThis as Record<string, unknown>).FileReader;
+    const readerInstances: FakeFileReader[] = [];
+    class FakeFileReader {
+      result: string | ArrayBuffer | null = null;
+      onabort: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onload: (() => void) | null = null;
+      aborted = false;
+      constructor() {
+        readerInstances.push(this);
+      }
+      readAsText(_file: Blob, _enc?: string) {}
+      abort() {
+        this.aborted = true;
+        this.onabort?.();
+      }
+    }
+    (globalThis as Record<string, unknown>).FileReader = FakeFileReader;
+    try {
+      const fileInput = requireEl("auto-expression-file-input");
+      const fireFileChange = (file: { size: number; name?: string }) => {
+        const props = fileInput.getReactProps();
+        const onChange = props?.onChange as ((ev: unknown) => void) | undefined;
+        fileInput.files = [file as unknown as File];
+        onChange?.({ currentTarget: fileInput, target: fileInput });
+      };
+
+      // 0B file rejected before FileReader created
+      act(() => {
+        fireFileChange({ size: 0 });
+      });
+      expect(readerInstances).toHaveLength(0);
+      expect(container.findAll((el) => el.getAttribute("role") === "alert")).toHaveLength(1);
+
+      // >1MiB file rejected before FileReader created
+      act(() => {
+        fireFileChange({ size: EXPRESSION_MAX_PACK_BYTES + 1 });
+      });
+      expect(readerInstances).toHaveLength(0);
+
+      // Starting second read self-aborts first (no false alert from self-abort) & ignores stale onload
+      act(() => {
+        fireFileChange({ size: 128 });
+      });
+      const r1 = readerInstances[0];
+      act(() => {
+        fireFileChange({ size: 256 });
+      });
+      const r2 = readerInstances[1];
+      expect(r1.aborted).toBe(true);
+      const validCfg = { ...createDefaultExpressionConfig(), label: "インポート検証" };
+      const validPack = exportExpressionPackJson(validCfg, evaluateExpressionLipsync(validCfg));
+      r1.result = validPack;
+      act(() => {
+        r1.onload?.();
+      });
+      expect(container.findByTestId("auto-expression-confirm-modal")).toBeNull();
+
+      // Valid read opens confirm modal; cancel keeps config unchanged; re-read & OK applies
+      r2.result = validPack;
+      act(() => {
+        r2.onload?.();
+      });
+      expect(container.findByTestId("auto-expression-confirm-modal")).not.toBeNull();
+      act(() => {
+        clickEl(requireEl("auto-expression-confirm-cancel"));
+      });
+      expect(getExpressionProjectSnapshot("ui-test").config.label).not.toBe("インポート検証");
+
+      act(() => {
+        fireFileChange({ size: 256 });
+      });
+      const r3 = readerInstances[2];
+      r3.result = validPack;
+      act(() => {
+        r3.onload?.();
+      });
+      act(() => {
+        clickEl(requireEl("auto-expression-confirm-ok"));
+      });
+      expect(getExpressionProjectSnapshot("ui-test").config.label).toBe("インポート検証");
+
+      // Protection transition mid-read aborts reader & blocks onload re-check
+      act(() => {
+        fireFileChange({ size: 256 });
+      });
+      const r4 = readerInstances[3];
+      act(() => {
+        autoExpressionLipsyncActions.quarantineProjectData("ui-test", "保護遷移", "raw");
+      });
+      expect(r4.aborted).toBe(true);
+      r4.result = validPack;
+      act(() => {
+        r4.onload?.();
+      });
+      expect(container.findByTestId("auto-expression-confirm-modal")).toBeNull();
+    } finally {
+      (globalThis as Record<string, unknown>).FileReader = origFileReader;
+    }
+
+    // Quarantine banner AND clear confirm modal stay visible when collapsed & disabled={true}; confirm-ok disabled
     const qKeys = resolveExpressionStorageKeys("ui-q");
     mem.map.set(
       qKeys.quarantineKey,
@@ -1105,9 +1335,30 @@ describe("Issue #1375 自動リップシンク音素・副次表情スタジオ 
         rawText: "corrupt",
       }),
     );
-    autoExpressionLipsyncActions.resetForTesting(false);
-    const qContainer = mountStrict({ projectId: "ui-q", disabled: true });
-    expect(qContainer.findByTestId("auto-expression-protection-banner")).not.toBeNull();
+    act(() => {
+      autoExpressionLipsyncActions.resetForTesting(false);
+    });
+    const qContainer = mountStrict({ projectId: "ui-q", disabled: false });
+    const qBanner = qContainer.findByTestId("auto-expression-protection-banner");
+    const qClearBtn = qContainer.findByTestId("auto-expression-clear-protection-btn");
+    expect(qBanner).not.toBeNull();
+    expect(qClearBtn).not.toBeNull();
+    act(() => {
+      if (qClearBtn) clickEl(qClearBtn);
+    });
+    expect(qContainer.findByTestId("auto-expression-confirm-modal")).not.toBeNull();
+    const qRoot = activeRoots[activeRoots.length - 1];
+    act(() => {
+      qRoot.root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(AutoExpressionLipsyncStudioPanel, { projectId: "ui-q", disabled: true }),
+        ),
+      );
+    });
+    expect(qContainer.findByTestId("auto-expression-confirm-modal")).not.toBeNull();
+    expect(qContainer.findByTestId("auto-expression-confirm-ok")?.disabled).toBe(true);
     expect(qContainer.findByTestId("auto-expression-clear-protection-btn")?.disabled).toBe(true);
 
     // Static style & event audit on NEW panel only
