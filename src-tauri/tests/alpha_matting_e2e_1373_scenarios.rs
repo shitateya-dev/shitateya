@@ -425,6 +425,36 @@ fn s1_mcp_150_catalog_sync_and_five_way_byte_parity() {
     .expect("describe_tool ok");
     assert_eq!(desc["name"], "photo_alpha_matting");
     assert_eq!(desc["category"], "photo");
+    let call_desc = mcp_call_in_process(&session, "describe_tool", json!({ "name": "call_tool" }))
+        .expect("describe call_tool ok");
+    assert!(
+        call_desc.to_string().contains("150件"),
+        "call_tool description must reflect 150 catalog tools: {call_desc}"
+    );
+    let call_tool_out = tmp.join("call_tool.png");
+    let call_tool_matte = tmp.join("call_tool_matte.png");
+    let call_tool_json = mcp_call_in_process(
+        &session,
+        "call_tool",
+        json!({
+            "name": "photo_alpha_matting",
+            "arguments": {
+                "input_path": input_path.to_str().unwrap(),
+                "trimap_path": trimap_path.to_str().unwrap(),
+                "output_path": call_tool_out.to_str().unwrap(),
+                "output_matte_path": call_tool_matte.to_str().unwrap(),
+                "radius": 5,
+                "epsilon": 1e-4,
+                "iterations": 3,
+                "edge_shift": 0.0,
+                "feather_radius": 0,
+                "contrast_boost": 0.0,
+                "decontaminate_strength": 1.0,
+            }
+        }),
+    )
+    .expect("call_tool photo_alpha_matting ok");
+    assert_eq!(call_tool_json["width"], 96);
 
     // 4. Five-way byte-for-byte parity (with output_matte_path specified):
     //    (1) Bridge, (2) CLI (`cli alpha-matting`), (3) CLI compat (`alpha-matting`),
@@ -1358,6 +1388,22 @@ fn s3_security_validation_cli_duplicates_and_nondestructive_overwrite() {
                 "extra_pos",
             ],
             &["--input", g_in_s, "--output", ex_fg_s],
+            &[
+                "--input", g_in_s, "--trimap", g_tri_s, "--output", ex_fg_s, "--radius",
+            ],
+            &[
+                "--input", g_in_s, "--trimap", g_tri_s, "--output", ex_fg_s, "--radius", "abc",
+            ],
+            &[
+                "--input",
+                g_in_s,
+                "--trimap",
+                g_tri_s,
+                "--output",
+                ex_fg_s,
+                "--epsilon",
+                "NaN",
+            ],
         ];
         for tail in cases {
             let mut full: Vec<&str> = Vec::with_capacity(prefix.len() + tail.len());
@@ -1366,6 +1412,15 @@ fn s3_security_validation_cli_duplicates_and_nondestructive_overwrite() {
             let (code, _, _) = run_cli(&full);
             assert_eq!(code, 2, "expected exit 2 for CLI args {full:?}");
         }
+        // Valid syntax with failing runtime validation (existing output without --overwrite) returns exit code 1.
+        let mut runtime_err: Vec<&str> = prefix.to_vec();
+        runtime_err
+            .extend_from_slice(&["--input", g_in_s, "--trimap", g_tri_s, "--output", ex_fg_s]);
+        let (code, _, _) = run_cli(&runtime_err);
+        assert_eq!(
+            code, 1,
+            "expected exit 1 for CLI runtime error {runtime_err:?}"
+        );
     }
 
     // Existing files remain untouched and zero temp files remain.

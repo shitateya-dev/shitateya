@@ -744,7 +744,7 @@ fn usage_note_ja(name: &str, category: Option<McpToolCategory>, is_meta: bool) -
                     .to_string()
             }
             "call_tool" => {
-                "通常カタログ149件を直接呼び出しと同等に実行します。メタツール自身の再帰呼び出しは拒否されます。"
+                "通常カタログ150件を直接呼び出しと同等に実行します。メタツール自身の再帰呼び出しは拒否されます。"
                     .to_string()
             }
             _ => "段階的発見用のメタツールです。".to_string(),
