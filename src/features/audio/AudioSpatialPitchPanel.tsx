@@ -64,6 +64,7 @@ import {
   filterAndSortAudioSpatialPresets,
   useAudioSpatialPresetStore,
 } from "./audioSpatialPresetStore";
+import { ElasticWavePitchStudioPanel } from "./ElasticWavePitchStudioPanel";
 
 export interface AudioSpatialPitchPanelProps {
   chain: FairlightAudioChain;
@@ -2298,6 +2299,12 @@ export function AudioSpatialPitchPanel({
             </div>
           )}
         </section>
+
+        <ElasticWavePitchStudioPanel
+          scopeKey={trackScopeKey}
+          disabled={disabled}
+          defaultOpen={false}
+        />
       </div>
     </details>
   );
