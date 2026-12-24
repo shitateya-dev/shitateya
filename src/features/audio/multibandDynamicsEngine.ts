@@ -1059,7 +1059,7 @@ export function evaluateMultibandDynamics(
         gainReductionDb: 0,
         effectiveGainDb,
         outputDb: roundTo(outDb, 2),
-        stereoWidthPct: p.bypass ? 100 : clampFinite(p.stereoWidthPct, 0, 200, 100),
+        stereoWidthPct: p.bypass || dryWet === 0 ? 100 : clampFinite(p.stereoWidthPct, 0, 200, 100),
         bandCorrelation: roundTo(dryStats.correlation, 3),
       };
       continue;
@@ -1639,6 +1639,11 @@ function stripLeadingInvisibleOrCtrl(text: string): string {
   let idx = 0;
   while (idx < text.length) {
     const code = text.charCodeAt(idx);
+    // Never skip TAB (0x09), LF (0x0a), or CR (0x0d) so formula guards catch them
+    // even when preceded by NBSP / full-width space / zero-width chars / BOM.
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      break;
+    }
     if (code === 0x20 || isInvisibleOrCtrlCode(code, false)) {
       idx += 1;
     } else {
@@ -1669,14 +1674,15 @@ function escapeCsvCell(raw: string): string {
   const needsFormulaGuard = (() => {
     if (scrubbed.length === 0) return false;
     if (PURE_NEGATIVE_NUMBER_RE.test(scrubbed)) return false;
+    const lead = scrubbed[0];
+    if (lead === "\t" || lead === "\r" || lead === "\n") return true;
     const stripped = stripLeadingInvisibleOrCtrl(scrubbed);
     if (stripped.length === 0) return false;
-    const lead = scrubbed[0];
     const eff = stripped[0];
     return (
-      lead === "\t" ||
-      lead === "\r" ||
-      lead === "\n" ||
+      eff === "\t" ||
+      eff === "\r" ||
+      eff === "\n" ||
       eff === "=" ||
       eff === "+" ||
       eff === "-" ||

@@ -738,11 +738,13 @@ describe("4帯域マルチバンド・ダイナミクス＆M/Sステレオイメ
       evaluateMultibandDynamics(baseAtk).bands.low_mid.outputDb,
     );
 
-    // dryWetPct === 0 -> 原音一致 (GR = 0), 天井到達 true / false
+    // dryWetPct === 0 -> 原音一致 (GR = 0, width = 100%), 天井到達 true / false
     const dryCfg = cloneMultibandConfig(monoWidePreset.config);
     dryCfg.dryWetPct = 0;
     const evDry = evaluateMultibandDynamics(dryCfg);
     expect(evDry.maxBandGrDb).toBe(0);
+    expect(evDry.bands.low.stereoWidthPct).toBe(100);
+    expect(evDry.bands.high.stereoWidthPct).toBe(100);
 
     const hotCfg = createDefaultMultibandConfig();
     hotCfg.outputCeilingDb = -6;
@@ -837,6 +839,16 @@ describe("4帯域マルチバンド・ダイナミクス＆M/Sステレオイメ
     formulaCfg.label = "\t=CMD|' /C calc'!A0";
     const formulaCsv = exportMultibandCsv(formulaCfg, evaluateMultibandDynamics(formulaCfg), "s");
     expect(formulaCsv).toContain("'\t=CMD");
+
+    // 不可視先頭文字の直後の \t / \r および単独 \t / \r も数式防御対象
+    for (const payload of ["\u00A0\tfoo", " \rfoo", "\uFEFF\tfoo", "\t", "\r"]) {
+      const fCfg = createDefaultMultibandConfig();
+      fCfg.label = payload;
+      const out = exportMultibandCsv(fCfg, evaluateMultibandDynamics(fCfg), "s");
+      expect(out, `CSV formula guard missing for ${JSON.stringify(payload)}`).toContain(
+        `'${payload.replace(/\uFEFF/g, "")}`,
+      );
+    }
 
     // Markdown 危険スキーム fail-closed 遮断（二重 HTML 文字参照・不可視文字混入）
     const xssCfg = createDefaultMultibandConfig();
@@ -990,7 +1002,7 @@ describe("4帯域マルチバンド・ダイナミクス＆M/Sステレオイメ
     const clearCorruptBtn = harness.container.findByTestId("mbd-clear-corruption-btn");
     if (!clearCorruptBtn) throw new Error("clear corruption button missing");
     await act(async () => {
-      getReactProps(clearCorruptBtn).onClick({});
+      getReactProps(clearCorruptBtn).onClick({ currentTarget: { disabled: false } });
     });
     expect(hasActiveModalEscapeHandler()).toBe(true);
     expect(harness.container.findByTestId("mbd-confirm-modal")).not.toBeNull();
@@ -1007,7 +1019,10 @@ describe("4帯域マルチバンド・ダイナミクス＆M/Sステレオイメ
     memStorage.throwOnSet = new Error("fail-once");
     const confirmBtn1 = mustFind(harness.container, "mbd-confirm-accept-btn");
     await act(async () => {
-      getReactProps(confirmBtn1).onClick({ nativeEvent: { id: 1 } });
+      getReactProps(confirmBtn1).onClick({
+        currentTarget: { disabled: false },
+        nativeEvent: { id: 1 },
+      });
     });
     memStorage.throwOnSet = null;
     expect(getMultibandSnapshot("s1").storageCorrupted).toBe(true);
@@ -1016,12 +1031,18 @@ describe("4帯域マルチバンド・ダイナミクス＆M/Sステレオイメ
     const beforeSetCalls = memStorage.setItemCalls;
     const reopenBtn = mustFind(harness.container, "mbd-clear-corruption-btn");
     await act(async () => {
-      getReactProps(reopenBtn).onClick({});
+      getReactProps(reopenBtn).onClick({ currentTarget: { disabled: false } });
     });
     const confirmBtn2 = mustFind(harness.container, "mbd-confirm-accept-btn");
     await act(async () => {
-      getReactProps(confirmBtn2).onClick({ nativeEvent: { id: 2 } });
-      getReactProps(confirmBtn2).onClick({ nativeEvent: { id: 3 } });
+      getReactProps(confirmBtn2).onClick({
+        currentTarget: { disabled: false },
+        nativeEvent: { id: 2 },
+      });
+      getReactProps(confirmBtn2).onClick({
+        currentTarget: { disabled: false },
+        nativeEvent: { id: 3 },
+      });
     });
     expect(memStorage.setItemCalls - beforeSetCalls).toBe(1); // 2 rapid clicks -> strictly 1 setItem
     expect(getMultibandSnapshot("s1").storageCorrupted).toBe(false);
@@ -1034,7 +1055,7 @@ describe("4帯域マルチバンド・ダイナミクス＆M/Sステレオイメ
     });
     const presetBtn = mustFind(harness.container, "mbd-preset-mono_bass_wide_air");
     await act(async () => {
-      getReactProps(presetBtn).onClick({});
+      getReactProps(presetBtn).onClick({ currentTarget: { disabled: false } });
     });
     expect(harness.container.findAll((el) => el.getAttribute("role") === "alert")).toHaveLength(0);
     expect(harness.container.findAll((el) => el.getAttribute("role") === "status")).toHaveLength(1);
@@ -1110,6 +1131,86 @@ describe("4帯域マルチバンド・ダイナミクス＆M/Sステレオイメ
       readers[1].onabort?.();
     });
     expect(harness.container.findByTestId("mbd-notice")?.getAttribute("role")).toBe("alert");
+
+    // スコープ切替・折りたたみ・disabled 化・0B 選択で中断済み reader の遅着 onload/onerror が漏れ込まない
+    await act(async () => {
+      getReactProps(fileInput).onChange({
+        target: { files: [{ name: "c.json", size: 100 }], value: "c.json" },
+      });
+    });
+    const staleReader = readers[2];
+    staleReader.result = '{"format":"stale"}';
+    await act(async () => {
+      getReactProps(fileInput).onChange({
+        target: { files: [{ name: "empty2.json", size: 0 }], value: "empty2.json" },
+      });
+    });
+    await act(async () => {
+      staleReader.onload?.();
+      staleReader.onerror?.();
+    });
+    expect(harness.container.findByTestId("mbd-confirm-modal")).toBeNull();
+    expect(
+      (harness.container.findByTestId("mbd-json-textarea") as MiniElement | null)?.value ?? "",
+    ).not.toContain("stale");
+
+    // スコープ切替時の遅着 onload 無視
+    await act(async () => {
+      getReactProps(fileInput).onChange({
+        target: { files: [{ name: "d.json", size: 100 }], value: "d.json" },
+      });
+    });
+    const scopeReader = readers[3];
+    scopeReader.result = '{"format":"leaked-scope"}';
+    await harness.render(createElement(MultibandDynamicsStudioPanel, { scopeKey: "s2" }), true);
+    await act(async () => {
+      scopeReader.onload?.();
+      scopeReader.onerror?.();
+    });
+    expect(harness.container.findByTestId("mbd-confirm-modal")).toBeNull();
+    expect(
+      (harness.container.findByTestId("mbd-json-textarea") as MiniElement | null)?.value ?? "",
+    ).not.toContain("leaked-scope");
+
+    // 確認モーダル表示中の隔離状態変化で自動閉鎖 & 入力欄 Escape がモーダルを優先
+    const resetBtn = mustFind(harness.container, "mbd-reset-btn");
+    await act(async () => {
+      getReactProps(resetBtn).onClick({ currentTarget: { disabled: false } });
+    });
+    expect(harness.container.findByTestId("mbd-confirm-modal")).not.toBeNull();
+    expect(hasActiveModalEscapeHandler()).toBe(true);
+    const escInInput = makeKeyEvent({ key: "Escape", code: "Escape", keyCode: 27 });
+    getReactProps(mustFind(harness.container, "mbd-xover-low-input")).onKeyDown(escInInput);
+    expect(escInInput.stopPropagation).not.toHaveBeenCalled();
+
+    // disabled 両側ガード: onClick に currentTarget.disabled: true が渡された場合は変更されない
+    const confirmAcceptForDisabled = mustFind(harness.container, "mbd-confirm-accept-btn");
+    await act(async () => {
+      getReactProps(confirmAcceptForDisabled).onClick({
+        currentTarget: { disabled: true },
+        nativeEvent: { id: 99 },
+      });
+    });
+    expect(harness.container.findByTestId("mbd-confirm-modal")).not.toBeNull();
+
+    // モーダルを Escape で閉じたあと disabled 化 -> ボタン押下も抑止
+    await act(async () => {
+      invokeTopModalEscapeHandler();
+    });
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    const presetBeforeDisabled = getMultibandSnapshot("s2").config.presetId;
+    await harness.render(
+      createElement(MultibandDynamicsStudioPanel, { scopeKey: "s2", disabled: true }),
+      true,
+    );
+    const deessBtnDisabled = mustFind(harness.container, "mbd-preset-deess_mud_control");
+    await act(async () => {
+      getReactProps(deessBtnDisabled).onClick({
+        currentTarget: { disabled: true },
+      });
+    });
+    expect(getMultibandSnapshot("s2").config.presetId).toBe(presetBeforeDisabled);
+    await harness.render(createElement(MultibandDynamicsStudioPanel, { scopeKey: "s1" }), true);
 
     // blob: URL 3 点検証 & try/finally 取り外し
     const createdUrls: string[] = [];

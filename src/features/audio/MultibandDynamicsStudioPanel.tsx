@@ -28,7 +28,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import {
+  hasActiveModalEscapeHandler,
+  isImeComposingKeyEvent,
+  registerModalEscapeHandler,
+} from "../../app/useStudioShortcuts";
 import {
   buildSvgPath,
   cloneMultibandConfig,
@@ -178,6 +182,7 @@ export function MultibandDynamicsStudioPanel({
   const [confirmToken, setConfirmToken] = useState<ConfirmActionToken | null>(null);
 
   const mountedRef = useRef(true);
+  const openRef = useRef(defaultOpen);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeReaderRef = useRef<FileReader | null>(null);
   const selfAbortReaderRef = useRef<WeakSet<FileReader>>(new WeakSet());
@@ -189,6 +194,9 @@ export function MultibandDynamicsStudioPanel({
   const lockedScope = disabled || snapshot.storageCorrupted || snapshot.quarantined;
 
   const abortActiveReader = useCallback(() => {
+    // Always bump generation token so any late onload/onerror from an aborted reader is ignored,
+    // even when no replacement FileReader is immediately started.
+    readerGenRef.current += 1;
     const reader = activeReaderRef.current;
     if (!reader) return;
     activeReaderRef.current = null;
@@ -241,6 +249,26 @@ export function MultibandDynamicsStudioPanel({
       setConfirmToken(null);
     }
   }, [disabled, abortActiveReader]);
+
+  // Auto-close confirm modal & abort active reader when quarantine/corruption state changes
+  const prevLockStateRef = useRef({
+    quarantined: snapshot.quarantined,
+    storageCorrupted: snapshot.storageCorrupted,
+  });
+  useEffect(() => {
+    const prev = prevLockStateRef.current;
+    if (
+      prev.quarantined !== snapshot.quarantined ||
+      prev.storageCorrupted !== snapshot.storageCorrupted
+    ) {
+      prevLockStateRef.current = {
+        quarantined: snapshot.quarantined,
+        storageCorrupted: snapshot.storageCorrupted,
+      };
+      abortActiveReader();
+      setConfirmToken(null);
+    }
+  }, [snapshot.quarantined, snapshot.storageCorrupted, abortActiveReader]);
 
   // LIFO Escape registration strictly while confirm modal is open
   useEffect(() => {
@@ -299,6 +327,8 @@ export function MultibandDynamicsStudioPanel({
   const guardInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (isImeComposingKeyEvent(e)) return;
     if (e.key === "Escape") {
+      // Let active modal Escape stack handle Escape first while any modal is open.
+      if (confirmToken || hasActiveModalEscapeHandler()) return;
       e.preventDefault();
       e.stopPropagation();
       e.currentTarget.blur();
@@ -306,14 +336,13 @@ export function MultibandDynamicsStudioPanel({
   };
 
   const handleToggleOpen = () => {
-    setOpen((prev) => {
-      const next = !prev;
-      if (!next) {
-        abortActiveReader();
-        setConfirmToken((tok) => (tok && !tok.isRecovery ? null : tok));
-      }
-      return next;
-    });
+    const next = !openRef.current;
+    openRef.current = next;
+    if (!next) {
+      abortActiveReader();
+      setConfirmToken((tok) => (tok && !tok.isRecovery ? null : tok));
+    }
+    setOpen(next);
   };
 
   const commitField = (
@@ -535,7 +564,13 @@ export function MultibandDynamicsStudioPanel({
     activeReaderRef.current = reader;
     reader.onload = () => {
       if (activeReaderRef.current === reader) activeReaderRef.current = null;
-      if (!mountedRef.current || readerGenRef.current !== gen) return;
+      if (
+        selfAbortReaderRef.current.has(reader) ||
+        !mountedRef.current ||
+        readerGenRef.current !== gen
+      ) {
+        return;
+      }
       if (typeof reader.result !== "string") {
         setNotice({ tone: "error", message: "ファイル内容を文字列として取得できませんでした。" });
         return;
@@ -562,7 +597,13 @@ export function MultibandDynamicsStudioPanel({
     };
     reader.onerror = () => {
       if (activeReaderRef.current === reader) activeReaderRef.current = null;
-      if (!mountedRef.current || readerGenRef.current !== gen) return;
+      if (
+        selfAbortReaderRef.current.has(reader) ||
+        !mountedRef.current ||
+        readerGenRef.current !== gen
+      ) {
+        return;
+      }
       setNotice({ tone: "error", message: "選択したファイルを読み込めませんでした。" });
     };
     reader.onabort = () => {
@@ -574,8 +615,9 @@ export function MultibandDynamicsStudioPanel({
     reader.readAsText(file);
   };
 
-  const handleConfirmAccept = () => {
-    if (!confirmToken) return;
+  const handleConfirmAccept = (e: { currentTarget?: { disabled?: boolean } }) => {
+    if (!confirmToken || e.currentTarget?.disabled) return;
+    if (confirmToken.isRecovery ? disabled : lockedScope) return;
     if (consumedTokensRef.current.has(confirmToken)) return;
     consumedTokensRef.current.add(confirmToken);
 
@@ -685,14 +727,15 @@ export function MultibandDynamicsStudioPanel({
               type="button"
               data-testid="mbd-clear-corruption-btn"
               disabled={disabled}
-              onClick={() =>
+              onClick={(e) => {
+                if (disabled || e.currentTarget.disabled) return;
                 setConfirmToken({
                   kind: "clear_corruption",
                   title: "破損した保存領域を解除しますか？",
                   message: "破損データを破棄して保存領域を初期化します。この操作は元に戻せません。",
                   isRecovery: true,
-                })
-              }
+                });
+              }}
               onKeyDown={(e) => {
                 guardButtonKeyDown(e, disabled);
               }}
@@ -706,14 +749,15 @@ export function MultibandDynamicsStudioPanel({
               type="button"
               data-testid="mbd-clear-quarantine-btn"
               disabled={disabled}
-              onClick={() =>
+              onClick={(e) => {
+                if (disabled || e.currentTarget.disabled) return;
                 setConfirmToken({
                   kind: "clear_quarantine",
                   title: "このスコープの隔離を解除しますか？",
                   message: "隔離データを破棄して既定設定へ戻します。",
                   isRecovery: true,
-                })
-              }
+                });
+              }}
               onKeyDown={(e) => {
                 guardButtonKeyDown(e, disabled);
               }}
@@ -738,10 +782,14 @@ export function MultibandDynamicsStudioPanel({
                 type="button"
                 data-testid="mbd-undo-btn"
                 disabled={lockedScope || snapshot.undoCount === 0}
-                onClick={() => {
+                onClick={(e) => {
+                  if (lockedScope || snapshot.undoCount === 0 || e.currentTarget.disabled) return;
                   const res = multibandDynamicsActions.undo(normalizedScope);
                   if (!res.ok) setNotice({ tone: "error", message: res.error ?? "戻せません。" });
                   else setNotice({ tone: "info", message: "1 つ前の設定へ戻しました。" });
+                }}
+                onKeyDown={(e) => {
+                  guardButtonKeyDown(e, lockedScope || snapshot.undoCount === 0);
                 }}
                 className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:opacity-100"
               >
@@ -752,11 +800,15 @@ export function MultibandDynamicsStudioPanel({
                 type="button"
                 data-testid="mbd-redo-btn"
                 disabled={lockedScope || snapshot.redoCount === 0}
-                onClick={() => {
+                onClick={(e) => {
+                  if (lockedScope || snapshot.redoCount === 0 || e.currentTarget.disabled) return;
                   const res = multibandDynamicsActions.redo(normalizedScope);
                   if (!res.ok)
                     setNotice({ tone: "error", message: res.error ?? "やり直せません。" });
                   else setNotice({ tone: "info", message: "設定をやり直しました。" });
+                }}
+                onKeyDown={(e) => {
+                  guardButtonKeyDown(e, lockedScope || snapshot.redoCount === 0);
                 }}
                 className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:opacity-100"
               >
@@ -767,14 +819,18 @@ export function MultibandDynamicsStudioPanel({
                 type="button"
                 data-testid="mbd-reset-btn"
                 disabled={lockedScope}
-                onClick={() =>
+                onClick={(e) => {
+                  if (lockedScope || e.currentTarget.disabled) return;
                   setConfirmToken({
                     kind: "reset",
                     title: "設定を既定値へ戻しますか？",
                     message: "全 4 帯域とクロスオーバー周波数を既定バランスへ戻します。",
                     isRecovery: false,
-                  })
-                }
+                  });
+                }}
+                onKeyDown={(e) => {
+                  guardButtonKeyDown(e, lockedScope);
+                }}
                 className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:opacity-100"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -798,7 +854,8 @@ export function MultibandDynamicsStudioPanel({
                     data-testid={`mbd-preset-${preset.id}`}
                     aria-pressed={active}
                     disabled={lockedScope}
-                    onClick={() => {
+                    onClick={(e) => {
+                      if (lockedScope || e.currentTarget.disabled) return;
                       const res = multibandDynamicsActions.applyPreset(normalizedScope, preset.id);
                       setNotice(
                         res.ok
@@ -1113,7 +1170,7 @@ export function MultibandDynamicsStudioPanel({
                     cfg.testProgramProfile = nextProfile;
                   });
                 }}
-                className="h-[26px] rounded-[2px] border border-[var(--border-default)] px-1.5 text-[10px]"
+                className="h-[26px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] disabled:opacity-100"
               >
                 {MBD_PROGRAM_PROFILES.map((id) => (
                   <option key={id} value={id}>
@@ -1249,11 +1306,15 @@ export function MultibandDynamicsStudioPanel({
                   data-testid={`mbd-band-solo-${selectedBand}`}
                   aria-pressed={activeBand.solo}
                   disabled={lockedScope}
-                  onClick={() =>
+                  onClick={(e) => {
+                    if (lockedScope || e.currentTarget.disabled) return;
                     commitField((cfg) => {
                       cfg.bands[selectedBand].solo = !cfg.bands[selectedBand].solo;
-                    })
-                  }
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    guardButtonKeyDown(e, lockedScope);
+                  }}
                   className={`h-[24px] rounded-[2px] border px-2 text-[10px] font-semibold disabled:opacity-100 ${
                     activeBand.solo
                       ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -1267,11 +1328,15 @@ export function MultibandDynamicsStudioPanel({
                   data-testid={`mbd-band-mute-${selectedBand}`}
                   aria-pressed={activeBand.mute}
                   disabled={lockedScope}
-                  onClick={() =>
+                  onClick={(e) => {
+                    if (lockedScope || e.currentTarget.disabled) return;
                     commitField((cfg) => {
                       cfg.bands[selectedBand].mute = !cfg.bands[selectedBand].mute;
-                    })
-                  }
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    guardButtonKeyDown(e, lockedScope);
+                  }}
                   className={`h-[24px] rounded-[2px] border px-2 text-[10px] font-semibold disabled:opacity-100 ${
                     activeBand.mute
                       ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
@@ -1285,11 +1350,15 @@ export function MultibandDynamicsStudioPanel({
                   data-testid={`mbd-band-bypass-${selectedBand}`}
                   aria-pressed={activeBand.bypass}
                   disabled={lockedScope}
-                  onClick={() =>
+                  onClick={(e) => {
+                    if (lockedScope || e.currentTarget.disabled) return;
                     commitField((cfg) => {
                       cfg.bands[selectedBand].bypass = !cfg.bands[selectedBand].bypass;
-                    })
-                  }
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    guardButtonKeyDown(e, lockedScope);
+                  }}
                   className={`h-[24px] rounded-[2px] border px-2 text-[10px] font-semibold disabled:opacity-100 ${
                     activeBand.bypass
                       ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
@@ -1403,15 +1472,21 @@ export function MultibandDynamicsStudioPanel({
                   type="button"
                   data-testid="mbd-json-import-btn"
                   disabled={lockedScope || jsonText.trim().length === 0}
-                  onClick={() =>
+                  onClick={(e) => {
+                    if (lockedScope || jsonText.trim().length === 0 || e.currentTarget.disabled) {
+                      return;
+                    }
                     setConfirmToken({
                       kind: "import",
                       title: "設定パックを読み込みますか？",
                       message: "現在の帯域設定を上書きします（元に戻す履歴へ記録されます）。",
                       payload: jsonText,
                       isRecovery: false,
-                    })
-                  }
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    guardButtonKeyDown(e, lockedScope || jsonText.trim().length === 0);
+                  }}
                   className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:opacity-100"
                 >
                   <Upload className="h-3 w-3" />
@@ -1420,7 +1495,13 @@ export function MultibandDynamicsStudioPanel({
                 <button
                   type="button"
                   disabled={lockedScope}
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={(e) => {
+                    if (lockedScope || e.currentTarget.disabled) return;
+                    fileInputRef.current?.click();
+                  }}
+                  onKeyDown={(e) => {
+                    guardButtonKeyDown(e, lockedScope);
+                  }}
                   className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--text-muted)] disabled:opacity-100"
                 >
                   ファイル選択
@@ -1457,16 +1538,26 @@ export function MultibandDynamicsStudioPanel({
               <button
                 type="button"
                 data-testid="mbd-confirm-cancel-btn"
-                onClick={() => setConfirmToken(null)}
-                className="h-[28px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                onClick={(e) => {
+                  if (e.currentTarget.disabled) return;
+                  setConfirmToken(null);
+                }}
+                onKeyDown={(e) => {
+                  guardButtonKeyDown(e, false);
+                }}
+                className="h-[28px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
               >
                 キャンセル
               </button>
               <button
                 type="button"
                 data-testid="mbd-confirm-accept-btn"
+                disabled={confirmToken.isRecovery ? disabled : lockedScope}
                 onClick={handleConfirmAccept}
-                className="h-[28px] rounded-[2px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)]"
+                onKeyDown={(e) => {
+                  guardButtonKeyDown(e, confirmToken.isRecovery ? disabled : lockedScope);
+                }}
+                className="h-[28px] rounded-[2px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-100"
               >
                 実行する
               </button>
