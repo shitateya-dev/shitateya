@@ -1092,15 +1092,22 @@ mod sns_export_finish_entry_tests {
     }
 
     // #1403: 結果表示だけでなく、保存された動画の x264 設定も照合する。
-    fn check_saved_quality(path: &str, crf: u32) {
+    fn check_saved_quality(path: &str, crf: u32, speed: &str) {
         assert_eq!(probe(path, "v:0", "codec_name"), "h264");
         let video = std::fs::read(path).unwrap();
-        let expected = format!(" crf={crf}.0 ");
+        let text = String::from_utf8_lossy(&video);
+        let (_, opts) = text.split_once("options: ").expect("x264 encoding options");
+        // x264 はプリセット名を保存しない。各速度の先読みコマ数を実ファイルで区別する。
+        let lookahead = match speed {
+            "slow" => 50,
+            "medium" => 40,
+            "veryfast" => 10,
+            _ => panic!("unknown speed: {speed}"),
+        };
+        assert!(opts.contains(&format!(" crf={crf}.0 ")));
         assert!(
-            video
-                .windows(expected.len())
-                .any(|w| w == expected.as_bytes()),
-            "missing {expected}"
+            opts.contains(&format!(" rc_lookahead={lookahead} ")),
+            "unexpected {speed} encoding"
         );
     }
 
@@ -1167,7 +1174,7 @@ mod sns_export_finish_entry_tests {
             );
             assert_eq!(applied["crf"], crf);
             assert_eq!(applied["encoder_preset"], speed);
-            check_saved_quality(&out, crf);
+            check_saved_quality(&out, crf, speed);
         }
         assert_eq!(std::fs::read(&project).unwrap(), project_bytes);
         // 数値の目標（loudness は指定しない）: 書き出したファイルで -16 LUFS ±1・-2 dBTP 以下。
@@ -1234,13 +1241,13 @@ mod sns_export_finish_entry_tests {
         assert!((integrated + 16.0).abs() <= 1.0, "{integrated} LUFS");
         assert!(peak <= -2.0, "{peak} dBTP");
 
-        for &(name, crf, _) in QUALITIES {
+        for &(name, crf, speed) in QUALITIES {
             let choice = ["--quality", name];
             assert_eq!(cli(if name.is_empty() { &[] } else { &choice }), 0);
-            check_saved_quality(&out, crf);
+            check_saved_quality(&out, crf, speed);
         }
         assert_eq!(cli(&["--quality", "master", "--crf", "18"]), 0);
-        check_saved_quality(&out, 18);
+        check_saved_quality(&out, 18, "slow");
 
         // 不正な値: 既存の同名ファイルは変わらない。
         std::fs::write(&out, b"previous export").unwrap();
