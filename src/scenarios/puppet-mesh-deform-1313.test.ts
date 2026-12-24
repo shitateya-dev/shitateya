@@ -565,15 +565,19 @@ describe("Issue #1313: 2D パペットピン＆三角メッシュ変形スタジ
     const ids = new Set(PUPPET_SAMPLES.map((s) => s.id));
     expect(ids.size).toBe(6);
 
-    // timelineProgressPct = 0 -> exact rest identity
+    // timelineProgressPct = 0 -> exact rest identity across ALL 4..16 x 4..16 grids (including 9, 11, 13)
     const zeroCfg = { ...createDefaultPuppetMeshConfig(), timelineProgressPct: 0 };
-    const zeroEval = evaluatePuppetMeshDeform(zeroCfg);
-    expect(zeroEval.metrics.vertexCount).toBe((zeroCfg.gridCols + 1) * (zeroCfg.gridRows + 1));
-    expect(zeroEval.metrics.triangleCount).toBe(zeroCfg.gridCols * zeroCfg.gridRows * 2);
-    expect(zeroEval.metrics.maxDisplacementPct).toBe(0);
-    expect(zeroEval.metrics.avgDistortionPct).toBe(0);
-    expect(zeroEval.metrics.areaRetentionPct).toBe(100);
-    expect(zeroEval.metrics.invertedTriangles).toBe(0);
+    for (let cols = 4; cols <= 16; cols += 1) {
+      for (let rows = 4; rows <= 16; rows += 1) {
+        const zEval = evaluatePuppetMeshDeform({ ...zeroCfg, gridCols: cols, gridRows: rows });
+        expect(zEval.metrics.vertexCount).toBe((cols + 1) * (rows + 1));
+        expect(zEval.metrics.triangleCount).toBe(cols * rows * 2);
+        expect(zEval.metrics.maxDisplacementPct).toBe(0);
+        expect(zEval.metrics.avgDistortionPct).toBe(0);
+        expect(zEval.metrics.areaRetentionPct).toBe(100);
+        expect(zEval.metrics.invertedTriangles).toBe(0);
+      }
+    }
 
     // Easing contracts
     expect(evaluatePuppetEasing("ease_out_back", 65)).toBeGreaterThan(1.0);
@@ -797,6 +801,16 @@ describe("Issue #1313: 2D パペットピン＆三角メッシュ変形スタジ
     expect(commitPuppetMeshConfig(scopeA, createDefaultPuppetMeshConfig()).ok).toBe(false);
     expect(undoPuppetMesh(scopeA).ok).toBe(false);
     expect(redoPuppetMesh(scopeA).ok).toBe(false);
+    // Sibling scope write + reload must preserve __quarantined marker on broken scopeA
+    expect(
+      commitPuppetMeshConfig(scopeB, {
+        ...createDefaultPuppetMeshConfig(),
+        timelineProgressPct: 42,
+      }).ok,
+    ).toBe(true);
+    resetPuppetMeshStoreForTest();
+    expect(getPuppetMeshSnapshot(scopeA).quarantined).toBe(true);
+    expect(getPuppetMeshSnapshot(scopeB).config.timelineProgressPct).toBe(42);
     expect(clearQuarantineAndReinitialize(scopeA).ok).toBe(true);
     expect(getPuppetMeshSnapshot(scopeA).quarantined).toBe(false);
 
@@ -836,6 +850,9 @@ describe("Issue #1313: 2D パペットピン＆三角メッシュ変形スタジ
         pins: [
           { ...cfg.pins[0], label: "\t=SUM(A1:A2)" },
           { ...cfg.pins[0], id: "pin-neg", label: "-1+2", overlapDepth: -12.5 },
+          { ...cfg.pins[0], id: "pin-nbsp-tab", label: "\u00A0\tCMD" },
+          { ...cfg.pins[0], id: "pin-fw-tab", label: "\u3000\t1+1" },
+          { ...cfg.pins[0], id: "pin-zw-cr", label: "\u200B\rfoo" },
         ],
       },
       "https://example.com/ref file:///tmp/secret.psd v1.0 1/2",
@@ -844,15 +861,30 @@ describe("Issue #1313: 2D パペットピン＆三角メッシュ変形スタジ
     expect(csv.slice(1)).not.toContain("\uFEFF");
     expect(csv).toContain("'\t=SUM(A1:A2)");
     expect(csv).toContain("'-1+2");
+    expect(csv).toContain("'\u00A0\tCMD");
+    expect(csv).toContain("'\u3000\t1+1");
+    expect(csv).toContain("'\u200B\rfoo");
     expect(csv).toContain(",-12.5,");
     expect(csv).toContain("https://example.com/ref");
     expect(csv).not.toContain("/tmp/secret.psd");
     expect(csv).toContain("v1.0 1/2");
 
+    // importPuppetMeshPackJson enforces 1 MiB UTF-8 BEFORE BOM stripping
+    const exactBomOverflow = `\uFEFF${"a".repeat(PUPPET_MESH_SINGLE_MAX_UTF8_BYTES - 2)}`;
+    expect(measureUtf8Bytes(exactBomOverflow)).toBe(PUPPET_MESH_SINGLE_MAX_UTF8_BYTES + 1);
+    expect(importPuppetMeshPackJson(exactBomOverflow).ok).toBe(false);
+
     const md = exportPuppetMeshMarkdown(
       {
         ...cfg,
-        pins: [{ ...cfg.pins[0], label: "j&tab;avascript&colon;alert(1) <script>a|b</script>" }],
+        pins: [
+          { ...cfg.pins[0], label: "j&tab;avascript&colon;alert(1) <script>a|b</script>" },
+          { ...cfg.pins[0], id: "md-1", label: "&#106;avascript:alert(1)" },
+          { ...cfg.pins[0], id: "md-2", label: "&#x6a;avascript:alert(1)" },
+          { ...cfg.pins[0], id: "md-3", label: "java&#115;cript:alert(1)" },
+          { ...cfg.pins[0], id: "md-4", label: "d&#x61;ta:text/html,foo" },
+          { ...cfg.pins[0], id: "md-5", label: "j&newline;&newline;&newline;avascript:alert(1)" },
+        ],
       },
       "C:\\Users\\bob\\shot.psd v2.0",
     );
@@ -860,6 +892,11 @@ describe("Issue #1313: 2D パペットピン＆三角メッシュ変形スタジ
     expect(md).not.toContain("\\\\[");
     expect(md).not.toContain("<script>");
     expect(md).toContain("\\<script\\>");
+    expect(md).not.toContain("&#106;avascript:");
+    expect(md).not.toContain("&#x6a;avascript:");
+    expect(md).not.toContain("java&#115;cript:");
+    expect(md).not.toContain("d&#x61;ta:");
+    expect(md).not.toContain("&newline;avascript:");
     expect(md).not.toContain("C:\\Users\\bob\\shot.psd");
     expect(md).toContain("v2.0");
     expect(md).not.toContain("NaN");
@@ -976,6 +1013,16 @@ describe("Issue #1313: 2D パペットピン＆三角メッシュ変形スタジ
       r2.onabort?.();
     });
     expect(container.queryByTestId("puppet-mesh-alert")?.textContent).toContain("外部要因");
+
+    // Post-decode UTF-8 > 1 MiB rejected even when file.size <= 1 MiB
+    fireChange(fileInput, "c:\\fake\\utf8-expand.json", [{ size: 500_000 } as File]);
+    const r3 = MockFileReader.instances[2];
+    r3.result = oversizedUtf8;
+    act(() => {
+      r3.onload?.();
+    });
+    expect(container.queryByTestId("puppet-mesh-alert")?.textContent).toContain("上限");
+    expect(container.queryByTestId("puppet-mesh-confirm-modal")).toBeNull();
 
     // 4. blob: URL 3-point validation + delayed revoke + unmount cleanup
     const createObjSpy = vi.fn(() => "blob:http://localhost/test-1313");

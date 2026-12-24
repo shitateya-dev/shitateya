@@ -982,24 +982,30 @@ export function evaluatePuppetMeshDeform(rawConfig: PuppetMeshConfig): PuppetMes
             )
           : 0;
 
-      let outX = restX;
-      let outY = restY;
-      if (eased !== 0 && dispDen > 1e-9) {
-        const attenuation = 1 - starchWeight * 0.92;
-        outX = restX + (dispNumX / dispDen) * attenuation;
-        outY = restY + (dispNumY / dispDen) * attenuation;
+      const restXRounded = normalizeRound(restX, 4);
+      const restYRounded = normalizeRound(restY, 4);
+      let outX = restXRounded;
+      let outY = restYRounded;
+      let displacement = 0;
+      if (eased !== 0) {
+        let targetX = restX;
+        let targetY = restY;
+        if (dispDen > 1e-9) {
+          const attenuation = 1 - starchWeight * 0.92;
+          targetX = restX + (dispNumX / dispDen) * attenuation;
+          targetY = restY + (dispNumY / dispDen) * attenuation;
+        }
+        outX = normalizeRound(normalizeFinite(targetX, restXRounded, -0.5, 1.5), 4);
+        outY = normalizeRound(normalizeFinite(targetY, restYRounded, -0.5, 1.5), 4);
+        displacement = normalizeRound(Math.hypot(outX - restXRounded, outY - restYRounded), 4);
       }
-
-      outX = normalizeRound(normalizeFinite(outX, restX, -0.5, 1.5), 4);
-      outY = normalizeRound(normalizeFinite(outY, restY, -0.5, 1.5), 4);
-      const displacement = normalizeRound(Math.hypot(outX - restX, outY - restY), 4);
 
       vertices.push({
         index,
         col,
         row,
-        restX: normalizeRound(restX, 4),
-        restY: normalizeRound(restY, 4),
+        restX: restXRounded,
+        restY: restYRounded,
         x: outX,
         y: outY,
         displacement,
@@ -1707,6 +1713,15 @@ export function importPuppetMeshPackJson(
 ):
   | { readonly ok: true; readonly config: PuppetMeshConfig; readonly note: string }
   | { readonly ok: false; readonly error: string } {
+  if (typeof raw !== "string") {
+    return { ok: false, error: "JSONデータは文字列である必要があります。" };
+  }
+  if (measureUtf8Bytes(raw) > PUPPET_MESH_SINGLE_MAX_UTF8_BYTES) {
+    return {
+      ok: false,
+      error: `JSONサイズが上限（${PUPPET_MESH_SINGLE_MAX_UTF8_BYTES.toLocaleString("en-US")} B）を超えています。`,
+    };
+  }
   const stripped = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
   const parsedRes = scanAndParseStrictJson(stripped, {
     maxUtf8Bytes: PUPPET_MESH_SINGLE_MAX_UTF8_BYTES,
@@ -1755,10 +1770,14 @@ function isInvisibleOrControlCode(code: number): boolean {
   );
 }
 
-function stripLeadingInvisibles(text: string): string {
+function stripLeadingInvisiblesPreservingTabCr(text: string): string {
   let idx = 0;
   while (idx < text.length) {
     const code = text.charCodeAt(idx);
+    // Never skip formula-triggering tab (\t = 0x09) or carriage return (\r = 0x0d)
+    if (code === 0x09 || code === 0x0d) {
+      break;
+    }
     if (isInvisibleOrControlCode(code) || /\s/.test(text[idx] ?? "")) {
       idx += 1;
     } else {
@@ -1766,17 +1785,6 @@ function stripLeadingInvisibles(text: string): string {
     }
   }
   return text.slice(idx);
-}
-
-function stripAllInvisibles(text: string): string {
-  let out = "";
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (!isInvisibleOrControlCode(code) && !/\s/.test(text[i] ?? "")) {
-      out += text[i];
-    }
-  }
-  return out;
 }
 
 const PURE_NEGATIVE_NUM_RE = /^-(?:0|[1-9]\d*)(?:\.\d+)?$/;
@@ -1807,13 +1815,15 @@ function escapeCsvCell(raw: string | number): string {
       if (firstCode === 0x09 || firstCode === 0x0d || firstCode === 0x0a) {
         safe = `'${safe}`;
       } else {
-        const afterInv = stripLeadingInvisibles(safe);
+        const afterInv = stripLeadingInvisiblesPreservingTabCr(safe);
         const trigger = afterInv[0] ?? "";
         if (
           trigger === "=" ||
           trigger === "+" ||
           trigger === "-" ||
           trigger === "@" ||
+          trigger === "\t" ||
+          trigger === "\r" ||
           safe[0] === "=" ||
           safe[0] === "+" ||
           safe[0] === "-" ||
@@ -1837,32 +1847,85 @@ const NAMED_HTML_ENTITY_DECODE_MAP: Readonly<Record<string, string>> = Object.fr
   nbsp: " ",
 });
 
+const ENTITY_TOKEN_RE = /^(?:&(colon|tab|newline|nbsp);|&#x([0-9a-f]+);?|&#([0-9]+);?)/i;
+const DANGEROUS_SCHEME_RE = /(?:javascript|vbscript|data|file):/gi;
+
 function neutralizeDangerousSchemes(input: string): string {
-  // Decode named/numeric entities relevant to scheme smuggling and strip invisibles purely for detection
-  const decoded = input
-    .replace(/&(colon|tab|newline|nbsp);/gi, (_m, name: string) => {
-      return NAMED_HTML_ENTITY_DECODE_MAP[name.toLowerCase()] ?? "";
-    })
-    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : "";
-    })
-    .replace(/&#([0-9]+);?/g, (_m, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : "";
-    });
-  const collapsed = stripAllInvisibles(decoded);
-  if (/(?:javascript|vbscript|data|file):/i.test(collapsed)) {
-    return input.replace(
-      /(?:j[\s\S]{0,16}?a[\s\S]{0,16}?v[\s\S]{0,16}?a[\s\S]{0,16}?s[\s\S]{0,16}?c[\s\S]{0,16}?r[\s\S]{0,16}?i[\s\S]{0,16}?p[\s\S]{0,16}?t|v[\s\S]{0,16}?b[\s\S]{0,16}?s[\s\S]{0,16}?c[\s\S]{0,16}?r[\s\S]{0,16}?i[\s\S]{0,16}?p[\s\S]{0,16}?t|d[\s\S]{0,16}?a[\s\S]{0,16}?t[\s\S]{0,16}?a|f[\s\S]{0,16}?i[\s\S]{0,16}?l[\s\S]{0,16}?e)[\s\S]{0,24}?(?::|&colon;|&#0*58;?|&#x0*3a;?)/gi,
-      "[危険スキーム遮断]",
-    );
+  // Tokenize original string with decoded characters mapped back to [start, end) source spans.
+  // Invisible/control/whitespace chars (literal or decoded from entities) are omitted from the
+  // collapsed stream so arbitrary-length entity/invisible chains cannot evade detection.
+  const collapsedChars: string[] = [];
+  const startOffsets: number[] = [];
+  const endOffsets: number[] = [];
+
+  let i = 0;
+  while (i < input.length) {
+    let rawEnd = i + 1;
+    let decodedStr = input[i];
+
+    if (input[i] === "&") {
+      const match = ENTITY_TOKEN_RE.exec(input.slice(i));
+      if (match) {
+        rawEnd = i + match[0].length;
+        if (match[1]) {
+          decodedStr = NAMED_HTML_ENTITY_DECODE_MAP[match[1].toLowerCase()] ?? "";
+        } else if (match[2]) {
+          const code = Number.parseInt(match[2], 16);
+          decodedStr =
+            Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+              ? String.fromCodePoint(code)
+              : "";
+        } else if (match[3]) {
+          const code = Number.parseInt(match[3], 10);
+          decodedStr =
+            Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+              ? String.fromCodePoint(code)
+              : "";
+        }
+      }
+    }
+
+    for (let j = 0; j < decodedStr.length; j += 1) {
+      const ch = decodedStr[j];
+      const code = decodedStr.charCodeAt(j);
+      if (!isInvisibleOrControlCode(code) && !/\s/.test(ch)) {
+        collapsedChars.push(ch);
+        startOffsets.push(i);
+        endOffsets.push(rawEnd);
+      }
+    }
+    i = rawEnd;
   }
-  return input;
+
+  const collapsed = collapsedChars.join("");
+  DANGEROUS_SCHEME_RE.lastIndex = 0;
+  const ranges: Array<{ start: number; end: number }> = [];
+  let schemeMatch: RegExpExecArray | null = DANGEROUS_SCHEME_RE.exec(collapsed);
+  while (schemeMatch !== null) {
+    const matchStartIdx = schemeMatch.index;
+    const matchEndIdx = matchStartIdx + schemeMatch[0].length - 1;
+    const origStart = startOffsets[matchStartIdx];
+    const origEnd = endOffsets[matchEndIdx];
+    const prev = ranges[ranges.length - 1];
+    if (prev && origStart <= prev.end) {
+      prev.end = Math.max(prev.end, origEnd);
+    } else {
+      ranges.push({ start: origStart, end: origEnd });
+    }
+    schemeMatch = DANGEROUS_SCHEME_RE.exec(collapsed);
+  }
+
+  if (ranges.length === 0) return input;
+
+  let out = "";
+  let cursor = 0;
+  for (const r of ranges) {
+    out += input.slice(cursor, r.start);
+    out += "[危険スキーム遮断]";
+    cursor = r.end;
+  }
+  out += input.slice(cursor);
+  return out;
 }
 
 function escapeMarkdownText(raw: string): string {
