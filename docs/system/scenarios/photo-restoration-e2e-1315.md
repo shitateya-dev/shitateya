@@ -88,7 +88,7 @@
   - `active_pixels`（`alpha > 0` の画素数）、`transparent_pixels`（`alpha < 255` の入力画素数。半透明画素 `0 < alpha < 255` は両方に計上）、`alpha_preserved`（`bool`）
   - `luma_noise_reduction_score` / `chroma_noise_reduction_score`（`0.0..=1.0`、`strength` ブレンド後の最終 RGBA8 vs 入力 RGBA8 の高周波ラプラシアン残差エネルギー低減率。該当ノイズ除去強度 `0.0`・`strength == 0.0`・`active_pixels == 0`・`width < 2 || height < 2`・`e_in <= 1e-12` 時は `0.0`）
   - `noise_reduction_db`（`f64`: 有効画素かつ有効 4 近傍 1 個以上の画素上で Rec.709 Y/Cb/Cr 高周波ラプラシアン残差エネルギー合計 `e = e_y + e_cb_cr` を計測し、`10.0 * log10(e_in / e_out)` を `[-60.0, 60.0]` にクランプして算出。ノイズ除去非活性［`luma_denoise == 0.0 && chroma_denoise == 0.0`］・`strength == 0.0`・`active_pixels == 0`・`width < 2 || height < 2`・`e_in <= 1e-12` 時は `0.0`、`e_out <= 1e-12` 時は `+60.0`、エネルギー増加時は負値のまま返す）
-  - `sharpness_delta`（`f64`: 有効画素上の Rec.709 輝度 Sobel 勾配平均の前後差 `after - before`。`width < 3 || height < 3`・`active_pixels == 0`・`strength == 0.0` 時は `0.0`）
+  - `sharpness_delta`（`f64`: 有効画素上の Rec.709 輝度 RMS Sobel 勾配強度（`sqrt(mean(gx^2 + gy^2))`）の前後差 `after - before`。`width < 3 || height < 3`・`active_pixels == 0`・`strength == 0.0` 時は `0.0`）
   - `dehaze_contrast_gain`（`f64`: 有効画素上の Rec.709 輝度母標準偏差の前後差 `std_after - std_before`、`[0.0, 1.0]` スケール。`active_pixels == 0`・`strength == 0.0` 時は `0.0`）
   - `estimated_atmospheric_light`（`[f64; 3]`）、`mean_transmission`（`f64`）、`mean_abs_delta_rgb`（`f64`: 最終 RGBA8 vs 入力 RGBA8 の有効画素平均絶対 RGB 差）
   - `output_bytes`（出力ファイル実バイト数）
@@ -119,7 +119,7 @@
 
 1. **高ノイズ画像（輝度＋色差ノイズ）**: `luma_denoise=0.75, chroma_denoise=0.85` 適用後、`luma_noise_reduction_score > 0.0`、`chroma_noise_reduction_score > 0.0`、`noise_reduction_db > 1.0` となり、出力画像の実測高周波残差エネルギーが元画像より明確に低減すること。
 2. **かすみ画像（非純白大気光合成）**: `dehaze=0.75, clarity=0.25` 適用後、`0.0 < mean_transmission < 1.0`、`dehaze_contrast_gain > 0.0` となり、出力画像の実測輝度標準偏差が元画像より明確に増加すること。
-3. **輪郭強調画像**: `sharpen_amount=1.2, sharpen_radius=1.0, sharpen_threshold=0.02`（ノイズ除去なし）適用後、`sharpness_delta > 0.0` となり、出力画像の実測 Sobel 勾配平均が元画像より増加すること。
+3. **輪郭強調画像**: `sharpen_amount=1.5, sharpen_radius=2.0, sharpen_threshold=0.005`（ノイズ除去なし）適用後、`sharpness_delta > 0.0` となり、出力画像の実測 RMS Sobel 勾配が元画像より増加すること。
 4. **6 種プリセット全件・部分上書き・既定値**:
    - `night_iso` / `portrait_skin` / `haze_backlight` / `arch_sharp` / `product_macro` / `film_clean` の全 6 プリセットが正常完了し、`applied_preset` に各 ID が返り、`mean_abs_delta_rgb > 0.0` となること。
    - `preset="night_iso"` に `luma_denoise=0.0, chroma_denoise=0.0` を明示上書きしたとき、`applied_preset == "night_iso"` かつ `luma_noise_reduction_score == 0.0`・`chroma_noise_reduction_score == 0.0`・`noise_reduction_db == 0.0` となること。

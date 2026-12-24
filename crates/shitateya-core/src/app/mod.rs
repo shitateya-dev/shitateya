@@ -8,6 +8,7 @@ mod asset_library_bridge;
 mod audio_stems_bridge;
 mod content_aware_fill_bridge;
 mod edit_history;
+mod photo_restoration_bridge;
 mod preflight;
 mod preset_application;
 mod preview_cache_bridge;
@@ -24,6 +25,10 @@ pub use audio_stems_bridge::{
 pub use content_aware_fill_bridge::{
     execute_content_aware_fill_image, ContentAwareFillImageReport, ContentAwareFillImageRequest,
     ContentAwareFillRect,
+};
+pub use photo_restoration_bridge::{
+    execute_photo_restoration_file, PhotoRestorationFileReport, PhotoRestorationFileRequest,
+    PhotoRestoreImageFormat, PhotoRestorePreset, MAX_ENCODED_PHOTO_BYTES,
 };
 
 pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};

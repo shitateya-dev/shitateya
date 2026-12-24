@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 use shitateya_core::app::{
-    execute_content_aware_fill_image, ContentAwareFillImageRequest, ContentAwareFillRect, CoreError,
+    execute_content_aware_fill_image, execute_photo_restoration_file, ContentAwareFillImageRequest,
+    ContentAwareFillRect, CoreError, PhotoRestorationFileRequest,
 };
 use shitateya_core::features::agent_bridge::domain::{format_missing_id_hint, AgentBridgeError};
 use shitateya_core::features::project::application::flows::LayerPatch;
@@ -32,6 +33,7 @@ pub(super) fn try_execute_stateless(
 ) -> Option<Result<Value, AgentBridgeError>> {
     Some(match tool_name {
         "content_aware_fill_image" => executor.tool_content_aware_fill_image(args),
+        "shitateya_restore_photo" => executor.tool_shitateya_restore_photo(args),
         _ => return None,
     })
 }
@@ -146,6 +148,124 @@ impl ShitateyaMcpExecutor<'_> {
             "excluded_pixels": report.excluded_pixels,
             "iterations": report.iterations,
             "candidate_patches": report.candidate_patches,
+        }))
+    }
+
+    fn tool_shitateya_restore_photo(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        validate_object_keys(
+            "shitateya_restore_photo",
+            args,
+            &[
+                "chroma_denoise",
+                "clarity",
+                "dehaze",
+                "input_path",
+                "luma_denoise",
+                "output_format",
+                "output_path",
+                "overwrite",
+                "patch_radius",
+                "preset",
+                "quality",
+                "search_radius",
+                "sharpen_amount",
+                "sharpen_radius",
+                "sharpen_threshold",
+                "speed",
+                "strength",
+            ],
+        )?;
+        let input_path = PathBuf::from(required_str(args, "input_path")?);
+        let output_path = PathBuf::from(required_str(args, "output_path")?);
+        let preset = opt_str(args, "preset")?.map(str::to_string);
+        let luma_denoise = opt_f64(args, "luma_denoise")?;
+        if let Some(v) = luma_denoise {
+            validate_f64_range("luma_denoise", v, 0.0, 1.0, None)?;
+        }
+        let chroma_denoise = opt_f64(args, "chroma_denoise")?;
+        if let Some(v) = chroma_denoise {
+            validate_f64_range("chroma_denoise", v, 0.0, 1.0, None)?;
+        }
+        let patch_radius = opt_u32(args, "patch_radius")?;
+        let search_radius = opt_u32(args, "search_radius")?;
+        let dehaze = opt_f64(args, "dehaze")?;
+        if let Some(v) = dehaze {
+            validate_f64_range("dehaze", v, 0.0, 1.0, None)?;
+        }
+        let clarity = opt_f64(args, "clarity")?;
+        if let Some(v) = clarity {
+            validate_f64_range("clarity", v, -1.0, 1.0, None)?;
+        }
+        let sharpen_amount = opt_f64(args, "sharpen_amount")?;
+        if let Some(v) = sharpen_amount {
+            validate_f64_range("sharpen_amount", v, 0.0, 2.0, None)?;
+        }
+        let sharpen_radius = opt_f64(args, "sharpen_radius")?;
+        if let Some(v) = sharpen_radius {
+            validate_f64_range("sharpen_radius", v, 0.5, 5.0, None)?;
+        }
+        let sharpen_threshold = opt_f64(args, "sharpen_threshold")?;
+        if let Some(v) = sharpen_threshold {
+            validate_f64_range("sharpen_threshold", v, 0.0, 0.25, None)?;
+        }
+        let strength = opt_f64(args, "strength")?;
+        if let Some(v) = strength {
+            validate_f64_range("strength", v, 0.0, 1.0, None)?;
+        }
+        let output_format = opt_str(args, "output_format")?.map(str::to_string);
+        let quality = opt_u32(args, "quality")?;
+        let speed = opt_u32(args, "speed")?;
+        let overwrite = opt_bool(args, "overwrite")?.unwrap_or(false);
+
+        let req = PhotoRestorationFileRequest {
+            input_path,
+            output_path,
+            preset,
+            luma_denoise,
+            chroma_denoise,
+            patch_radius,
+            search_radius,
+            dehaze,
+            clarity,
+            sharpen_amount,
+            sharpen_radius,
+            sharpen_threshold,
+            strength,
+            output_format,
+            quality,
+            speed,
+            overwrite,
+        };
+        let report = execute_photo_restoration_file(&req).map_err(|err| match err {
+            CoreError::Render(
+                shitateya_core::features::render::domain::RenderError::InvalidRequest(msg),
+            ) => AgentBridgeError::InvalidRequest(msg),
+            other => AgentBridgeError::SyncFailure(other.to_string()),
+        })?;
+        Ok(json!({
+            "output_path": report.output_path,
+            "width": report.width,
+            "height": report.height,
+            "input_format": report.input_format,
+            "output_format": report.output_format,
+            "applied_preset": report.applied_preset,
+            "strength": report.strength,
+            "active_pixels": report.active_pixels,
+            "transparent_pixels": report.transparent_pixels,
+            "alpha_preserved": report.alpha_preserved,
+            "luma_noise_reduction_score": report.luma_noise_reduction_score,
+            "chroma_noise_reduction_score": report.chroma_noise_reduction_score,
+            "noise_reduction_db": report.noise_reduction_db,
+            "sharpness_delta": report.sharpness_delta,
+            "dehaze_contrast_gain": report.dehaze_contrast_gain,
+            "estimated_atmospheric_light": report.estimated_atmospheric_light,
+            "mean_transmission": report.mean_transmission,
+            "mean_abs_delta_rgb": report.mean_abs_delta_rgb,
+            "output_bytes": report.output_bytes,
+            "elapsed_ms": report.elapsed_ms,
         }))
     }
 

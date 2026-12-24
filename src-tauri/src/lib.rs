@@ -57,8 +57,8 @@ use crate::commands::photo::{
     get_project, import_psd, open_project, redo_project, remove_layer, remove_layer_effect,
     remove_media_asset, rename_layer, reorder_layers, sample_photo_pixel, save_project,
     set_color_wheels, set_layer_locked, set_layer_transform, set_selection, set_tone_curve,
-    set_workspace, undo_project, update_layer, update_project_settings, update_shape_layer,
-    update_text_layer, MEDIA_PROTOCOL_SCHEME,
+    set_workspace, shitateya_restore_photo, undo_project, update_layer, update_project_settings,
+    update_shape_layer, update_text_layer, MEDIA_PROTOCOL_SCHEME,
 };
 use crate::commands::presets::{
     delete_preset, duplicate_preset, export_preset_json, import_preset_json, list_presets,
@@ -501,6 +501,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             append_layer_brush_stroke,
             clear_layer_brush_strokes,
             content_aware_fill_image,
+            shitateya_restore_photo,
             sample_photo_pixel,
             undo_project,
             redo_project,
