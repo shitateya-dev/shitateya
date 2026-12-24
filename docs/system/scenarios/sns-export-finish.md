@@ -14,7 +14,7 @@
 
 | 項目 | 受け付ける値 | 既定 |
 | :--- | :--- | :--- |
-| 画質 `quality` | `social_high`（SNS 投稿向けの高画質）/ `balanced` / `draft`（急ぎの確認用） | `social_high` |
+| 画質 `quality` | `social_high`（SNS 投稿向けの高画質）/ `balanced` / `draft`（急ぎの確認用） / `master`（保存用） | `social_high` |
 | 圧縮の細かさ `crf` | 整数 0〜51（画質の名前より優先） | 画質の名前で決まる |
 | 書き出し速度 `encoder_preset` | `ultrafast` `superfast` `veryfast` `faster` `fast` `medium` `slow` `slower` `veryslow`（画質の名前より優先） | 画質の名前で決まる |
 | 目標ビットレート `video_bitrate_kbps` | 整数 100〜200000。指定すると圧縮の細かさの代わりに使い、映像の平均がこの値を超えないように書き出す | なし |
@@ -70,3 +70,11 @@ CLI では `--quality` `--crf` `--encoder-preset` `--video-bitrate` `--frame-rat
 
 - 上の経過と失敗を、試験用素材から通常の入口（コア `export_video`、MCP 道具 `export_video`、CLI `export-video`）で書き出し、出力ファイルを ffprobe・ebur128・signalstats で実測するシナリオテストが通る。判定の根拠は常に出力ファイルの実測値とし、JSON の表示は実測と突き合わせる補助とする。
 - 本物の端末で `shitateya cli export-video` を実行し、ffprobe・ebur128 の実出力を撮った確認画像が PR に添付されている。
+
+## 保存用の画質を選んで自動書き出しする（#1403）
+
+制作者が投稿用と再編集用を同じ作品から作り分ける。端末の操作案内と外部連携の画質一覧で `master` を見つけ、その名前だけを指定して一本の動画を書き出す。
+
+- CLI と MCP の両方で保存用の動画が実際に再生できる。処理結果はマスター画質・圧縮の細かさ14・速度 slow を示し、映像の実際の符号化とも一致する。
+- 個別に指定した圧縮設定は従来と同じ優先順で反映する。CLI・MCP ともに未指定と投稿向けは17・slow、標準は21・medium、確認用は26・veryfast で、結果表示と完成動画の圧縮設定は変更前と一致する。
+- 誤った画質名では書き出しを開始せず、正しい候補を案内する。作品と既存の完成動画は変わらない。

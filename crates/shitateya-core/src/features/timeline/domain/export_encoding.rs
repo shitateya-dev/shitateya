@@ -105,7 +105,7 @@ pub enum ExportQuality {
 }
 
 impl ExportQuality {
-    pub const KEYS: &'static [&'static str] = &["social_high", "balanced", "draft"];
+    pub const KEYS: &'static [&'static str] = &["social_high", "balanced", "draft", "master"];
 
     pub fn parse_key(key: &str) -> Option<Self> {
         match key {
