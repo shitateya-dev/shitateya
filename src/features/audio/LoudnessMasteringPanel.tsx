@@ -62,6 +62,7 @@ import {
   saveCustomLoudnessSpec,
   toggleFavoriteLoudnessSpecId,
 } from "./loudnessPresetStore";
+import { MultibandDynamicsStudioPanel } from "./MultibandDynamicsStudioPanel";
 
 export interface LoudnessMasteringPanelProps {
   chain: FairlightAudioChain;
@@ -1471,6 +1472,7 @@ export function LoudnessMasteringPanel({
           </div>
         </div>
       </div>
+      <MultibandDynamicsStudioPanel />
     </section>
   );
 }
