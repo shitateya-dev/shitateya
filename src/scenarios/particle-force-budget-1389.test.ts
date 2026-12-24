@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, createElement, StrictMode } from "react";
+import { act, createElement, StrictMode, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +42,7 @@ import {
   PARTICLE_FORCE_STORAGE_KEY,
   particleForceBudgetActions,
   resolveParticleForceProjectKey,
+  useParticleForceBudgetStore,
 } from "../features/timeline/particleForceBudgetStore";
 
 // ---------------------------------------------------------------------------
@@ -399,6 +400,11 @@ function assertWellFormedSvg(svg: string) {
   expect(tagStack).toEqual([]);
 }
 
+function SsrSnapshotProbe(props: { projectId: string; onRead: (snap: unknown) => void }) {
+  props.onRead(useParticleForceBudgetStore(props.projectId));
+  return null;
+}
+
 describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60fps 描画予算検証スタジオ", () => {
   afterEach(() => {
     particleForceBudgetActions.resetForTesting(true);
@@ -632,6 +638,24 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
     expect(classifyParticleBudgetThresholds(30000, 10.0, 85.01).verdict).toBe("fail");
 
     // Real simulation offscreen escape > 65 (warn) and > 85 (fail)
+    const evEscapeWarn = evaluateParticleForceBudget({
+      ...base,
+      emitterShape: "point",
+      initialSpeedPxPerSec: 1200,
+      coneSpreadDeg: 180,
+      gravityYPxPerSec2: 600,
+      windXPxPerSec2: 400,
+      airDrag: 0.2,
+      turbulenceAmp: 0,
+      lifetimeSec: 10,
+      emitRatePerSec: 100,
+      particleSizePx: 2,
+      previewTimeSec: 4.5,
+    });
+    expect(evEscapeWarn.offscreenEscapePct).toBeGreaterThan(65);
+    expect(evEscapeWarn.offscreenEscapePct).toBeLessThanOrEqual(85);
+    expect(evEscapeWarn.verdict).toBe("warn");
+
     const evEscapeFail = evaluateParticleForceBudget({
       ...base,
       emitterShape: "point",
@@ -760,13 +784,30 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
   // S3: SVG 2x + 4 exports + XSS / Formula / Local path sanitization
   // -------------------------------------------------------------------------
   it("S3: SVG 安全性・JSON 往復・CSV 数式/パス防御・Markdown 反復参照復号", () => {
+    // Untruncated <=80-char evil labels covering ALL forbidden SVG tokens & illegal XML chars
+    const evilPayloads = [
+      "<script>alert(1)</script> &lt;script&gt; <clipPath id=x>",
+      "<foreignObject><animate><set><use><image>",
+      "onError=alert(1) src=x href=y xlink:href=z style=a:b",
+      "var(--bg) url(http://x) javascript:alert(1) vbscript:x data:text/html",
+      "bad\uFFFE\uFFFFfile:///Users/alice/secret.png",
+    ];
+    for (const payload of evilPayloads) {
+      expect(payload.length).toBeLessThanOrEqual(80);
+      const cfg = { ...createDefaultParticleForceConfig(), label: payload, airDrag: 0 };
+      const ev = evaluateParticleForceBudget(cfg);
+      assertWellFormedSvg(renderParticleFieldSvg(cfg, ev, "dark"));
+      assertWellFormedSvg(renderParticleBudgetCurveSvg(cfg, ev, "light"));
+    }
+
     const evilLabel =
-      "Test <script>alert(1)</script> &lt;img src=x onerror=alert(1)&gt; var(--x) url(x) javascript:alert(1) vbscript:x data:text/html file:///Users/alice/secret.png";
+      "<script>alert(1)</script> var(--x) javascript:alert(1) file:///Users/a/b.png";
     const evilCfg: ParticleForceBudgetConfig = {
       ...createDefaultParticleForceConfig(),
-      label: evilLabel.slice(0, 80),
+      label: evilLabel,
       airDrag: 0,
     };
+    expect(evilLabel.length).toBeLessThanOrEqual(80);
     const evilEval = evaluateParticleForceBudget(evilCfg);
 
     const svgField = renderParticleFieldSvg(evilCfg, evilEval, "dark");
@@ -952,7 +993,7 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
     expect(particleForceBudgetActions.clearTopLevelCorruption(mem).ok).toBe(true);
     expect(particleForceBudgetActions.getSnapshot("proj-A", mem).topLevelCorrupted).toBe(false);
 
-    // Pattern 2: Quarantine-only corruption -> clearQuarantineCorruption preserves normal projects!
+    // Pattern 2: Quarantine-only corruption -> BOTH clearQuarantineCorruption AND clearTopLevelCorruption preserve normal projects!
     particleForceBudgetActions.resetForTesting(true, mem);
     particleForceBudgetActions.updateConfig("proj-keep", { label: "保持作品" }, mem);
     particleForceBudgetActions.resetForTesting(false, mem);
@@ -961,10 +1002,11 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
     expect(snapQ.topLevelCorrupted).toBe(false);
     expect(snapQ.quarantineCorrupted).toBe(true);
     expect(snapQ.config.label).toBe("保持作品");
-    expect(particleForceBudgetActions.clearQuarantineCorruption(mem).ok).toBe(true);
-    const afterQ = particleForceBudgetActions.getSnapshot("proj-keep", mem);
-    expect(afterQ.quarantineCorrupted).toBe(false);
-    expect(afterQ.config.label).toBe("保持作品");
+    // B1 regression: clearTopLevelCorruption() must NOT wipe normal projects when only quarantine key is corrupted
+    expect(particleForceBudgetActions.clearTopLevelCorruption(mem).ok).toBe(true);
+    const afterTopCall = particleForceBudgetActions.getSnapshot("proj-keep", mem);
+    expect(afterTopCall.quarantineCorrupted).toBe(false); // already cleared!
+    expect(afterTopCall.config.label).toBe("保持作品");
 
     // Pattern 3: Both keys simultaneously corrupted -> clearScopeQuarantine blocked, clearTopLevelCorruption recovers both
     particleForceBudgetActions.resetForTesting(true, mem);
@@ -999,9 +1041,125 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
     expect(particleForceBudgetActions.getSnapshot("p-rb", flakyStorage).config.seed).toBe(42);
     expect(particleForceBudgetActions.getSnapshot("p-rb", flakyStorage).lastError).toBeNull();
 
-    // Combined 4 MiB / 100,000 nodes constants check
+    // Combined 4 MiB / 100,000 nodes constants & REAL pre-write 4 MiB rejection
     expect(PARTICLE_FORCE_MAX_STORAGE_BYTES).toBe(4_194_304);
     expect(PARTICLE_FORCE_MAX_STORAGE_NODES).toBe(100_000);
+    const hugeQMem = createMemoryStorage({
+      [PARTICLE_FORCE_QUARANTINE_KEY]: JSON.stringify({
+        version: 1,
+        entries: [{ projectKey: 'id:"huge-q"', raw: "A".repeat(4_194_200), reason: "size-test" }],
+      }),
+    });
+    particleForceBudgetActions.resetForTesting(false, hugeQMem);
+    hugeQMem.setItemCalls = 0;
+    const overRes = particleForceBudgetActions.updateConfig("proj-over", { seed: 7 }, hugeQMem);
+    expect(overRes.ok).toBe(false);
+    expect(overRes.error).toContain("4 MiB");
+    expect(hugeQMem.setItemCalls).toBe(0);
+
+    // B2 regression: inline quarantined entry inside normal key is migrated to quarantine key & preserved across another project's edit/undo/redo
+    const inlineMem = createMemoryStorage({
+      [PARTICLE_FORCE_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            projectKey: 'id:"good"',
+            config: createDefaultParticleForceConfig(),
+            updatedAt: "2026-12-24T00:00:00.000Z",
+          },
+          {
+            projectKey: 'id:"bad"',
+            config: { broken: true },
+            updatedAt: "2026-12-24T00:00:00.000Z",
+          },
+        ],
+      }),
+    });
+    particleForceBudgetActions.resetForTesting(false, inlineMem);
+    expect(particleForceBudgetActions.getSnapshot("bad", inlineMem).quarantined).toBe(true);
+    expect(particleForceBudgetActions.updateConfig("good", { seed: 321 }, inlineMem).ok).toBe(true);
+    expect(particleForceBudgetActions.undo("good", inlineMem).ok).toBe(true);
+    expect(particleForceBudgetActions.redo("good", inlineMem).ok).toBe(true);
+    // Simulate reload from storage -> "bad" MUST STILL be quarantined!
+    particleForceBudgetActions.resetForTesting(false, inlineMem);
+    expect(particleForceBudgetActions.getSnapshot("bad", inlineMem).quarantined).toBe(true);
+    expect(particleForceBudgetActions.getSnapshot("good", inlineMem).config.seed).toBe(321);
+
+    // Both-key 3-point rollback: normal write succeeds, quarantine write throws, absent quarantine key removed & rollback throw absorbed
+    const dualMem = createMemoryStorage({
+      [PARTICLE_FORCE_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        entries: [
+          { projectKey: 'id:"bad2"', config: { broken: 1 }, updatedAt: "2026-12-24T00:00:00.000Z" },
+        ],
+      }),
+    });
+    particleForceBudgetActions.resetForTesting(false, dualMem);
+    const origDualNormal = dualMem.getItem(PARTICLE_FORCE_STORAGE_KEY);
+    const origDualSet = dualMem.setItem.bind(dualMem);
+    const origDualRemove = dualMem.removeItem.bind(dualMem);
+    let qFailed = false;
+    dualMem.setItem = (k: string, v: string) => {
+      if (k === PARTICLE_FORCE_QUARANTINE_KEY && !qFailed) {
+        qFailed = true;
+        throw new Error("QuotaExceeded");
+      }
+      origDualSet(k, v);
+    };
+    dualMem.removeItem = (k: string) => {
+      origDualRemove(k);
+    };
+    const dualRes = particleForceBudgetActions.updateConfig("ok2", { seed: 88 }, dualMem);
+    expect(dualRes.ok).toBe(false);
+    expect(dualMem.getItem(PARTICLE_FORCE_STORAGE_KEY)).toBe(origDualNormal);
+    expect(dualMem.getItem(PARTICLE_FORCE_QUARANTINE_KEY)).toBeNull();
+    expect(particleForceBudgetActions.getSnapshot("ok2", dualMem).config.seed).toBe(101);
+
+    // prevRead failure early reject (0 writes)
+    const unReadMem = createMemoryStorage();
+    particleForceBudgetActions.resetForTesting(true, unReadMem);
+    particleForceBudgetActions.getSnapshot("p-pr", unReadMem); // hydrate cleanly first
+    unReadMem.getItem = () => {
+      throw new Error("SecurityError");
+    };
+    unReadMem.setItemCalls = 0;
+    expect(particleForceBudgetActions.updateConfig("p-pr", { seed: 55 }, unReadMem).ok).toBe(false);
+    expect(unReadMem.setItemCalls).toBe(0);
+
+    // SSR / SecurityError getter / cached immutable getServerSnapshot
+    const origLs = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    try {
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        get() {
+          throw new Error("SecurityError");
+        },
+      });
+      particleForceBudgetActions.resetForTesting(false);
+      let s1: unknown;
+      let s2: unknown;
+      renderToStaticMarkup(
+        createElement(SsrSnapshotProbe, {
+          projectId: "ssr-proj",
+          onRead: (snap) => {
+            s1 = snap;
+          },
+        }),
+      );
+      renderToStaticMarkup(
+        createElement(SsrSnapshotProbe, {
+          projectId: "ssr-proj",
+          onRead: (snap) => {
+            s2 = snap;
+          },
+        }),
+      );
+      expect(s1).toBe(s2); // cached immutable getServerSnapshot!
+      expect(Object.isFrozen(s1)).toBe(true);
+      expect(useSyncExternalStore).toBeTypeOf("function");
+    } finally {
+      if (origLs) Object.defineProperty(globalThis, "localStorage", origLs);
+    }
   });
 
   // -------------------------------------------------------------------------
@@ -1049,7 +1207,16 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
       // Zero raw window.addEventListener("keydown")
       expect(env.win.getListenerCount("keydown")).toBe(0);
 
-      // Enable & confirm recovery twice in same batch (WeakSet lock prevents 2nd write)
+      // Enable & confirm recovery FAILING while COLLAPSED -> B3: single role="alert" MUST render visibly!
+      const origSetItem = mem.setItem.bind(mem);
+      let failOnce = true;
+      mem.setItem = (k: string, v: string) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("Quota");
+        }
+        origSetItem(k, v);
+      };
       await env.render(
         createElement(ParticleForceBudgetStudioPanel, {
           projectId: "proj-s6",
@@ -1057,6 +1224,33 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
           storage: mem,
         }),
       );
+      const openFailBtn = env.container.querySelector('[data-testid="pfb-open-clear-top-btn"]');
+      await act(async () => {
+        openFailBtn?.click();
+      });
+      // Modal backdrop inner click MUST keep modal open, outer click closes
+      const backdrop = env.container.querySelector('[data-testid="pfb-recovery-modal-backdrop"]');
+      const innerCard = backdrop?.childNodes[0] as MiniElement | undefined;
+      await act(async () => {
+        backdrop?.triggerEvent("onMouseDown", { target: innerCard, currentTarget: backdrop });
+      });
+      expect(
+        env.container.querySelector('[data-testid="pfb-recovery-modal-backdrop"]'),
+      ).not.toBeNull();
+      const failConfirmBtn = env.container.querySelector(
+        '[data-testid="pfb-recovery-confirm-btn"]',
+      );
+      await act(async () => {
+        failConfirmBtn?.click();
+        failConfirmBtn?.click(); // WeakSet blocks 2nd click in same open modal
+      });
+      expect(env.container.querySelector('[data-testid="pfb-alert"]')).not.toBeNull();
+      await act(async () => {
+        backdrop?.triggerEvent("onMouseDown", { target: backdrop, currentTarget: backdrop });
+      });
+      expect(env.container.querySelector('[data-testid="pfb-recovery-modal-backdrop"]')).toBeNull();
+
+      // Re-open & confirm recovery twice in same batch (WeakSet lock prevents 2nd write)
       const openBtn2 = env.container.querySelector('[data-testid="pfb-open-clear-top-btn"]');
       await act(async () => {
         openBtn2?.click();
@@ -1082,18 +1276,80 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
         exportBtn?.click();
       });
       expect(revokeSpy).not.toHaveBeenCalled();
-      expect(env.container.querySelector('[data-testid="pfb-alert"]')).not.toBeNull();
+      const firstAlertText = env.container.querySelector('[data-testid="pfb-alert"]')?.textContent;
+      expect(firstAlertText).toBeTruthy();
 
-      // FileReader 1 MiB early reject (never calls readAsText)
+      // Existing alert MUST NOT be overwritten by a subsequent export failure
+      await act(async () => {
+        exportBtn?.click();
+      });
+      expect(env.container.querySelector('[data-testid="pfb-alert"]')?.textContent).toBe(
+        firstAlertText,
+      );
+
+      // origin === "null" accepts ONLY blob:null/ and rejects blob:https://evil.example/, plus a.click() throw revokes in finally
+      const prevOrigin = env.win.location.origin;
+      env.win.location.origin = "null";
+      try {
+        URL.createObjectURL = vi.fn(() => "blob:https://evil.example/999");
+        await act(async () => {
+          exportBtn?.click();
+        });
+        expect(revokeSpy).not.toHaveBeenCalled();
+
+        const validNullUrl = "blob:null/abc-123";
+        URL.createObjectURL = vi.fn(() => validNullUrl);
+        const origCreateEl = env.doc.createElement.bind(env.doc);
+        env.doc.createElement = (tag: string) => {
+          const el = origCreateEl(tag);
+          if (tag === "a") {
+            el.click = () => {
+              throw new Error("ClickBlocked");
+            };
+          }
+          return el;
+        };
+        await act(async () => {
+          exportBtn?.click();
+        });
+        expect(revokeSpy).toHaveBeenCalledWith(validNullUrl);
+        env.doc.createElement = origCreateEl;
+      } finally {
+        env.win.location.origin = prevOrigin;
+      }
+
+      // Close previous alert so FileReader error assertions observe fresh messages
+      const closeAlertBtn = env.container.querySelector('button[aria-label="エラーを閉じる"]');
+      await act(async () => {
+        closeAlertBtn?.click();
+      });
+
+      // FileReader 1 MiB early reject + readAsText throw + stale onerror/onabort ignored
+      const readers: Array<{
+        onload: (() => void) | null;
+        onerror: (() => void) | null;
+        onabort: (() => void) | null;
+        result: unknown;
+        aborted: boolean;
+        abort: () => void;
+      }> = [];
       const readSpy = vi.fn();
+      let throwOnRead = false;
       (globalThis as Record<string, unknown>).FileReader = class {
         onload: (() => void) | null = null;
         onerror: (() => void) | null = null;
         onabort: (() => void) | null = null;
-        result: string | null = null;
-        abort() {}
+        result: unknown = null;
+        aborted = false;
+        constructor() {
+          readers.push(this);
+        }
+        abort() {
+          this.aborted = true;
+        }
         readAsText(file: File) {
           readSpy(file);
+          if (throwOnRead) throw new Error("ReadSyncFail");
         }
       };
       const fileInput = env.container.querySelector('[data-testid="pfb-import-file-input"]');
@@ -1106,6 +1362,40 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
         });
       });
       expect(readSpy).not.toHaveBeenCalled();
+
+      // Superseding reader + late onerror from aborted old reader ignored + non-string result rejected
+      await act(async () => {
+        fileInput?.triggerEvent("onChange", {
+          target: { files: [{ size: 12, name: "r1.json" }], value: "r1.json" },
+        });
+      });
+      const r1 = readers[readers.length - 1];
+      await act(async () => {
+        fileInput?.triggerEvent("onChange", {
+          target: { files: [{ size: 12, name: "r2.json" }], value: "r2.json" },
+        });
+      });
+      const r2 = readers[readers.length - 1];
+      expect(r1.aborted).toBe(true);
+      await act(async () => {
+        r1.onerror?.();
+        r2.result = new ArrayBuffer(4);
+        r2.onload?.();
+      });
+      expect(env.container.querySelector('[data-testid="pfb-alert"]')?.textContent).toContain(
+        "テキスト形式",
+      );
+
+      // Synchronous readAsText throw handled cleanly
+      throwOnRead = true;
+      await act(async () => {
+        fileInput?.triggerEvent("onChange", {
+          target: { files: [{ size: 12, name: "r3.json" }], value: "r3.json" },
+        });
+      });
+      expect(env.container.querySelector('[data-testid="pfb-alert"]')?.textContent).toContain(
+        "読み込み開始に失敗",
+      );
 
       // Protected keyboard event on <select> does NOT call preventDefault and blocks subsequent onChange
       const sampleSel = env.container.querySelector('[data-testid="pfb-sample-select"]');
@@ -1121,6 +1411,19 @@ describe("Issue #1389: 物理パーティクル力場・同時描画負荷・60f
       });
       expect(guardPayload.__prevented).toBeUndefined();
       expect(particleForceBudgetActions.getSnapshot("proj-s6", mem).config.seed).toBe(beforeSeed);
+
+      // Button-side protected key guard + blur release
+      const undoBtn = env.container.querySelector('[data-testid="pfb-undo-btn"]');
+      const btnGuard: Record<string, unknown> = {
+        key: "Enter",
+        ctrlKey: true,
+        nativeEvent: { isComposing: false },
+      };
+      await act(async () => {
+        undoBtn?.triggerEvent("onKeyDown", btnGuard);
+        undoBtn?.triggerEvent("onBlur", {});
+      });
+      expect(btnGuard.__prevented).toBeUndefined();
     } finally {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;

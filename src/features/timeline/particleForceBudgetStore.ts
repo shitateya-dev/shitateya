@@ -650,6 +650,28 @@ function getCachedServerSnapshot(
   return snap;
 }
 
+function hasQuarantinedBucket(map: Map<string, ProjectBucket>): boolean {
+  for (const b of map.values()) {
+    if (b.quarantined) return true;
+  }
+  return false;
+}
+
+function resolveNormalCommitWriteOptions(nextBuckets: Map<string, ProjectBucket>): {
+  readonly blockedError: string | null;
+  readonly writeQuarantine: boolean;
+} {
+  const hasQ = hasQuarantinedBucket(nextBuckets);
+  if (hasQ && quarantineCorrupted) {
+    return {
+      blockedError:
+        "隔離領域が破損しているため、隔離データの消失を防ぐ目的で保存を保護しています。先に隔離破損を解除してください。",
+      writeQuarantine: false,
+    };
+  }
+  return { blockedError: null, writeQuarantine: hasQ };
+}
+
 function commitConfig(
   projectId: string | null | undefined,
   nextConfig: ParticleForceBudgetConfig,
@@ -695,6 +717,11 @@ function commitConfig(
   bucket.config = cloneParticleForceConfig(valid.value);
   bucket.updatedAt = new Date().toISOString();
 
+  const opts = resolveNormalCommitWriteOptions(nextBuckets);
+  if (opts.blockedError) {
+    return { ok: false, error: opts.blockedError };
+  }
+
   return persistBothKeysWithReadback(
     nextBuckets,
     topLevelCorrupted,
@@ -703,7 +730,7 @@ function commitConfig(
     topLevelCorrupted,
     quarantineCorrupted,
     lastError,
-    { writeNormal: true, writeQuarantine: false },
+    { writeNormal: true, writeQuarantine: opts.writeQuarantine },
     storageOverride,
   );
 }
@@ -790,6 +817,9 @@ export const particleForceBudgetActions = {
     bucket.config = restored;
     bucket.updatedAt = new Date().toISOString();
 
+    const undoOpts = resolveNormalCommitWriteOptions(nextBuckets);
+    if (undoOpts.blockedError) return { ok: false, error: undoOpts.blockedError };
+
     return persistBothKeysWithReadback(
       nextBuckets,
       topLevelCorrupted,
@@ -798,7 +828,7 @@ export const particleForceBudgetActions = {
       topLevelCorrupted,
       quarantineCorrupted,
       lastError,
-      { writeNormal: true, writeQuarantine: false },
+      { writeNormal: true, writeQuarantine: undoOpts.writeQuarantine },
       storageOverride,
     );
   },
@@ -825,6 +855,9 @@ export const particleForceBudgetActions = {
     bucket.config = restored;
     bucket.updatedAt = new Date().toISOString();
 
+    const redoOpts = resolveNormalCommitWriteOptions(nextBuckets);
+    if (redoOpts.blockedError) return { ok: false, error: redoOpts.blockedError };
+
     return persistBothKeysWithReadback(
       nextBuckets,
       topLevelCorrupted,
@@ -833,7 +866,7 @@ export const particleForceBudgetActions = {
       topLevelCorrupted,
       quarantineCorrupted,
       lastError,
-      { writeNormal: true, writeQuarantine: false },
+      { writeNormal: true, writeQuarantine: redoOpts.writeQuarantine },
       storageOverride,
     );
   },
@@ -900,6 +933,13 @@ export const particleForceBudgetActions = {
 
   clearTopLevelCorruption(storageOverride?: Storage | null): StoreActionResult {
     hydrateFromStorage(storageOverride);
+    // Do NOT wipe valid normal projects when ONLY quarantine key is corrupted (or neither is corrupted)!
+    if (!topLevelCorrupted) {
+      if (quarantineCorrupted) {
+        return particleForceBudgetActions.clearQuarantineCorruption(storageOverride);
+      }
+      return { ok: true };
+    }
     const prevBuckets = cloneBucketsMap(buckets);
     const nextBuckets = new Map<string, ProjectBucket>();
     // Preserve valid quarantined entries when ONLY normal key was corrupted

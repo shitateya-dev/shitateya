@@ -207,6 +207,8 @@ export function ParticleForceBudgetStudioPanel({
   projectKeyRef.current = projectKey;
   const isProtected = snap.topLevelCorrupted || snap.quarantineCorrupted || snap.quarantined;
   protectedRef.current = isProtected;
+  const snapLastErrorRef = useRef<string | null>(snap.lastError);
+  snapLastErrorRef.current = snap.lastError;
 
   const isMutateBlocked = disabled || snap.topLevelCorrupted || snap.quarantined;
   const isReadOnlyStorage = disabled || isProtected;
@@ -235,11 +237,11 @@ export function ParticleForceBudgetStudioPanel({
     }
   }, []);
 
-  // Abort FileReader whenever projectId changes or protection state activates
-  // biome-ignore lint/correctness/useExhaustiveDependencies: abort must run whenever projectKey or protection transitions
+  // Abort FileReader whenever projectId, protection, disabled, or open state transitions
+  // biome-ignore lint/correctness/useExhaustiveDependencies: abort must run on any boundary transition
   useEffect(() => {
     abortActiveReader();
-  }, [projectKey, isProtected, abortActiveReader]);
+  }, [projectKey, isProtected, disabled, open, abortActiveReader]);
 
   // Cleanup readers & pending blob URLs on unmount
   useEffect(() => {
@@ -267,12 +269,9 @@ export function ParticleForceBudgetStudioPanel({
   }, []);
   onCloseRef.current = closeModal;
 
-  // Track IME composition on confirm modal so Escape does not dismiss mid-composition
-  const isComposingRef = useRef(false);
   useEffect(() => {
     if (!modalKind) return;
     const unregister = registerModalEscapeHandler(() => {
-      if (isComposingRef.current) return;
       onCloseRef.current();
     });
     return unregister;
@@ -456,12 +455,11 @@ export function ParticleForceBudgetStudioPanel({
           }
           blobUrl = null;
         }
-        // Preserve any existing role="alert" message!
-        setUiAlert(
-          (prev) =>
-            prev ??
-            `${label}の書き出しに失敗しました（${err instanceof Error ? err.message : "不明"}）。`,
-        );
+        // Preserve any existing role="alert" message (both uiAlert and store snap.lastError)!
+        setUiAlert((prev) => {
+          if (prev !== null || snapLastErrorRef.current !== null) return prev;
+          return `${label}の書き出しに失敗しました（${err instanceof Error ? err.message : "不明"}）。`;
+        });
       } finally {
         if (downloaded && blobUrl && isValidSameOriginBlobUrl(blobUrl)) {
           const urlToRevoke = blobUrl;
@@ -576,12 +574,12 @@ export function ParticleForceBudgetStudioPanel({
       setResultFeedback(res, "JSON パーティクルパックを読み込みました。");
     };
     reader.onerror = () => {
-      if (selfAbortedReadersRef.current.has(reader) || readerGenRef.current !== myGen) return;
+      if (isStale()) return;
       activeReaderRef.current = null;
       setUiAlert("ファイルの読み込み中にエラーが発生しました。");
     };
     reader.onabort = () => {
-      if (selfAbortedReadersRef.current.has(reader) || readerGenRef.current !== myGen) return;
+      if (isStale()) return;
       activeReaderRef.current = null;
     };
 
@@ -708,6 +706,42 @@ export function ParticleForceBudgetStudioPanel({
         </div>
       )}
 
+      {/* Single exclusive role="alert" + role="status" ALWAYS visible (even when collapsed!) */}
+      {activeAlert && (
+        <div
+          id={alertId}
+          role="alert"
+          data-testid="pfb-alert"
+          className="mx-2.5 my-1 flex items-start justify-between gap-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+        >
+          <span className="flex items-start gap-1">
+            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+            <span className="break-words">{activeAlert}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="エラーを閉じる"
+            onClick={() => {
+              setUiAlert(null);
+              particleForceBudgetActions.clearError();
+            }}
+            className="shrink-0 text-[var(--btn-danger-fg)] hover:opacity-80"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+      {uiStatus && !activeAlert && (
+        <div
+          role="status"
+          data-testid="pfb-status"
+          className="mx-2.5 my-1 flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
+        >
+          <CheckCircle2 className="h-3 w-3 shrink-0" />
+          <span className="break-words">{uiStatus}</span>
+        </div>
+      )}
+
       {/* Collapsible Header */}
       <button
         type="button"
@@ -744,42 +778,6 @@ export function ParticleForceBudgetStudioPanel({
           data-testid="particle-force-budget-panel"
           className="min-w-0 space-y-2.5 px-2.5 py-2 text-[10px]"
         >
-          {/* Single exclusive alert + status */}
-          {activeAlert && (
-            <div
-              id={alertId}
-              role="alert"
-              data-testid="pfb-alert"
-              className="flex items-start justify-between gap-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
-            >
-              <span className="flex items-start gap-1">
-                <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                <span className="break-words">{activeAlert}</span>
-              </span>
-              <button
-                type="button"
-                aria-label="エラーを閉じる"
-                onClick={() => {
-                  setUiAlert(null);
-                  particleForceBudgetActions.clearError();
-                }}
-                className="shrink-0 text-[var(--btn-danger-fg)] hover:opacity-80"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          )}
-          {uiStatus && !activeAlert && (
-            <div
-              role="status"
-              data-testid="pfb-status"
-              className="flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
-            >
-              <CheckCircle2 className="h-3 w-3 shrink-0" />
-              <span className="break-words">{uiStatus}</span>
-            </div>
-          )}
-
           {/* Sample selector + Undo/Redo */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1">
@@ -1149,6 +1147,11 @@ export function ParticleForceBudgetStudioPanel({
                   ? "破損している隔離領域のみを空にします。通常保存領域の全作品設定は削除されません。"
                   : "この作品の隔離済みデータを破棄し、既定値から再編集できる状態へ戻します。"}
             </p>
+            {activeAlert && (
+              <p className="m-0 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]">
+                処理に失敗しました。この確認ダイアログを閉じてから再試行してください。
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
