@@ -20,6 +20,7 @@ import {
 import { useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
+import { CinemaRackFocusStudioPanel } from "./CinemaRackFocusStudioPanel";
 import { DepthCameraStudioModal } from "./DepthCameraStudioModal";
 import {
   computeDepthSnapshotDiff,
@@ -855,6 +856,16 @@ export function DepthCameraPanel({ studio, selectedClip }: DepthCameraPanelProps
         studio={studio}
         open={depthState.studioModalOpen}
         onClose={() => depthCameraStoreActions.setStudioModalOpen(false)}
+      />
+
+      <CinemaRackFocusStudioPanel
+        projectId={studio.project?.id ?? null}
+        clipId={selectedClip?.id ?? null}
+        clipDurationSec={
+          selectedClip && Number.isFinite(selectedClip.durationMs) && selectedClip.durationMs > 0
+            ? selectedClip.durationMs / 1000
+            : undefined
+        }
       />
     </section>
   );
