@@ -546,14 +546,24 @@ fn encode_wav_multichannel(
             "出力 WAV ファイルが 4 GiB RIFF 上限を超えています。",
         ));
     }
-    let total_bytes = (44 + data_bytes) as usize;
+    let pad_byte = data_bytes & 1;
+    let riff_payload = RIFF_HEADER_AFTER_RIFF_SIZE
+        .checked_add(data_bytes)
+        .and_then(|v| v.checked_add(pad_byte))
+        .ok_or_else(|| invalid("出力 WAV ファイルサイズが桁あふれしています。"))?;
+    if riff_payload > RIFF_MAX_FILE_BYTES - 8 {
+        return Err(invalid(
+            "出力 WAV ファイルが 4 GiB RIFF 上限を超えています。",
+        ));
+    }
+    let total_bytes = (44 + data_bytes + pad_byte) as usize;
     let ch_u16 = channels as u16;
     let block_align = ch_u16 * (bps as u16);
     let byte_rate = sample_rate_hz * u32::from(block_align);
 
     let mut out = Vec::with_capacity(total_bytes);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&((RIFF_HEADER_AFTER_RIFF_SIZE + data_bytes) as u32).to_le_bytes());
+    out.extend_from_slice(&(riff_payload as u32).to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16_u32.to_le_bytes());
@@ -606,6 +616,9 @@ fn encode_wav_multichannel(
                 out.extend_from_slice(&normalize_neg_zero_f32(s).to_le_bytes());
             }
         }
+    }
+    if pad_byte == 1 {
+        out.push(0);
     }
 
     Ok(out)

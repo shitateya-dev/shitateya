@@ -706,6 +706,73 @@ fn s1_cli_denoise_hum_plosive_deesser_and_lossless_roundtrip() {
     assert_eq!(ext_pcm_rep["output_bit_depth"], "pcm24");
     assert_eq!(read_wav(&ext_pcm_out).bits_per_sample, 24);
 
+    // Explicit --bit-depth float32 conversion (pcm16 -> float32)
+    let f32_conv_out = dir.join("conv_float32.wav");
+    let f32_conv_rep = run_cli_json(&[
+        "cli",
+        "restore-voice",
+        "--input",
+        ext_pcm_in.to_str().unwrap(),
+        "--output",
+        f32_conv_out.to_str().unwrap(),
+        "--no-denoise",
+        "--bit-depth",
+        "float32",
+        "--json",
+    ]);
+    assert_eq!(f32_conv_rep["output_bit_depth"], "float32");
+    let f32_conv_decoded = read_wav(&f32_conv_out);
+    assert_eq!(f32_conv_decoded.format_tag, 3);
+    assert_eq!(f32_conv_decoded.bits_per_sample, 32);
+
+    // Unknown chunk with odd byte size + 1-byte padding (5B JUNK + 1B pad)
+    let junk_in = dir.join("with_odd_junk.wav");
+    let mut junk_bytes = fs::read(&ext_pcm_in).unwrap();
+    let junk_chunk = b"JUNK\x05\x00\x00\x00ABCDE\x00";
+    let mut rebuilt = Vec::with_capacity(junk_bytes.len() + junk_chunk.len());
+    let new_riff_size =
+        u32::from_le_bytes([junk_bytes[4], junk_bytes[5], junk_bytes[6], junk_bytes[7]])
+            + junk_chunk.len() as u32;
+    rebuilt.extend_from_slice(b"RIFF");
+    rebuilt.extend_from_slice(&new_riff_size.to_le_bytes());
+    rebuilt.extend_from_slice(&junk_bytes[8..12]);
+    rebuilt.extend_from_slice(junk_chunk);
+    rebuilt.extend_from_slice(&junk_bytes[12..]);
+    junk_bytes.clear();
+    fs::write(&junk_in, &rebuilt).expect("write junk wav");
+    let junk_out = dir.join("from_odd_junk.wav");
+    let junk_rep = run_cli_json(&[
+        "cli",
+        "restore-voice",
+        "--input",
+        junk_in.to_str().unwrap(),
+        "--output",
+        junk_out.to_str().unwrap(),
+        "--no-denoise",
+        "--json",
+    ]);
+    assert_eq!(junk_rep["frames"], mono_len as u32);
+    assert_eq!(junk_rep["channels"], 1);
+
+    // Odd-sized pcm24 output (1ch * 1025 frames * 3 bytes = 3075 bytes) gets RIFF 1-byte pad
+    let odd_pcm24_in = dir.join("odd_pcm24_in.wav");
+    write_wav(&odd_pcm24_in, &mono_sig[..1025], SR, 1, "pcm24");
+    let odd_pcm24_out = dir.join("odd_pcm24_out.wav");
+    let _ = run_cli_json(&[
+        "cli",
+        "restore-voice",
+        "--input",
+        odd_pcm24_in.to_str().unwrap(),
+        "--output",
+        odd_pcm24_out.to_str().unwrap(),
+        "--no-denoise",
+        "--json",
+    ]);
+    let odd_bytes = fs::read(&odd_pcm24_out).expect("read odd pcm24");
+    assert_eq!(odd_bytes.len(), 44 + 3075 + 1);
+    let odd_riff = u32::from_le_bytes([odd_bytes[4], odd_bytes[5], odd_bytes[6], odd_bytes[7]]);
+    assert_eq!(odd_riff as usize + 8, odd_bytes.len());
+
     // .WAV uppercase extension accepted
     let upper_out = dir.join("UPPER.WAV");
     let upper_rep = run_cli_json(&[
@@ -927,16 +994,77 @@ fn s3_rejects_corrupt_wav_invalid_params_and_unsafe_paths_without_damage() {
     missing_data.extend_from_slice(&(SR * 2).to_le_bytes());
     missing_data.extend_from_slice(&[2, 0, 16, 0]);
 
+    let mut missing_fmt = Vec::new();
+    missing_fmt.extend_from_slice(b"RIFF");
+    missing_fmt.extend_from_slice(&16u32.to_le_bytes());
+    missing_fmt.extend_from_slice(b"WAVEdata");
+    missing_fmt.extend_from_slice(&4u32.to_le_bytes());
+    missing_fmt.extend_from_slice(&[0, 0, 0, 0]);
+
+    let mut bad_inf = fs::read(&valid_in).unwrap();
+    bad_inf[44..48].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    let mut bad_ch0 = fs::read(&valid_in).unwrap();
+    bad_ch0[22..24].copy_from_slice(&0u16.to_le_bytes());
+    let mut bad_32int = fs::read(&valid_in).unwrap();
+    bad_32int[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM tag with 32 bits
+    let mut bad_64float = fs::read(&valid_in).unwrap();
+    bad_64float[34..36].copy_from_slice(&64u16.to_le_bytes());
+    bad_64float[32..34].copy_from_slice(&8u16.to_le_bytes());
+    let mut trunc_data = fs::read(&valid_in).unwrap();
+    trunc_data.truncate(trunc_data.len() - 10);
+
+    let mut ext_short_fmt = Vec::new();
+    ext_short_fmt.extend_from_slice(b"RIFF");
+    ext_short_fmt.extend_from_slice(&40u32.to_le_bytes());
+    ext_short_fmt.extend_from_slice(b"WAVEfmt ");
+    ext_short_fmt.extend_from_slice(&16u32.to_le_bytes());
+    ext_short_fmt.extend_from_slice(&0xFFFEu16.to_le_bytes());
+    ext_short_fmt.extend_from_slice(&1u16.to_le_bytes());
+    ext_short_fmt.extend_from_slice(&SR.to_le_bytes());
+    ext_short_fmt.extend_from_slice(&(SR * 2).to_le_bytes());
+    ext_short_fmt.extend_from_slice(&2u16.to_le_bytes());
+    ext_short_fmt.extend_from_slice(&16u16.to_le_bytes());
+    ext_short_fmt.extend_from_slice(b"data");
+    ext_short_fmt.extend_from_slice(&4u32.to_le_bytes());
+    ext_short_fmt.extend_from_slice(&[0, 0, 0, 0]);
+
+    let mut ext_bad_guid = Vec::new();
+    ext_bad_guid.extend_from_slice(b"RIFF");
+    ext_bad_guid.extend_from_slice(&64u32.to_le_bytes());
+    ext_bad_guid.extend_from_slice(b"WAVEfmt ");
+    ext_bad_guid.extend_from_slice(&40u32.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&0xFFFEu16.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&1u16.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&SR.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&(SR * 2).to_le_bytes());
+    ext_bad_guid.extend_from_slice(&2u16.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&16u16.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&22u16.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&16u16.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&0u32.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&[0xFF; 16]);
+    ext_bad_guid.extend_from_slice(b"data");
+    ext_bad_guid.extend_from_slice(&4u32.to_le_bytes());
+    ext_bad_guid.extend_from_slice(&[0, 0, 0, 0]);
+
     let corrupt_files = vec![
         write_raw("not_riff.wav", b"NOT_A_RIFF_FILE"),
         write_raw("trunc_header.wav", b"RIFF\x10\x00\x00\x00WAVE"),
         write_raw("bad_nan.wav", &bad_nan),
+        write_raw("bad_inf.wav", &bad_inf),
         write_raw("bad_align.wav", &bad_align),
         write_raw("bad_sr.wav", &bad_sr),
+        write_raw("bad_ch0.wav", &bad_ch0),
         write_raw("bad_ch9.wav", &bad_ch9),
         write_raw("bad_8bit.wav", &bad_8bit),
+        write_raw("bad_32int.wav", &bad_32int),
+        write_raw("bad_64float.wav", &bad_64float),
+        write_raw("trunc_data.wav", &trunc_data),
+        write_raw("ext_short_fmt.wav", &ext_short_fmt),
+        write_raw("ext_bad_guid.wav", &ext_bad_guid),
         write_raw("empty_data.wav", &empty_data),
         write_raw("missing_data.wav", &missing_data),
+        write_raw("missing_fmt.wav", &missing_fmt),
         write_raw("wrong_ext.txt", &fs::read(&valid_in).unwrap()),
     ];
 
@@ -967,8 +1095,12 @@ fn s3_rejects_corrupt_wav_invalid_params_and_unsafe_paths_without_damage() {
         json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "fft_size": 300 }),
         json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "hum_frequency_hz": 55 }),
         json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "noise_profile_start_sec": 0.0 }),
+        json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "noise_profile_end_sec": 0.05 }),
+        json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "noise_profile_start_sec": 0.05, "noise_profile_end_sec": 0.05 }),
         json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "noise_profile_start_sec": 0.0, "noise_profile_end_sec": 0.005, "denoise_enabled": false }),
+        json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "noise_profile_start_sec": 0.0, "noise_profile_end_sec": 0.005, "reduction_db": 0.0 }),
         json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "noise_profile_start_sec": 0.0, "noise_profile_end_sec": 9.0 }),
+        json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "output_bit_depth": "   " }),
         json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "auto_noise_floor": false }),
         json!({ "input_path": valid_in, "output_path": existing, "overwrite": true, "de_esser_low_hz": 9000.0, "de_esser_high_hz": 5000.0 }),
         json!({ "input_path": valid_in, "output_path": dir.join("out.mp3"), "overwrite": true }),
@@ -1051,9 +1183,10 @@ fn s3_rejects_corrupt_wav_invalid_params_and_unsafe_paths_without_damage() {
             .is_symlink());
         assert_eq!(read_file_bytes(&real_target), real_target_sha);
 
-        // Dangling symlink rejected when !overwrite
+        // Dangling symlink rejected when !overwrite, replaced atomically when overwrite: true
         let dangling = dir.join("dangling.wav");
-        symlink(dir.join("nonexistent_target.wav"), &dangling).expect("dangling symlink");
+        let dangling_target = dir.join("nonexistent_target.wav");
+        symlink(&dangling_target, &dangling).expect("dangling symlink");
         mcp_call_err(
             "restore_voice_audio",
             json!({
@@ -1066,6 +1199,32 @@ fn s3_rejects_corrupt_wav_invalid_params_and_unsafe_paths_without_damage() {
             .unwrap()
             .file_type()
             .is_symlink());
+        mcp_call_ok(
+            "restore_voice_audio",
+            json!({
+                "input_path": valid_in.to_str().unwrap(),
+                "output_path": dangling.to_str().unwrap(),
+                "reduction_db": 0.0,
+                "overwrite": true
+            }),
+        );
+        assert!(!fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!dangling_target.exists());
+
+        // Real directory named *.wav rejected even when overwrite: true
+        let real_dir = dir.join("real_dir.wav");
+        fs::create_dir(&real_dir).expect("mkdir real_dir.wav");
+        mcp_call_err(
+            "restore_voice_audio",
+            json!({
+                "input_path": valid_in.to_str().unwrap(),
+                "output_path": real_dir.to_str().unwrap(),
+                "overwrite": true
+            }),
+        );
 
         // Symlink to input rejected even when overwrite: true
         let in_link = dir.join("input_alias.wav");

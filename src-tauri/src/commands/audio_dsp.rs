@@ -561,10 +561,8 @@ pub async fn restore_voice_audio(
 ) -> Result<RestoreVoiceAudioResultDto, AppError> {
     run_blocking(move || {
         let output_bit_depth = match input.output_bit_depth.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => {
-                Some(RestoreWavBitDepth::parse_strict(raw).map_err(map_audio_dsp_error)?)
-            }
-            _ => None,
+            Some(raw) => Some(RestoreWavBitDepth::parse_strict(raw).map_err(map_audio_dsp_error)?),
+            None => None,
         };
 
         let mut config = VoiceRestorationConfig::default();
