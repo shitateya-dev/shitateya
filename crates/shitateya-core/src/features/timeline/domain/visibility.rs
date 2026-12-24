@@ -145,23 +145,44 @@ pub fn clip_is_active_at_frame_rational(
 
 /// 非表示の事前確認に使う、実際の表示コマでの不透明度。
 /// 変化点の前後だけを調べ、長い静止区間をコマごとに走査しない。
-pub(crate) fn preflight_opacity(clip: &TimelineClip, rate: RationalFps, threshold: f64) -> f64 {
+pub(crate) fn preflight_opacity(
+    clip: &TimelineClip,
+    timeline: &TimelineSequence,
+    threshold: f64,
+) -> f64 {
     use super::{evaluate_keyframes_at_ms_f64_with_fps, KeyframeProperty};
     let base = clip.transform.opacity;
-    let keys = clip
+    let mut keys: Vec<_> = clip
         .keyframes
         .iter()
-        .filter(|k| k.property == KeyframeProperty::Opacity);
-    if !base.is_finite() || keys.clone().next().is_none() {
+        .filter(|k| k.property == KeyframeProperty::Opacity)
+        .cloned()
+        .collect();
+    if !base.is_finite() || keys.is_empty() {
         return base;
     }
+    keys.sort_by_key(|k| k.time_ms);
+    if keys.iter().all(|k| k.value == keys[0].value) {
+        return keys[0].value;
+    }
+    let rate = timeline.rational_fps();
     let exact = clip.effective_frame_range_rational(rate);
     let first = exact.map_or_else(|| rate.time_ms_to_frame(clip.start_ms), |(start, _)| start);
     let end = exact.map_or_else(|| rate.time_ms_to_frame(clip.end_ms()), |(_, end)| end);
-    let hold = clip.has_hold_keyframe();
-    let candidates = std::iter::once(first)
-        .chain(std::iter::once(end))
-        .chain(keys.map(|k| first.saturating_add(rate.time_ms_to_frame(k.time_ms))));
+    let tracking = timeline.clip_motion_tracking(&clip.id);
+    let precise = clip.has_hold_keyframe()
+        || timeline.resolve_clip_hierarchy(&clip.id).is_some()
+        || tracking
+            .and_then(|mt| mt.stabilization.as_ref())
+            .is_some_and(|s| s.is_active())
+        || tracking
+            .and_then(|mt| mt.motion_track.as_ref())
+            .is_some_and(|t| t.is_mosaic_blur_active())
+        || timeline.resolve_track_pin_for_clip(&clip.id).is_some();
+    let candidates = std::iter::once(first).chain(std::iter::once(end)).chain(
+        keys.iter()
+            .map(|k| first.saturating_add(rate.time_ms_to_frame(k.time_ms))),
+    );
     let mut peak = 0.0_f64;
     for center in candidates {
         for frame in center.saturating_sub(1)..=center.saturating_add(1) {
@@ -170,21 +191,22 @@ pub(crate) fn preflight_opacity(clip: &TimelineClip, rate: RationalFps, threshol
                 continue;
             }
             let local = frame.saturating_sub(first);
-            let opacity = if hold {
-                evaluate_keyframes_at_ms_f64_with_fps(
-                    &clip.keyframes,
-                    KeyframeProperty::Opacity,
-                    rate.frame_to_seconds_f64(local) * 1000.0,
-                    Some(rate.nominal_int_fps()),
-                )
+            let ms = if precise {
+                rate.frame_to_seconds_f64(local) * 1000.0
+            } else if exact.is_some() {
+                f64::from(rate.frame_to_time_ms(local))
             } else {
-                let ms = if exact.is_some() {
-                    rate.frame_to_time_ms(local)
-                } else {
-                    time.saturating_sub(clip.start_ms)
-                };
-                clip.evaluate_property(KeyframeProperty::Opacity, ms)
-            }
+                f64::from(time.saturating_sub(clip.start_ms))
+            };
+            // 補間に使う前後の2点を選ぶ。候補コマごとに全キーを集め直さない。
+            let next = keys.partition_point(|key| f64::from(key.time_ms) < ms);
+            let adjacent = &keys[next.saturating_sub(1)..(next + 1).min(keys.len())];
+            let opacity = evaluate_keyframes_at_ms_f64_with_fps(
+                adjacent,
+                KeyframeProperty::Opacity,
+                ms,
+                precise.then_some(timeline.fps),
+            )
             .unwrap_or(base);
             if !opacity.is_finite() || opacity > threshold {
                 return opacity;

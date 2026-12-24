@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 const MIN_AUDIBLE_GAIN_DB: f64 = -59.5;
-const MIN_VISIBLE_OPACITY: f64 = 0.001;
+pub(crate) const MIN_VISIBLE_OPACITY: f64 = 0.001;
 
 fn default_true() -> bool {
     true
