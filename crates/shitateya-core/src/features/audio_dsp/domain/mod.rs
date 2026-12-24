@@ -1,5 +1,6 @@
 mod filter_chain;
 mod frequency_response;
+mod multiband_dynamics;
 mod pitch_time_stretch;
 mod presets;
 mod spectral_denoise;
@@ -12,6 +13,17 @@ pub use filter_chain::{build_ffmpeg_audio_filter_chain, AudioFilterPlan};
 pub use frequency_response::{
     analyze_pcm_signal, compute_eq_frequency_response, standard_log_frequency_grid,
     FrequencyResponsePoint, PcmSignalAnalysis, SpectrumBandMeasurement,
+};
+pub use multiband_dynamics::{
+    compute_soft_knee_gain_reduction_db, process_multiband_dynamics, validate_multiband_budget,
+    BandDynamicsConfig, BandDynamicsMetrics, LinkwitzRiley4BandSplitter, MultibandDynamicsConfig,
+    MultibandDynamicsReport, MultibandDynamicsResult, DEFAULT_CROSSOVER_HZ, MAX_BAND_ATTACK_MS,
+    MAX_BAND_KNEE_DB, MAX_BAND_MAKEUP_GAIN_DB, MAX_BAND_RATIO, MAX_BAND_RELEASE_MS,
+    MAX_BAND_STEREO_WIDTH, MAX_BAND_THRESHOLD_DB, MAX_MULTIBAND_CHANNELS,
+    MAX_MULTIBAND_INPUT_SAMPLES, MIN_BAND_ATTACK_MS, MIN_BAND_KNEE_DB, MIN_BAND_MAKEUP_GAIN_DB,
+    MIN_BAND_RATIO, MIN_BAND_RELEASE_MS, MIN_BAND_STEREO_WIDTH, MIN_BAND_THRESHOLD_DB,
+    MIN_CROSSOVER_FREQ_HZ, MIN_CROSSOVER_SEPARATION_HZ, MULTIBAND_COUNT,
+    NYQUIST_CROSSOVER_MAX_RATIO,
 };
 pub use pitch_time_stretch::{
     process_pitch_time_stretch, validate_pitch_time_budget, PitchTimeAlgorithm,
