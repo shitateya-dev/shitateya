@@ -72,6 +72,20 @@ const INPUT_CLS =
 const SELECT_CLS =
   "w-full min-w-0 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 py-0.5 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-100";
 
+function isValidBlobUrl(url: unknown): url is string {
+  if (typeof url !== "string" || url.length === 0 || !url.startsWith("blob:")) return false;
+  if (/\s/.test(url)) return false;
+  for (let i = 0; i < url.length; i += 1) {
+    const code = url.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  try {
+    return new URL(url).protocol === "blob:";
+  } catch {
+    return false;
+  }
+}
+
 function safeRevokeUrl(url: string) {
   try {
     if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
@@ -183,7 +197,10 @@ export function HdrToneMappingStudioPanel({
   const importSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const activeProjectRef = useRef(projectId);
-  const confirmBusyRef = useRef(false);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const consumedImportsRef = useRef(new WeakSet<object>());
+  const clearSubmittedRef = useRef(false);
 
   const abortActiveReader = useCallback(() => {
     importSeqRef.current += 1;
@@ -207,9 +224,15 @@ export function HdrToneMappingStudioPanel({
       setConfirmClearMode(null);
       setLocalError(null);
       setStatusMessage(null);
-      confirmBusyRef.current = false;
+      clearSubmittedRef.current = false;
     }
   }, [projectId, abortActiveReader]);
+
+  useEffect(() => {
+    if (!confirmClearMode) {
+      clearSubmittedRef.current = false;
+    }
+  }, [confirmClearMode]);
 
   // Abort pending FileReader on protected / quarantined / collapsed transition
   const isProtected = storeState.corrupted || storeState.quarantined;
@@ -282,7 +305,7 @@ export function HdrToneMappingStudioPanel({
     try {
       const blob = new Blob([content], { type: mimeType });
       url = URL.createObjectURL(blob);
-      if (typeof url !== "string" || !url.startsWith("blob:")) {
+      if (!isValidBlobUrl(url)) {
         throw new Error("不正なダウンロードURLが生成されました。");
       }
       verifiedBlobUrl = true;
@@ -338,27 +361,33 @@ export function HdrToneMappingStudioPanel({
     }
   };
 
-  const handleJsonCandidate = useCallback((rawText: string) => {
-    if (!rawText || rawText.trim().length === 0) {
-      setLocalError("読み込み内容が空です。有効な HDR JSON パックを指定してください。");
-      return;
-    }
-    const parsed = importHdrJsonPack(rawText);
-    if (!parsed.ok || !parsed.settings) {
-      setLocalError(parsed.error ?? "HDR JSON の検証に失敗しました。");
-      return;
-    }
-    setLocalError(null);
-    setPendingImport({ settings: parsed.settings, label: parsed.label });
-  }, []);
+  const handleJsonCandidate = useCallback(
+    (rawText: string) => {
+      if (isProtected || !isOpenRef.current) return;
+      if (!rawText || rawText.trim().length === 0) {
+        setLocalError("読み込み内容が空です。有効な HDR JSON パックを指定してください。");
+        return;
+      }
+      const parsed = importHdrJsonPack(rawText);
+      if (!parsed.ok || !parsed.settings) {
+        setLocalError(parsed.error ?? "HDR JSON の検証に失敗しました。");
+        return;
+      }
+      setLocalError(null);
+      setPendingImport({ settings: parsed.settings, label: parsed.label });
+    },
+    [isProtected],
+  );
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
 
-    // Abort previous reader BEFORE 0 B / 1 MiB checks
+    // Abort previous reader BEFORE protected / 0 B / 1 MiB checks
     abortActiveReader();
+
+    if (isProtected || !isOpenRef.current) return;
 
     if (file.size === 0) {
       setLocalError("選択されたファイルは空（0 B）です。");
@@ -380,16 +409,23 @@ export function HdrToneMappingStudioPanel({
     const reader = new FileReader();
     readerRef.current = reader;
     reader.onload = () => {
+      const latest = store.getState(expectedProject);
       if (
         !mountedRef.current ||
         seq !== importSeqRef.current ||
-        activeProjectRef.current !== expectedProject
+        activeProjectRef.current !== expectedProject ||
+        !isOpenRef.current ||
+        latest.corrupted ||
+        latest.quarantined
       ) {
         return;
       }
       readerRef.current = null;
-      const text = typeof reader.result === "string" ? reader.result : "";
-      handleJsonCandidate(text);
+      if (typeof reader.result !== "string") {
+        setLocalError("ファイルの読み込み結果が不正です。");
+        return;
+      }
+      handleJsonCandidate(reader.result);
     };
     reader.onerror = () => {
       if (!mountedRef.current || seq !== importSeqRef.current) return;
@@ -419,40 +455,32 @@ export function HdrToneMappingStudioPanel({
   };
 
   const confirmImport = () => {
-    if (!pendingImport || confirmBusyRef.current) return;
-    confirmBusyRef.current = true;
-    try {
-      const res = store.replaceSettings(projectId, pendingImport.settings);
-      setPendingImport(null);
-      if (res.ok) {
-        setLocalError(null);
-        setStatusMessage("HDR 設定を読み込みました。");
-        setPasteText("");
-      } else {
-        setLocalError(res.message);
-      }
-    } finally {
-      confirmBusyRef.current = false;
+    if (!pendingImport || consumedImportsRef.current.has(pendingImport)) return;
+    consumedImportsRef.current.add(pendingImport);
+    const res = store.replaceSettings(projectId, pendingImport.settings);
+    setPendingImport(null);
+    if (res.ok) {
+      setLocalError(null);
+      setStatusMessage("HDR 設定を読み込みました。");
+      setPasteText("");
+    } else {
+      setLocalError(res.message);
     }
   };
 
   const confirmClearProtection = () => {
-    if (!confirmClearMode || confirmBusyRef.current) return;
-    confirmBusyRef.current = true;
-    try {
-      const res =
-        confirmClearMode === "toplevel"
-          ? store.clearTopLevelCorruption()
-          : store.clearProjectQuarantine(projectId);
-      setConfirmClearMode(null);
-      if (res.ok) {
-        setLocalError(null);
-        setStatusMessage(res.message);
-      } else {
-        setLocalError(res.message);
-      }
-    } finally {
-      confirmBusyRef.current = false;
+    if (!confirmClearMode || clearSubmittedRef.current) return;
+    clearSubmittedRef.current = true;
+    const res =
+      confirmClearMode === "toplevel"
+        ? store.clearTopLevelCorruption()
+        : store.clearProjectQuarantine(projectId);
+    setConfirmClearMode(null);
+    if (res.ok) {
+      setLocalError(null);
+      setStatusMessage(res.message);
+    } else {
+      setLocalError(res.message);
     }
   };
 
@@ -544,7 +572,7 @@ export function HdrToneMappingStudioPanel({
           <div className="flex items-start gap-1">
             <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-danger)]" />
             <span className="min-w-0 break-words leading-snug">
-              {storeState.errorMessage ?? "保存データを安全保護中です。"}
+              {alertMessage ?? "保存データを安全保護中です。"}
             </span>
           </div>
           <div className="flex flex-wrap gap-1">

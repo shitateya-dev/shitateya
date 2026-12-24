@@ -11,6 +11,7 @@ import {
   registerModalEscapeHandler,
 } from "../app/useStudioShortcuts";
 import { CieFalseColorScopePanel } from "../features/scopes/CieFalseColorScopePanel";
+import { CIE_SCOPE_STORAGE_KEY } from "../features/scopes/cieFalseColorStore";
 import { HdrToneMappingStudioPanel } from "../features/scopes/HdrToneMappingStudioPanel";
 import {
   applyBt2390Eetf,
@@ -365,22 +366,28 @@ function makeHarness() {
   };
   (doc as unknown as Record<string, unknown>).defaultView = fakeWindow;
 
-  const fakeUrl = {
-    createObjectURL: () => {
-      const u = `blob:hdr-test/${createdUrls.length + 1}`;
+  let nextBlobUrl: string | null = null;
+  const RealURL = globalThis.URL;
+  class WrappedURL extends RealURL {
+    static override createObjectURL(): string {
+      const u = nextBlobUrl ?? `blob:hdr-test/${createdUrls.length + 1}`;
+      nextBlobUrl = null;
       createdUrls.push(u);
       return u;
-    },
-    revokeObjectURL: (u: string) => {
+    }
+    static override revokeObjectURL(u: string): void {
       revokedUrls.push(u);
-    },
+    }
+  }
+  const setNextBlobUrl = (u: string | null) => {
+    nextBlobUrl = u;
   };
 
   Object.assign(globalThis, {
     document: doc,
     window: fakeWindow,
     localStorage: storage,
-    URL: fakeUrl,
+    URL: WrappedURL,
     HTMLElement: MiniElement,
     Node: MiniNode,
     SVGElement: MiniElement,
@@ -421,6 +428,7 @@ function makeHarness() {
     revokedUrls,
     readers,
     winListeners,
+    setNextBlobUrl,
     render,
     unmount,
     restore,
@@ -863,13 +871,30 @@ describe("HDR10 / HLG / BT.2390 納品スタジオ (Issue #1355)", () => {
     // Clean project B writes normally and stores quarantine record separately
     expect(s2.updateSettings("p-ok", { trimGain: 1.2 }).ok).toBe(true);
     expect(corruptStorage.data.has(HDR_QUARANTINE_STORAGE_KEY)).toBe(true);
+    // Reload round-trip: brand new store on same storage MUST preserve quarantine for p-bad!
+    const s2Reloaded = createHdrToneMappingStore(corruptStorage);
+    expect(s2Reloaded.getState("p-bad").quarantined).toBe(true);
+    expect(s2Reloaded.updateSettings("p-bad", { trimGain: 1.4 }).ok).toBe(false);
+    // Non-blocking ghost-bucket guard: noop/rejected update on unused project does not pollute storage
+    expect(s2Reloaded.updateSettings("p-ghost", { trimGain: 9.9 }).ok).toBe(false);
+    expect(s2Reloaded.updateSettings("p-ok", { trimGain: 1.3 }).ok).toBe(true);
+    const persistedMain = JSON.parse(corruptStorage.data.get(HDR_STORAGE_KEY) ?? "{}") as {
+      projects: Record<string, unknown>;
+    };
+    expect(Object.hasOwn(persistedMain.projects, buildHdrProjectNamespaceKey("p-ghost"))).toBe(
+      false,
+    );
     // Clear quarantine rollback on silentDrop
     corruptStorage.silentDrop = true;
-    expect(s2.clearProjectQuarantine("p-bad").ok).toBe(false);
-    expect(s2.getState("p-bad").quarantined).toBe(true);
+    expect(s2Reloaded.clearProjectQuarantine("p-bad").ok).toBe(false);
+    expect(s2Reloaded.getState("p-bad").quarantined).toBe(true);
     corruptStorage.silentDrop = false;
-    expect(s2.clearProjectQuarantine("p-bad").ok).toBe(true);
-    expect(s2.getState("p-bad").quarantined).toBe(false);
+    expect(s2Reloaded.clearProjectQuarantine("p-bad").ok).toBe(true);
+    expect(s2Reloaded.getState("p-bad").quarantined).toBe(false);
+    expect(corruptStorage.data.has(HDR_QUARANTINE_STORAGE_KEY)).toBe(false);
+    // Reload after clear confirms quarantine is gone
+    const s2AfterClear = createHdrToneMappingStore(corruptStorage);
+    expect(s2AfterClear.getState("p-bad").quarantined).toBe(false);
 
     // Top-level corruption & clearTopLevelCorruption silent read-back rollback
     const topCorruptStorage = createMemoryStorage();
@@ -1000,13 +1025,36 @@ describe("HDR10 / HLG / BT.2390 納品スタジオ (Issue #1355)", () => {
       expect(outerEsc).not.toHaveBeenCalled();
       unregOuter();
 
-      // Export tracks blob URL and revokes on both success and throw (try/finally)
+      // Confirm import double-click in same React batch runs replaceSettings EXACTLY once
+      const replaceSpy = vi.spyOn(store, "replaceSettings");
+      await act(async () => {
+        pasteBtn.click();
+      });
+      const confirmImportBtn = h.container.findByTestId("hdr-import-confirm-btn");
+      if (!confirmImportBtn) throw new Error("missing confirm import btn");
+      await act(async () => {
+        confirmImportBtn.click();
+        confirmImportBtn.click();
+      });
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      replaceSpy.mockRestore();
+
+      // Invalid blob: URL with whitespace rejected (no revoke, no success status)
       const exportSvg = h.container.findByTestId("hdr-export-svg-btn");
       if (!exportSvg) throw new Error("missing svg export");
+      h.setNextBlobUrl("blob: https://evil.example/bad");
       await act(async () => {
         exportSvg.click();
       });
       expect(h.createdUrls.length).toBe(1);
+      expect(h.revokedUrls.length).toBe(0);
+      expect(h.container.findByTestId("hdr-panel-status")).toBeNull();
+
+      // Export tracks valid blob URL and revokes on both success and throw (try/finally)
+      await act(async () => {
+        exportSvg.click();
+      });
+      expect(h.createdUrls.length).toBe(2);
       expect(h.revokedUrls.length).toBe(1);
 
       const origCreate = h.doc.createElement.bind(h.doc);
@@ -1023,23 +1071,61 @@ describe("HDR10 / HLG / BT.2390 納品スタジオ (Issue #1355)", () => {
         exportSvg.click();
       });
       h.doc.createElement = origCreate;
-      expect(h.createdUrls.length).toBe(2);
+      expect(h.createdUrls.length).toBe(3);
       expect(h.revokedUrls.length).toBe(2);
 
-      // Simultaneous parent & child alert embedded in CieFalseColorScopePanel stays strictly 1 alert
-      h.storage.data.set(HDR_STORAGE_KEY, "{bad");
-      const embeddedStore = createHdrToneMappingStore(h.storage);
+      // Standalone quarantine banner shows localError on clear-quarantine write failure + double-click guard
+      const qStorage = createMemoryStorage();
+      qStorage.data.set(
+        HDR_STORAGE_KEY,
+        JSON.stringify({
+          schema: HDR_STORAGE_SCHEMA,
+          version: HDR_STORAGE_VERSION,
+          projects: {
+            [buildHdrProjectNamespaceKey("q-solo")]: { settings: { invalid: true } },
+          },
+        }),
+      );
+      const qStore = createHdrToneMappingStore(qStorage);
+      const clearSpy = vi.spyOn(qStore, "clearProjectQuarantine");
+      await h.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(HdrToneMappingStudioPanel, { projectId: "q-solo", store: qStore }),
+        ),
+      );
+      const openClearBtn = h.container.findByTestId("hdr-clear-quarantine-btn");
+      if (!openClearBtn) throw new Error("missing clear quarantine btn");
+      await act(async () => {
+        openClearBtn.click();
+      });
+      qStorage.silentDrop = true;
+      const confirmClearBtn = h.container.findByTestId("hdr-clear-confirm-btn");
+      if (!confirmClearBtn) throw new Error("missing confirm clear btn");
+      await act(async () => {
+        confirmClearBtn.click();
+        confirmClearBtn.click();
+      });
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      expect(h.container.findByTestId("hdr-quarantine-banner")?.textContent ?? "").toContain(
+        "整合性確認",
+      );
+      clearSpy.mockRestore();
+
+      // Simultaneous parent (CIE) & child (HDR) corruption embedded in CieFalseColorScopePanel stays strictly 1 alert
+      h.storage.data.set(CIE_SCOPE_STORAGE_KEY, "{bad-cie");
+      h.storage.data.set(HDR_STORAGE_KEY, "{bad-hdr");
       await h.render(
         createElement(
           StrictMode,
           null,
           createElement(CieFalseColorScopePanel, {
-            projectId: "ui-p",
+            projectId: "both-corrupt",
           }),
         ),
       );
-      expect(embeddedStore.getState("ui-p").corrupted).toBe(true);
-      expect(h.container.findAllByRole("alert").length).toBeLessThanOrEqual(1);
+      expect(h.container.findAllByRole("alert").length).toBe(1);
 
       await h.unmount();
       expect(hasActiveModalEscapeHandler()).toBe(false);
@@ -1060,8 +1146,11 @@ describe("HDR10 / HLG / BT.2390 納品スタジオ (Issue #1355)", () => {
     expect(panelSrc).not.toContain("text-[var(--text-muted)]");
     expect(panelSrc).not.toContain('window.addEventListener("keydown"');
 
-    // SSR markup includes collapsed HDR panel cleanly
-    const html = renderToStaticMarkup(createElement(CieFalseColorScopePanel, {}));
+    // SSR markup with clean store includes collapsed HDR panel with zero role="alert"
+    const cleanSsrStore = createHdrToneMappingStore(createMemoryStorage());
+    const html = renderToStaticMarkup(
+      createElement(HdrToneMappingStudioPanel, { store: cleanSsrStore }),
+    );
     expect(html).toContain('data-testid="hdr-tone-mapping-panel"');
     expect(html).not.toContain('role="alert"');
   });

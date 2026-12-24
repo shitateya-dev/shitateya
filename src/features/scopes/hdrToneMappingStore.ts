@@ -154,15 +154,17 @@ export function createHdrToneMappingStore(
     for (const listener of [...listeners]) listener();
   };
 
-  // Non-destructive hydration: NEVER calls setItem or removeItem
+  // Non-destructive hydration of BOTH normal and quarantine keys (ZERO setItem/removeItem)
   const hydrateFromStorage = () => {
     if (hydrated) return;
     const storage = getStorage();
     if (!storage) return;
 
-    let raw: string | null = null;
+    let rawMain: string | null = null;
+    let rawQuar: string | null = null;
     try {
-      raw = storage.getItem(HDR_STORAGE_KEY);
+      rawMain = storage.getItem(HDR_STORAGE_KEY);
+      rawQuar = storage.getItem(HDR_QUARANTINE_STORAGE_KEY);
     } catch {
       hydrated = true;
       topLevelCorrupted = true;
@@ -173,105 +175,138 @@ export function createHdrToneMappingStore(
     }
 
     hydrated = true;
-    rawCache = raw;
-    if (raw === null) return;
-
-    const parsed = parseStrictHdrJson(raw, HDR_STORAGE_JSON_LIMITS, {
-      rejectReservedKeys: false,
-    });
-    if (
-      !parsed.ok ||
-      !parsed.value ||
-      typeof parsed.value !== "object" ||
-      Array.isArray(parsed.value)
-    ) {
-      topLevelCorrupted = true;
-      lastError = parsed.error ?? "保存データが破損しているため既定値で安全保護中です。";
-      snapshotCache = new Map();
-      return;
-    }
-
-    const root = parsed.value as Record<string, unknown>;
-    const schema = Object.hasOwn(root, "schema") ? root.schema : undefined;
-    const version = Object.hasOwn(root, "version") ? root.version : undefined;
-    const projectsRaw = Object.hasOwn(root, "projects") ? root.projects : undefined;
-
-    // Detect unknown envelope keys or version mismatch
-    const rootKeys = Object.keys(root);
-    const hasUnknownRootKey = rootKeys.some(
-      (k) => k !== "schema" && k !== "version" && k !== "projects",
-    );
-    if (
-      hasUnknownRootKey ||
-      schema !== HDR_STORAGE_SCHEMA ||
-      version !== HDR_STORAGE_VERSION ||
-      !projectsRaw ||
-      typeof projectsRaw !== "object" ||
-      Array.isArray(projectsRaw)
-    ) {
-      topLevelCorrupted = true;
-      lastError = "保存形式が未知または破損しているため既定値で安全保護中です。";
-      snapshotCache = new Map();
-      return;
-    }
+    rawCache = rawMain;
+    if (rawMain === null && rawQuar === null) return;
 
     const nextBuckets = new Map<string, InternalProjectBucket>();
-    const projects = projectsRaw as Record<string, unknown>;
-    for (const key of Object.keys(projects)) {
-      const entry = projects[key];
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-        nextBuckets.set(key, {
-          ...defaultBucket(),
-          corrupted: true,
-          quarantined: true,
-          rawQuarantinedValue: entry,
-          lastError: "この作品の保存データが破損しているため隔離しました。",
-        });
-        continue;
-      }
-      const entryRec = entry as Record<string, unknown>;
-      if (Object.hasOwn(entryRec, "__quarantined") && entryRec.__quarantined === true) {
-        nextBuckets.set(key, {
-          ...defaultBucket(),
-          corrupted: true,
-          quarantined: true,
-          rawQuarantinedValue: Object.hasOwn(entryRec, "raw") ? entryRec.raw : null,
-          lastError: "この作品の保存データは隔離中です（解除確認後に復旧可）。",
-        });
-        continue;
-      }
-      const settingsRaw = Object.hasOwn(entryRec, "settings") ? entryRec.settings : undefined;
-      const validated = validateHdrSettingsObject(settingsRaw);
-      if (!validated) {
-        nextBuckets.set(key, {
-          ...defaultBucket(),
-          corrupted: true,
-          quarantined: true,
-          rawQuarantinedValue: entryRec,
-          lastError: "この作品の HDR 設定が不正なため隔離し、既定値で保護しました。",
-        });
-        continue;
-      }
-      nextBuckets.set(key, {
-        settings: validated,
-        past: [],
-        future: [],
-        corrupted: false,
-        quarantined: false,
-        lastError: null,
+
+    const parseEnvelope = (
+      raw: string,
+    ): { ok: true; projects: Record<string, unknown> } | { ok: false; error: string } => {
+      const parsed = parseStrictHdrJson(raw, HDR_STORAGE_JSON_LIMITS, {
+        rejectReservedKeys: false,
       });
+      if (
+        !parsed.ok ||
+        !parsed.value ||
+        typeof parsed.value !== "object" ||
+        Array.isArray(parsed.value)
+      ) {
+        return {
+          ok: false,
+          error: parsed.error ?? "保存データが破損しているため既定値で安全保護中です。",
+        };
+      }
+      const root = parsed.value as Record<string, unknown>;
+      const schema = Object.hasOwn(root, "schema") ? root.schema : undefined;
+      const version = Object.hasOwn(root, "version") ? root.version : undefined;
+      const projectsRaw = Object.hasOwn(root, "projects") ? root.projects : undefined;
+      const rootKeys = Object.keys(root);
+      const hasUnknownRootKey = rootKeys.some(
+        (k) => k !== "schema" && k !== "version" && k !== "projects",
+      );
+      if (
+        hasUnknownRootKey ||
+        schema !== HDR_STORAGE_SCHEMA ||
+        version !== HDR_STORAGE_VERSION ||
+        !projectsRaw ||
+        typeof projectsRaw !== "object" ||
+        Array.isArray(projectsRaw)
+      ) {
+        return {
+          ok: false,
+          error: "保存形式が未知または破損しているため既定値で安全保護中です。",
+        };
+      }
+      return { ok: true, projects: projectsRaw as Record<string, unknown> };
+    };
+
+    const loadEntries = (projects: Record<string, unknown>, forceQuarantine: boolean) => {
+      for (const key of Object.keys(projects)) {
+        const entry = projects[key];
+        if (forceQuarantine) {
+          const entryRec =
+            entry && typeof entry === "object" && !Array.isArray(entry)
+              ? (entry as Record<string, unknown>)
+              : null;
+          nextBuckets.set(key, {
+            ...defaultBucket(),
+            corrupted: true,
+            quarantined: true,
+            rawQuarantinedValue:
+              entryRec && Object.hasOwn(entryRec, "raw") ? entryRec.raw : (entry ?? null),
+            lastError: "この作品の保存データは隔離中です（解除確認後に復旧可）。",
+          });
+          continue;
+        }
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          nextBuckets.set(key, {
+            ...defaultBucket(),
+            corrupted: true,
+            quarantined: true,
+            rawQuarantinedValue: entry,
+            lastError: "この作品の保存データが破損しているため隔離しました。",
+          });
+          continue;
+        }
+        const entryRec = entry as Record<string, unknown>;
+        if (Object.hasOwn(entryRec, "__quarantined") && entryRec.__quarantined === true) {
+          nextBuckets.set(key, {
+            ...defaultBucket(),
+            corrupted: true,
+            quarantined: true,
+            rawQuarantinedValue: Object.hasOwn(entryRec, "raw") ? entryRec.raw : null,
+            lastError: "この作品の保存データは隔離中です（解除確認後に復旧可）。",
+          });
+          continue;
+        }
+        const settingsRaw = Object.hasOwn(entryRec, "settings") ? entryRec.settings : undefined;
+        const validated = validateHdrSettingsObject(settingsRaw);
+        if (!validated) {
+          nextBuckets.set(key, {
+            ...defaultBucket(),
+            corrupted: true,
+            quarantined: true,
+            rawQuarantinedValue: entryRec,
+            lastError: "この作品の HDR 設定が不正なため隔離し、既定値で保護しました。",
+          });
+          continue;
+        }
+        nextBuckets.set(key, {
+          settings: validated,
+          past: [],
+          future: [],
+          corrupted: false,
+          quarantined: false,
+          lastError: null,
+        });
+      }
+    };
+
+    if (rawMain !== null) {
+      const mainEnv = parseEnvelope(rawMain);
+      if (!mainEnv.ok) {
+        topLevelCorrupted = true;
+        lastError = mainEnv.error;
+        snapshotCache = new Map();
+        return;
+      }
+      loadEntries(mainEnv.projects, false);
     }
+
+    if (rawQuar !== null) {
+      const quarEnv = parseEnvelope(rawQuar);
+      if (!quarEnv.ok) {
+        topLevelCorrupted = true;
+        lastError = quarEnv.error;
+        snapshotCache = new Map();
+        return;
+      }
+      loadEntries(quarEnv.projects, true);
+    }
+
     buckets = nextBuckets;
     snapshotCache = new Map();
-  };
-
-  const ensureBucket = (key: string): InternalProjectBucket => {
-    let bucket = buckets.get(key);
-    if (!bucket) {
-      bucket = defaultBucket();
-      buckets.set(key, bucket);
-    }
-    return bucket;
   };
 
   const serializeEnvelopes = (
@@ -323,27 +358,75 @@ export function createHdrToneMappingStore(
     if (quarantinePayload !== null && utf8ByteLength(quarantinePayload) > MAX_HDR_STORAGE_BYTES) {
       return { ok: false, error: "隔離保存容量上限（4 MiB）を超過しています。" };
     }
+
+    let prevQuarRaw: string | null = null;
     try {
-      storage.setItem(HDR_STORAGE_KEY, mainPayload);
-      const readBack = storage.getItem(HDR_STORAGE_KEY);
-      if (readBack !== mainPayload) {
-        return {
-          ok: false,
-          error: "保存結果の整合性確認（リードバック）に失敗したため取り消しました。",
-        };
+      prevQuarRaw = storage.getItem(HDR_QUARANTINE_STORAGE_KEY);
+    } catch {
+      return { ok: false, error: "隔離領域の参照に失敗したため保存を取り消しました。" };
+    }
+
+    const restoreQuarantineBestEffort = () => {
+      try {
+        if (prevQuarRaw === null) {
+          storage.removeItem?.(HDR_QUARANTINE_STORAGE_KEY);
+        } else {
+          storage.setItem(HDR_QUARANTINE_STORAGE_KEY, prevQuarRaw);
+        }
+      } catch {
+        // best-effort rollback
       }
+    };
+
+    try {
+      // Write quarantine key FIRST so a partial write never drops quarantined records
       if (quarantinePayload !== null) {
         storage.setItem(HDR_QUARANTINE_STORAGE_KEY, quarantinePayload);
-        const qReadBack = storage.getItem(HDR_QUARANTINE_STORAGE_KEY);
-        if (qReadBack !== quarantinePayload) {
+        if (storage.getItem(HDR_QUARANTINE_STORAGE_KEY) !== quarantinePayload) {
+          restoreQuarantineBestEffort();
           return {
             ok: false,
             error: "隔離領域の整合性確認（リードバック）に失敗したため取り消しました。",
           };
         }
+      } else if (prevQuarRaw !== null) {
+        if (typeof storage.removeItem === "function") {
+          storage.removeItem(HDR_QUARANTINE_STORAGE_KEY);
+          if (storage.getItem(HDR_QUARANTINE_STORAGE_KEY) !== null) {
+            restoreQuarantineBestEffort();
+            return {
+              ok: false,
+              error: "隔離領域のクリア確認に失敗したため取り消しました。",
+            };
+          }
+        } else {
+          const emptyQuar = JSON.stringify({
+            schema: HDR_STORAGE_SCHEMA,
+            version: HDR_STORAGE_VERSION,
+            projects: Object.create(null),
+          });
+          storage.setItem(HDR_QUARANTINE_STORAGE_KEY, emptyQuar);
+          if (storage.getItem(HDR_QUARANTINE_STORAGE_KEY) !== emptyQuar) {
+            restoreQuarantineBestEffort();
+            return {
+              ok: false,
+              error: "隔離領域のクリア確認に失敗したため取り消しました。",
+            };
+          }
+        }
+      }
+
+      storage.setItem(HDR_STORAGE_KEY, mainPayload);
+      if (storage.getItem(HDR_STORAGE_KEY) !== mainPayload) {
+        restoreQuarantineBestEffort();
+        return {
+          ok: false,
+          error: "保存結果の整合性確認（リードバック）に失敗したため取り消しました。",
+        };
       }
       return { ok: true };
     } catch {
+      restoreQuarantineBestEffort();
       return { ok: false, error: "設定の保存に失敗したため変更を取り消しました。" };
     }
   };
@@ -395,7 +478,7 @@ export function createHdrToneMappingStore(
     const prevLastError = lastError;
     const prevRawCache = rawCache;
 
-    const current = cloneBucket(ensureBucket(key));
+    const current = cloneBucket(buckets.get(key) ?? defaultBucket());
     const { next, changed } = mutator(current);
     if (!changed) {
       return { ok: true, message: "変更はありませんでした。" };
