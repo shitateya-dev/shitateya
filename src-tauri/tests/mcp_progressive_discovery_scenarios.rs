@@ -4,7 +4,7 @@
 //! 実 `shitateya` バイナリ（stdio JSON-RPC 2.0 MCP サーバー & CLI）と `McpSession` を通して、
 //! 既定 `compact` 10件・12,000B 以下・`full` 146件比 85% 以上削減、
 //! `search_tools` -> `describe_tool` -> `call_tool` の厳密検証・再帰拒否・Undo/Redo 共有、
-//! 既存 147 機能の直接呼び出し後方互換、CLI フラグ／環境変数優先順位、
+//! 既存 148 機能の直接呼び出し後方互換、CLI フラグ／環境変数優先順位、
 //! ゼロトークン CLI 発見（`list-ops` / `describe-op`）を検証する。
 
 use std::collections::HashSet;
@@ -185,8 +185,8 @@ fn scenario_1_compact_wire_budget_full_parity_and_138_reachability() {
     );
     assert_eq!(
         full_tools.len(),
-        150,
-        "full mode must expose 147 catalog + 3 meta = 150 tools"
+        151,
+        "full mode must expose 148 catalog + 3 meta = 151 tools"
     );
     assert!(
         compact_bytes <= COMPACT_TOOLS_LIST_MAX_BYTES,
@@ -228,30 +228,30 @@ fn scenario_1_compact_wire_budget_full_parity_and_138_reachability() {
         );
     }
 
-    // All 147 catalog tools are uniquely categorized, searchable, describable, and reachable
+    // All 148 catalog tools are uniquely categorized, searchable, describable, and reachable
     let app = ShitateyaApp::with_in_memory_presets();
     let session = McpSession::new(&app);
     let catalog = default_mcp_tools();
-    assert_eq!(catalog.len(), 147);
+    assert_eq!(catalog.len(), 148);
 
     let overview = call_ok(&session, 10, "search_tools", json!({}));
-    assert_eq!(overview["total_catalog_count"], 147);
+    assert_eq!(overview["total_catalog_count"], 148);
     let cats = overview["categories"].as_array().expect("categories array");
     assert_eq!(cats.len(), 14);
     let cat_sum: u64 = cats.iter().filter_map(|c| c["count"].as_u64()).sum();
     assert_eq!(
-        cat_sum, 147,
-        "14 categories must partition all 147 catalog tools"
+        cat_sum, 148,
+        "14 categories must partition all 148 catalog tools"
     );
 
-    let all_found = call_ok(&session, 11, "search_tools", json!({ "limit": 147 }));
+    let all_found = call_ok(&session, 11, "search_tools", json!({ "limit": 148 }));
     let found_names: HashSet<&str> = all_found["tools"]
         .as_array()
         .expect("found tools")
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(found_names.len(), 147);
+    assert_eq!(found_names.len(), 148);
 
     for (idx, desc) in catalog.iter().enumerate() {
         assert!(found_names.contains(desc.name.as_str()));
@@ -311,7 +311,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
 
     // --- search_tools ---
     let overview = call_ok(&session, 1, "search_tools", json!({}));
-    assert_eq!(overview["total_catalog_count"], 147);
+    assert_eq!(overview["total_catalog_count"], 148);
     assert_eq!(overview["returned_count"], 20);
     assert_eq!(overview["truncated"], true);
     for entry in overview["tools"].as_array().expect("tools") {
@@ -406,7 +406,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         json!({ "limit": 0 }),
         json!({ "limit": -1 }),
         json!({ "limit": 1.5 }),
-        json!({ "limit": 148 }),
+        json!({ "limit": 149 }),
         json!({ "limit": "5" }),
         json!({ "query": 123 }),
     ] {
@@ -422,7 +422,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         &session,
         10,
         "search_tools",
-        json!({ "query": "object", "limit": 147 }),
+        json!({ "query": "object", "limit": 148 }),
     );
     assert!(
         !object_hits["tools"]
@@ -437,7 +437,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         &session,
         10,
         "search_tools",
-        json!({ "query": "duck", "limit": 147 }),
+        json!({ "query": "duck", "limit": 148 }),
     );
     assert!(
         !duck_hits["tools"]
@@ -452,7 +452,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         &session,
         10,
         "search_tools",
-        json!({ "query": "chrom", "limit": 147 }),
+        json!({ "query": "chrom", "limit": 148 }),
     );
     assert!(
         !chrom_hits["tools"]
@@ -768,7 +768,7 @@ fn scenario_3_backward_compatibility_direct_non_resident_calls_in_compact_mode()
         }),
     );
 
-    // batch_edit dry_run in compact mode validates against all 147 tools
+    // batch_edit dry_run in compact mode validates against all 148 tools
     let dry = call_ok(
         &session,
         7,
@@ -794,7 +794,7 @@ fn scenario_3_backward_compatibility_direct_non_resident_calls_in_compact_mode()
         "search_tools",
         json!({ "category": "color" }),
     );
-    assert_eq!(ts_search["total_matches"], 8);
+    assert_eq!(ts_search["total_matches"], 9);
 }
 
 #[test]
@@ -809,10 +809,10 @@ fn scenario_4_cli_exposure_flags_toolsets_and_env_precedence() {
         let (out, lines) = run_mcp_stdio(args, &[], &list_req);
         assert_eq!(out.status.code(), Some(0));
         let resp: Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 150);
+        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 151);
     }
 
-    // --toolset core,color = 3 meta + 7 core + 8 color = 18
+    // --toolset core,color = 3 meta + 7 core + 9 color = 19
     for args in [
         &["--toolset", "core,color"][..],
         &["--toolset=core,color"][..],
@@ -820,7 +820,7 @@ fn scenario_4_cli_exposure_flags_toolsets_and_env_precedence() {
         let (out, lines) = run_mcp_stdio(args, &[], &list_req);
         assert_eq!(out.status.code(), Some(0));
         let resp: Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 18);
+        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 19);
     }
 
     // --toolset core,video = 3 meta + 7 core + 33 timeline = 43
@@ -834,7 +834,7 @@ fn scenario_4_cli_exposure_flags_toolsets_and_env_precedence() {
         run_mcp_stdio(&[], &[("SHITATEYA_MCP_TOOL_EXPOSURE", "FULL")], &list_req);
     assert_eq!(env_full_out.status.code(), Some(0));
     let resp: Value = serde_json::from_str(&env_full_lines[0]).unwrap();
-    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 150);
+    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 151);
 
     let (env_blank_out, env_blank_lines) =
         run_mcp_stdio(&[], &[("SHITATEYA_MCP_TOOL_EXPOSURE", "   ")], &list_req);
@@ -867,7 +867,7 @@ fn scenario_4_cli_exposure_flags_toolsets_and_env_precedence() {
     );
     assert_eq!(env_vs_ts_out.status.code(), Some(0));
     let resp: Value = serde_json::from_str(&env_vs_ts_lines[0]).unwrap();
-    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 12);
 
     // Invalid invocations exit 2
     for (args, env_vars) in [
@@ -914,19 +914,19 @@ fn scenario_5_zero_token_cli_discovery_list_ops_and_describe_op() {
     assert!(cmds.iter().any(|c| c == "list-ops"));
     assert!(cmds.iter().any(|c| c == "describe-op"));
 
-    // Legacy cli tools retains 147 items with snake_case input_schema
+    // Legacy cli tools retains 148 items with snake_case input_schema
     let tools_out = run_cli(&["tools"]);
     assert_eq!(tools_out.status.code(), Some(0));
     let legacy_tools: Vec<Value> = serde_json::from_slice(&tools_out.stdout).expect("cli tools");
-    assert_eq!(legacy_tools.len(), 147);
+    assert_eq!(legacy_tools.len(), 148);
     assert!(legacy_tools[0].get("input_schema").is_some());
 
     // list-ops full catalog (no truncation, no meta-tools)
     let list_json_out = run_cli(&["list-ops", "--json"]);
     assert_eq!(list_json_out.status.code(), Some(0));
     let list_json: Value = serde_json::from_slice(&list_json_out.stdout).expect("list-ops json");
-    assert_eq!(list_json["total_catalog_count"], 147);
-    assert_eq!(list_json["returned_count"], 147);
+    assert_eq!(list_json["total_catalog_count"], 148);
+    assert_eq!(list_json["returned_count"], 148);
     assert_eq!(list_json["truncated"], false);
     assert!(list_json["tools"]
         .as_array()

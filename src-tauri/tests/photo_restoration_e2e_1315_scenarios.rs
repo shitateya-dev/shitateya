@@ -1,7 +1,7 @@
 //! E2E scenario tests for Issue #1315: Pure-Rust photo restoration
 //! (NLM luma/chroma denoise, DCP dehaze, midtone clarity, halo-suppressed sharpening)
 //! across CLI (`shitateya [cli] photo-restore`), MCP (`shitateya_restore_photo`,
-//! catalog 147 / full 150 / `--toolset photo` 28), and Tauri IPC
+//! catalog 148 / full 151 / `--toolset photo` 28), and Tauri IPC
 //! (`shitateya_lib::commands::photo::shitateya_restore_photo`).
 //!
 //! Reference scenario: `docs/system/scenarios/photo-restoration-e2e-1315.md`
@@ -525,10 +525,10 @@ fn s1_three_path_parity_and_mcp_catalog_147_sync() {
     assert!(help.status.success());
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.contains("photo-restore"));
-    assert!(help_text.contains("150 tools"));
-    assert!(help_text.contains("147 operations"));
+    assert!(help_text.contains("151 tools"));
+    assert!(help_text.contains("148 operations"));
 
-    // MCP compact (10 resident, not exposing shitateya_restore_photo), full (150), toolset photo (28)
+    // MCP compact (10 resident, not exposing shitateya_restore_photo), full (151), toolset photo (28)
     let compact = mcp_roundtrip(
         &[],
         &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})],
@@ -545,7 +545,7 @@ fn s1_three_path_parity_and_mcp_catalog_147_sync() {
         &["--tool-exposure", "full"],
         &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})],
     );
-    assert_eq!(full[0]["result"]["tools"].as_array().unwrap().len(), 150);
+    assert_eq!(full[0]["result"]["tools"].as_array().unwrap().len(), 151);
 
     let photo_ts = mcp_roundtrip(
         &["--toolset", "photo"],
@@ -651,10 +651,10 @@ fn s1_three_path_parity_and_mcp_catalog_147_sync() {
     ]);
     assert_eq!(missing_in.status.code(), Some(1));
 
-    // list-ops catalog count == 147
+    // list-ops catalog count == 148
     let ops = run_cli_json(&["cli", "list-ops", "--json"]);
-    assert_eq!(ops["total_catalog_count"], 147);
-    assert_eq!(ops["returned_count"], 147);
+    assert_eq!(ops["total_catalog_count"], 148);
+    assert_eq!(ops["returned_count"], 148);
 
     tmp.assert_no_tmp_leftovers();
 }

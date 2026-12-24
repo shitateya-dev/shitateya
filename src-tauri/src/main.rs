@@ -34,7 +34,8 @@ fn main() {
         Some("export-audio-stems")
         | Some("restore-voice")
         | Some("content-aware-fill")
-        | Some("photo-restore") => {
+        | Some("photo-restore")
+        | Some("color-transfer") => {
             shitateya_lib::observability::init_cli();
             let code = shitateya_lib::headless::run_cli(&args[1..]);
             shitateya_lib::observability::shutdown();

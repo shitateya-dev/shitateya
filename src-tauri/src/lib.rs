@@ -48,6 +48,7 @@ use crate::commands::audio_playback::{
     native_audio_seek_library_preview, native_audio_start_library_preview,
     native_audio_start_timeline, native_audio_stop, native_audio_update_params,
 };
+use crate::commands::color_transfer_lut::shitateya_color_transfer_lut;
 use crate::commands::photo::{
     add_layer, add_layer_effect, add_media_assets, add_shape_layer, add_text_layer,
     append_layer_brush_stroke, apply_crop, apply_master_adjustment, bundle_projects,
@@ -502,6 +503,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             clear_layer_brush_strokes,
             content_aware_fill_image,
             shitateya_restore_photo,
+            shitateya_color_transfer_lut,
             sample_photo_pixel,
             undo_project,
             redo_project,

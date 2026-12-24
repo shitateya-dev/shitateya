@@ -360,7 +360,7 @@ fn scenario_1_parent_anchor_hierarchy_parity_and_idempotency() {
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = McpClient::new(&app);
 
-    // 1. tools/list count check in full exposure mode (147 catalog + 3 discovery meta-tools = 150)
+    // 1. tools/list count check in full exposure mode (148 catalog + 3 discovery meta-tools = 151)
     let full_session = McpSession::with_exposure(
         &app,
         shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
@@ -371,8 +371,8 @@ fn scenario_1_parent_anchor_hierarchy_parity_and_idempotency() {
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        150,
-        "expected exact 150 MCP tools (147 catalog + 3 meta) in full mode"
+        151,
+        "expected exact 151 MCP tools (148 catalog + 3 meta) in full mode"
     );
 
     create_base_project(&mcp, &project_path, "ParentAnchorR2");
