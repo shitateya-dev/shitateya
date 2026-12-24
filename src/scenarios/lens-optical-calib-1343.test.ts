@@ -744,12 +744,55 @@ describe("Issue #1343 シナリオ 3: 保存分離・汚染キー6種・50段履
     expect(lensOpticalCalibActions.updateParam(goodScope, "k1", -0.22).ok).toBe(true);
     expect(mem.data.get(LENS_OPTICAL_CALIB_STORAGE_KEY)).toContain("__quarantined");
 
-    // Failed clearScopeQuarantine performs 3-point rollback
+    // Failed clearScopeQuarantine performs full 3-point rollback (including lastError === null)
+    expect(getLensOpticalStoreMeta().lastError).toBeNull();
     mem.throwOnSet = true;
     const clearFail = lensOpticalCalibActions.clearScopeQuarantine(badScope);
     expect(clearFail.ok).toBe(false);
     expect(getLensOpticalSnapshot(badScope).quarantined).toBe(true);
+    expect(getLensOpticalStoreMeta().lastError).toBeNull();
     mem.throwOnSet = false;
+
+    // Mixed normal/quarantine entry keys are detected and quarantined
+    const mixedScope = buildOpticalScopeKey("mixed", "canvas");
+    const badQScope = buildOpticalScopeKey("bad-q", "canvas");
+    mem.data.set(
+      LENS_OPTICAL_CALIB_STORAGE_KEY,
+      JSON.stringify({
+        schema: LENS_OPTICAL_CALIB_STORAGE_SCHEMA,
+        entries: [
+          {
+            scopeKey: mixedScope,
+            config: createDefaultLensOpticalConfig(),
+            updatedAt: "2026-12-24T00:00:00.000Z",
+            raw: "extra",
+            reason: "extra",
+          },
+          {
+            scopeKey: badQScope,
+            __quarantined: true,
+            raw: {},
+            config: {},
+            updatedAt: "2026-12-24T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    lensOpticalCalibActions.resetForTest(true);
+    expect(getLensOpticalSnapshot(mixedScope).quarantined).toBe(true);
+    expect(getLensOpticalSnapshot(badQScope).quarantined).toBe(true);
+
+    // Unknown top-level envelope key triggers top-level corruption mode
+    mem.data.set(
+      LENS_OPTICAL_CALIB_STORAGE_KEY,
+      JSON.stringify({
+        schema: LENS_OPTICAL_CALIB_STORAGE_SCHEMA,
+        entries: [],
+        unknownKey: true,
+      }),
+    );
+    hydrateLensOpticalFromStorage();
+    expect(getLensOpticalStoreMeta().storageCorrupted).toBe(true);
 
     // Duplicate scopeKey triggers top-level corruption mode
     mem.data.set(
@@ -772,22 +815,71 @@ describe("Issue #1343 シナリオ 3: 保存分離・汚染キー6種・50段履
     );
     hydrateLensOpticalFromStorage();
     expect(getLensOpticalStoreMeta().storageCorrupted).toBe(true);
+    const prevTopErr = getLensOpticalStoreMeta().lastError;
 
-    // Failed clearTopLevelCorruption rolls back all 3 points
+    // Failed clearTopLevelCorruption rolls back all 3 points (including exact previous lastError)
     mem.throwOnRemove = true;
     expect(lensOpticalCalibActions.clearTopLevelCorruption().ok).toBe(false);
     expect(getLensOpticalStoreMeta().storageCorrupted).toBe(true);
+    expect(getLensOpticalStoreMeta().lastError).toBe(prevTopErr);
     mem.throwOnRemove = false;
     expect(lensOpticalCalibActions.clearTopLevelCorruption().ok).toBe(true);
     expect(getLensOpticalStoreMeta().storageCorrupted).toBe(false);
+    expect(getLensOpticalStoreMeta().lastError).toBeNull();
 
-    // Write failure rolls back memory & history
+    // Write failure rolls back memory, history, AND lastError on updateParam / undo / redo
     expect(lensOpticalCalibActions.updateParam(goodScope, "vignetteAmountPct", 12).ok).toBe(true);
+    expect(lensOpticalCalibActions.updateParam(goodScope, "vignetteAmountPct", 24).ok).toBe(true);
+    expect(lensOpticalCalibActions.undo(goodScope).ok).toBe(true);
+    expect(getLensOpticalStoreMeta().lastError).toBeNull();
     mem.throwOnSet = true;
     expect(lensOpticalCalibActions.updateParam(goodScope, "vignetteAmountPct", 88).ok).toBe(false);
     expect(getLensOpticalSnapshot(goodScope).config.vignetteAmountPct).toBe(12);
     expect(getLensOpticalSnapshot(goodScope).undoCount).toBe(1);
+    expect(getLensOpticalSnapshot(goodScope).redoCount).toBe(1);
+    expect(getLensOpticalStoreMeta().lastError).toBeNull();
+    expect(lensOpticalCalibActions.undo(goodScope).ok).toBe(false);
+    expect(getLensOpticalSnapshot(goodScope).config.vignetteAmountPct).toBe(12);
+    expect(getLensOpticalStoreMeta().lastError).toBeNull();
+    expect(lensOpticalCalibActions.redo(goodScope).ok).toBe(false);
+    expect(getLensOpticalSnapshot(goodScope).config.vignetteAmountPct).toBe(12);
+    expect(getLensOpticalStoreMeta().lastError).toBeNull();
     mem.throwOnSet = false;
+
+    // Pre-write 4 MiB aggregate cap triggers 3-point rollback without calling setItem
+    const bigScope = buildOpticalScopeKey("big-pad", "canvas");
+    mem.data.set(
+      LENS_OPTICAL_CALIB_STORAGE_KEY,
+      JSON.stringify({
+        schema: LENS_OPTICAL_CALIB_STORAGE_SCHEMA,
+        entries: [
+          {
+            scopeKey: bigScope,
+            __quarantined: true,
+            raw: "x".repeat(LENS_OPTICAL_MAX_STORAGE_BYTES - 600),
+            reason: "size-test",
+          },
+          {
+            scopeKey: goodScope,
+            config: createDefaultLensOpticalConfig(),
+            updatedAt: "2026-12-24T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    lensOpticalCalibActions.resetForTest(true);
+    expect(getLensOpticalStoreMeta().storageCorrupted).toBe(false);
+    const callsBeforeCap = mem.setItemCalls;
+    const capRes = lensOpticalCalibActions.updateLabel(goodScope, "a".repeat(80));
+    expect(capRes.ok).toBe(true); // ASCII 80B fits under 4 MiB
+    expect(mem.setItemCalls).toBe(callsBeforeCap + 1);
+    const callsBeforeOver = mem.setItemCalls;
+    // 80 3-byte Japanese chars (+160 UTF-8 bytes) pushes total past 4 MiB pre-write check
+    const overRes = lensOpticalCalibActions.updateLabel(goodScope, "長".repeat(80));
+    expect(overRes.ok).toBe(false);
+    expect(mem.setItemCalls).toBe(callsBeforeOver);
+    expect(getLensOpticalSnapshot(goodScope).config.label).toBe("a".repeat(80));
+    expect(getLensOpticalStoreMeta().lastError).toBeNull();
   });
 });
 
@@ -829,6 +921,21 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
       scanStrictLensCalibJson('{"x":"\\uD800"}', { maxBytes: 100, maxNodes: 10, maxDepth: 4 }).ok,
     ).toBe(false);
 
+    expect(scanStrictLensCalibJson(null, { maxBytes: 100, maxNodes: 10, maxDepth: 4 }).ok).toBe(
+      false,
+    );
+    expect(
+      scanStrictLensCalibJson('{"a":1,"\\u0061":2}', { maxBytes: 100, maxNodes: 10, maxDepth: 4 })
+        .ok,
+    ).toBe(false);
+    expect(
+      scanStrictLensCalibJson('{"\\u005f_quarantined":true}', {
+        maxBytes: 100,
+        maxNodes: 10,
+        maxDepth: 4,
+      }).ok,
+    ).toBe(false);
+
     // Exact 1 MiB boundary WITH 3-byte BOM
     const validBase = JSON.stringify({
       schema: LENS_OPTICAL_CALIB_PACK_SCHEMA,
@@ -846,7 +953,15 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
       parseAndValidateOpticalPackJson(`\uFEFF${validBase}${" ".repeat(padExact - 3)}`).ok,
     ).toBe(true);
 
-    // Depth & node boundaries
+    // Depth 16 WITH scalar leaf ACCEPTED, depth 17 REJECTED
+    const depth16 = `${"[".repeat(LENS_OPTICAL_MAX_PACK_DEPTH)}1${"]".repeat(LENS_OPTICAL_MAX_PACK_DEPTH)}`;
+    expect(
+      scanStrictLensCalibJson(depth16, {
+        maxBytes: LENS_OPTICAL_MAX_PACK_BYTES,
+        maxNodes: LENS_OPTICAL_MAX_PACK_NODES,
+        maxDepth: LENS_OPTICAL_MAX_PACK_DEPTH,
+      }).ok,
+    ).toBe(true);
     const tooDeep = `${"[".repeat(LENS_OPTICAL_MAX_PACK_DEPTH + 1)}1${"]".repeat(LENS_OPTICAL_MAX_PACK_DEPTH + 1)}`;
     expect(
       scanStrictLensCalibJson(tooDeep, {
@@ -854,6 +969,35 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
         maxNodes: LENS_OPTICAL_MAX_PACK_NODES,
         maxDepth: LENS_OPTICAL_MAX_PACK_DEPTH,
       }).ok,
+    ).toBe(false);
+    // Node boundary: 10,000 accepted (1 root array + 9,999 numbers), 10,001 rejected
+    const nodesExact = `[${Array(9999).fill("0").join(",")}]`;
+    const nodesOver = `[${Array(10000).fill("0").join(",")}]`;
+    expect(
+      scanStrictLensCalibJson(nodesExact, {
+        maxBytes: LENS_OPTICAL_MAX_PACK_BYTES,
+        maxNodes: LENS_OPTICAL_MAX_PACK_NODES,
+        maxDepth: LENS_OPTICAL_MAX_PACK_DEPTH,
+      }).ok,
+    ).toBe(true);
+    expect(
+      scanStrictLensCalibJson(nodesOver, {
+        maxBytes: LENS_OPTICAL_MAX_PACK_BYTES,
+        maxNodes: LENS_OPTICAL_MAX_PACK_NODES,
+        maxDepth: LENS_OPTICAL_MAX_PACK_DEPTH,
+      }).ok,
+    ).toBe(false);
+    // Label control char rejected before trim()
+    expect(
+      parseAndValidateOpticalPackJson(
+        JSON.stringify({
+          schema: LENS_OPTICAL_CALIB_PACK_SCHEMA,
+          exportedAtIso: "2026-12-24T00:00:00.000Z",
+          canvasWidth: 1920,
+          canvasHeight: 1080,
+          config: { ...createDefaultLensOpticalConfig(), label: "\u0007安全" },
+        }),
+      ).ok,
     ).toBe(false);
     expect(LENS_OPTICAL_MAX_STORAGE_BYTES).toBe(4 * LENS_OPTICAL_MAX_PACK_BYTES);
     expect(LENS_OPTICAL_MAX_STORAGE_NODES).toBe(100_000);
@@ -864,6 +1008,9 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
     expect(sanitizeCsvCell(-0.18)).toBe("-0.18");
     expect(sanitizeCsvCell("-12.5")).toBe("-12.5");
     expect(sanitizeCsvCell("\u3000=SUM(A1)")).toMatch(/^'/);
+    expect(sanitizeCsvCell("\u3000\t")).toMatch(/^'/);
+    expect(sanitizeCsvCell("\u00A0\tfoo")).toMatch(/^'/);
+    expect(sanitizeCsvCell("\u3000\rfoo")).toMatch(/^'/);
     expect(sanitizeCsvCell("\t=cmd")).toMatch(/^'/);
     expect(sanitizeCsvCell("\t")).toBe("'");
     expect(sanitizeCsvCell("https://example.com/a v1.0 1/2")).toBe(
@@ -878,10 +1025,19 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
       expect(csvRes.value.slice(1)).not.toContain("\uFEFF");
     }
 
-    // Markdown
+    // Markdown (surrogate bypass + C0/C1 + double entity + < escape)
     expect(sanitizeMarkdownText("java&tab;script:alert(1)").ok).toBe(false);
+    expect(sanitizeMarkdownText("java&#xD800;script:alert(1)").ok).toBe(false);
+    expect(sanitizeMarkdownText("java&#57343;script:alert(1)").ok).toBe(false);
     expect(sanitizeMarkdownText("&#106;avascript:alert(1)").ok).toBe(false);
+    expect(sanitizeMarkdownText("java&#1;script:alert(1)").ok).toBe(false);
     expect(sanitizeMarkdownText("&amp;amp;amp;amp;amp;amp;amp;amp;amp;").ok).toBe(false);
+    const mdTag = sanitizeMarkdownText("<img src=x>");
+    expect(mdTag.ok).toBe(true);
+    if (mdTag.ok) {
+      expect(mdTag.value).toContain("\\<img");
+      expect(mdTag.value).toContain("\\>");
+    }
     const mdOk = exportOpticalCalibMarkdown(applyLensOpticalPreset("cinema_anamorphic_2x"));
     expect(mdOk.ok).toBe(true);
 
@@ -909,27 +1065,18 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
     const mem = createMemoryStorage();
     setGlobal("localStorage", mem);
     setGlobal("FileReader", FakeFileReader);
+    // Capture REAL native URL constructor BEFORE replacing globalThis.URL
+    const NativeURL = globalThis.URL;
     const createdUrls: string[] = [];
     const revokedUrls: string[] = [];
-    setGlobal("URL", {
-      createObjectURL: () => {
-        const u = `blob:http://localhost/test-${createdUrls.length + 1}`;
-        createdUrls.push(u);
-        return u;
-      },
-      revokeObjectURL: (u: string) => {
-        revokedUrls.push(u);
-      },
-    });
-    // Also attach protocol check via native URL constructor
-    const NativeURL = URL;
+    let nextFakeBlobUrl: string | null = null;
     const UrlMock = Object.assign(
       function (this: unknown, input: string) {
         return new NativeURL(input);
       },
       {
         createObjectURL: () => {
-          const u = `blob:http://localhost/test-${createdUrls.length + 1}`;
+          const u = nextFakeBlobUrl ?? `blob:http://localhost/test-${createdUrls.length + 1}`;
           createdUrls.push(u);
           return u;
         },
@@ -966,13 +1113,122 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
     expect(h.container.byTestId("metric-effective-aspect")?.textContent).toContain("3.56:1");
     expect(h.container.byTestId("lens-optical-calib-status")?.getAttribute("role")).toBe("status");
 
-    // 3. Export all 4 formats -> valid blob URLs + cleanup on unmount
+    // 3. Export all 4 formats -> valid blob URLs + role="status" + anchor removed + invalid blob rejected
     for (const fmt of ["json", "csv", "markdown", "svg"] as const) {
       act(() => {
         h.container.byTestId(`lens-optical-export-${fmt}-btn`)?.click();
       });
+      expect(h.container.byTestId("lens-optical-calib-status")?.getAttribute("role")).toBe(
+        "status",
+      );
+      expect(h.container.byTestId("lens-optical-calib-alert")).toBeNull();
     }
     expect(createdUrls).toHaveLength(4);
+    expect(revokedUrls).toHaveLength(0); // still pending until grace timer or unmount
+    expect(h.doc.body.findAll((el) => el.tagName === "A")).toHaveLength(0);
+
+    // Invalid blob URL is rejected with role="alert" and suppresses success status
+    nextFakeBlobUrl = "https://evil.example/not-a-blob";
+    act(() => {
+      h.container.byTestId("lens-optical-export-json-btn")?.click();
+    });
+    expect(h.container.byTestId("lens-optical-calib-alert")?.getAttribute("role")).toBe("alert");
+    expect(h.container.byTestId("lens-optical-calib-status")).toBeNull();
+    nextFakeBlobUrl = null;
+
+    // 3b. Numeric input draft preservation, onBlur restore clearing alert, Escape cancel, IME passthrough
+    const k1Input = h.container.byTestId("lens-optical-input-k1");
+    expect(k1Input).not.toBeNull();
+    if (k1Input) {
+      const origK1 = k1Input.value;
+      act(() => {
+        k1Input.focus();
+        callReactHandler(k1Input, "onChange", { target: { value: "-" } });
+      });
+      expect(k1Input.value).toBe("-");
+      // IME composing Escape does not discard draft
+      act(() => {
+        callReactHandler(k1Input, "onKeyDown", { key: "Escape", isComposing: true });
+      });
+      expect(k1Input.value).toBe("-");
+      // Invalid value blur restores original and clears stale alert
+      act(() => {
+        callReactHandler(k1Input, "onChange", { target: { value: "9.99" } });
+      });
+      act(() => {
+        k1Input.blur();
+      });
+      expect(k1Input.value).toBe(origK1);
+      expect(h.container.byTestId("lens-optical-calib-alert")).toBeNull();
+      // Valid value commit via onBlur (separate event turn)
+      act(() => {
+        k1Input.focus();
+        callReactHandler(k1Input, "onChange", { target: { value: "-0.25" } });
+      });
+      act(() => {
+        k1Input.blur();
+      });
+      expect(k1Input.value).toBe("-0.250");
+      // Normal Escape discards draft without committing
+      act(() => {
+        k1Input.focus();
+        callReactHandler(k1Input, "onChange", { target: { value: "0.40" } });
+      });
+      act(() => {
+        callReactHandler(k1Input, "onKeyDown", { key: "Escape", isComposing: false });
+      });
+      expect(k1Input.value).toBe("-0.250");
+    }
+
+    // 3c. Toggle button blocks repeat/IME/modifier activation keys
+    expect(toggle).not.toBeNull();
+    if (toggle) {
+      const toggleKeyRes = callReactHandler(toggle, "onKeyDown", {
+        key: "Enter",
+        repeat: true,
+        isComposing: false,
+      });
+      expect(toggleKeyRes.defaultPrevented).toBe(true);
+      const ctrlSRes = callReactHandler(toggle, "onKeyDown", {
+        key: "s",
+        ctrlKey: true,
+        isComposing: false,
+      });
+      expect(ctrlSRes.defaultPrevented).toBe(false);
+    }
+
+    // 3d. Scope switch syncs numeric drafts immediately
+    h.rerender({
+      scopeKey: "dom-proj-other",
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+      defaultOpen: true,
+    });
+    expect(h.container.byTestId("lens-optical-input-k1")?.value).toBe("0.000");
+    h.rerender({
+      scopeKey: "dom-proj",
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+      defaultOpen: true,
+    });
+    expect(h.container.byTestId("lens-optical-input-k1")?.value).toBe("-0.250");
+
+    // 3e. Disabled state disables export buttons too
+    h.rerender({
+      scopeKey: "dom-proj",
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+      disabled: true,
+      defaultOpen: true,
+    });
+    expect(h.container.byTestId("lens-optical-export-json-btn")?.disabled).toBe(true);
+    h.rerender({
+      scopeKey: "dom-proj",
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+      disabled: false,
+      defaultOpen: true,
+    });
 
     // 4. Confirm modal: double click with distinct nativeEvents executes ONCE; cancel leaves state unchanged
     const beforeRestoreCalls = mem.setItemCalls;
@@ -1009,6 +1265,31 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
     }
     expect(mem.setItemCalls).toBe(beforeRestoreCalls + 1);
 
+    // 4b. Confirm modal failure rollback re-issues token for retry
+    act(() => {
+      h.container.byTestId("lens-optical-preset-wide_24mm_arch")?.click();
+    });
+    act(() => {
+      h.container.byTestId("lens-optical-calib-restore-defaults-btn")?.click();
+    });
+    mem.throwOnSet = true;
+    const retryOkBtn1 = h.container.byTestId("lens-optical-calib-confirm-ok-btn");
+    if (retryOkBtn1) {
+      act(() => {
+        callReactHandler(retryOkBtn1, "onClick", { nativeEvent: { seq: 10 } });
+      });
+    }
+    expect(h.container.byTestId("lens-optical-calib-confirm-modal")).not.toBeNull();
+    expect(h.container.byTestId("lens-optical-calib-alert")?.getAttribute("role")).toBe("alert");
+    mem.throwOnSet = false;
+    const retryOkBtn2 = h.container.byTestId("lens-optical-calib-confirm-ok-btn");
+    if (retryOkBtn2) {
+      act(() => {
+        callReactHandler(retryOkBtn2, "onClick", { nativeEvent: { seq: 11 } });
+      });
+    }
+    expect(h.container.byTestId("lens-optical-calib-confirm-modal")).toBeNull();
+
     // 5. FileReader race: start A, then select 0B file B -> A late onload ignored!
     const fileInput = h.container.byTestId("lens-optical-import-file-input");
     expect(fileInput).not.toBeNull();
@@ -1037,6 +1318,37 @@ describe("Issue #1343 シナリオ 4: 厳格 JSON・4形式書き出し・実 DO
       }
       expect(h.container.byTestId("lens-optical-calib-confirm-modal")).toBeNull();
       expect(h.container.byTestId("lens-optical-calib-alert")?.getAttribute("role")).toBe("alert");
+    }
+
+    // 5b. Protection transition mid-FileReader aborts reader & blocks late onload
+    if (fileInput) {
+      const validJson = exportOpticalCalibJson(applyLensOpticalPreset("wide_24mm_arch"));
+      if (!validJson.ok) throw new Error("json export failed");
+      const fileC = new File([validJson.value], "c.json", { type: "application/json" });
+      act(() => {
+        fileInput.files = [fileC];
+        callReactHandler(fileInput, "onChange", {});
+      });
+      const readerC = FakeFileReader.instances[FakeFileReader.instances.length - 1];
+      const skProt = buildOpticalScopeKey("dom-proj", "optical-calib");
+      mem.data.set(
+        LENS_OPTICAL_CALIB_STORAGE_KEY,
+        JSON.stringify({
+          schema: LENS_OPTICAL_CALIB_STORAGE_SCHEMA,
+          entries: [{ scopeKey: skProt, config: { broken: true } }],
+        }),
+      );
+      act(() => {
+        lensOpticalCalibActions.resetForTest(true);
+      });
+      expect(readerC?.aborted).toBe(true);
+      if (readerC) {
+        readerC.result = validJson.value;
+        act(() => {
+          readerC.onload?.();
+        });
+      }
+      expect(h.container.byTestId("lens-optical-calib-confirm-modal")).toBeNull();
     }
 
     // 6. Collapse while quarantined keeps alert banner & recovery modal visible

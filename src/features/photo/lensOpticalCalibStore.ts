@@ -62,10 +62,9 @@ export interface LensOpticalStoreMeta {
 
 const DEFAULT_UPDATED_AT = "2026-12-24T00:00:00.000Z";
 const ALLOWED_STORAGE_ENVELOPE_KEYS: ReadonlySet<string> = new Set(["schema", "entries"]);
-const ALLOWED_STORAGE_ENTRY_KEYS: ReadonlySet<string> = new Set([
+const ALLOWED_NORMAL_ENTRY_KEYS: ReadonlySet<string> = new Set(["scopeKey", "config", "updatedAt"]);
+const ALLOWED_QUARANTINE_ENTRY_KEYS: ReadonlySet<string> = new Set([
   "scopeKey",
-  "config",
-  "updatedAt",
   "__quarantined",
   "raw",
   "reason",
@@ -289,21 +288,20 @@ export function hydrateLensOpticalFromStorage(): void {
     }
     seenScopes.add(scopeKey);
 
-    for (const k of Object.keys(rec)) {
-      if (!ALLOWED_STORAGE_ENTRY_KEYS.has(k)) {
+    if (Object.hasOwn(rec, "__quarantined")) {
+      const unknownQKey = Object.keys(rec).find((k) => !ALLOWED_QUARANTINE_ENTRY_KEYS.has(k));
+      if (unknownQKey) {
         quarantineRawEntry(
           nextBuckets,
           scopeKey,
           item,
-          `保存データに未知の項目「${k}」が含まれていたため隔離しました。`,
+          `隔離エントリに未知の項目「${unknownQKey}」が含まれているため再隔離しました。`,
         );
-        break;
-      }
-    }
-    if (nextBuckets.has(scopeKey)) continue;
-
-    if (Object.hasOwn(rec, "__quarantined")) {
-      if (rec.__quarantined === true && Object.hasOwn(rec, "raw")) {
+      } else if (
+        rec.__quarantined === true &&
+        Object.hasOwn(rec, "raw") &&
+        (!Object.hasOwn(rec, "reason") || typeof rec.reason === "string")
+      ) {
         quarantineRawEntry(
           nextBuckets,
           scopeKey,
@@ -320,6 +318,17 @@ export function hydrateLensOpticalFromStorage(): void {
           "隔離マーカー構造が不正なため隔離しました。",
         );
       }
+      continue;
+    }
+
+    const unknownNKey = Object.keys(rec).find((k) => !ALLOWED_NORMAL_ENTRY_KEYS.has(k));
+    if (unknownNKey) {
+      quarantineRawEntry(
+        nextBuckets,
+        scopeKey,
+        item,
+        `保存データに未知の項目「${unknownNKey}」が含まれていたため隔離しました。`,
+      );
       continue;
     }
 
@@ -480,6 +489,7 @@ function commitScopeConfig(
 
   // 3-point rollback snapshot (memory buckets + history + error state)
   const prevBuckets = cloneBucketsMap(buckets);
+  const prevLastError = lastError;
 
   const nextBuckets = cloneBucketsMap(buckets);
   const draft = nextBuckets.get(scopeKey) ?? createEmptyBucket();
@@ -499,9 +509,9 @@ function commitScopeConfig(
 
   const persistRes = persistBuckets(nextBuckets);
   if (!persistRes.ok) {
-    // Full 3-point rollback
+    // Full 3-point rollback (memory + history + lastError)
     buckets = prevBuckets;
-    lastError = persistRes.error;
+    lastError = prevLastError;
     emit();
     return persistRes;
   }
@@ -577,6 +587,7 @@ export const lensOpticalCalibActions = {
       return { ok: false, error: "取り消せる履歴がありません。" };
     }
     const prevBuckets = cloneBucketsMap(buckets);
+    const prevLastError = lastError;
     const nextBuckets = cloneBucketsMap(buckets);
     const target = nextBuckets.get(scopeKey);
     if (!target) return { ok: false, error: "対象スコープが見つかりません。" };
@@ -595,7 +606,7 @@ export const lensOpticalCalibActions = {
     const persistRes = persistBuckets(nextBuckets);
     if (!persistRes.ok) {
       buckets = prevBuckets;
-      lastError = persistRes.error;
+      lastError = prevLastError;
       emit();
       return persistRes;
     }
@@ -615,6 +626,7 @@ export const lensOpticalCalibActions = {
       return { ok: false, error: "やり直せる履歴がありません。" };
     }
     const prevBuckets = cloneBucketsMap(buckets);
+    const prevLastError = lastError;
     const nextBuckets = cloneBucketsMap(buckets);
     const target = nextBuckets.get(scopeKey);
     if (!target) return { ok: false, error: "対象スコープが見つかりません。" };
@@ -633,7 +645,7 @@ export const lensOpticalCalibActions = {
     const persistRes = persistBuckets(nextBuckets);
     if (!persistRes.ok) {
       buckets = prevBuckets;
-      lastError = persistRes.error;
+      lastError = prevLastError;
       emit();
       return persistRes;
     }
@@ -655,9 +667,9 @@ export const lensOpticalCalibActions = {
 
     const persistRes = persistBuckets(nextBuckets);
     if (!persistRes.ok) {
-      // 3-point rollback
+      // 3-point rollback (memory + history + lastError)
       buckets = prevBuckets;
-      lastError = prevLastError ?? persistRes.error;
+      lastError = prevLastError;
       emit();
       return persistRes;
     }
@@ -679,11 +691,11 @@ export const lensOpticalCalibActions = {
       try {
         storage.removeItem(LENS_OPTICAL_CALIB_STORAGE_KEY);
       } catch {
-        // Full 3-point rollback
+        // Full 3-point rollback (memory + history/corruption + lastError)
         buckets = prevBuckets;
         storageCorrupted = prevCorrupted;
         corruptedRawCache = prevRaw;
-        lastError = prevLastError ?? "破損データの削除に失敗しました。元状態を保持しています。";
+        lastError = prevLastError;
         emit();
         return { ok: false, error: "破損データの削除に失敗しました。元状態を保持しています。" };
       }
@@ -707,6 +719,7 @@ export const lensOpticalCalibActions = {
     clearCaches();
     if (rehydrate) {
       hydrateLensOpticalFromStorage();
+      emit();
     }
   },
 };

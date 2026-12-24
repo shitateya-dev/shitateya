@@ -226,12 +226,15 @@ export function LensOpticalCalibStudioPanel({
     }
   }, [scopeKey, snapshot.config, abortActiveReader]);
 
+  const lockedScopeRef = useRef(lockedScope);
+  lockedScopeRef.current = lockedScope;
+
   // Auto-close body-only confirm modal when collapse, disabled, or protection state changes
   useEffect(() => {
     const protectedChanged = prevProtectedRef.current !== isProtected;
     prevProtectedRef.current = isProtected;
 
-    if (!expanded || disabled) {
+    if (!expanded || disabled || isProtected) {
       abortActiveReader();
     }
     if (!expanded) {
@@ -530,7 +533,7 @@ export function LensOpticalCalibStudioPanel({
     format: "json" | "csv" | "markdown" | "svg",
     ev: ReactMouseEvent<HTMLButtonElement>,
   ) => {
-    if (!guardButtonEvent(ev, isProtected)) return;
+    if (!guardButtonEvent(ev, lockedScope)) return;
     const w = Number.isFinite(canvasWidth) && canvasWidth > 0 ? canvasWidth : 1920;
     const h = Number.isFinite(canvasHeight) && canvasHeight > 0 ? canvasHeight : 1080;
 
@@ -609,6 +612,7 @@ export function LensOpticalCalibStudioPanel({
     reader.onload = () => {
       if (myGen !== readerGenRef.current || selfAbortRef.current) return;
       activeReaderRef.current = null;
+      if (lockedScopeRef.current) return;
       const result = reader.result;
       if (typeof result !== "string") {
         setNotice({ tone: "alert", text: "読込結果が文字列ではないため中止しました。" });
@@ -651,7 +655,7 @@ export function LensOpticalCalibStudioPanel({
   const handleConfirmExecute = (ev: ReactMouseEvent<HTMLButtonElement>) => {
     const token = confirmActionRef.current;
     if (!token || ev.currentTarget.disabled) return;
-    if (disabled && (token.kind === "restore_defaults" || token.kind === "import_apply")) {
+    if (lockedScope && (token.kind === "restore_defaults" || token.kind === "import_apply")) {
       return;
     }
     if (executedTokensRef.current.has(token)) return;
@@ -763,6 +767,9 @@ export function LensOpticalCalibStudioPanel({
         data-testid="lens-optical-calib-toggle"
         aria-expanded={expanded}
         onClick={handleToggleExpanded}
+        onKeyDown={(ev) => {
+          if (isBlockedActivationKey(ev)) ev.preventDefault();
+        }}
         className={`flex w-full min-w-0 items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-left text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_CONTROL_CLASS}`}
       >
         <span className="flex min-w-0 items-center gap-1 break-words">
@@ -1208,7 +1215,7 @@ export function LensOpticalCalibStudioPanel({
                   key={fmt}
                   type="button"
                   data-testid={`lens-optical-export-${fmt}-btn`}
-                  disabled={isProtected}
+                  disabled={lockedScope}
                   onClick={(ev) => handleExport(fmt, ev)}
                   onKeyDown={(ev) => {
                     if (isBlockedActivationKey(ev)) ev.preventDefault();
@@ -1289,6 +1296,11 @@ export function LensOpticalCalibStudioPanel({
               <button
                 type="button"
                 data-testid="lens-optical-calib-confirm-ok-btn"
+                disabled={
+                  lockedScope &&
+                  (confirmAction.kind === "restore_defaults" ||
+                    confirmAction.kind === "import_apply")
+                }
                 onClick={handleConfirmExecute}
                 onKeyDown={(ev) => {
                   if (isBlockedActivationKey(ev)) ev.preventDefault();

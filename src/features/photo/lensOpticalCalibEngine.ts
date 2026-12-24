@@ -1427,9 +1427,6 @@ function parseJsonNumber(s: ScannerState): ValidationResult<number> {
 }
 
 function parseJsonValue(s: ScannerState, depth: number): ValidationResult<unknown> {
-  if (depth > s.maxDepth) {
-    return { ok: false, error: `JSON の入れ子深さが上限（${s.maxDepth}）を超えています。` };
-  }
   s.nodes += 1;
   if (s.nodes > s.maxNodes) {
     return { ok: false, error: `JSON の要素数が上限（${s.maxNodes}）を超えています。` };
@@ -1439,6 +1436,10 @@ function parseJsonValue(s: ScannerState, depth: number): ValidationResult<unknow
   const ch = s.src.charCodeAt(s.pos);
 
   if (ch === 0x7b) {
+    const nextDepth = depth + 1;
+    if (nextDepth > s.maxDepth) {
+      return { ok: false, error: `JSON の入れ子深さが上限（${s.maxDepth}）を超えています。` };
+    }
     s.pos += 1;
     skipWs(s);
     const obj = Object.create(null) as Record<string, unknown>;
@@ -1470,7 +1471,7 @@ function parseJsonValue(s: ScannerState, depth: number): ValidationResult<unknow
         return { ok: false, error: "キーの後にコロンがありません。" };
       }
       s.pos += 1;
-      const valRes = parseJsonValue(s, depth + 1);
+      const valRes = parseJsonValue(s, nextDepth);
       if (!valRes.ok) return valRes;
       Object.defineProperty(obj, key, {
         value: valRes.value,
@@ -1493,6 +1494,10 @@ function parseJsonValue(s: ScannerState, depth: number): ValidationResult<unknow
   }
 
   if (ch === 0x5b) {
+    const nextDepth = depth + 1;
+    if (nextDepth > s.maxDepth) {
+      return { ok: false, error: `JSON の入れ子深さが上限（${s.maxDepth}）を超えています。` };
+    }
     s.pos += 1;
     skipWs(s);
     const arr: unknown[] = [];
@@ -1501,7 +1506,7 @@ function parseJsonValue(s: ScannerState, depth: number): ValidationResult<unknow
       return { ok: true, value: arr };
     }
     while (true) {
-      const valRes = parseJsonValue(s, depth + 1);
+      const valRes = parseJsonValue(s, nextDepth);
       if (!valRes.ok) return valRes;
       arr.push(valRes.value);
       skipWs(s);
@@ -1567,7 +1572,7 @@ export function scanStrictLensCalibJson(
     rejectQuarantined: options.rejectQuarantined ?? true,
     allowPollutionKeys: options.allowPollutionKeys ?? false,
   };
-  const valRes = parseJsonValue(state, 1);
+  const valRes = parseJsonValue(state, 0);
   if (!valRes.ok) return valRes;
   skipWs(state);
   if (state.pos !== state.src.length) {
@@ -1645,6 +1650,7 @@ export function redactLocalPaths(input: string): string {
 }
 
 function isCsvLeadingInvisibleCode(code: number): boolean {
+  if (code === 0x09 || code === 0x0a || code === 0x0d) return false;
   return (
     code <= 0x20 ||
     (code >= 0x7f && code <= 0x9f) ||
@@ -1755,30 +1761,34 @@ function decodeHtmlEntityPass(input: string): string {
   s = s.replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => {
     const code = Number.parseInt(hex, 16);
     if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return "";
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return "";
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || (code >= 0xd800 && code <= 0xdfff)) {
+      return "";
+    }
     return String.fromCodePoint(code);
   });
   s = s.replace(/&#(\d+);?/g, (_m, dec: string) => {
     const code = Number.parseInt(dec, 10);
     if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return "";
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return "";
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || (code >= 0xd800 && code <= 0xdfff)) {
+      return "";
+    }
     return String.fromCodePoint(code);
   });
   return s;
 }
 
-const MD_ESCAPE_SINGLE_PASS_RE = /[\\`*_{}[\]()#+\-.!|>]/g;
+const MD_ESCAPE_SINGLE_PASS_RE = /[\\`*_{}[\]()#+\-.!|<>]/g;
 
 export function sanitizeMarkdownText(raw: unknown): ValidationResult<string> {
   const base = raw === null || raw === undefined ? "" : String(raw);
   // Path redaction first
   let cur = redactLocalPaths(base);
-  // Up to 8 iterations of entity decode + invisible char stripping with fail-closed non-convergence
+  // Up to 8 iterations of entity decode + invisible/surrogate char stripping with fail-closed non-convergence
   let converged = false;
   for (let i = 0; i < 8; i += 1) {
-    const stripped = stripMdInvisible(cur);
+    const stripped = stripMdInvisible(stripControlAndLoneSurrogates(cur));
     const decoded = decodeHtmlEntityPass(stripped);
-    const cleaned = stripMdInvisible(decoded);
+    const cleaned = stripMdInvisible(stripControlAndLoneSurrogates(decoded));
     if (MD_DANGEROUS_SCHEME_RE.test(cleaned)) {
       return {
         ok: false,
@@ -1797,14 +1807,14 @@ export function sanitizeMarkdownText(raw: unknown): ValidationResult<string> {
       error: "文字参照の正規化が収束しなかったため Markdown 書き出しを中止しました。",
     };
   }
-  if (MD_DANGEROUS_SCHEME_RE.test(cur)) {
+  // Final cleanup & re-check before escaping
+  const flat = stripControlAndLoneSurrogates(cur.replace(/[\r\n]+/g, " "));
+  if (MD_DANGEROUS_SCHEME_RE.test(flat)) {
     return {
       ok: false,
       error: "危険なスキーム表現が検出されたため Markdown 書き出しを中止しました。",
     };
   }
-  // Neutralize line breaks and control chars, then single-pass escape
-  const flat = stripControlAndLoneSurrogates(cur.replace(/[\r\n]+/g, " "));
   const escaped = flat.replace(MD_ESCAPE_SINGLE_PASS_RE, (ch) => `\\${ch}`);
   return { ok: true, value: escaped };
 }
