@@ -143,6 +143,58 @@ pub fn clip_is_active_at_frame_rational(
     }
 }
 
+/// 非表示の事前確認に使う、実際の表示コマでの不透明度。
+/// 変化点の前後だけを調べ、長い静止区間をコマごとに走査しない。
+pub(crate) fn preflight_opacity(clip: &TimelineClip, rate: RationalFps, threshold: f64) -> f64 {
+    use super::{evaluate_keyframes_at_ms_f64_with_fps, KeyframeProperty};
+    let base = clip.transform.opacity;
+    let keys = clip
+        .keyframes
+        .iter()
+        .filter(|k| k.property == KeyframeProperty::Opacity);
+    if !base.is_finite() || keys.clone().next().is_none() {
+        return base;
+    }
+    let exact = clip.effective_frame_range_rational(rate);
+    let first = exact.map_or_else(|| rate.time_ms_to_frame(clip.start_ms), |(start, _)| start);
+    let end = exact.map_or_else(|| rate.time_ms_to_frame(clip.end_ms()), |(_, end)| end);
+    let hold = clip.has_hold_keyframe();
+    let candidates = std::iter::once(first)
+        .chain(std::iter::once(end))
+        .chain(keys.map(|k| first.saturating_add(rate.time_ms_to_frame(k.time_ms))));
+    let mut peak = 0.0_f64;
+    for center in candidates {
+        for frame in center.saturating_sub(1)..=center.saturating_add(1) {
+            let time = rate.frame_to_time_ms(frame);
+            if !clip_is_active_at_frame_rational(clip, frame, time, rate) {
+                continue;
+            }
+            let local = frame.saturating_sub(first);
+            let opacity = if hold {
+                evaluate_keyframes_at_ms_f64_with_fps(
+                    &clip.keyframes,
+                    KeyframeProperty::Opacity,
+                    rate.frame_to_seconds_f64(local) * 1000.0,
+                    Some(rate.nominal_int_fps()),
+                )
+            } else {
+                let ms = if exact.is_some() {
+                    rate.frame_to_time_ms(local)
+                } else {
+                    time.saturating_sub(clip.start_ms)
+                };
+                clip.evaluate_property(KeyframeProperty::Opacity, ms)
+            }
+            .unwrap_or(base);
+            if !opacity.is_finite() || opacity > threshold {
+                return opacity;
+            }
+            peak = peak.max(opacity);
+        }
+    }
+    peak
+}
+
 /// タイムライン時刻 `time_ms` に画面へ映るすべての映像クリップを、
 /// 奥→手前の正規合成順で解決する唯一の正本。
 ///

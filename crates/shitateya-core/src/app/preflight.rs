@@ -160,7 +160,15 @@ fn build_preflight_project(
                             pan_x: clip.transform.pan_x,
                             pan_y: clip.transform.pan_y,
                             zoom: clip.transform.zoom,
-                            opacity: clip.transform.opacity,
+                            opacity: if kind == PreflightTrackKind::Video {
+                                crate::features::timeline::domain::visibility::preflight_opacity(
+                                    clip,
+                                    timeline.rational_fps(),
+                                    MIN_VISIBLE_OPACITY,
+                                )
+                            } else {
+                                clip.transform.opacity
+                            },
                             speed: clip.effective_speed(),
                             muted: clip.muted,
                             volume_db: clip.effective_audio_gain_db(),
