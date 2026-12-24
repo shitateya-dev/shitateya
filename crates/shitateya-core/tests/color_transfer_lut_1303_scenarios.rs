@@ -706,14 +706,10 @@ fn scenario_3_preserve_luminance_strength_interpolation_and_self_identity() {
         fit_color_transfer_model(&src, sw, sh, &src, sw, sh, cfg_full).expect("self fit");
     let self_res =
         transfer_color_look(&src, sw, sh, &src, sw, sh, cfg_full).expect("self transfer");
-    for i in 0..3 {
-        for j in 0..3 {
+    for (i, row) in self_model.transform_matrix.iter().enumerate() {
+        for (j, &value) in row.iter().enumerate() {
             let expected = if i == j { 1.0 } else { 0.0 };
-            assert!(
-                (self_model.transform_matrix[i][j] - expected).abs() < 1e-5,
-                "self T[{i}][{j}]={}",
-                self_model.transform_matrix[i][j]
-            );
+            assert!((value - expected).abs() < 1e-5, "self T[{i}][{j}]={value}");
         }
     }
     let (self_mae, _) = visible_rgb8_mae_psnr(&src, &self_res.rgba);
