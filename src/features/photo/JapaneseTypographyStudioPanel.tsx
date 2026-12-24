@@ -208,12 +208,12 @@ export function JapaneseTypographyStudioPanel({
   }, []);
 
   const guardButtonKeyDown = useCallback((e: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (isImeComposingKeyEvent(e) || e.repeat || e.altKey || e.ctrlKey || e.metaKey) {
+    if (e.key !== "Enter" && e.key !== " ") {
+      // Allow global shortcuts (e.g. Ctrl+S, Alt+1, Cmd+S) to pass through unimpeded
       return;
     }
-    if (e.key === "Enter" || e.key === " ") {
-      // Allow native activation without interfering with global shortcuts
-      return;
+    if (isImeComposingKeyEvent(e) || e.repeat || e.altKey || e.ctrlKey || e.metaKey) {
+      e.preventDefault();
     }
   }, []);
 
@@ -342,7 +342,32 @@ export function JapaneseTypographyStudioPanel({
       let anchor: HTMLAnchorElement | null = null;
       try {
         const blob = new Blob([content], { type: mimeType });
-        objectUrl = URL.createObjectURL(blob);
+        const createdUrl = URL.createObjectURL(blob);
+        // 3-point blob: URL validation (string, startsWith("blob:"), non-empty body with no whitespace / URL protocol)
+        let validBlobUrl = false;
+        if (
+          typeof createdUrl === "string" &&
+          createdUrl.startsWith("blob:") &&
+          createdUrl.length > "blob:".length &&
+          !/\s/.test(createdUrl)
+        ) {
+          try {
+            validBlobUrl = new URL(createdUrl).protocol === "blob:";
+          } catch {
+            validBlobUrl = false;
+          }
+        }
+        if (!validBlobUrl) {
+          if (typeof createdUrl === "string" && createdUrl.length > 0) {
+            try {
+              URL.revokeObjectURL(createdUrl);
+            } catch {
+              // Ignore revoke failure on invalid URL
+            }
+          }
+          throw new Error("invalid_blob_url");
+        }
+        objectUrl = createdUrl;
         pendingUrlsRef.current.add(objectUrl);
         anchor = document.createElement("a");
         anchor.href = objectUrl;
@@ -385,6 +410,9 @@ export function JapaneseTypographyStudioPanel({
     }
     if (!file || disabled) return;
 
+    // Abort any in-flight reader before rejecting 0B / oversized files so late onload cannot win
+    abortActiveReader();
+
     if (file.size === 0) {
       setFeedback(null);
       setLocalError("空のファイルは読み込めません。");
@@ -403,7 +431,6 @@ export function JapaneseTypographyStudioPanel({
       return;
     }
 
-    abortActiveReader();
     const myGen = readerGenRef.current;
     const reader = new FileReader();
     readerRef.current = reader;
@@ -862,15 +889,21 @@ export function JapaneseTypographyStudioPanel({
             </div>
           </div>
 
-          {/* Metrics Card */}
+          {/* Metrics Card (7 metrics) */}
           <div
             data-testid="jtypo-metrics-card"
-            className="grid grid-cols-3 gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px] tabular-nums"
+            className="grid grid-cols-4 gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px] tabular-nums"
           >
             <div className="min-w-0">
               <div className="text-[var(--text-muted)]">行数</div>
               <div className="font-semibold text-[var(--text-primary)]">
                 {layout.metrics.lineCount}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[var(--text-muted)]">文字数</div>
+              <div className="font-semibold text-[var(--text-primary)]">
+                {layout.metrics.charCount}
               </div>
             </div>
             <div className="min-w-0">

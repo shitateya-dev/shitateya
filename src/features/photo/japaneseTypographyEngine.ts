@@ -879,6 +879,11 @@ export function scanStrictJsonText(
 // Ruby notation parser (Aozora explicit `｜漢字《かんじ》` & simple `漢字《かんじ》`)
 // ---------------------------------------------------------------------------
 
+function clampFinite(value: number, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, value));
+}
+
 function splitMonoRuby(base: string, ruby: string, groupId: number): TypographyToken[] {
   const baseChars = Array.from(base);
   const rubyChars = Array.from(ruby);
@@ -887,6 +892,18 @@ function splitMonoRuby(base: string, ruby: string, groupId: number): TypographyT
     return [{ kind: "ruby", base, ruby, groupId }];
   }
   const out: TypographyToken[] = [];
+  if (rubyChars.length < n) {
+    // Allocate from leading base characters; trailing base characters get empty ruby
+    for (let idx = 0; idx < n; idx += 1) {
+      out.push({
+        kind: "ruby",
+        base: baseChars[idx],
+        ruby: idx < rubyChars.length ? rubyChars[idx] : "",
+        groupId,
+      });
+    }
+    return out;
+  }
   for (let idx = 0; idx < n; idx += 1) {
     const start = Math.floor((idx * rubyChars.length) / n);
     const end = idx === n - 1 ? rubyChars.length : Math.floor(((idx + 1) * rubyChars.length) / n);
@@ -901,7 +918,6 @@ function splitMonoRuby(base: string, ruby: string, groupId: number): TypographyT
 }
 
 function findUnclosedStopIndex(line: string, startAfterOpen: number): number {
-  const nextPipe = line.search(/[｜|]/);
   let stop = line.length;
   const fromRest = line.slice(startAfterOpen);
   const nextExplicit = fromRest.search(/[｜|]/);
@@ -910,10 +926,50 @@ function findUnclosedStopIndex(line: string, startAfterOpen: number): number {
   }
   const nextOpen = fromRest.indexOf("《");
   if (nextOpen >= 0) {
-    stop = Math.min(stop, startAfterOpen + nextOpen);
+    // Step back before any contiguous kanji run immediately preceding a following simple ruby
+    let candidate = startAfterOpen + nextOpen;
+    while (candidate > startAfterOpen && KANJI_CHAR_RE.test(line[candidate - 1])) {
+      candidate -= 1;
+    }
+    if (candidate > startAfterOpen) {
+      stop = Math.min(stop, candidate);
+    } else {
+      stop = Math.min(stop, startAfterOpen + nextOpen);
+    }
   }
-  void nextPipe;
   return stop;
+}
+
+function classifyOpenRubySpan(
+  line: string,
+  openIdx: number,
+):
+  | { readonly kind: "simple"; readonly closeIdx: number }
+  | { readonly kind: "nested"; readonly endIdx: number }
+  | { readonly kind: "unclosed"; readonly stopIdx: number } {
+  let depth = 1;
+  let sawNestedOpen = false;
+  let scan = openIdx + 1;
+  while (scan < line.length) {
+    const ch = line[scan];
+    if (ch === "｜" || ch === "|") {
+      // Explicit ruby marker appeared before matching close => this opening brace was unclosed
+      return { kind: "unclosed", stopIdx: scan };
+    }
+    if (ch === "《") {
+      sawNestedOpen = true;
+      depth += 1;
+    } else if (ch === "》") {
+      depth -= 1;
+      if (depth === 0) {
+        return sawNestedOpen
+          ? { kind: "nested", endIdx: scan + 1 }
+          : { kind: "simple", closeIdx: scan };
+      }
+    }
+    scan += 1;
+  }
+  return { kind: "unclosed", stopIdx: findUnclosedStopIndex(line, openIdx + 1) };
 }
 
 export function parseJapaneseRubyText(
@@ -970,47 +1026,33 @@ export function parseJapaneseRubyText(
         }
 
         const base = line.slice(pos + 1, openIdx);
-        const closeIdx = line.indexOf("》", openIdx + 1);
-        const nestedOpenIdx = line.indexOf("《", openIdx + 1);
+        const span = classifyOpenRubySpan(line, openIdx);
 
-        if (closeIdx < 0) {
+        if (span.kind === "unclosed") {
           flushPlain();
-          const stop = findUnclosedStopIndex(line, openIdx + 1);
-          pushPlain(line.slice(pos, stop));
+          pushPlain(line.slice(pos, span.stopIdx));
           warnings.push({
             code: "unclosed_ruby",
             message: "閉じられていないルビ記法を通常文字として保持しました。",
             offset: globalOffset + pos,
           });
-          pos = stop;
+          pos = span.stopIdx;
           continue;
         }
 
-        if (nestedOpenIdx >= 0 && nestedOpenIdx < closeIdx) {
-          // Nested ruby: consume balanced-ish up to matching 》 or end
+        if (span.kind === "nested") {
           flushPlain();
-          let depth = 0;
-          let scan = openIdx;
-          while (scan < line.length) {
-            if (line[scan] === "《") depth += 1;
-            else if (line[scan] === "》") {
-              depth -= 1;
-              if (depth === 0) {
-                scan += 1;
-                break;
-              }
-            }
-            scan += 1;
-          }
-          pushPlain(line.slice(pos, scan));
+          pushPlain(line.slice(pos, span.endIdx));
           warnings.push({
             code: "nested_ruby",
             message: "入れ子のルビ記法を通常文字として退避しました。",
             offset: globalOffset + pos,
           });
-          pos = scan;
+          pos = span.endIdx;
           continue;
         }
+
+        const closeIdx = span.closeIdx;
 
         const ruby = line.slice(openIdx + 1, closeIdx);
         if (base.length === 0) {
@@ -1051,46 +1093,33 @@ export function parseJapaneseRubyText(
 
       if (ch === "《") {
         // Simple ruby: attach to preceding contiguous kanji in pendingPlain (same line only)
-        const closeIdx = line.indexOf("》", pos + 1);
-        const nestedOpenIdx = line.indexOf("《", pos + 1);
+        const span = classifyOpenRubySpan(line, pos);
 
-        if (closeIdx < 0) {
+        if (span.kind === "unclosed") {
           flushPlain();
-          const stop = findUnclosedStopIndex(line, pos + 1);
-          pushPlain(line.slice(pos, stop));
+          pushPlain(line.slice(pos, span.stopIdx));
           warnings.push({
             code: "unclosed_ruby",
             message: "閉じられていないルビ記法を通常文字として保持しました。",
             offset: globalOffset + pos,
           });
-          pos = stop;
+          pos = span.stopIdx;
           continue;
         }
 
-        if (nestedOpenIdx >= 0 && nestedOpenIdx < closeIdx) {
+        if (span.kind === "nested") {
           flushPlain();
-          let depth = 0;
-          let scan = pos;
-          while (scan < line.length) {
-            if (line[scan] === "《") depth += 1;
-            else if (line[scan] === "》") {
-              depth -= 1;
-              if (depth === 0) {
-                scan += 1;
-                break;
-              }
-            }
-            scan += 1;
-          }
-          pushPlain(line.slice(pos, scan));
+          pushPlain(line.slice(pos, span.endIdx));
           warnings.push({
             code: "nested_ruby",
             message: "入れ子のルビ記法を通常文字として退避しました。",
             offset: globalOffset + pos,
           });
-          pos = scan;
+          pos = span.endIdx;
           continue;
         }
+
+        const closeIdx = span.closeIdx;
 
         const ruby = line.slice(pos + 1, closeIdx);
         // Extract trailing contiguous kanji run from pendingPlain
@@ -1541,9 +1570,11 @@ export function layoutJapaneseTypography(config: JapaneseTypographyConfig): Typo
   // Compute coordinates, yakumono tightening, vertical rotation, and dynamic viewBox
   const stepAdvance = fontSize * (1 + trackingEm);
   const lineStep = fontSize * lineHeightRatio;
+  const safeRubyRatio = clampFinite(config.rubySizeRatioPct, 30, 70, 50);
+  const safeRubyOffset = clampFinite(config.rubyOffsetPx, -8, 16, 2);
   const rubyBand = Math.max(
     10,
-    Math.round(fontSize * (config.rubySizeRatioPct / 100) + Math.max(0, config.rubyOffsetPx)),
+    Math.round(fontSize * (safeRubyRatio / 100) + Math.max(0, safeRubyOffset)),
   );
   const padX = Math.max(24, Math.round(fontSize * 0.9 + (isVertical ? rubyBand : 0)));
   const padY = Math.max(24, Math.round(fontSize * 0.9 + (!isVertical ? rubyBand : 0)));
@@ -1693,11 +1724,13 @@ function escapeXml(raw: string): string {
 
 /** Single-pass regex redacting local paths (incl. extensionless `file:///Users/...`) while keeping `http(s)://`, `v1.0`, `1/2`. */
 const SINGLE_PASS_LOCAL_PATH_RE =
-  /file:\/\/\/(?:Users|home|private\/var|var\/folders|tmp|opt|etc|mnt|media|Volumes)\/[^\s"'<>|)\]、。，．」』）]+(?:\s+v\d+(?:\.\d+)*)?|file:\/\/[^\s"'<>|)\]、。，．」』）]+|\\\\[A-Za-z0-9._-]+\\[^\s"'<>|)\]、。，．」』）]+|(?<![A-Za-z0-9_])[A-Za-z]:(?:\\|\/(?!\/))(?:[^\\\s"'<>|)\]、。，．」』）]+(?:\\|\/))*[^\\\s"'<>|)\]、。，．」』）]*|(?<!\w)\/(?:Users|home|private\/var|var\/folders|tmp|opt|etc|mnt|media|Volumes)\/[^\s"'<>|)\]、。，．」』）]+/gi;
+  /https?:\/\/[^\s"'<>|)\]、。，．」』）]+|file:\/\/\/(?:Users|home|private\/var|var\/folders|tmp|opt|etc|mnt|media|Volumes)\/[^\s"'<>|)\]、。，．」』）]+(?:\s+v\d+(?:\.\d+)*)?|file:\/\/[^\s"'<>|)\]、。，．」』）]+|\\\\[A-Za-z0-9._-]+\\[^\s"'<>|)\]、。，．」』）]+|(?<![A-Za-z0-9_])[A-Za-z]:(?:\\|\/(?!\/))(?:[^\\\s"'<>|)\]、。，．」』）]+(?:\\|\/))*[^\\\s"'<>|)\]、。，．」』）]*|(?<!\w)\/(?:Users|home|private\/var|var\/folders|tmp|opt|etc|mnt|media|Volumes)\/[^\s"'<>|)\]、。，．」』）]+/gi;
 
 export function redactLocalPathsSinglePass(text: string): string {
   if (!text) return "";
-  return text.replace(SINGLE_PASS_LOCAL_PATH_RE, "[ローカルパス除去]");
+  return text.replace(SINGLE_PASS_LOCAL_PATH_RE, (match) =>
+    /^https?:\/\//i.test(match) ? match : "[ローカルパス除去]",
+  );
 }
 
 function isInvisibleOrSpaceCode(code: number): boolean {
@@ -1772,11 +1805,10 @@ export function exportTypographySvg(config: JapaneseTypographyConfig): string {
   const bg = resolveSafeHexColor(config.backgroundColor, "#141518");
   const vw = Math.max(1, Number.isFinite(layout.viewBox.width) ? layout.viewBox.width : 200);
   const vh = Math.max(1, Number.isFinite(layout.viewBox.height) ? layout.viewBox.height : 140);
-  const fontSize = Math.max(
-    14,
-    Math.min(96, Number.isFinite(config.fontSizePx) ? config.fontSizePx : 28),
-  );
-  const rubySize = Math.max(8, Math.round(fontSize * (config.rubySizeRatioPct / 100)));
+  const fontSize = Math.round(clampFinite(config.fontSizePx, 14, 96, 28));
+  const safeRubyRatio = clampFinite(config.rubySizeRatioPct, 30, 70, 50);
+  const safeRubyOffset = clampFinite(config.rubyOffsetPx, -8, 16, 2);
+  const rubySize = Math.max(8, Math.round(fontSize * (safeRubyRatio / 100)));
   const isVertical = config.writingMode === "vertical-rl";
 
   const parts: string[] = [
@@ -1810,13 +1842,13 @@ export function exportTypographySvg(config: JapaneseTypographyConfig): string {
     if (g.rubyText) {
       const rubyChars = Array.from(g.rubyText);
       const rx = isVertical
-        ? g.x + fontSize * 0.62 + config.rubyOffsetPx
+        ? g.x + fontSize * 0.62 + safeRubyOffset
         : g.x + (g.rubyBaseSpan - 1) * fontSize * 0.5;
       const ryStart = isVertical
         ? g.y +
           (g.rubyBaseSpan - 1) * fontSize * 0.5 -
           ((rubyChars.length - 1) * rubySize * 1.04) / 2
-        : g.y - fontSize * 0.65 - config.rubyOffsetPx;
+        : g.y - fontSize * 0.65 - safeRubyOffset;
       if (config.showGuides) {
         if (isVertical) {
           const boxH = Math.max(rubySize * 1.3, rubyChars.length * rubySize * 1.06 + 4);
@@ -1868,10 +1900,14 @@ export function exportTypographyHtmlRuby(config: JapaneseTypographyConfig): stri
     }
   }
 
+  const safeFontSize = Math.round(clampFinite(config.fontSizePx, 14, 96, 28));
+  const safeLineHeight = clampFinite(config.lineHeightRatio, 1.0, 2.8, 1.75);
+  const safeTracking = clampFinite(config.trackingEm, -0.2, 0.6, 0);
+  const safeRubyRatio = Math.round(clampFinite(config.rubySizeRatioPct, 30, 70, 50));
   const writingCss = config.writingMode === "vertical-rl" ? "vertical-rl" : "horizontal-tb";
   return [
-    `<article class="shitateya-jtypo" data-label="${escapeXml(config.label)}" style="writing-mode:${writingCss};color:${fg};background:${bg};font-size:${Math.round(config.fontSizePx)}px;line-height:${config.lineHeightRatio};letter-spacing:${config.trackingEm}em;">`,
-    `  <style>.shitateya-jtypo .tcy{text-combine-upright:all;-webkit-text-combine:horizontal;}.shitateya-jtypo rt{font-size:${Math.round(config.rubySizeRatioPct)}%;}</style>`,
+    `<article class="shitateya-jtypo" data-label="${escapeXml(config.label)}" style="writing-mode:${writingCss};color:${fg};background:${bg};font-size:${safeFontSize}px;line-height:${safeLineHeight};letter-spacing:${safeTracking}em;">`,
+    `  <style>.shitateya-jtypo .tcy{text-combine-upright:all;-webkit-text-combine:horizontal;}.shitateya-jtypo rt{font-size:${safeRubyRatio}%;}</style>`,
     `  <p>${bodyParts.join("")}</p>`,
     `</article>`,
   ].join("\n");

@@ -642,6 +642,23 @@ describe("Issue #1301 日本語縦書き・ルビ・縦中横・約物詰め・J
     expect(monoRes.tokens.some((t) => t.kind === "ruby" && t.base.length === 1)).toBe(true);
     expect(groupRes.tokens.some((t) => t.kind === "ruby" && t.base === "新世代")).toBe(true);
 
+    // Unclosed ruby followed by valid explicit/simple ruby on the SAME line must not swallow it
+    const sameLine1 = parseJapaneseRubyText("未閉じ《abc｜正規《せいき》", "group");
+    expect(sameLine1.rubyCount).toBe(1);
+    expect(sameLine1.warnings.map((w) => w.code)).toContain("unclosed_ruby");
+    const sameLine2 = parseJapaneseRubyText("｜未閉じ《abc｜正規《せいき》", "group");
+    expect(sameLine2.rubyCount).toBe(1);
+    expect(sameLine2.warnings.map((w) => w.code)).toContain("unclosed_ruby");
+    const sameLine3 = parseJapaneseRubyText("未閉じ《abc 漢字《かんじ》", "group");
+    expect(sameLine3.rubyCount).toBe(1);
+    expect(sameLine3.warnings.map((w) => w.code)).toContain("unclosed_ruby");
+
+    // Short mono-ruby allocates from leading base characters
+    const shortMono = parseJapaneseRubyText("｜漢字語《か》", "mono");
+    const shortRubyTokens = shortMono.tokens.filter((t) => t.kind === "ruby");
+    expect(shortRubyTokens).toHaveLength(3);
+    expect(shortRubyTokens.map((t) => t.ruby)).toEqual(["か", "", ""]);
+
     // Tate-chu-yoko auto & explicit + horizontal mode disables it
     const tcyCfg = {
       ...createDefaultTypographyConfig(),
@@ -718,6 +735,20 @@ describe("Issue #1301 日本語縦書き・ルビ・縦中横・約物詰め・J
     expect(html).toContain("<ruby>");
     expect(html).toContain("&lt;img onerror=1&gt;");
     expect(html).not.toContain("<ruby>未閉じ");
+
+    // Non-finite ruby ratio / offset must never leak NaN or Infinity into layout / SVG / HTML
+    const nonFiniteCfg = {
+      ...createDefaultTypographyConfig(),
+      rubySizeRatioPct: Number.NaN,
+      rubyOffsetPx: Number.POSITIVE_INFINITY,
+      lineHeightRatio: Number.NaN,
+      trackingEm: Number.NEGATIVE_INFINITY,
+    };
+    const nfLayout = layoutJapaneseTypography(nonFiniteCfg);
+    expect(Number.isFinite(nfLayout.viewBox.width)).toBe(true);
+    expect(Number.isFinite(nfLayout.viewBox.height)).toBe(true);
+    expect(exportTypographySvg(nonFiniteCfg)).not.toMatch(/NaN|Infinity/);
+    expect(exportTypographyHtmlRuby(nonFiniteCfg)).not.toMatch(/NaN|Infinity/);
   });
 
   it("シナリオ 2: 作品分離・toString/汚染キー防御・未ハイドレート保護・50段Undo/Redo・3点ロールバック・単一/合算上限・隔離保持", () => {
@@ -910,6 +941,9 @@ describe("Issue #1301 日本語縦書き・ルビ・縦中横・約物詰め・J
     expect(redacted).toContain("https://example.com/a");
     expect(redacted).toContain("v1.0");
     expect(redacted).toContain("1/2");
+    expect(redactLocalPathsSinglePass("https://example.com/foo-/Users/alice")).toBe(
+      "https://example.com/foo-/Users/alice",
+    );
 
     // CSV: single leading BOM, formula neutralized, negative number kept raw, local paths removed
     const csv = exportTypographyCsv(trickyCfg);
@@ -983,7 +1017,9 @@ describe("Issue #1301 日本語縦書き・ルビ・縦中横・約物詰め・J
     // Apply preset and verify SVG + metrics update + guide toggle reflects in SVG
     const animePresetBtn = mustFind("jtypo-preset-anime_title");
     await fireClick(animePresetBtn);
-    expect(harness.container.findByTestId("jtypo-metrics-card")?.textContent).toContain("行数");
+    const metricsText = harness.container.findByTestId("jtypo-metrics-card")?.textContent ?? "";
+    expect(metricsText).toContain("行数");
+    expect(metricsText).toContain("文字数");
     const guideBtn = mustFind("jtypo-guide-toggle-btn");
     expect(guideBtn.getAttribute("aria-pressed")).toBe("true");
     expect(
@@ -1023,7 +1059,11 @@ describe("Issue #1301 日本語縦書き・ルビ・縦中横・約物詰め・J
     expect(beforeCtrl.defaultPrevented).toBe(false);
     expect(beforeCtrl.stopped).toBe(false);
     const imeRes = await fireKeyDown(undoBtn, { key: "Enter", isComposing: true, keyCode: 229 });
-    expect(imeRes.defaultPrevented).toBe(false);
+    expect(imeRes.defaultPrevented).toBe(true);
+    const repeatRes = await fireKeyDown(undoBtn, { key: " ", repeat: true });
+    expect(repeatRes.defaultPrevented).toBe(true);
+    const altEnterRes = await fireKeyDown(undoBtn, { key: "Enter", altKey: true });
+    expect(altEnterRes.defaultPrevented).toBe(true);
 
     // FileReader: reject >1,048,576 before readAsText, reject empty, abort on competing read
     const fileInput = mustFind("jtypo-import-file-input");
@@ -1041,6 +1081,13 @@ describe("Issue #1301 日本語縦書き・ルビ・縦中横・約物詰め・J
       const onChange = getReactProps(fileInput).onChange;
       if (typeof onChange === "function") onChange({ target: fileInput });
     });
+    // Oversized file selected mid-read MUST abort the in-flight reader before rejecting
+    await act(async () => {
+      fileInput.files = [{ name: "oversized.json", size: 1_048_577 }];
+      const onChange = getReactProps(fileInput).onChange;
+      if (typeof onChange === "function") onChange({ target: fileInput });
+    });
+    expect(harness.readers[0].aborted).toBe(true);
     await act(async () => {
       fileInput.files = [{ name: "b.json", size: 100 }];
       const onChange = getReactProps(fileInput).onChange;
@@ -1057,6 +1104,19 @@ describe("Issue #1301 日本語縦書き・ルビ・縦中横・約物詰め・J
       harness.readers[0].onload?.({ type: "load" });
     });
     expect(harness.container.findByTestId("jtypo-confirm-modal")).toBeNull();
+
+    // 3-point blob: URL validation rejects non-blob URLs and skips click
+    Object.defineProperty(URL, "createObjectURL", {
+      value: vi.fn(() => "javascript:alert(1)"),
+      configurable: true,
+      writable: true,
+    });
+    const invalidBlobBtn = mustFind("jtypo-export-html-btn");
+    await fireClick(invalidBlobBtn);
+    expect(harness.container.findAllByTestId("jtypo-error-alert")).toHaveLength(1);
+    expect(harness.container.findByTestId("jtypo-feedback")?.textContent ?? "").not.toContain(
+      "書き出しを開始",
+    );
 
     // Blob URL failure cleanup & no false success message
     const revokeSpy = vi.fn();
