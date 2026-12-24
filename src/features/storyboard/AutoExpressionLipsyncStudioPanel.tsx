@@ -936,7 +936,7 @@ export function AutoExpressionLipsyncStudioPanel({
           if (consumeBlockedKeyClick(ev) || disabled || ev.currentTarget.disabled) return;
           setOpen((prev) => !prev);
         }}
-        className="flex min-h-[28px] w-full flex-wrap items-center justify-between gap-1.5 rounded-[3px] border border-transparent bg-[var(--bg-surface)] px-2.5 py-1 text-left text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+        className="flex min-h-[28px] w-full flex-wrap items-center justify-between gap-1.5 rounded-[3px] border border-transparent bg-[var(--bg-surface)] px-2.5 py-1 text-left text-[10px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {open ? (
@@ -985,7 +985,7 @@ export function AutoExpressionLipsyncStudioPanel({
                 type: store.storageCorrupted ? "clearCorruption" : "clearQuarantine",
               });
             }}
-            className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--btn-danger-fg)] enabled:hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+            className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--btn-danger-fg)] enabled:hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed"
           >
             保護を解除
           </button>
@@ -1147,7 +1147,7 @@ export function AutoExpressionLipsyncStudioPanel({
                     ev.currentTarget.blur();
                   }
                 }}
-                className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] disabled:opacity-100"
+                className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)]"
               />
             </label>
 
@@ -1180,7 +1180,7 @@ export function AutoExpressionLipsyncStudioPanel({
                     ev.currentTarget.blur();
                   }
                 }}
-                className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] disabled:opacity-100"
+                className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)]"
               />
             </label>
           </div>
@@ -1250,7 +1250,7 @@ export function AutoExpressionLipsyncStudioPanel({
                           ev.currentTarget.blur();
                         }
                       }}
-                      className="font-timecode w-[52px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right text-[10px] text-[var(--text-primary)] disabled:opacity-100"
+                      className="font-timecode w-[52px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right text-[10px] text-[var(--text-primary)]"
                     />
                   </div>
                 </label>
@@ -1327,7 +1327,7 @@ export function AutoExpressionLipsyncStudioPanel({
                   const res = autoExpressionLipsyncActions.undo(projectId);
                   if (!res.ok) showError(res.error ?? "元に戻せません。");
                 }}
-                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed"
               >
                 <Undo2 className="h-3 w-3" />
                 <span>戻す({store.undoCount})</span>
@@ -1343,7 +1343,7 @@ export function AutoExpressionLipsyncStudioPanel({
                   const res = autoExpressionLipsyncActions.redo(projectId);
                   if (!res.ok) showError(res.error ?? "やり直せません。");
                 }}
-                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed"
               >
                 <Redo2 className="h-3 w-3" />
                 <span>やり直し({store.redoCount})</span>
@@ -1358,7 +1358,7 @@ export function AutoExpressionLipsyncStudioPanel({
                     return;
                   openConfirm({ type: "reset" });
                 }}
-                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>初期化</span>
@@ -1373,7 +1373,7 @@ export function AutoExpressionLipsyncStudioPanel({
                     return;
                   fileInputRef.current?.click();
                 }}
-                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed"
               >
                 <Upload className="h-3 w-3" />
                 <span>JSON 読込</span>
@@ -1407,7 +1407,7 @@ export function AutoExpressionLipsyncStudioPanel({
                     if (consumeBlockedKeyClick(ev) || disabled || ev.currentTarget.disabled) return;
                     handleExport(fmt);
                   }}
-                  className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-100"
+                  className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed"
                 >
                   <Download className="h-3 w-3" />
                   <span>{label}</span>
@@ -1463,7 +1463,7 @@ export function AutoExpressionLipsyncStudioPanel({
                   if (consumeBlockedKeyClick(ev) || disabled || ev.currentTarget.disabled) return;
                   handleConfirmAction();
                 }}
-                className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:bg-[var(--tone-blue-bg-strong)] disabled:cursor-not-allowed disabled:opacity-100"
+                className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:bg-[var(--tone-blue-bg-strong)] disabled:cursor-not-allowed"
               >
                 確定
               </button>
