@@ -33,7 +33,7 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "list-ops",
-        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 144 catalog operations without consuming MCP tokens",
+        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 145 catalog operations without consuming MCP tokens",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -89,6 +89,11 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     CliSubcommandSpec {
         name: "export-audio-stems",
         usage: "Usage: shitateya [cli] export-audio-stems --project <project.sht> --output-dir <dir> [--preset broadcast|program|web|me_international] [--stems dialogue,bgm,sfx,ambience,full_mix,me_mix] [--bit-depth 16|24] [--sample-rate <hz>] [--solo-policy ignore|respect] [--ducking-mode post|pre] [--target-lufs <db>] [--ceiling-dbtp <db>] [--no-normalize] [--no-limiter] [--role-override <track_id=role>] [--filename-template <tpl>] [--checksheet-base-name <name>] [--json]",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "content-aware-fill",
+        usage: "Usage: shitateya [cli] content-aware-fill --input <in.png> --output <out.png> [--fill-mask <mask.png>] [--exclusion-mask <ex.png>] [--fill-rect x,y,w,h]... [--exclude-rect x,y,w,h]... [--patch-radius <2-15>] [--search-radius <8-256>] [--color-adaptation <0-1>] [--feather <0-8>] [--seed <u64>] [--max-iterations <n>] [--overwrite] [--json]",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -187,7 +192,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "bundle-projects", "extract-bundle-project"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "content-aware-fill", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -210,6 +215,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
         "export-video" => run_cli_export_video(&executor, sub_args),
         "export-audio-stems" => run_cli_export_audio_stems(&executor, sub_args, spec.usage),
+        "content-aware-fill" => run_cli_content_aware_fill(&executor, sub_args, spec.usage),
         "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
         "extract-bundle-project" => run_cli_extract_bundle_project(&executor, sub_args, spec.usage),
         _ => unreachable!("subcommand validated against CLI_SUBCOMMANDS"),
@@ -1486,6 +1492,190 @@ fn run_cli_describe_op(app: &ShitateyaApp, args: &[String], usage: &str) -> i32 
         Err(err) => {
             eprintln!("Error: {err}");
             2
+        }
+    }
+}
+
+fn parse_cli_rect(raw: &str, flag: &str) -> Result<Value, String> {
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    if parts.len() != 4 {
+        return Err(format!(
+            "{flag} は x,y,w,h の 4 整数で指定してください（指定値: '{raw}'）。"
+        ));
+    }
+    let parse_u32 = |s: &str, name: &str| -> Result<u32, String> {
+        s.parse::<u32>().map_err(|_| {
+            format!("{flag} の {name} は非負整数で指定してください（指定値: '{s}'）。")
+        })
+    };
+    let x = parse_u32(parts[0], "x")?;
+    let y = parse_u32(parts[1], "y")?;
+    let width = parse_u32(parts[2], "width")?;
+    let height = parse_u32(parts[3], "height")?;
+    Ok(json!({ "x": x, "y": y, "width": width, "height": height }))
+}
+
+fn run_cli_content_aware_fill(
+    executor: &ShitateyaMcpExecutor<'_>,
+    args: &[String],
+    usage: &str,
+) -> i32 {
+    let mut input_path: Option<String> = None;
+    let mut output_path: Option<String> = None;
+    let mut fill_mask_path: Option<String> = None;
+    let mut exclusion_mask_path: Option<String> = None;
+    let mut fill_rects: Vec<Value> = Vec::new();
+    let mut exclusion_rects: Vec<Value> = Vec::new();
+    let mut patch_radius: Option<u32> = None;
+    let mut search_radius: Option<u32> = None;
+    let mut color_adaptation: Option<f64> = None;
+    let mut feather_px: Option<u32> = None;
+    let mut seed: Option<u64> = None;
+    let mut max_iterations: Option<u32> = None;
+    let mut overwrite = false;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let take_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{flag} の値が不足しています。\n{usage}"))
+        };
+        let parsed = match args[i].as_str() {
+            "--input" => take_val(&mut i, "--input").map(|v| input_path = Some(v)),
+            "--output" => take_val(&mut i, "--output").map(|v| output_path = Some(v)),
+            "--fill-mask" => take_val(&mut i, "--fill-mask").map(|v| fill_mask_path = Some(v)),
+            "--exclusion-mask" => {
+                take_val(&mut i, "--exclusion-mask").map(|v| exclusion_mask_path = Some(v))
+            }
+            "--fill-rect" => take_val(&mut i, "--fill-rect")
+                .and_then(|v| parse_cli_rect(&v, "--fill-rect"))
+                .map(|r| fill_rects.push(r)),
+            "--exclude-rect" => take_val(&mut i, "--exclude-rect")
+                .and_then(|v| parse_cli_rect(&v, "--exclude-rect"))
+                .map(|r| exclusion_rects.push(r)),
+            "--patch-radius" => take_val(&mut i, "--patch-radius").and_then(|v| {
+                v.parse::<u32>()
+                    .map(|n| patch_radius = Some(n))
+                    .map_err(|_| format!("--patch-radius は整数で指定してください（指定値: '{v}'）。"))
+            }),
+            "--search-radius" => take_val(&mut i, "--search-radius").and_then(|v| {
+                v.parse::<u32>()
+                    .map(|n| search_radius = Some(n))
+                    .map_err(|_| format!("--search-radius は整数で指定してください（指定値: '{v}'）。"))
+            }),
+            "--color-adaptation" => take_val(&mut i, "--color-adaptation").and_then(|v| {
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map(|n| color_adaptation = Some(n))
+                    .ok_or_else(|| {
+                        format!("--color-adaptation は有限の数値（0.0〜1.0）で指定してください（指定値: '{v}'）。")
+                    })
+            }),
+            "--feather" => take_val(&mut i, "--feather").and_then(|v| {
+                v.parse::<u32>()
+                    .map(|n| feather_px = Some(n))
+                    .map_err(|_| format!("--feather は整数で指定してください（指定値: '{v}'）。"))
+            }),
+            "--seed" => take_val(&mut i, "--seed").and_then(|v| {
+                v.parse::<u64>()
+                    .map(|n| seed = Some(n))
+                    .map_err(|_| format!("--seed は非負整数で指定してください（指定値: '{v}'）。"))
+            }),
+            "--max-iterations" => take_val(&mut i, "--max-iterations").and_then(|v| {
+                v.parse::<u32>()
+                    .map(|n| max_iterations = Some(n))
+                    .map_err(|_| format!("--max-iterations は整数で指定してください（指定値: '{v}'）。"))
+            }),
+            "--overwrite" => {
+                overwrite = true;
+                Ok(())
+            }
+            "--json" => {
+                as_json = true;
+                Ok(())
+            }
+            other if other.starts_with('-') => {
+                Err(format!("不明なオプション '{other}' です。\n{usage}"))
+            }
+            extra => Err(format!("想定外の位置引数 '{extra}' です。\n{usage}")),
+        };
+        if let Err(err) = parsed {
+            eprintln!("Error: {err}");
+            return 2;
+        }
+        i += 1;
+    }
+
+    let Some(input_path) = input_path else {
+        eprintln!("Error: --input <in.png> が必須です。\n{usage}");
+        return 2;
+    };
+    let Some(output_path) = output_path else {
+        eprintln!("Error: --output <out.png> が必須です。\n{usage}");
+        return 2;
+    };
+
+    let mut payload = Map::new();
+    payload.insert("input_path".to_string(), Value::String(input_path));
+    payload.insert("output_path".to_string(), Value::String(output_path));
+    if let Some(p) = fill_mask_path {
+        payload.insert("fill_mask_path".to_string(), Value::String(p));
+    }
+    if let Some(p) = exclusion_mask_path {
+        payload.insert("exclusion_mask_path".to_string(), Value::String(p));
+    }
+    if !fill_rects.is_empty() {
+        payload.insert("fill_rects".to_string(), Value::Array(fill_rects));
+    }
+    if !exclusion_rects.is_empty() {
+        payload.insert("exclusion_rects".to_string(), Value::Array(exclusion_rects));
+    }
+    if let Some(v) = patch_radius {
+        payload.insert("patch_radius".to_string(), json!(v));
+    }
+    if let Some(v) = search_radius {
+        payload.insert("search_radius".to_string(), json!(v));
+    }
+    if let Some(v) = color_adaptation {
+        payload.insert("color_adaptation".to_string(), json!(v));
+    }
+    if let Some(v) = feather_px {
+        payload.insert("feather_px".to_string(), json!(v));
+    }
+    if let Some(v) = seed {
+        payload.insert("seed".to_string(), json!(v));
+    }
+    if let Some(v) = max_iterations {
+        payload.insert("max_iterations".to_string(), json!(v));
+    }
+    if overwrite {
+        payload.insert("overwrite".to_string(), Value::Bool(true));
+    }
+
+    match executor.execute_tool("content_aware_fill_image", &Value::Object(payload)) {
+        Ok(result) => {
+            if as_json {
+                print_pretty_json(&result)
+            } else {
+                println!(
+                    "Content-Aware Fill complete: {} ({}x{}, filled={} px, excluded={} px, iterations={})",
+                    result["output_path"].as_str().unwrap_or(""),
+                    result["width"].as_u64().unwrap_or(0),
+                    result["height"].as_u64().unwrap_or(0),
+                    result["filled_pixels"].as_u64().unwrap_or(0),
+                    result["excluded_pixels"].as_u64().unwrap_or(0),
+                    result["iterations"].as_u64().unwrap_or(0),
+                );
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            1
         }
     }
 }

@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use shitateya_core::app::{
+    execute_content_aware_fill_image, ContentAwareFillImageRequest, ContentAwareFillRect,
+};
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelOffset,
@@ -10,8 +13,8 @@ use shitateya_core::features::project::domain::{
     TextLayerPatch, TextLayerSpec, WorkspaceMode,
 };
 use shitateya_core::features::render::domain::{
-    CompareCropRect, ExportCandidateSpec, ExportComparisonRequest, ImageExportFormat,
-    ImageExportOptions, RgbHistogram,
+    CompareCropRect, ContentAwareFillConfig, ExportCandidateSpec, ExportComparisonRequest,
+    ImageExportFormat, ImageExportOptions, RgbHistogram,
 };
 use shitateya_core::features::timeline::domain::RationalFps;
 use tauri::State;
@@ -26,21 +29,21 @@ use crate::contracts::{
     BundleProjectsInput, BundledProjectEntryDto, CanvasSelectionDto, CanvasSpecDto,
     CheckFontResolutionInput, ClearLayerBrushStrokesInput, ClearSelectionInput, ColorAdjustmentDto,
     ColorWheelOffsetDto, ColorWheelsSpecDto, CompareCropRectDto, CompareImageExportCandidatesInput,
-    CreateProjectInput, CropRectDto, CurveControlPointDto, DuplicateLayerInput,
-    ExcludedAssetEntryDto, ExportCandidateMetricsDto, ExportComparisonResultDto, ExportImageInput,
-    ExportImageResultDto, ExportPsdInput, ExportPsdResultDto, ExtractBundleProjectInput,
-    ExtractedBundleProjectReportDto, FontResolutionDiagnosticDto, FontTargetKindDto,
-    HslAdjustmentDto, HslBandAdjustmentDto, ImageExportFormatDto, ImportPsdInput,
-    LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto, LayerEffectKindDto, LayerKindDto,
-    LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto, MediaAssetDto, MediaAssetKindDto,
-    Model3dLayerSpecDto, MultiProjectBundleReportDto, OpenProjectInput, PhotoHistogramDto,
-    PreviewMetaDto, ProjectSnapshotDto, ProjectToneCurveDto, RemoveLayerEffectInput,
-    RemoveLayerInput, RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput,
-    SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput, SelectionShapeDto,
-    SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput, SetSelectionInput,
-    SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto, TextAlignDto,
-    TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput, UpdateProjectSettingsResultDto,
-    UpdateShapeLayerInput, UpdateTextLayerInput, WorkspaceModeDto,
+    ContentAwareFillImageInput, ContentAwareFillImageResultDto, CreateProjectInput, CropRectDto,
+    CurveControlPointDto, DuplicateLayerInput, ExcludedAssetEntryDto, ExportCandidateMetricsDto,
+    ExportComparisonResultDto, ExportImageInput, ExportImageResultDto, ExportPsdInput,
+    ExportPsdResultDto, ExtractBundleProjectInput, ExtractedBundleProjectReportDto,
+    FontResolutionDiagnosticDto, FontTargetKindDto, HslAdjustmentDto, HslBandAdjustmentDto,
+    ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto,
+    LayerEffectKindDto, LayerKindDto, LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto,
+    MediaAssetDto, MediaAssetKindDto, Model3dLayerSpecDto, MultiProjectBundleReportDto,
+    OpenProjectInput, PhotoHistogramDto, PreviewMetaDto, ProjectSnapshotDto, ProjectToneCurveDto,
+    RemoveLayerEffectInput, RemoveLayerInput, RemoveMediaAssetInput, RenameLayerInput,
+    ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
+    SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
+    SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
+    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput,
+    UpdateProjectSettingsResultDto, UpdateShapeLayerInput, UpdateTextLayerInput, WorkspaceModeDto,
 };
 use shitateya_core::features::project::domain::asset_links::{
     AssetMove, AssetReference, AssetUser, AssetUserKind, BundleMissingAsset, BundledProjectEntry,
@@ -615,6 +618,83 @@ pub fn clear_layer_brush_strokes(
             .core
             .clear_layer_brush_strokes(&input.project_id, &input.layer_id, "gui")?;
     Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn content_aware_fill_image(
+    input: ContentAwareFillImageInput,
+) -> Result<ContentAwareFillImageResultDto, AppError> {
+    run_blocking(move || {
+        let mut config = ContentAwareFillConfig::default();
+        if let Some(patch_radius) = input.patch_radius {
+            config.patch_radius = patch_radius;
+        }
+        if let Some(search_radius) = input.search_radius {
+            config.search_radius = search_radius;
+        }
+        if let Some(color_adaptation) = input.color_adaptation {
+            if !color_adaptation.is_finite() || !(0.0..=1.0).contains(&color_adaptation) {
+                return Err(AppError::InvalidInput(
+                    "color_adaptation は有限数（0.0〜1.0）で指定してください。".to_string(),
+                ));
+            }
+            config.color_adaptation = color_adaptation as f32;
+        }
+        if let Some(feather_px) = input.feather_px {
+            config.feather_px = feather_px;
+        }
+        if let Some(seed) = input.seed {
+            config.seed = u64::from(seed);
+        }
+        config.max_iterations = input.max_iterations;
+
+        let req = ContentAwareFillImageRequest {
+            input_path: std::path::PathBuf::from(input.input_path),
+            output_path: std::path::PathBuf::from(input.output_path),
+            fill_mask_path: input.fill_mask_path.map(std::path::PathBuf::from),
+            exclusion_mask_path: input.exclusion_mask_path.map(std::path::PathBuf::from),
+            fill_rects: input
+                .fill_rects
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| ContentAwareFillRect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: r.height,
+                })
+                .collect(),
+            exclusion_rects: input
+                .exclusion_rects
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| ContentAwareFillRect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: r.height,
+                })
+                .collect(),
+            config,
+            overwrite: input.overwrite.unwrap_or(false),
+        };
+
+        let report = execute_content_aware_fill_image(&req)?;
+        let filled_pixels = u32::try_from(report.filled_pixels).unwrap_or(u32::MAX);
+        let excluded_pixels = u32::try_from(report.excluded_pixels).unwrap_or(u32::MAX);
+        let candidate_patches = u32::try_from(report.candidate_patches).unwrap_or(u32::MAX);
+        Ok(ContentAwareFillImageResultDto {
+            output_path: report.output_path,
+            width: report.width,
+            height: report.height,
+            filled_pixels,
+            excluded_pixels,
+            iterations: report.iterations,
+            candidate_patches,
+        })
+    })
+    .await
 }
 
 #[tauri::command]

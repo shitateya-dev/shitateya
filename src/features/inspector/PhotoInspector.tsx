@@ -42,7 +42,9 @@ import {
   resetBlendIfConfig,
 } from "../photo/blendIfEngine";
 import { resolveProjectBoneDeformEval, useBoneDeformEvalState } from "../photo/boneDeformEvalStore";
+import { ContentAwareFillPanel } from "../photo/ContentAwareFillPanel";
 import { CropStraightenPanel } from "../photo/CropStraightenPanel";
+import { useContentAwareFillLayerState } from "../photo/contentAwareFillStore";
 import {
   type CropStraightenConfig,
   computeEffectiveCropOutputDimensions,
@@ -358,6 +360,7 @@ export interface PhotoInspectorProps {
   initialGradientPatternOpen?: boolean;
   initialTextWarpTelopOpen?: boolean;
   initialRetouchHealOpen?: boolean;
+  initialContentAwareFillOpen?: boolean;
   initialDodgeBurnOpen?: boolean;
   initialDetailDehazeOpen?: boolean;
   initialSemanticPaintOpen?: boolean;
@@ -456,6 +459,7 @@ export function PhotoInspector({
   initialGradientPatternOpen,
   initialTextWarpTelopOpen,
   initialRetouchHealOpen,
+  initialContentAwareFillOpen,
   initialDodgeBurnOpen,
   initialDetailDehazeOpen,
   initialSemanticPaintOpen,
@@ -551,6 +555,9 @@ export function PhotoInspector({
   );
   const [textWarpTelopOpen, setTextWarpTelopOpen] = useState(initialTextWarpTelopOpen ?? false);
   const [retouchHealOpen, setRetouchHealOpen] = useState(initialRetouchHealOpen ?? false);
+  const [contentAwareFillOpen, setContentAwareFillOpen] = useState(
+    initialContentAwareFillOpen ?? false,
+  );
   const [dodgeBurnOpen, setDodgeBurnOpen] = useState(initialDodgeBurnOpen ?? false);
   const [detailDehazeOpen, setDetailDehazeOpen] = useState(initialDetailDehazeOpen ?? false);
   const [semanticPaintOpen, setSemanticPaintOpen] = useState(initialSemanticPaintOpen ?? false);
@@ -1501,6 +1508,14 @@ export function PhotoInspector({
   const screentoneSnapshot = useScreentoneProjectState(project?.id ?? null);
   const screentoneActive =
     screentoneSnapshot.data.enabled && screentoneSnapshot.data.layers.length > 0;
+  const contentAwareFillVisible = activeCategory === "effects" || allSectionsMode;
+  const contentAwareFillLayerId = selectedLayer?.id ?? null;
+  const contentAwareFillSnapshot = useContentAwareFillLayerState(
+    project?.id ?? null,
+    contentAwareFillLayerId,
+  );
+  const contentAwareFillActive =
+    contentAwareFillSnapshot.applied || Boolean(contentAwareFillSnapshot.resultStats);
 
   const handlePenCutoutChange = (next: PenCutoutConfig) => {
     const targetLayerId = activePenCutoutLayerId;
@@ -2901,6 +2916,46 @@ export function PhotoInspector({
             onChange={handleGroundReflectionChange}
             onReset={handleResetGroundReflection}
           />
+        </details>
+
+        {/* コンテンツに応じた塗りつぶし・不要物除去（効果・変形カテゴリ内、厳格表示ゲート・初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-content-aware-fill-section"
+          hidden={!contentAwareFillVisible}
+          open={contentAwareFillOpen}
+          onToggle={(e) => setContentAwareFillOpen(e.currentTarget.open)}
+          className={contentAwareFillVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <summary
+            data-testid="photo-content-aware-fill-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {contentAwareFillOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">不要物除去・塗りつぶし</span>
+              {contentAwareFillActive && (
+                <span
+                  data-testid="photo-content-aware-fill-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {contentAwareFillSnapshot.applied ? "適用済" : "下見中"}
+                </span>
+              )}
+            </span>
+          </summary>
+          {contentAwareFillVisible && (
+            <ContentAwareFillPanel
+              projectId={project?.id ?? null}
+              layerId={contentAwareFillLayerId}
+              layerName={selectedLayer?.name}
+              isOpen={contentAwareFillOpen}
+              sourceFilePath={selectedLayer?.sourcePath ?? null}
+            />
+          )}
         </details>
 
         {/* Per-Layer Non-Destructive Layer Styles (fx) Section */}
