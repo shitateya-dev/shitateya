@@ -160,6 +160,7 @@ import {
   RollingLoudnessAccumulator,
   toggleMasteringAbCompare,
 } from "./loudnessMasteringEngine";
+import { SpectralRestorationPanel } from "./SpectralRestorationPanel";
 import { VoiceCleanupPanel } from "./VoiceCleanupPanel";
 import { useVoiceCleanupTrackState, type VoiceCleanupTrackState } from "./voiceCleanupStore";
 
@@ -2795,6 +2796,20 @@ export function FairlightRackPanel({
                 disabled={chainBypassed}
                 sampleRateHz={chain.sampleRateHz}
                 onVoiceCleanupChange={onVoiceCleanupChange}
+              />
+            )}
+
+            {/* ================================================================ */}
+            {/* RACK 0.8: Collapsible Spectral Restoration & Spectrogram Studio  */}
+            {/* ================================================================ */}
+            {(activeSection === "all" || showEq || showFx) && (
+              <SpectralRestorationPanel
+                projectId={projectId}
+                projectName={targetLabel}
+                disabled={chainBypassed}
+                sampleRateHz={chain.sampleRateHz}
+                audioContextFactory={audioContextFactory}
+                compact={compact}
               />
             )}
 
