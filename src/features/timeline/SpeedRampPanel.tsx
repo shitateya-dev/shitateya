@@ -36,6 +36,7 @@ import {
   isPrimaryPointerEvent,
   type StudioDragSessionController,
 } from "../../app/studioCanvasPointerGuards";
+import { MotionCurveSpringStudioPanel } from "./MotionCurveSpringStudioPanel";
 import { OpticalFlowRetimePanel } from "./OpticalFlowRetimePanel";
 import {
   addSpeedPointAtTime,
@@ -2519,6 +2520,9 @@ export function SpeedRampPanel({
           </div>
         </div>
       )}
+
+      {/* Collapsible Motion Curve, Spring Physics & Anime Koma Studio */}
+      <MotionCurveSpringStudioPanel projectId={projectId} clipId={clipId} disabled={disabled} />
 
       {/* Apply Footer */}
       {onApply && (
