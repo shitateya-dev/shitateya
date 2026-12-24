@@ -1952,6 +1952,10 @@ fn composite_transformed_card(
 }
 
 fn blend_pixel(dst: &mut Rgba<u8>, src: Rgba<u8>, opacity: f64, blend_mode: TimelineBlendMode) {
+    if src[3] == 255 && opacity == 1.0 && blend_mode == TimelineBlendMode::Normal {
+        *dst = src;
+        return;
+    }
     let sa = (f64::from(src[3]) / 255.0) * opacity;
     if sa <= 0.001 {
         return;

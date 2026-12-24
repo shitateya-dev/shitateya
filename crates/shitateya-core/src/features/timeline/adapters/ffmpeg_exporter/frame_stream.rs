@@ -5,6 +5,8 @@ use super::super::{
 };
 use super::*;
 use crate::features::timeline::domain::{is_model3d_path, SubtitleCue, TimelineFrameSpec};
+#[cfg(unix)]
+use crate::features::timeline::domain::{RationalFps, VideoLayerPlan};
 use image::RgbaImage;
 use std::collections::BTreeMap;
 
@@ -59,12 +61,30 @@ pub(super) fn encode(
         let written = writer
             .join()
             .map_err(|_| TimelineError::Export("映像の合成処理が中断されました".into()))?;
-        if result.as_ref().is_ok_and(|o| o.status.success()) {
-            written?;
+        // 先頭素材の読込失敗でエンコーダも空入力エラーを返し得る。原因側を報告する。
+        match written {
+            Err(FeedError::Render(error)) => return Err(error),
+            Err(FeedError::Pipe(error)) if result.as_ref().is_ok_and(|o| o.status.success()) => {
+                return Err(TimelineError::Export(format!(
+                    "映像の送信に失敗しました: {error}"
+                )));
+            }
+            _ => {}
         }
         Ok::<_, TimelineError>(result)
     })?;
     Ok((args, result))
+}
+
+enum FeedError {
+    Render(TimelineError),
+    Pipe(std::io::Error),
+}
+
+impl From<TimelineError> for FeedError {
+    fn from(error: TimelineError) -> Self {
+        Self::Render(error)
+    }
 }
 
 fn write_frames(
@@ -73,7 +93,7 @@ fn write_frames(
     sequence: &TimelineSequence,
     plan: &TimelineRenderPlan,
     model: Option<&dyn TimelineModel3dRendererPort>,
-) -> Result<(), TimelineError> {
+) -> Result<(), FeedError> {
     let rate = plan.rational_fps();
     let (start, end) = plan
         .active_range_ms()
@@ -103,11 +123,10 @@ fn write_frames(
             return Err(TimelineError::Export(format!(
                 "{} コマ目の素材 {} を読み込めません。素材の場所と形式を確認してください。",
                 frame, layer.clip_id
-            )));
+            ))
+            .into());
         }
-        input.write_all(canvas.as_raw()).map_err(|e| {
-            TimelineError::Export(format!("映像の送信に失敗しました（{frame}コマ目）: {e}"))
-        })?;
+        input.write_all(canvas.as_raw()).map_err(FeedError::Pipe)?;
     }
     Ok(())
 }
@@ -123,7 +142,7 @@ struct ActiveSources {
 impl ActiveSources {
     fn prepare(
         &mut self,
-        ffmpeg: &Path,
+        _ffmpeg: &Path,
         plan: &TimelineRenderPlan,
         spec: &TimelineFrameSpec,
     ) -> Result<(), TimelineError> {
@@ -137,10 +156,7 @@ impl ActiveSources {
         self.videos.retain(|id, _| visible(id));
         self.titles.retain(|(cue, _)| spec.subtitles.contains(cue));
         for cue in &spec.subtitles {
-            if cue.karaoke.is_none()
-                && !cue.has_animated_typewriter()
-                && !self.titles.iter().any(|(cached, _)| cached == cue)
-            {
+            if !cue.has_animated_frames() && !self.titles.iter().any(|(cached, _)| cached == cue) {
                 self.titles.push((
                     cue.clone(),
                     render_subtitle_cue_rgba_at_ms(cue, spec.time_ms, spec.width, spec.height)?,
@@ -172,32 +188,21 @@ impl ActiveSources {
                         })?;
                     self.images.insert(key.clone(), img);
                 }
-            } else {
-                #[cfg(unix)]
-                if source.speed_ramp.is_none() {
-                    let rate = plan.rational_fps();
-                    let (start, end) =
-                        source
-                            .effective_frame_range_rational(rate)
-                            .unwrap_or_else(|| {
-                                let start = rate.time_ms_to_frame(source.start_ms);
-                                (
-                                    start,
-                                    start + rate.duration_ms_to_frame_count(source.duration_ms),
-                                )
-                            });
-                    let len = end.saturating_sub(start).max(1);
-                    let index = spec.frame_index.saturating_sub(start).min(len - 1);
-                    let rdr = match self.videos.entry(key.clone()) {
-                        std::collections::btree_map::Entry::Vacant(v) => {
-                            v.insert(VideoReader::open(ffmpeg, source, rate, len)?)
-                        }
-                        std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
-                    };
-                    if rdr.next <= index {
-                        let image=rdr.read(index).map_err(|e|TimelineError::Export(format!("動画 {} の {index} コマ目を読み込めません。素材の長さと形式を確認してください: {e}",layer.source_path)))?;
-                        self.images.insert(key.clone(), (Arc::new(image), true));
+                continue;
+            }
+
+            // 速度変化がある場合は通常のシーク描画で指定時刻を評価する。
+            #[cfg(unix)]
+            if source.speed_ramp.is_none() {
+                let reader = match self.videos.entry(key.clone()) {
+                    std::collections::btree_map::Entry::Vacant(v) => {
+                        v.insert(VideoReader::open(_ffmpeg, source, plan.rational_fps())?)
                     }
+                    std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+                };
+                if let Some(image) = reader.for_frame(spec.frame_index, source)? {
+                    let opaque = image.pixels().all(|px| px[3] == 255);
+                    self.images.insert(key.clone(), (Arc::new(image), opaque));
                 }
             }
         }
@@ -211,18 +216,26 @@ struct VideoReader {
     width: u32,
     height: u32,
     next: u64,
+    start: u64,
+    count: u64,
     _guard: crate::shared::observability::FfmpegProcessGuard,
 }
 #[cfg(unix)]
 impl VideoReader {
     fn open(
         ffmpeg: &Path,
-        source: &crate::features::timeline::domain::VideoLayerPlan,
-        rate: crate::features::timeline::domain::RationalFps,
-        len: u64,
+        source: &VideoLayerPlan,
+        rate: RationalFps,
     ) -> Result<Self, TimelineError> {
         use super::super::smooth_zoom_renderer::{
             probe_video_dimensions_for_matte, spawn_video_decoder_for_matte,
+        };
+        let (start, count) = match source.effective_frame_range_rational(rate) {
+            Some((start, end)) => (start, end.saturating_sub(start).max(1)),
+            None => (
+                rate.time_ms_to_frame(source.start_ms),
+                rate.duration_ms_to_frame_count(source.duration_ms),
+            ),
         };
         let (width, height) =
             probe_video_dimensions_for_matte(ffmpeg, &source.source_path, source.source_in_ms)
@@ -231,25 +244,57 @@ impl VideoReader {
             ffmpeg,
             source,
             rate,
-            len.min(u64::from(u32::MAX)) as u32,
+            u32::try_from(count)
+                .map_err(|_| TimelineError::Export("動画のコマ数が上限を超えています".into()))?,
         )
         .map_err(TimelineError::Export)?;
         Ok(Self {
             child,
             width,
             height,
+            start,
+            count,
             next: 0,
             _guard: guard,
         })
     }
-    fn read(&mut self, index: u64) -> std::io::Result<RgbaImage> {
+    fn for_frame(
+        &mut self,
+        frame: u64,
+        source: &VideoLayerPlan,
+    ) -> Result<Option<RgbaImage>, TimelineError> {
+        let index = frame.saturating_sub(self.start).min(self.count - 1);
+        // 切替演出で末尾が保持されている間は直前の画を使う。
+        if index < self.next {
+            return Ok(None);
+        }
         let mut image = RgbaImage::new(self.width, self.height);
         let output = self.child.stdout.as_mut().expect("piped stdout");
         while self.next <= index {
-            output.read_exact(image.as_mut())?;
+            output.read_exact(image.as_mut()).map_err(|e| {
+                TimelineError::Export(format!(
+                    "動画 {} の {} コマ目を読み込めません。素材の長さと形式を確認してください: {e}",
+                    source.source_path, self.next
+                ))
+            })?;
             self.next += 1;
         }
-        Ok(image)
+        // 指定コマ数を読み切っても、デコード失敗を完了として公開しない。
+        if self.next == self.count {
+            let status = self.child.wait().map_err(|e| {
+                TimelineError::Export(format!(
+                    "動画 {} の終了確認に失敗しました: {e}",
+                    source.source_path
+                ))
+            })?;
+            if !status.success() {
+                return Err(TimelineError::Export(format!(
+                    "動画 {} の読み込みが異常終了しました（{status}）。素材を確認してください。",
+                    source.source_path
+                )));
+            }
+        }
+        Ok(Some(image))
     }
 }
 #[cfg(unix)]
