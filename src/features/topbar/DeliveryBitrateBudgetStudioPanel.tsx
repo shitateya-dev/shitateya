@@ -273,6 +273,18 @@ export function DeliveryBitrateBudgetStudioPanel({
     return false;
   }, []);
 
+  // Unified guard for all <button> controls: NO onKeyUp clear so Space (keydown -> keyup -> click) stays blocked
+  const buttonGuard = (locked: boolean, action: () => void) => ({
+    onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => handleControlKeyDown(e, locked),
+    onBlur: (e: React.FocusEvent<HTMLButtonElement>) => clearBlockedKeyTarget(e.currentTarget),
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) =>
+      clearBlockedKeyTarget(e.currentTarget),
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(e.currentTarget) || locked) return;
+      action();
+    },
+  });
+
   const showError = useCallback((msg: string) => {
     setFeedback(null);
     setLocalError(msg);
@@ -723,14 +735,7 @@ export function DeliveryBitrateBudgetStudioPanel({
         disabled={disabled}
         aria-expanded={open}
         aria-controls={bodyId}
-        onKeyDown={(e) => handleControlKeyDown(e, disabled)}
-        onKeyUp={(e) => clearBlockedKeyTarget(e.currentTarget)}
-        onBlur={(e) => clearBlockedKeyTarget(e.currentTarget)}
-        onPointerDown={(e) => clearBlockedKeyTarget(e.currentTarget)}
-        onClick={(e) => {
-          if (consumeBlockedKeyClick(e.currentTarget)) return;
-          handleToggleOpen();
-        }}
+        {...buttonGuard(disabled, handleToggleOpen)}
         className={`flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
@@ -766,17 +771,12 @@ export function DeliveryBitrateBudgetStudioPanel({
               type="button"
               data-testid="dbb-clear-quarantine-btn"
               disabled={disabled}
-              onKeyDown={(e) => handleControlKeyDown(e, disabled)}
-              onKeyUp={(e) => clearBlockedKeyTarget(e.currentTarget)}
-              onBlur={(e) => clearBlockedKeyTarget(e.currentTarget)}
-              onPointerDown={(e) => clearBlockedKeyTarget(e.currentTarget)}
-              onClick={(e) => {
-                if (consumeBlockedKeyClick(e.currentTarget) || disabled) return;
+              {...buttonGuard(disabled, () =>
                 setConfirmState({
                   kind: "clear_quarantine",
                   isTopLevel: snapshot.storageCorrupted,
-                });
-              }}
+                }),
+              )}
               className={`shrink-0 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-semibold text-[var(--btn-danger-fg)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               隔離を解除
@@ -821,7 +821,7 @@ export function DeliveryBitrateBudgetStudioPanel({
             <button
               type="button"
               data-testid="dbb-confirm-cancel-btn"
-              onClick={() => setConfirmState(null)}
+              {...buttonGuard(false, () => setConfirmState(null))}
               className="h-[26px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               キャンセル
@@ -830,14 +830,7 @@ export function DeliveryBitrateBudgetStudioPanel({
               type="button"
               data-testid="dbb-confirm-ok-btn"
               disabled={disabled}
-              onKeyDown={(e) => handleControlKeyDown(e, disabled)}
-              onKeyUp={(e) => clearBlockedKeyTarget(e.currentTarget)}
-              onBlur={(e) => clearBlockedKeyTarget(e.currentTarget)}
-              onPointerDown={(e) => clearBlockedKeyTarget(e.currentTarget)}
-              onClick={(e) => {
-                if (consumeBlockedKeyClick(e.currentTarget) || disabled) return;
-                handleConfirmExecute();
-              }}
+              {...buttonGuard(disabled, handleConfirmExecute)}
               className={`h-[26px] rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 ${DISABLED_BTN_CLASS}`}
             >
               実行する
@@ -894,7 +887,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-undo-btn"
                 disabled={isActionLocked || snapshot.undoCount === 0}
-                onClick={handleUndo}
+                {...buttonGuard(isActionLocked || snapshot.undoCount === 0, handleUndo)}
                 className={`inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 <Undo2 className="h-3 w-3" />
@@ -904,7 +897,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-redo-btn"
                 disabled={isActionLocked || snapshot.redoCount === 0}
-                onClick={handleRedo}
+                {...buttonGuard(isActionLocked || snapshot.redoCount === 0, handleRedo)}
                 className={`inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 <Redo2 className="h-3 w-3" />
@@ -914,7 +907,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-reset-btn"
                 disabled={isActionLocked}
-                onClick={() => setConfirmState({ kind: "reset" })}
+                {...buttonGuard(isActionLocked, () => setConfirmState({ kind: "reset" }))}
                 className={`inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 <RotateCcw className="h-3 w-3" />
@@ -938,7 +931,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                     data-testid={`dbb-profile-${p.id}`}
                     aria-pressed={active}
                     disabled={isActionLocked}
-                    onClick={() => handleSelectProfile(p.id)}
+                    {...buttonGuard(isActionLocked, () => handleSelectProfile(p.id))}
                     className={`rounded-[3px] border px-2 py-1.5 text-left ${
                       active
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -971,7 +964,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                   aria-pressed={config.sampleId === s.id}
                   disabled={isActionLocked}
                   title={s.description}
-                  onClick={() => handleSelectSample(s.id)}
+                  {...buttonGuard(isActionLocked, () => handleSelectSample(s.id))}
                   className={`rounded-[3px] border px-2 py-1 text-[10px] font-medium ${
                     config.sampleId === s.id
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
@@ -1544,7 +1537,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-export-json-btn"
                 disabled={isActionLocked}
-                onClick={() => handleExportFormat("json")}
+                {...buttonGuard(isActionLocked, () => handleExportFormat("json"))}
                 className={`inline-flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 <FileJson className="h-3 w-3" />
@@ -1554,7 +1547,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-export-csv-btn"
                 disabled={isActionLocked}
-                onClick={() => handleExportFormat("csv")}
+                {...buttonGuard(isActionLocked, () => handleExportFormat("csv"))}
                 className={`inline-flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 <FileSpreadsheet className="h-3 w-3" />
@@ -1564,7 +1557,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-export-md-btn"
                 disabled={isActionLocked}
-                onClick={() => handleExportFormat("md")}
+                {...buttonGuard(isActionLocked, () => handleExportFormat("md"))}
                 className={`inline-flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 <FileText className="h-3 w-3" />
@@ -1574,7 +1567,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-export-svg-size-btn"
                 disabled={isActionLocked}
-                onClick={() => handleExportFormat("svg_size")}
+                {...buttonGuard(isActionLocked, () => handleExportFormat("svg_size"))}
                 className={`inline-flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 <FileCode2 className="h-3 w-3" />
@@ -1584,7 +1577,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-export-svg-quality-btn"
                 disabled={isActionLocked}
-                onClick={() => handleExportFormat("svg_quality")}
+                {...buttonGuard(isActionLocked, () => handleExportFormat("svg_quality"))}
                 className={`inline-flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 <Download className="h-3 w-3" />
@@ -1627,7 +1620,7 @@ export function DeliveryBitrateBudgetStudioPanel({
                 type="button"
                 data-testid="dbb-import-json-btn"
                 disabled={isActionLocked}
-                onClick={handleRequestImportText}
+                {...buttonGuard(isActionLocked, handleRequestImportText)}
                 className={`h-[26px] shrink-0 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 取り込み

@@ -706,6 +706,35 @@ describe("Issue #1381: マルチプラットフォーム納品ビットレート
     deliveryBitrateBudgetActions.resetMemoryCacheForTests();
     expect(getDbbProjectSnapshot("healthy").storageCorrupted).toBe(false);
     expect(mockStore.data.has(DBB_QUARANTINE_STORAGE_KEY)).toBe(false);
+
+    // Regression: quarantine-only corruption preserves healthy non-quarantined scopes from main key
+    mockStore.data.set(DBB_STORAGE_KEY, JSON.stringify(mainPayload));
+    mockStore.data.set(DBB_QUARANTINE_STORAGE_KEY, "{broken-quar-only");
+    deliveryBitrateBudgetActions.resetMemoryCacheForTests();
+    const qOnlySnap = getDbbProjectSnapshot("healthy");
+    expect(qOnlySnap.mainCorrupted).toBe(false);
+    expect(qOnlySnap.quarantineCorrupted).toBe(true);
+    expect(deliveryBitrateBudgetActions.clearTopLevelCorruption("other").ok).toBe(true);
+    deliveryBitrateBudgetActions.resetMemoryCacheForTests();
+    expect(getDbbProjectSnapshot("healthy").config.profileId).toBe("tiktok_reels_vertical");
+
+    // Regression: transient getItem failure (!hydrated) -> clearTopLevelCorruption rejected without overwriting main key
+    const healthyRawBefore = mockStore.data.get(DBB_STORAGE_KEY);
+    deliveryBitrateBudgetActions.resetMemoryCacheForTests();
+    mockStore.setFailGet(true);
+    // Custom flaky storage: fail hydrate getItem (2 calls), then recover for prevRead
+    let getAttempts = 0;
+    const origGetItem = mockStore.storage.getItem.bind(mockStore.storage);
+    mockStore.setFailGet(false);
+    mockStore.storage.getItem = (k: string) => {
+      getAttempts += 1;
+      if (getAttempts <= 2) throw new Error("transient getItem error");
+      return origGetItem(k);
+    };
+    const unhydratedClear = deliveryBitrateBudgetActions.clearTopLevelCorruption("other");
+    mockStore.storage.getItem = origGetItem;
+    expect(unhydratedClear.ok).toBe(false);
+    expect(mockStore.data.get(DBB_STORAGE_KEY)).toBe(healthyRawBefore);
   });
 
   // ============================================================
@@ -892,6 +921,83 @@ describe("Issue #1381: マルチプラットフォーム納品ビットレート
       r1.emitLoad('{"stale":true}');
     });
     expect(container.findByTestId("dbb-confirm-dialog")).toBeNull();
+
+    // Button Space sequence guard: keydown(repeat) -> click stays blocked
+    const sampleBtn = container.findByTestId("dbb-sample-tiktok_short_pass");
+    expect(sampleBtn).not.toBeNull();
+    const sampleBtnProps = sampleBtn ? getReactProps(sampleBtn) : {};
+    let btnPrevented = false;
+    await act(async () => {
+      (sampleBtnProps.onKeyDown as (e: unknown) => void)?.({
+        key: " ",
+        repeat: true,
+        isComposing: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        currentTarget: sampleBtn,
+        preventDefault: () => {
+          btnPrevented = true;
+        },
+      });
+    });
+    expect(btnPrevented).toBe(false);
+    await act(async () => {
+      (sampleBtnProps.onClick as (e: unknown) => void)?.({
+        currentTarget: sampleBtn,
+      });
+    });
+    expect(getDbbProjectSnapshot("proj-ui").config.profileId).not.toBe("tiktok_reels_vertical");
+
+    // Confirmation modal same-batch double-click guard (WeakSet)
+    const resetSpy = vi.spyOn(deliveryBitrateBudgetActions, "resetScope");
+    await act(async () => {
+      resetBtn?.click();
+    });
+    const okBtn = container.findByTestId("dbb-confirm-ok-btn");
+    const okProps = okBtn ? getReactProps(okBtn) : {};
+    await act(async () => {
+      (okProps.onClick as (e: unknown) => void)?.({ currentTarget: okBtn });
+      (okProps.onClick as (e: unknown) => void)?.({ currentTarget: okBtn });
+    });
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+
+    // Invalid numeric input sets aria-invalid & aria-describedby; blob bad URL NOT revoked & alert preserved
+    const widthInput = container.findByTestId("dbb-input-width");
+    const widthProps = widthInput ? getReactProps(widthInput) : {};
+    await act(async () => {
+      (widthProps.onChange as (e: unknown) => void)?.({ target: { value: "10" } });
+    });
+    const freshWidthProps = getReactProps(container.findByTestId("dbb-input-width") as MiniElement);
+    await act(async () => {
+      (freshWidthProps.onBlur as () => void)?.();
+    });
+    const updatedWidth = container.findByTestId("dbb-input-width");
+    expect(updatedWidth?.getAttribute("aria-invalid")).toBe("true");
+    const descId = updatedWidth?.getAttribute("aria-describedby");
+    expect(descId).toBeTruthy();
+    const existingAlertText = container.findByTestId("dbb-alert-banner")?.textContent;
+    expect(existingAlertText).toBeTruthy();
+
+    const revokeSpy = vi.fn();
+    const createSpy = vi.fn(() => "javascript:alert(1)");
+    const origUrl = (globalThis as Record<string, unknown>).URL;
+    (globalThis as Record<string, unknown>).URL = {
+      createObjectURL: createSpy,
+      revokeObjectURL: revokeSpy,
+    };
+    const origUrlCtor = origUrl as { new (s: string): { protocol: string } } | undefined;
+    try {
+      const csvBtn = container.findByTestId("dbb-export-csv-btn");
+      await act(async () => {
+        csvBtn?.click();
+      });
+      expect(revokeSpy).not.toHaveBeenCalled();
+      expect(container.findByTestId("dbb-alert-banner")?.textContent).toBe(existingAlertText);
+    } finally {
+      if (origUrlCtor === undefined) delete (globalThis as Record<string, unknown>).URL;
+      else (globalThis as Record<string, unknown>).URL = origUrlCtor;
+    }
   });
 
   // ============================================================

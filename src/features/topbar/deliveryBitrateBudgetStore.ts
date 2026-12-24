@@ -423,6 +423,15 @@ function persistBothKeysWithRollback(
     return { ok: true, value: undefined };
   }
 
+  if (!hydrated) {
+    restoreMemoryState(prev);
+    emit();
+    return {
+      ok: false,
+      error: "保存領域の初期化が完了していないため、書き込みを中止し元データを保持しました。",
+    };
+  }
+
   // Reject early if prior read fails (never overwrite/remove blindly)
   const prevMainRead = readKeyRaw(storage, DBB_STORAGE_KEY);
   const prevQuarRead = readKeyRaw(storage, DBB_QUARANTINE_STORAGE_KEY);
@@ -727,9 +736,19 @@ export const deliveryBitrateBudgetActions = {
     hydrateFromStorage();
     const scopeKey = encodeProjectScopeKey(rawScopeKey);
     const prev = capturePrevState();
-    // Avoid deadlock when BOTH main & quarantine keys are corrupted: initialize fresh store
+    // Avoid deadlock when BOTH main & quarantine keys are corrupted.
+    // When only quarantine key is corrupted, preserve healthy non-quarantined scopes from main key.
     const nextBuckets = new Map<string, ScopeBucket>();
-    nextBuckets.set(scopeKey, createEmptyBucket());
+    if (!prev.mainCorrupted && prev.quarantineCorrupted) {
+      for (const [k, v] of prev.buckets.entries()) {
+        if (!v.quarantined) {
+          nextBuckets.set(k, cloneBucket(v));
+        }
+      }
+    }
+    if (!nextBuckets.has(scopeKey)) {
+      nextBuckets.set(scopeKey, createEmptyBucket());
+    }
     return persistBothKeysWithRollback(nextBuckets, prev, false, false);
   },
 
