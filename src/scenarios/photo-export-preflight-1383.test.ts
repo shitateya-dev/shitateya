@@ -492,17 +492,26 @@ function assertCleanSvgString(svg: string) {
     "<metadata",
     "href=",
     "xlink:href=",
+    "src=",
+    "formaction=",
     "style=",
     "javascript:",
     "vbscript:",
+    "data:",
     "<!DOCTYPE",
     "<!ENTITY",
   ];
   const lower = svg.toLowerCase();
   for (const tok of forbidden) {
-    expect(lower.includes(tok.toLowerCase())).toBe(false);
+    expect(lower.includes(tok.toLowerCase()), `Forbidden SVG token: ${tok}`).toBe(false);
   }
   expect(/\bon[a-z]+\s*=/i.test(svg)).toBe(false);
+  expect(
+    /(j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t|d\s*a\s*t\s*a)\s*:/i.test(
+      svg,
+    ),
+  ).toBe(false);
+  expect(/\b(var|url)\s*\(/i.test(svg)).toBe(false);
   for (let i = 0; i < svg.length; i += 1) {
     const c = svg.charCodeAt(i);
     const bad =
@@ -649,13 +658,20 @@ describe("PhotoExportPreflightStudio (Issue #1383)", () => {
       jobLabel:
         "file:///Users/alice/secret.psd =1+1 <script>alert(1)</script> https://example.com/v1.0",
     });
+    const svgPoisoned = evaluatePhotoExportPreflight({
+      ...createDefaultPreflightConfig(),
+      jobLabel:
+        "x onload=1 javascript:alert(1) var(--a) url(#b) href=c src=e formaction=f style=d data:text/html",
+    });
 
     const edgeSvg = buildSharpenEdgeProfileSvg(poisoned);
     const barSvg = buildFormatComparisonSvg(poisoned);
     const fullSvg = exportPreflightSvg(poisoned);
+    const attrSvg = exportPreflightSvg(svgPoisoned);
     assertCleanSvgString(edgeSvg);
     assertCleanSvgString(barSvg);
     assertCleanSvgString(fullSvg);
+    assertCleanSvgString(attrSvg);
     expect(fullSvg).not.toContain("/Users/alice");
 
     // Local path single-pass keeps https?://, v1.0, 1/2
@@ -818,23 +834,65 @@ describe("PhotoExportPreflightStudio (Issue #1383)", () => {
     expect(storage.data.get(PREFLIGHT_STORAGE_KEY)).toBe(prevRaw);
     storage.setItem = origSet;
 
-    // Both keys simultaneously corrupted -> deadlock-free clearTopLevelCorruption()
+    // External write preservation (no double rollback overwriting live prevRead)
+    __resetPreflightStoreForTests(false);
+    storage.data.clear();
+    hydratePreflightFromStorage(); // prevRawCache is null
+    const externalPayload = JSON.stringify({
+      format: PHOTO_EXPORT_FORMAT,
+      version: PHOTO_EXPORT_SCHEMA_VERSION,
+      entries: [[encodePreflightScopeKey("ext"), { config: base, undoStack: [], redoStack: [] }]],
+    });
+    storage.data.set(PREFLIGHT_STORAGE_KEY, externalPayload);
+    const origSet2 = storage.setItem.bind(storage);
+    storage.setItem = () => {
+      throw new Error("QuotaExceeded");
+    };
+    expect(commitPreflightConfig("projA", { ...base, usmAmountPct: 88 }).ok).toBe(false);
+    expect(storage.data.get(PREFLIGHT_STORAGE_KEY)).toBe(externalPayload);
+    storage.setItem = origSet2;
+
+    // prevRead failure early rejection
+    const origGet = storage.getItem.bind(storage);
+    storage.getItem = () => {
+      throw new Error("SecurityError");
+    };
+    expect(commitPreflightConfig("projA", { ...base, usmAmountPct: 66 }).ok).toBe(false);
+    storage.getItem = origGet;
+
+    // SecurityError recovery clears snapshotCache on re-hydrate
+    __resetPreflightStoreForTests(false);
+    storage.getItem = () => {
+      throw new Error("SecurityError");
+    };
+    expect(getPreflightSnapshot("projA").topLevelCorrupted).toBe(true);
+    storage.getItem = origGet;
+    __resetPreflightStoreForTests(false);
+    expect(getPreflightSnapshot("projA").topLevelCorrupted).toBe(false);
+
+    // clearScopeQuarantine refuses when topLevelCorrupted is true (does not wipe corrupt disk payload)
     __resetPreflightStoreForTests(false);
     storage.data.set(PREFLIGHT_STORAGE_KEY, "{broken");
     storage.data.set(PREFLIGHT_QUARANTINE_KEY, "{also_broken");
     hydratePreflightFromStorage();
     expect(getPreflightSnapshot("projA").topLevelCorrupted).toBe(true);
+    expect(clearScopeQuarantine("projA").ok).toBe(false);
+    expect(storage.data.get(PREFLIGHT_STORAGE_KEY)).toBe("{broken");
     expect(commitPreflightConfig("projA", { ...base, usmAmountPct: 12 }).ok).toBe(false);
 
-    // Silent remove failure rolls back cleanly without throwing
+    // removeItem exception + secondary rollback exception absorbed cleanly
     const origRemove = storage.removeItem.bind(storage);
     storage.removeItem = () => {
-      // silent drop
+      throw new Error("RemoveDenied");
+    };
+    storage.setItem = () => {
+      throw new Error("RestoreDenied");
     };
     const failedClear = clearTopLevelCorruption();
     expect(failedClear.ok).toBe(false);
     expect(getPreflightSnapshot("projA").topLevelCorrupted).toBe(true);
     storage.removeItem = origRemove;
+    storage.setItem = origSet2;
 
     // Real clear succeeds cleanly & re-hydrate stays clean
     expect(clearTopLevelCorruption().ok).toBe(true);
@@ -888,15 +946,19 @@ describe("PhotoExportPreflightStudio (Issue #1383)", () => {
       expect(toggle).not.toBeNull();
       if (toggle) {
         const prevented = fireReactKeyDown(toggle, {
-          key: "Enter",
+          key: " ",
           nativeEvent: { isComposing: true, keyCode: 229 },
         });
         expect(prevented).toBe(false);
-        act(() => fireReactClick(toggle));
+        // Even after keyup (Space order: keydown -> keyup -> click), blocked key is still consumed!
+        act(() => {
+          fireReactKeyUp(toggle);
+          fireReactClick(toggle);
+        });
         expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
         act(() => {
-          fireReactKeyUp(toggle);
+          toggle.blur();
           fireReactClick(toggle);
         });
         expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -916,9 +978,9 @@ describe("PhotoExportPreflightStudio (Issue #1383)", () => {
           dom.container.querySelector('[data-testid="photo-export-preflight-badge"]')?.textContent,
         ).toContain("PASS");
 
-        // Normal change works after keyup
+        // Normal change works after blur
         act(() => {
-          fireReactKeyUp(sampleSelect);
+          sampleSelect.blur();
           fireReactChange(sampleSelect, "gps_leak_adobe_web_fail");
         });
         expect(
@@ -961,48 +1023,151 @@ describe("PhotoExportPreflightStudio (Issue #1383)", () => {
         dom.container.querySelector('[data-testid="photo-export-preflight-badge"]')?.textContent,
       ).toContain("PASS");
 
-      // 5. Quarantine banner ALWAYS visible even when collapsed & parent disabled={true}
-      __resetPreflightStoreForTests(false);
-      storage.data.set(PREFLIGHT_STORAGE_KEY, "{corrupt");
-      dom.render(
-        createElement(PhotoExportPreflightStudioPanel, {
-          projectId: "ui-p1",
-          disabled: true,
-          defaultOpen: false,
-        }),
+      // 5. FileReader: 0B reject, >1 MiB reject, generation race (A -> B), self-abort
+      const createdReaders: Array<{
+        result: string | ArrayBuffer | null;
+        onload: (() => void) | null;
+        onerror: (() => void) | null;
+        onabort: (() => void) | null;
+        onloadend: (() => void) | null;
+        aborted: boolean;
+      }> = [];
+      class FakeFileReader {
+        result: string | ArrayBuffer | null = null;
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        onloadend: (() => void) | null = null;
+        aborted = false;
+        constructor() {
+          createdReaders.push(this);
+        }
+        abort() {
+          this.aborted = true;
+          this.onabort?.();
+          this.onloadend?.();
+        }
+        readAsText(_file: Blob) {}
+      }
+      const origFileReader = globalThis.FileReader;
+      globalThis.FileReader = FakeFileReader as unknown as typeof FileReader;
+      const fileInput = dom.container.querySelector(
+        '[data-testid="photo-export-preflight-file-input"]',
       );
-      expect(
-        dom.container.querySelector('[data-testid="photo-export-preflight-quarantine-banner"]'),
-      ).not.toBeNull();
-      expect(dom.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
-      const qBtn = dom.container.querySelector(
-        '[data-testid="photo-export-preflight-quarantine-clear-btn"]',
-      );
-      expect(qBtn?.hasAttribute("disabled")).toBe(true);
+      expect(fileInput).not.toBeNull();
+      if (fileInput) {
+        // 0 B rejected before creating FileReader
+        fileInput.files = [{ size: 0, name: "empty.json" } as unknown as File];
+        act(() => fireReactChange(fileInput, ""));
+        expect(createdReaders).toHaveLength(0);
+        expect(dom.container.querySelector('[role="alert"]')?.textContent).toContain("0 B");
 
-      // 6. Invalid blob URL never calls click() or revokeObjectURL()
-      __resetPreflightStoreForTests(false);
-      storage.data.clear();
+        // > 1 MiB rejected before creating FileReader
+        fileInput.files = [{ size: PACK_MAX_UTF8_BYTES + 1, name: "huge.json" } as unknown as File];
+        act(() => fireReactChange(fileInput, ""));
+        expect(createdReaders).toHaveLength(0);
+
+        // Start read A then read B -> A aborted silently & stale onload ignored
+        fileInput.files = [{ size: 128, name: "a.json" } as unknown as File];
+        act(() => fireReactChange(fileInput, ""));
+        fileInput.files = [{ size: 128, name: "b.json" } as unknown as File];
+        act(() => fireReactChange(fileInput, ""));
+        expect(createdReaders).toHaveLength(2);
+        expect(createdReaders[0].aborted).toBe(true);
+        const failJson = exportPreflightJson(
+          evaluatePhotoExportPreflight(EXPORT_SAMPLE_PRESETS[5].config),
+        );
+        createdReaders[0].result = failJson;
+        act(() => {
+          createdReaders[0].onload?.();
+        });
+        expect(
+          dom.container.querySelector('[data-testid="photo-export-preflight-badge"]')?.textContent,
+        ).toContain("PASS");
+
+        // B completes validly -> applies FAIL sample
+        createdReaders[1].result = failJson;
+        act(() => {
+          createdReaders[1].onload?.();
+          createdReaders[1].onloadend?.();
+        });
+        expect(
+          dom.container.querySelector('[data-testid="photo-export-preflight-badge"]')?.textContent,
+        ).toContain("FAIL");
+      }
+      globalThis.FileReader = origFileReader;
+
+      // 6. Invalid blob URL never calls click() or revokeObjectURL(), and never overwrites existing alert
       const origCreateUrl = URL.createObjectURL;
       const origRevokeUrl = URL.revokeObjectURL;
       const revokeSpy = vi.fn();
+      const clickSpy = vi.fn();
+      dom.doc.onClickHook = (el) => {
+        if (el.tagName === "A") clickSpy();
+      };
+      // Trigger an existing alert first (empty 0B file)
+      if (fileInput) {
+        fileInput.files = [{ size: 0, name: "e.json" } as unknown as File];
+        act(() => fireReactChange(fileInput, ""));
+      }
+      const existingAlert = dom.container.querySelector('[role="alert"]')?.textContent;
+      expect(existingAlert).toContain("0 B");
+
       URL.createObjectURL = () => "javascript:alert(1)";
       URL.revokeObjectURL = revokeSpy;
-      dom.render(
-        createElement(PhotoExportPreflightStudioPanel, {
-          projectId: "ui-p2",
-          defaultOpen: true,
-        }),
-      );
       const exportJsonBtn = dom.container.querySelector(
         '[data-testid="photo-export-preflight-export-json"]',
       );
       act(() => {
         if (exportJsonBtn) fireReactClick(exportJsonBtn);
       });
+      expect(clickSpy).not.toHaveBeenCalled();
       expect(revokeSpy).not.toHaveBeenCalled();
+      expect(dom.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe(existingAlert);
+
+      // Valid blob URL clicks anchor & revokes cleanly on unmount
+      URL.createObjectURL = () => "blob:https://shitateya.local/test-1";
+      act(() => {
+        if (exportJsonBtn) fireReactClick(exportJsonBtn);
+      });
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      dom.doc.onClickHook = null;
       URL.createObjectURL = origCreateUrl;
       URL.revokeObjectURL = origRevokeUrl;
+
+      // 7. Quarantine banner ALWAYS visible on a FRESH collapsed mount even when disabled={true}
+      const domCollapsed = setupDomHarness();
+      try {
+        __resetPreflightStoreForTests(false);
+        storage.data.set(PREFLIGHT_STORAGE_KEY, "{corrupt");
+        domCollapsed.render(
+          createElement(PhotoExportPreflightStudioPanel, {
+            projectId: "ui-p-collapsed",
+            disabled: true,
+            defaultOpen: false,
+          }),
+        );
+        const colToggle = domCollapsed.container.querySelector(
+          '[data-testid="photo-export-preflight-toggle"]',
+        );
+        expect(colToggle?.getAttribute("aria-expanded")).toBe("false");
+        expect(
+          domCollapsed.container.querySelector('[data-testid="photo-export-preflight-body"]'),
+        ).toBeNull();
+        expect(
+          domCollapsed.container.querySelector(
+            '[data-testid="photo-export-preflight-quarantine-banner"]',
+          ),
+        ).not.toBeNull();
+        expect(domCollapsed.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+        const qBtn = domCollapsed.container.querySelector(
+          '[data-testid="photo-export-preflight-quarantine-clear-btn"]',
+        );
+        expect(qBtn?.hasAttribute("disabled")).toBe(true);
+      } finally {
+        domCollapsed.cleanup();
+      }
 
       // Ensure zero act(...) warnings
       const actWarns = stderrSpy.mock.calls.filter((args) =>

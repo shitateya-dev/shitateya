@@ -1593,8 +1593,25 @@ function stripXmlInvalidChars(input: string): string {
   return out;
 }
 
+function neutralizeSvgForbiddenTokens(input: string): string {
+  return input
+    .replace(/<!\s*(DOCTYPE|ENTITY)/gi, "[BLOCKED]")
+    .replace(
+      /<\s*\/?\s*(script|foreignobject|image|feimage|use|style|animate|set|metadata|clippath)\b/gi,
+      "[BLOCKED]",
+    )
+    .replace(
+      /(j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t|d\s*a\s*t\s*a)\s*:/gi,
+      "$1_",
+    )
+    .replace(/\b(var|url)\s*\(/gi, "$1_")
+    .replace(/\b(xlink\s*:\s*href|href|src|formaction|style|on[a-z]+)\s*=/gi, "$1_");
+}
+
 export function escapeXml(raw: string): string {
-  const cleaned = stripXmlInvalidChars(escapeQuarantinedToken(stripLocalPathsSinglePass(raw)));
+  const cleaned = neutralizeSvgForbiddenTokens(
+    stripXmlInvalidChars(escapeQuarantinedToken(stripLocalPathsSinglePass(raw))),
+  );
   return cleaned
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

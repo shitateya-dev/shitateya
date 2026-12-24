@@ -249,6 +249,7 @@ let prevRawCache: { normal: string | null; quarantine: string | null } = {
 let buckets = new Map<string, PreflightBucket>();
 let quarantinedScopes = new Map<string, PreflightQuarantineEntry>();
 let snapshotCache = new Map<string, PreflightSnapshot>();
+const serverSnapshotCache = new Map<string, PreflightSnapshot>();
 const listeners = new Set<() => void>();
 
 function clearSnapshotCache(): void {
@@ -354,15 +355,13 @@ function captureRollbackFrame(): RollbackFrame {
   };
 }
 
-function applyRollbackFrame(frame: RollbackFrame, restoreStorage: boolean): void {
+function applyRollbackFrame(frame: RollbackFrame): void {
+  // Storage restoration is performed exactly once against live prevRead inside persistBothKeysWithReadback.
   buckets = frame.buckets;
   quarantinedScopes = frame.quarantinedScopes;
   topLevelCorrupted = frame.topLevelCorrupted;
   lastError = frame.lastError;
   prevRawCache = frame.prevRawCache;
-  if (restoreStorage) {
-    restoreStorageBestEffort(frame.prevRawCache);
-  }
 }
 
 function persistBothKeysWithReadback(
@@ -639,22 +638,31 @@ export function subscribePreflightStore(listener: () => void): () => void {
   };
 }
 
+function getServerPreflightSnapshot(projectId?: string | null): PreflightSnapshot {
+  const scopeKey = encodePreflightScopeKey(projectId);
+  const existing = serverSnapshotCache.get(scopeKey);
+  if (existing) return existing;
+  const snap: PreflightSnapshot = {
+    scopeKey,
+    hydrated: false,
+    config: createDefaultPreflightConfig(),
+    undoCount: 0,
+    redoCount: 0,
+    canUndo: false,
+    canRedo: false,
+    scopeQuarantined: false,
+    topLevelCorrupted: false,
+    lastError: null,
+  };
+  serverSnapshotCache.set(scopeKey, snap);
+  return snap;
+}
+
 export function usePhotoExportPreflightSnapshot(projectId?: string | null): PreflightSnapshot {
   return useSyncExternalStore(
     subscribePreflightStore,
     () => getPreflightSnapshot(projectId),
-    () => ({
-      scopeKey: encodePreflightScopeKey(projectId),
-      hydrated: false,
-      config: createDefaultPreflightConfig(),
-      undoCount: 0,
-      redoCount: 0,
-      canUndo: false,
-      canRedo: false,
-      scopeQuarantined: false,
-      topLevelCorrupted: false,
-      lastError: null,
-    }),
+    () => getServerPreflightSnapshot(projectId),
   );
 }
 
@@ -707,7 +715,7 @@ export function commitPreflightConfig(
     buildNextQuarantineSerialized(),
   );
   if (!write.ok) {
-    applyRollbackFrame(frame, write.wrote);
+    applyRollbackFrame(frame);
     notify();
     return { ok: false, changed: false, error: write.error };
   }
@@ -746,7 +754,7 @@ export function undoPreflightConfig(projectId?: string | null): PreflightActionR
     buildNextQuarantineSerialized(),
   );
   if (!write.ok) {
-    applyRollbackFrame(frame, write.wrote);
+    applyRollbackFrame(frame);
     notify();
     return { ok: false, changed: false, error: write.error };
   }
@@ -785,7 +793,7 @@ export function redoPreflightConfig(projectId?: string | null): PreflightActionR
     buildNextQuarantineSerialized(),
   );
   if (!write.ok) {
-    applyRollbackFrame(frame, write.wrote);
+    applyRollbackFrame(frame);
     notify();
     return { ok: false, changed: false, error: write.error };
   }
@@ -795,7 +803,11 @@ export function redoPreflightConfig(projectId?: string | null): PreflightActionR
 
 export function clearScopeQuarantine(projectId?: string | null): PreflightActionResult {
   if (!isHydrated) return { ok: false, changed: false, error: UNHYDRATED_ERROR };
+  if (topLevelCorrupted) return { ok: false, changed: false, error: TOP_LEVEL_CORRUPT_REASON };
   const scopeKey = encodePreflightScopeKey(projectId);
+  if (!quarantinedScopes.has(scopeKey)) {
+    return { ok: true, changed: false, error: null };
+  }
   const frame = captureRollbackFrame();
   quarantinedScopes.delete(scopeKey);
   buckets.set(scopeKey, {
@@ -810,7 +822,7 @@ export function clearScopeQuarantine(projectId?: string | null): PreflightAction
     buildNextQuarantineSerialized(),
   );
   if (!write.ok) {
-    applyRollbackFrame(frame, write.wrote);
+    applyRollbackFrame(frame);
     notify();
     return { ok: false, changed: false, error: write.error };
   }
@@ -832,7 +844,7 @@ export function clearTopLevelCorruption(): PreflightActionResult {
 
   const write = persistBothKeysWithReadback(null, null, true);
   if (!write.ok) {
-    applyRollbackFrame(frame, write.wrote);
+    applyRollbackFrame(frame);
     notify();
     return { ok: false, changed: false, error: write.error };
   }

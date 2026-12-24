@@ -110,6 +110,7 @@ function sanitizeDownloadFilename(name: string): string {
   const cleaned = name
     .replace(/[\\/:*?"<>|]/g, "_")
     .replace(/[\r\n\t]/g, "")
+    .replace(/^\.+|\.+$/g, "")
     .trim();
   return cleaned.length > 0 ? cleaned.slice(0, 80) : "photo-export-preflight";
 }
@@ -417,7 +418,7 @@ export function PhotoExportPreflightStudioPanel({
         url = URL.createObjectURL(blob);
         if (!isValidBlobDownloadUrl(url)) {
           // Do NOT call click() or revokeObjectURL() on invalid URL; preserve existing alert
-          setStatusMsg("ダウンロード用 URL の検証に失敗しました。");
+          setOpError((prev) => prev ?? "ダウンロード用 URL の検証に失敗しました。");
           return;
         }
         urlValid = true;
@@ -646,8 +647,8 @@ export function PhotoExportPreflightStudioPanel({
   const maxEstKiB = Math.max(1, ...evaluation.formatEstimates.map((f) => f.estimatedKiB));
 
   const guardedButtonProps = {
+    // Do NOT clear on keyup: browsers fire keydown -> keyup -> click for Space on <button>.
     onKeyDown: handleGuardKeyDown,
-    onKeyUp: clearBlockedKey,
     onBlur: clearBlockedKey,
     onPointerDown: clearBlockedKey,
   };
@@ -1256,7 +1257,10 @@ export function PhotoExportPreflightStudioPanel({
                 );
               })}
               <text x="4" y="108" fill="var(--text-muted)" fontSize="10">
-                色域カバー率: {evaluation.gamutCoveragePct.toFixed(1)}%
+                色域 {evaluation.gamutCoveragePct.toFixed(1)}% /{" "}
+                {evaluation.selectedFormatEstimate.reductionPct >= 0
+                  ? `削減 ${evaluation.selectedFormatEstimate.reductionPct.toFixed(1)}%`
+                  : `増加 ${Math.abs(evaluation.selectedFormatEstimate.reductionPct).toFixed(1)}%`}
               </text>
             </svg>
           </div>
