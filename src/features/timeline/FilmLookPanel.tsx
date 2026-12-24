@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { FilmHalationWeaveStudioPanel } from "./FilmHalationWeaveStudioPanel";
 import {
   areFilmLookSpecsEqual,
   buildFilmLookPresetSpec,
@@ -1035,6 +1036,8 @@ export function FilmLookPanel({
           </div>
         )}
       </div>
+
+      <FilmHalationWeaveStudioPanel scopeKey={clipScopeKey} disabled={disabled} />
     </div>
   );
 }
