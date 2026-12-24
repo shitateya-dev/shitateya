@@ -189,7 +189,9 @@ fn s1_sandbox_operators_short_circuit_math_and_error_rejection() {
         "posterizeTime(12); ",
         "posterizeTime(12); 1; 2",
         "posterizeTime(time); 1",
-        "posterizeTime(12); posterizeTime(6); time",
+        "posterizeTime(12); posterizeTime(6)",
+        "posterizeTime(12); 1 + posterizeTime(6)",
+        "tan(pi / 2)",
     ];
     for expr in &invalid_cases {
         let spec = ExpressionSequenceSpec {
@@ -205,6 +207,33 @@ fn s1_sandbox_operators_short_circuit_math_and_error_rejection() {
             "expected error for expression: {expr:?}"
         );
     }
+
+    // 比較演算子と単項 !
+    let res_cmp = eval_seq(
+        "(1 < 2) + (2 <= 2) + (3 > 2) + (3 >= 3) + (4 == 4) + (4 != 5) + (!0) + (!5)",
+        24.0,
+        1,
+        &[],
+        None,
+    );
+    assert_eq!(res_cmp.values[0], 7.0);
+
+    // B1: 二項演算子連鎖・関数+二項ネストのパース時深さ検査 (32 OK / 33 ERR)
+    let chain_32 = std::iter::repeat_n("1", MAX_EXPRESSION_DEPTH + 1)
+        .collect::<Vec<_>>()
+        .join("+");
+    let compiled_32 = compile_expression(&chain_32).expect("depth 32 chain should compile");
+    assert_eq!(compiled_32.max_depth(), MAX_EXPRESSION_DEPTH);
+    let chain_33 = std::iter::repeat_n("1", MAX_EXPRESSION_DEPTH + 2)
+        .collect::<Vec<_>>()
+        .join("+");
+    assert!(compile_expression(&chain_33).is_err());
+    let sin_32_plus_bin = format!(
+        "{}(1 + 2){}",
+        "sin(".repeat(MAX_EXPRESSION_DEPTH),
+        ")".repeat(MAX_EXPRESSION_DEPTH)
+    );
+    assert!(compile_expression(&sin_32_plus_bin).is_err());
 
     // 入れ子深さ上限 (32 OK / 33 ERR)
     let depth_ok = format!(
@@ -342,6 +371,14 @@ fn s2_wiggle_bounds_amplitude_utilization_frequency_octaves_continuity_and_seed(
         "wiggle(1, 5, 1, 1.5)",
         "wiggle(1, 5, 1, 9007199254740993)",
         "wiggle(1, 5, 1, -9007199254740993)",
+        "wiggle(1, 5, 1, 9007199254740993.0)",
+        "wiggle(1, 5, 1, 9.007199254740993e15)",
+        "wiggle(1, 5, 1, --9007199254740993)",
+        "wiggle(1, 5, 1, +-9007199254740993)",
+        "wiggle(1, 5, 1, 9007199254740993 + 0)",
+        "wiggle(1, 5, 1, 1 ? 9007199254740993 : 0)",
+        "wiggle(1, 5, 1, 9007199254740992 + 1)",
+        "wiggle(1, 5, 1, pow(2, 53) + 1)",
     ] {
         let spec = ExpressionSequenceSpec {
             expression: bad,
@@ -356,6 +393,31 @@ fn s2_wiggle_bounds_amplitude_utilization_frequency_octaves_continuity_and_seed(
             "expected error for {bad}"
         );
     }
+    // 短絡未到達分岐の超過リテラルは安全にスキップ、境界ちょうど ±2^53 は受理
+    assert_eq!(
+        eval_seq(
+            "wiggle(1, 5, 1, 0 ? 9007199254740993 : 42)",
+            24.0,
+            2,
+            &[],
+            None
+        )
+        .values
+        .len(),
+        2
+    );
+    assert_eq!(
+        eval_seq("wiggle(1, 5, 1, 9007199254740992)", 24.0, 2, &[], None)
+            .values
+            .len(),
+        2
+    );
+    assert_eq!(
+        eval_seq("wiggle(1, 5, 1, -9007199254740992)", 24.0, 2, &[], None)
+            .values
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -500,6 +562,45 @@ fn s3_loop_out_four_modes_posterize_time_and_smooth() {
     let const_kfs = [linear_kf(0.0, 5.0), linear_kf(2.0, 5.0)];
     let sm_const = eval_seq("smooth(0.5, 5)", 10.0, 20, &const_kfs, None);
     assert!(sm_const.values.iter().all(|&v| (v - 5.0).abs() < 1e-12));
+
+    // B3: 複数区間＋重複時刻（EaseInOut）で後方値が補間と loopOut("continue") に反映されること
+    let kfs_dup = [
+        ExpressionKeyframe {
+            time_sec: 0.0,
+            value: 0.0,
+            easing: EasingKind::EaseInOut,
+        },
+        ExpressionKeyframe {
+            time_sec: 1.0,
+            value: 10.0,
+            easing: EasingKind::EaseInOut,
+        },
+        ExpressionKeyframe {
+            time_sec: 1.0,
+            value: 50.0,
+            easing: EasingKind::EaseInOut,
+        },
+    ];
+    let dup_val = eval_seq("value", 2.0, 3, &kfs_dup, None);
+    assert!(
+        (dup_val.values[1] - 25.0).abs() < 1e-12,
+        "expected 25.0 at t=0.5, got {}",
+        dup_val.values[1]
+    );
+    let dup_cont = eval_seq("loopOut(\"continue\")", 2.0, 5, &kfs_dup, None);
+    assert!(
+        (dup_cont.values[4] - 50.0).abs() < 0.05,
+        "duplicate keyframe slope must not explode, got {}",
+        dup_cont.values[4]
+    );
+
+    // 省略形 loopOut() == loopOut("cycle"), smooth(0.2)
+    assert_eq!(
+        eval_seq("loopOut()", 4.0, 15, &kfs_unsorted, None).values,
+        cyc.values
+    );
+    let sm_default = eval_seq("smooth(0.2)", 20.0, 40, &step_kfs, None);
+    assert_eq!(sm_default.values[0], 0.0);
 
     // 不正引数拒否
     for bad in [
@@ -715,6 +816,26 @@ fn s4_audio_three_band_separation_stereo_low_sr_onset_and_expression_link() {
     .unwrap();
     assert_eq!(env_short.len(), 30);
     assert!(env_short[29].level < env_short[5].level * 0.2);
+
+    // N3: 音声長がフレーム途中で終了する部分フレームの厳密ゼロ埋め（RMS 跳ね上がり防止）
+    let partial_samples = 1_600 + 2;
+    let partial_pcm = vec![0.8_f32; partial_samples];
+    let env_partial = analyze_audio_reactive_envelopes(&AudioReactiveInput {
+        samples: &partial_pcm,
+        channels: 1,
+        sample_rate: sr,
+        fps,
+        frame_count: 4,
+        attack_ms: None,
+        release_ms: None,
+    })
+    .unwrap();
+    assert_audio_all_clean(&env_partial, "partial_frame");
+    assert_eq!(
+        env_partial[1].onset, 0.0,
+        "partial trailing frame must not trigger spurious onset: {:?}",
+        env_partial[1]
+    );
 
     let long_pcm = synth_tone_pulse(100.0, sr, 2.0, 0.0, 2.0, 0.8);
     let env_long = analyze_audio_reactive_envelopes(&AudioReactiveInput {

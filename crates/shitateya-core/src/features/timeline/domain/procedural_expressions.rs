@@ -581,13 +581,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, TimelineError> {
                     TimelineError::InvalidSpec(format!("Invalid numeric literal: '{raw}'"))
                 })?;
                 let clean = sanitize_f64(parsed, &format!("literal '{raw}'"))?;
-                let exceeds_safe_int = if !seen_dot && !raw.contains(['e', 'E']) {
-                    raw.parse::<u128>()
-                        .map(|n| n > (MAX_WIGGLE_SEED_ABS as u128))
-                        .unwrap_or(true)
-                } else {
-                    clean.abs() > MAX_WIGGLE_SEED_ABS
-                };
+                let exceeds_safe_int = literal_exceeds_safe_int(raw, clean);
                 push_tok(
                     Token::Number {
                         value: clean,
@@ -1008,6 +1002,90 @@ fn is_const_expr(node: &ExprNode) -> bool {
     }
 }
 
+fn literal_exceeds_safe_int(raw: &str, parsed: f64) -> bool {
+    if parsed.abs() > MAX_WIGGLE_SEED_ABS {
+        return true;
+    }
+    // Parse exact decimal significand and exponent to catch literals like
+    // `9007199254740993.0` or `9.007199254740993e15` that round to `2^53` in f64.
+    let (mantissa, exp_part) = match raw.find(['e', 'E']) {
+        Some(idx) => (&raw[..idx], Some(&raw[idx + 1..])),
+        None => (raw, None),
+    };
+    let exp: i64 = match exp_part {
+        Some(s) => match s.parse::<i64>() {
+            Ok(v) => v,
+            Err(_) => return parsed != 0.0,
+        },
+        None => 0,
+    };
+    let mut digits = Vec::with_capacity(mantissa.len());
+    let mut frac_len: i64 = 0;
+    let mut after_dot = false;
+    for b in mantissa.bytes() {
+        if b == b'.' {
+            after_dot = true;
+        } else if b.is_ascii_digit() {
+            digits.push(b);
+            if after_dot {
+                frac_len += 1;
+            }
+        }
+    }
+    // Trim leading zeros.
+    let first_nz = match digits.iter().position(|&b| b != b'0') {
+        Some(idx) => idx,
+        None => return false, // exact 0
+    };
+    let mut sig = &digits[first_nz..];
+    // Trim trailing zeros while adjusting effective exponent.
+    let mut eff_exp = exp.saturating_sub(frac_len);
+    while let Some(&last) = sig.last() {
+        if last == b'0' {
+            sig = &sig[..sig.len() - 1];
+            eff_exp = eff_exp.saturating_add(1);
+        } else {
+            break;
+        }
+    }
+    if eff_exp < 0 {
+        // Non-zero fractional part; not an integer (caught later by fract() != 0.0).
+        return false;
+    }
+    // Integer value is `sig * 10^eff_exp`. Compare exact digit count and prefix with 2^53.
+    const MAX_SEED_DIGITS: &[u8] = b"9007199254740992";
+    let total_digits = (sig.len() as i64).saturating_add(eff_exp);
+    if total_digits < MAX_SEED_DIGITS.len() as i64 {
+        return false;
+    }
+    if total_digits > MAX_SEED_DIGITS.len() as i64 {
+        return true;
+    }
+    // Same length (16 digits): build exact 16-byte buffer padded with trailing zeros.
+    let mut buf = [b'0'; 16];
+    let copy_len = sig.len().min(16);
+    buf[..copy_len].copy_from_slice(&sig[..copy_len]);
+    buf.as_slice() > MAX_SEED_DIGITS
+}
+
+fn ast_depth(node: &ExprNode) -> usize {
+    match node {
+        ExprNode::Number { .. } | ExprNode::Var(_) | ExprNode::LoopOut(_) => 0,
+        ExprNode::Unary { operand, .. } => 1 + ast_depth(operand),
+        ExprNode::Binary { left, right, .. } => 1 + ast_depth(left).max(ast_depth(right)),
+        ExprNode::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            1 + ast_depth(cond)
+                .max(ast_depth(then_expr))
+                .max(ast_depth(else_expr))
+        }
+        ExprNode::Call { args, .. } => 1 + args.iter().map(ast_depth).max().unwrap_or(0),
+    }
+}
+
 fn eval_const_expr(node: &ExprNode) -> Result<f64, TimelineError> {
     if !is_const_expr(node) {
         return Err(TimelineError::InvalidSpec(
@@ -1076,6 +1154,12 @@ pub fn compile_expression(expression: &str) -> Result<CompiledExpression, Timeli
                     ));
                 }
             };
+            let dir_depth = ast_depth(&fps_expr);
+            if hp.max_depth > MAX_EXPRESSION_DEPTH || dir_depth > MAX_EXPRESSION_DEPTH {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "posterizeTime directive nesting depth exceeds limit ({MAX_EXPRESSION_DEPTH})"
+                )));
+            }
             let target_fps = validate_posterize_fps(eval_const_expr(&fps_expr)?)?;
             (Some(target_fps), tail, true)
         } else {
@@ -1090,11 +1174,19 @@ pub fn compile_expression(expression: &str) -> Result<CompiledExpression, Timeli
         ));
     }
 
+    let tree_depth = ast_depth(&root);
+    let max_depth = parser.max_depth.max(tree_depth);
+    if max_depth > MAX_EXPRESSION_DEPTH {
+        return Err(TimelineError::InvalidSpec(format!(
+            "Expression nesting depth exceeds limit ({MAX_EXPRESSION_DEPTH})"
+        )));
+    }
+
     Ok(CompiledExpression {
         root,
         posterize_fps,
         node_count: parser.node_count,
-        max_depth: parser.max_depth,
+        max_depth,
     })
 }
 
@@ -1127,9 +1219,19 @@ fn validate_and_sort_keyframes(
             easing: kf.easing,
         });
     }
-    // Stable sort preserves input order; duplicate timestamps use the last entry.
+    // Stable sort preserves input order; collapse duplicate timestamps keeping the last entry.
     sorted.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    Ok(sorted)
+    let mut deduped: Vec<ExpressionKeyframe> = Vec::with_capacity(sorted.len());
+    for kf in sorted {
+        if let Some(last) = deduped.last_mut() {
+            if last.time_sec == kf.time_sec {
+                *last = kf;
+                continue;
+            }
+        }
+        deduped.push(kf);
+    }
+    Ok(deduped)
 }
 
 fn evaluate_keyframes_at(keyframes: &[ExpressionKeyframe], time_sec: f64) -> f64 {
@@ -1139,56 +1241,26 @@ fn evaluate_keyframes_at(keyframes: &[ExpressionKeyframe], time_sec: f64) -> f64
     let first = keyframes[0];
     let last = keyframes[keyframes.len() - 1];
     if time_sec <= first.time_sec {
-        // At or before the earliest timestamp, duplicate entries use the last entry in input order.
-        let mut val = first.value;
-        for kf in keyframes.iter().skip(1) {
-            if kf.time_sec == first.time_sec {
-                val = kf.value;
-            } else {
-                break;
-            }
-        }
-        return val;
+        return first.value;
     }
     if time_sec >= last.time_sec {
         return last.value;
     }
-
-    for pair in keyframes.windows(2) {
-        let k0 = pair[0];
-        let k1 = pair[1];
-        if time_sec >= k0.time_sec && time_sec <= k1.time_sec {
-            let span = k1.time_sec - k0.time_sec;
-            if span <= 0.0 {
-                continue;
-            }
-            if time_sec == k0.time_sec {
-                return k0.value;
-            }
-            if time_sec == k1.time_sec {
-                // Keep scanning in case a duplicate k1 timestamp follows.
-                continue;
-            }
-            let easing = resolve_segment_easing(k0.easing, k1.easing);
-            if easing == EasingKind::Hold {
-                return k0.value;
-            }
-            let raw_u = ((time_sec - k0.time_sec) / span).clamp(0.0, 1.0);
-            let eased = easing.apply(raw_u);
-            return k0.value + (k1.value - k0.value) * eased;
-        }
+    // `keyframes` is strictly ascending after deduplication: O(log K) lookup.
+    let right_idx = keyframes.partition_point(|kf| kf.time_sec <= time_sec);
+    let k0 = keyframes[right_idx - 1];
+    if time_sec == k0.time_sec {
+        return k0.value;
     }
-
-    // Exact match fallback when time_sec landed on a duplicate interior timestamp.
-    let mut exact = last.value;
-    for kf in keyframes {
-        if kf.time_sec == time_sec {
-            exact = kf.value;
-        } else if kf.time_sec > time_sec {
-            break;
-        }
+    let k1 = keyframes[right_idx];
+    let easing = resolve_segment_easing(k0.easing, k1.easing);
+    if easing == EasingKind::Hold {
+        return k0.value;
     }
-    exact
+    let span = k1.time_sec - k0.time_sec;
+    let raw_u = ((time_sec - k0.time_sec) / span).clamp(0.0, 1.0);
+    let eased = easing.apply(raw_u);
+    k0.value + (k1.value - k0.value) * eased
 }
 
 fn evaluate_loop_out(
@@ -1502,12 +1574,113 @@ fn eval_node(node: &ExprNode, ctx: &EvalContext<'_>, depth: usize) -> Result<f64
     sanitize_f64(val, "expression evaluation")
 }
 
+fn two_sum_err(a: f64, b: f64, s: f64) -> f64 {
+    let bb = s - a;
+    (a - (s - bb)) + (b - bb)
+}
+
+/// Evaluates a `wiggle` seed argument while rejecting safe-integer literals
+/// exceeding `[-2^53, 2^53]` and any rounding loss in exact arithmetic.
+fn eval_wiggle_seed_node(
+    node: &ExprNode,
+    ctx: &EvalContext<'_>,
+    depth: usize,
+) -> Result<f64, TimelineError> {
+    if depth > MAX_EXPRESSION_DEPTH {
+        return Err(TimelineError::InvalidSpec(format!(
+            "Evaluation depth exceeds limit ({MAX_EXPRESSION_DEPTH})"
+        )));
+    }
+    match node {
+        ExprNode::Number {
+            value,
+            exceeds_safe_int,
+        } => {
+            if *exceeds_safe_int {
+                return Err(TimelineError::InvalidSpec(
+                    "wiggle seed integer literal exceeds safe range [-2^53, 2^53]".to_string(),
+                ));
+            }
+            sanitize_f64(*value, "wiggle seed")
+        }
+        ExprNode::Unary { op, operand } => {
+            let x = eval_wiggle_seed_node(operand, ctx, depth + 1)?;
+            let out = match op {
+                UnaryOp::Plus => x,
+                UnaryOp::Neg => -x,
+                UnaryOp::Not => {
+                    if x == 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            sanitize_f64(out, "wiggle seed")
+        }
+        ExprNode::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            let c = eval_node(cond, ctx, depth + 1)?;
+            if c != 0.0 {
+                eval_wiggle_seed_node(then_expr, ctx, depth + 1)
+            } else {
+                eval_wiggle_seed_node(else_expr, ctx, depth + 1)
+            }
+        }
+        ExprNode::Binary { op, left, right } => match op {
+            BinaryOp::Add | BinaryOp::Sub => {
+                let l = eval_wiggle_seed_node(left, ctx, depth + 1)?;
+                let r_raw = eval_wiggle_seed_node(right, ctx, depth + 1)?;
+                let r = if *op == BinaryOp::Sub { -r_raw } else { r_raw };
+                let s = sanitize_f64(l + r, "wiggle seed")?;
+                if two_sum_err(l, r, s) != 0.0 || s.abs() > MAX_WIGGLE_SEED_ABS {
+                    return Err(TimelineError::InvalidSpec(
+                        "wiggle seed arithmetic lost integer precision or exceeded [-2^53, 2^53]"
+                            .to_string(),
+                    ));
+                }
+                Ok(s)
+            }
+            BinaryOp::Mul => {
+                let l = eval_wiggle_seed_node(left, ctx, depth + 1)?;
+                let r = eval_wiggle_seed_node(right, ctx, depth + 1)?;
+                let p = sanitize_f64(l * r, "wiggle seed")?;
+                if l.mul_add(r, -p) != 0.0 || p.abs() > MAX_WIGGLE_SEED_ABS {
+                    return Err(TimelineError::InvalidSpec(
+                        "wiggle seed arithmetic lost integer precision or exceeded [-2^53, 2^53]"
+                            .to_string(),
+                    ));
+                }
+                Ok(p)
+            }
+            _ => eval_node(node, ctx, depth),
+        },
+        _ => eval_node(node, ctx, depth),
+    }
+}
+
 fn eval_func(
     func: MathFunc,
     args: &[ExprNode],
     ctx: &EvalContext<'_>,
     depth: usize,
 ) -> Result<f64, TimelineError> {
+    if func == MathFunc::Wiggle {
+        let freq = eval_node(&args[0], ctx, depth)?;
+        let amp = eval_node(&args[1], ctx, depth)?;
+        let octaves = match args.get(2) {
+            Some(node) => eval_node(node, ctx, depth)?,
+            None => 1.0,
+        };
+        let seed = match args.get(3) {
+            Some(node) => eval_wiggle_seed_node(node, ctx, depth)?,
+            None => 0.0,
+        };
+        return eval_wiggle(ctx.time, freq, amp, octaves, seed);
+    }
     let mut vals = Vec::with_capacity(args.len());
     for arg in args {
         vals.push(eval_node(arg, ctx, depth)?);
@@ -1583,36 +1756,7 @@ fn eval_func(
             let s = u * u * (3.0 - 2.0 * u);
             v1 + (v2 - v1) * s
         }
-        MathFunc::Wiggle => {
-            if let Some(seed_arg) = args.get(3) {
-                let exceeds = match seed_arg {
-                    ExprNode::Number {
-                        exceeds_safe_int, ..
-                    } => *exceeds_safe_int,
-                    ExprNode::Unary {
-                        op: UnaryOp::Neg | UnaryOp::Plus,
-                        operand,
-                    } => matches!(
-                        operand.as_ref(),
-                        ExprNode::Number {
-                            exceeds_safe_int: true,
-                            ..
-                        }
-                    ),
-                    _ => false,
-                };
-                if exceeds {
-                    return Err(TimelineError::InvalidSpec(
-                        "wiggle seed integer literal exceeds safe range [-2^53, 2^53]".to_string(),
-                    ));
-                }
-            }
-            let freq = vals[0];
-            let amp = vals[1];
-            let octaves = vals.get(2).copied().unwrap_or(1.0);
-            let seed = vals.get(3).copied().unwrap_or(0.0);
-            eval_wiggle(ctx.time, freq, amp, octaves, seed)?
-        }
+        MathFunc::Wiggle => unreachable!("handled before eager argument evaluation"),
         MathFunc::PosterizeTime => {
             let target_fps = validate_posterize_fps(vals[0])?;
             quantize_time(ctx.time, target_fps, ctx.duration)
@@ -1857,8 +2001,11 @@ pub fn analyze_audio_reactive_envelopes(
 
     let mut cursor = 0_usize;
     for f_idx in 0..input.frame_count {
-        let start = (((f_idx as f64) * sr / input.fps).floor() as usize).min(mono_len);
-        let end = ((((f_idx + 1) as f64) * sr / input.fps).floor() as usize).min(mono_len);
+        let raw_start = ((f_idx as f64) * sr / input.fps).floor() as usize;
+        let raw_end = (((f_idx + 1) as f64) * sr / input.fps).floor() as usize;
+        let window_len = raw_end.saturating_sub(raw_start);
+        let start = raw_start.min(mono_len);
+        let end = raw_end.min(mono_len);
 
         // Advance cursor continuously if needed (handles non-contiguous edges).
         while cursor < start {
@@ -1869,8 +2016,7 @@ pub fn analyze_audio_reactive_envelopes(
             cursor += 1;
         }
 
-        let count = end.saturating_sub(start);
-        let (rms_level, rms_bass, rms_mid, rms_treble) = if count == 0 {
+        let (rms_level, rms_bass, rms_mid, rms_treble) = if window_len == 0 || start >= end {
             (0.0, 0.0, 0.0, 0.0)
         } else {
             let mut sum_l = 0.0_f64;
@@ -1888,7 +2034,9 @@ pub fn analyze_audio_reactive_envelopes(
                 sum_t += t * t;
                 cursor += 1;
             }
-            let inv = 1.0 / (count as f64);
+            // Divide by full expected frame window length so trailing partial
+            // frames are strictly zero-padded rather than energy-amplified.
+            let inv = 1.0 / (window_len as f64);
             (
                 (sum_l * inv).sqrt(),
                 (sum_b * inv).sqrt(),
