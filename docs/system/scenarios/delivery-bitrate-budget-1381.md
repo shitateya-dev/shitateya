@@ -109,7 +109,7 @@
 3. `tiktok_short_pass`: `tiktok_reels_vertical`, 1080×1920, 30fps, `h264`, `mp4`, `aac`, 12000/192 kbps, 60s, GOP 30 (closed), 8-bit, `sdr_bt709`, -14.0 LUFS, -1.2 dBTP, limit `null` → **必ず `pass`**（issues 0 件）。
 4. `broadcast_xdcam_pass`: `broadcast_xdcam_hd422`, 1920×1080, 29.97fps, `xdcam_hd422`, `mxf`, `pcm`, 50000/2304 kbps, 180s, GOP 15 (closed), 8-bit, `sdr_bt709`, -24.0 LUFS, -2.5 dBTP, limit `null` → **必ず `pass`**（issues 0 件）。
 5. `low_bpp_gop_warn`: `youtube_4k_sdr`, 3840×2160, 30fps, `h264`, `mp4`, `aac`, 14000/256 kbps, 180s, GOP 90 (closed), 8-bit, `sdr_bt709`, -14.0 LUFS, -1.5 dBTP, limit `null` → **必ず `warn`**（必須 issue コード: `bpp_low_warn` と `gop_long_warn` の両方を発火、`fail` 0 件）。
-6. `size_loudness_hdr_fail`: `youtube_4k_hdr`, 3840×2160, 30fps, `h264`, `mp4`, `aac`, 60000/320 kbps, 120s, GOP 30 (closed), 8-bit, `sdr_bt709`, -9.0 LUFS, +0.5 dBTP, `customMaxFileSizeMiB: 500`（予想 875.81 MiB > 500 MiB）→ **必ず `fail`**（必須 issue コード: `file_size_over`, `true_peak_over`, `bit_depth_low`, `hdr_transfer_missing`, `loudness_out_of_range` の全 5 件を発火）。
+6. `size_loudness_hdr_fail`: `youtube_4k_hdr`, 3840×2160, 30fps, `h264`, `mp4`, `aac`, 60000/320 kbps, 120s, GOP 30 (closed), 8-bit, `sdr_bt709`, -9.0 LUFS, +0.5 dBTP, `customMaxFileSizeMiB: 500`（予想 875.83 MiB > 500 MiB）→ **必ず `fail`**（必須 issue コード: `file_size_over`, `true_peak_over`, `bit_depth_low`, `hdr_transfer_missing`, `loudness_out_of_range` の全 5 件を発火）。
 
 ### リアルタイム SVG 可視化（2 種）
 
