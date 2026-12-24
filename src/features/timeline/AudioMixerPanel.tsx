@@ -81,6 +81,7 @@ import {
   useAudioMixerState,
   useLiveEngineAudioMeter,
 } from "./playbackEngine";
+import { SpatialSurroundPannerStudioPanel } from "./SpatialSurroundPannerStudioPanel";
 
 export interface AudioMixerCommandsBackend {
   setTrackAudioMix: (input: SetTrackAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
@@ -1700,6 +1701,8 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
           </label>
         </div>
       </div>
+
+      <SpatialSurroundPannerStudioPanel projectId={projectId ?? undefined} />
     </aside>
   );
 }
