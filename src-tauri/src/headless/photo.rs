@@ -1,8 +1,12 @@
 //! Photo studio MCP tools: layers, text/shape editing, transform, effects,
 //! color adjustments, tone curve, color wheels, selection, brush strokes, crop, and PSD import.
 
+use std::path::PathBuf;
+
 use serde_json::{json, Map, Value};
-use shitateya_core::app::CoreError;
+use shitateya_core::app::{
+    execute_content_aware_fill_image, ContentAwareFillImageRequest, ContentAwareFillRect, CoreError,
+};
 use shitateya_core::features::agent_bridge::domain::{format_missing_id_hint, AgentBridgeError};
 use shitateya_core::features::project::application::flows::LayerPatch;
 use shitateya_core::features::project::domain::{
@@ -12,13 +16,25 @@ use shitateya_core::features::project::domain::{
     LevelsAdjustment, LevelsChannel, ProjectError, ProjectToneCurve, SelectionShape, ShapeKind,
     ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
 };
+use shitateya_core::features::render::domain::ContentAwareFillConfig;
 
 use super::args::{
-    attach_font_diagnostics, json_type_name, opt_bool, opt_f64, opt_object, opt_str, opt_u32,
-    project_bundle_response, required_bool, required_f64, required_str, required_u32,
-    validate_f64_range, validate_object_keys,
+    attach_font_diagnostics, json_type_name, opt_array, opt_bool, opt_f64, opt_object, opt_str,
+    opt_u32, project_bundle_response, required_bool, required_f64, required_str, required_u32,
+    strict_unsigned, validate_f64_range, validate_object_keys,
 };
 use super::ShitateyaMcpExecutor;
+
+pub(super) fn try_execute_stateless(
+    executor: &ShitateyaMcpExecutor<'_>,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Option<Result<Value, AgentBridgeError>> {
+    Some(match tool_name {
+        "content_aware_fill_image" => executor.tool_content_aware_fill_image(args),
+        _ => return None,
+    })
+}
 
 pub(super) fn try_execute(
     executor: &ShitateyaMcpExecutor<'_>,
@@ -56,6 +72,83 @@ pub(super) fn try_execute(
 }
 
 impl ShitateyaMcpExecutor<'_> {
+    fn tool_content_aware_fill_image(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        validate_object_keys(
+            "content_aware_fill_image",
+            args,
+            &[
+                "color_adaptation",
+                "exclusion_mask_path",
+                "exclusion_rects",
+                "feather_px",
+                "fill_mask_path",
+                "fill_rects",
+                "input_path",
+                "max_iterations",
+                "output_path",
+                "overwrite",
+                "patch_radius",
+                "search_radius",
+                "seed",
+            ],
+        )?;
+        let input_path = PathBuf::from(required_str(args, "input_path")?);
+        let output_path = PathBuf::from(required_str(args, "output_path")?);
+        let fill_mask_path = opt_str(args, "fill_mask_path")?.map(PathBuf::from);
+        let exclusion_mask_path = opt_str(args, "exclusion_mask_path")?.map(PathBuf::from);
+        let fill_rects = parse_cfill_rects(args, "fill_rects")?;
+        let exclusion_rects = parse_cfill_rects(args, "exclusion_rects")?;
+
+        let mut config = ContentAwareFillConfig::default();
+        if let Some(patch_radius) = opt_u32(args, "patch_radius")? {
+            config.patch_radius = patch_radius;
+        }
+        if let Some(search_radius) = opt_u32(args, "search_radius")? {
+            config.search_radius = search_radius;
+        }
+        if let Some(color_adaptation) = opt_f64(args, "color_adaptation")? {
+            validate_f64_range("color_adaptation", color_adaptation, 0.0, 1.0, None)?;
+            config.color_adaptation = color_adaptation as f32;
+        }
+        if let Some(feather_px) = opt_u32(args, "feather_px")? {
+            config.feather_px = feather_px;
+        }
+        if let Some(seed) = strict_unsigned(args, "seed")? {
+            config.seed = seed;
+        }
+        config.max_iterations = opt_u32(args, "max_iterations")?;
+        let overwrite = opt_bool(args, "overwrite")?.unwrap_or(false);
+
+        let req = ContentAwareFillImageRequest {
+            input_path,
+            output_path,
+            fill_mask_path,
+            exclusion_mask_path,
+            fill_rects,
+            exclusion_rects,
+            config,
+            overwrite,
+        };
+        let report = execute_content_aware_fill_image(&req).map_err(|err| match err {
+            CoreError::Render(
+                shitateya_core::features::render::domain::RenderError::InvalidRequest(msg),
+            ) => AgentBridgeError::InvalidRequest(msg),
+            other => AgentBridgeError::SyncFailure(other.to_string()),
+        })?;
+        Ok(json!({
+            "output_path": report.output_path,
+            "width": report.width,
+            "height": report.height,
+            "filled_pixels": report.filled_pixels,
+            "excluded_pixels": report.excluded_pixels,
+            "iterations": report.iterations,
+            "candidate_patches": report.candidate_patches,
+        }))
+    }
+
     fn tool_add_layer(
         &self,
         project_path: &str,
@@ -1697,6 +1790,35 @@ fn merge_color_wheel_offset(
         b: opt_f64(patch, "b")?.unwrap_or(base.b),
         luma: opt_f64(patch, "luma")?.unwrap_or(base.luma),
     })
+}
+
+fn parse_cfill_rects(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Vec<ContentAwareFillRect>, AgentBridgeError> {
+    let Some(arr) = opt_array(args, key)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let obj = item.as_object().ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(format!(
+                "parameter '{key}[{idx}]' must be an object with x, y, width, height"
+            ))
+        })?;
+        validate_object_keys(
+            &format!("parameter '{key}[{idx}]'"),
+            obj,
+            &["height", "width", "x", "y"],
+        )?;
+        out.push(ContentAwareFillRect {
+            x: required_u32(obj, "x")?,
+            y: required_u32(obj, "y")?,
+            width: required_u32(obj, "width")?,
+            height: required_u32(obj, "height")?,
+        });
+    }
+    Ok(out)
 }
 
 fn parse_brush_points(value: &Value) -> Result<Vec<(f64, f64)>, AgentBridgeError> {

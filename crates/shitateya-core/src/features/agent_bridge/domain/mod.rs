@@ -1352,6 +1352,58 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "content_aware_fill_image",
+            "Remove unwanted objects from an image using pure-Rust exemplar Content-Aware Fill with optional red/green exclusion masks and rectangles, writing an atomic PNG output",
+            json!({
+                "type": "object",
+                "required": ["input_path", "output_path"],
+                "additionalProperties": false,
+                "properties": {
+                    "input_path": { "type": "string" },
+                    "output_path": { "type": "string" },
+                    "fill_mask_path": { "type": "string" },
+                    "exclusion_mask_path": { "type": "string" },
+                    "fill_rects": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "required": ["x", "y", "width", "height"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "x": { "type": "integer", "minimum": 0 },
+                                "y": { "type": "integer", "minimum": 0 },
+                                "width": { "type": "integer", "minimum": 1 },
+                                "height": { "type": "integer", "minimum": 1 }
+                            }
+                        }
+                    },
+                    "exclusion_rects": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "required": ["x", "y", "width", "height"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "x": { "type": "integer", "minimum": 0 },
+                                "y": { "type": "integer", "minimum": 0 },
+                                "width": { "type": "integer", "minimum": 1 },
+                                "height": { "type": "integer", "minimum": 1 }
+                            }
+                        }
+                    },
+                    "patch_radius": { "type": "integer", "minimum": 2, "maximum": 15 },
+                    "search_radius": { "type": "integer", "minimum": 8, "maximum": 256 },
+                    "color_adaptation": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "feather_px": { "type": "integer", "minimum": 0, "maximum": 8 },
+                    "seed": { "type": "integer", "minimum": 0 },
+                    "max_iterations": { "type": "integer", "minimum": 1 },
+                    "overwrite": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool(
             "set_track_audio_mix",
             "Set track-level audio mixer gain_db ([-60.0, 24.0]) and stereo pan ([-1.0, 1.0]) on a timeline track",
             json!({

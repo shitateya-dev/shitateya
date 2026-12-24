@@ -65,10 +65,11 @@ Usage:\n\
   shitateya --help | -h                            Show this help message\n\
   shitateya cli <subcommand> [args...]             Run headless CLI against shitateya-core\n\
   shitateya export-audio-stems --project <p.sht> --output-dir <dir> [options]  Export separated WAV stems & QC check sheets\n\
+  shitateya content-aware-fill --input <in.png> --output <out.png> [options]  Remove unwanted objects with exemplar fill\n\
   shitateya mcp [options]                          Run headless stdio MCP server (JSON-RPC 2.0, default: compact 10 tools)\n\
 \n\
 MCP options:\n\
-  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 147 tools\n\
+  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 148 tools\n\
   --toolset <csv>                                  Expose 3 discovery meta-tools + selected domain toolset(s)\n\
                                                    (core, video, project, photo, timeline, color, audio, subtitles,\n\
                                                     mograph, scene3d, keying_tracking, presets, library, timesheet,\n\
@@ -78,7 +79,7 @@ MCP options:\n\
 CLI subcommands:\n\
   shitateya cli info                               Print engine capabilities as JSON\n\
   shitateya cli tools                              List available MCP tool descriptors as JSON\n\
-  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 144 operations (0 MCP tokens)\n\
+  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 145 operations (0 MCP tokens)\n\
   shitateya cli describe-op <name> [--json]        Show inputSchema & accepted keys for one operation\n\
   shitateya cli create [name_or_file] [options]    Create a .sht project in the default projects folder
   shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file at a path\n\
@@ -90,6 +91,7 @@ CLI subcommands:\n\
   shitateya cli export-psd <project.sht> <out.psd> Export Photoshop multi-layer .psd document\n\
   shitateya cli export-video <project.sht> <out>   Export timeline video via FFmpeg (mp4)\n\
   shitateya cli export-audio-stems --project <p.sht> --output-dir <dir> [options]\n\
+  shitateya cli content-aware-fill --input <in.png> --output <out.png> [options]\n\
   shitateya cli bundle-projects --output <dir> --projects <a.sht> [...] [--exclude-non-redistributable <p> ...]\n\
   shitateya cli extract-bundle-project --project <bundled.sht> --output <dir>\n"
 }
@@ -402,6 +404,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
         args::validate_known_tool_arguments(tool_name, args)?;
 
         if let Some(result) = project::try_execute_stateless(self, tool_name, args, arguments) {
+            return result;
+        }
+        if let Some(result) = photo::try_execute_stateless(self, tool_name, args) {
             return result;
         }
         if let Some(result) = presets::try_execute_stateless(self, tool_name, args) {

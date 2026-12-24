@@ -6,6 +6,7 @@
 
 mod asset_library_bridge;
 mod audio_stems_bridge;
+mod content_aware_fill_bridge;
 mod edit_history;
 mod preflight;
 mod preset_application;
@@ -18,6 +19,10 @@ pub use audio_stems_bridge::{
     parse_checksheet_format_strict, parse_individual_stem_role_strict,
     parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
     parse_stem_solo_policy_strict, ProjectStemExportOptions,
+};
+pub use content_aware_fill_bridge::{
+    execute_content_aware_fill_image, ContentAwareFillImageReport, ContentAwareFillImageRequest,
+    ContentAwareFillRect,
 };
 
 pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};

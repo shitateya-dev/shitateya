@@ -910,12 +910,12 @@ fn s3_mcp_discovery_full_toolset_audio_and_strict_rejections() {
         );
     }
 
-    // 3. Full mode = 147 tools; --toolset audio = 3 meta + 9 audio = 12 tools.
+    // 3. Full mode = 148 tools; --toolset audio = 3 meta + 9 audio = 12 tools.
     let full = McpSession::with_exposure(&app, McpToolExposureConfig::full());
     let full_list = full
         .handle_line(&json!({ "jsonrpc": "2.0", "id": 20, "method": "tools/list" }).to_string())
         .unwrap();
-    assert_eq!(full_list["result"]["tools"].as_array().unwrap().len(), 147);
+    assert_eq!(full_list["result"]["tools"].as_array().unwrap().len(), 148);
 
     let (ts_out, ts_lines) = run_mcp_stdio(
         &["--toolset", "audio"],

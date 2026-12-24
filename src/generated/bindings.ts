@@ -60,6 +60,7 @@ export const commands = {
 	clearSelection: (input: ClearSelectionInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("clear_selection", { input }, options),
 	appendLayerBrushStroke: (input: AppendLayerBrushStrokeInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("append_layer_brush_stroke", { input }, options),
 	clearLayerBrushStrokes: (input: ClearLayerBrushStrokesInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("clear_layer_brush_strokes", { input }, options),
+	contentAwareFillImage: (input: ContentAwareFillImageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ContentAwareFillImageResultDto>("content_aware_fill_image", { input }, options),
 	samplePhotoPixel: (input: SamplePhotoPixelInput, options?: InvokeOptions) => __TAURI_INVOKE<SampledPixelDto>("sample_photo_pixel", { input }, options),
 	undoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("undo_project", { projectId }, options),
 	redoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("redo_project", { projectId }, options),
@@ -1511,6 +1512,57 @@ export type CompoundInstanceMetaDto_Deserialize = {
 export type CompoundInstanceMetaDto_Serialize = {
 	usageLabel?: string,
 	episodeLabel?: string,
+};
+
+export type ContentAwareFillImageInput = ContentAwareFillImageInput_Serialize | ContentAwareFillImageInput_Deserialize;
+
+export type ContentAwareFillImageInput_Deserialize = {
+	inputPath: string,
+	outputPath: string,
+	fillMaskPath?: string | null,
+	exclusionMaskPath?: string | null,
+	fillRects?: ContentAwareFillRectInput[] | null,
+	exclusionRects?: ContentAwareFillRectInput[] | null,
+	patchRadius?: number | null,
+	searchRadius?: number | null,
+	colorAdaptation?: number | null,
+	featherPx?: number | null,
+	seed?: number | null,
+	maxIterations?: number | null,
+	overwrite?: boolean | null,
+};
+
+export type ContentAwareFillImageInput_Serialize = {
+	inputPath: string,
+	outputPath: string,
+	fillMaskPath: string | null,
+	exclusionMaskPath: string | null,
+	fillRects: ContentAwareFillRectInput[] | null,
+	exclusionRects: ContentAwareFillRectInput[] | null,
+	patchRadius: number | null,
+	searchRadius: number | null,
+	colorAdaptation: number | null,
+	featherPx: number | null,
+	seed: number | null,
+	maxIterations: number | null,
+	overwrite: boolean | null,
+};
+
+export type ContentAwareFillImageResultDto = {
+	outputPath: string,
+	width: number,
+	height: number,
+	filledPixels: number | null,
+	excludedPixels: number | null,
+	iterations: number,
+	candidatePatches: number,
+};
+
+export type ContentAwareFillRectInput = {
+	x: number,
+	y: number,
+	width: number,
+	height: number,
 };
 
 export type CreateCompoundClipInput = CreateCompoundClipInput_Serialize | CreateCompoundClipInput_Deserialize;
