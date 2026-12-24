@@ -1432,7 +1432,7 @@ impl<'a> TimelineFlows<'a> {
             )?;
         }
         self.exporter
-            .export_video_encoded_with_progress(&plan, &encoding, on_progress)
+            .export_sequence_with_progress(sequence, &plan, &encoding, on_progress)
     }
 
     /// 動画素材（静止画を除く入力）の平均フレームレートのうち最も高いもの。調べる手段がなければ `None`。

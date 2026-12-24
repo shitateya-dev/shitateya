@@ -136,6 +136,23 @@ impl WalkingSkeletonVideoExporter {
 }
 
 impl VideoExporterPort for WalkingSkeletonVideoExporter {
+    fn export_sequence_with_progress(
+        &self,
+        sequence: &TimelineSequence,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        FfmpegVideoExporter.export_project(
+            Some(sequence),
+            plan,
+            encoding,
+            &self.audio_decoder,
+            self.model3d_renderer.clone(),
+            on_progress,
+        )
+    }
+
     fn export_video_encoded(
         &self,
         plan: &TimelineRenderPlan,

@@ -47,6 +47,17 @@ pub trait VideoExporterPort: Send + Sync {
         Ok(outcome)
     }
 
+    /// 同じスナップショットから作った計画と作品を対にして渡す。逐次描画時にも再読み込みしない。
+    fn export_sequence_with_progress(
+        &self,
+        _sequence: &TimelineSequence,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        self.export_video_encoded_with_progress(plan, encoding, on_progress)
+    }
+
     /// 何も指定しない書き出し（既定の画質・計画のフレームレート・音はミックスどおり）。
     fn export_video(&self, plan: &TimelineRenderPlan) -> Result<VideoExportOutcome, TimelineError> {
         self.export_video_encoded(plan, &ResolvedVideoEncoding::defaults_for(plan.fps))
