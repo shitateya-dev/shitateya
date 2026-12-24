@@ -404,7 +404,7 @@ export function parseStrictReviewTimecode(
     if (seconds === 0 && minutes % 10 !== 0 && frames < dropFrames) {
       return {
         ok: false,
-        error: `ドロップフレーム形式では 10 の倍数分以外の「;00;0${dropFrames - 1}」未満は存在しないフレームです。`,
+        error: `ドロップフレーム形式では 10 の倍数分以外の「;00;0${dropFrames - 1}」以下は存在しないフレームです。`,
       };
     }
     const totalMinutes = hours * 60 + minutes;
@@ -788,20 +788,20 @@ export function computeVersionCompareDiff(
 }
 
 /**
- * Redacts local filesystem paths while preserving ordinary tokens like `v1.0`, `1/2`,
- * and normal prose following an extensionless `file:///`.
+ * Redacts local filesystem paths (including extensioned `file://` URLs) while preserving
+ * ordinary URLs (`http://`/`https://`), versions (`v1.0`), fractions (`1/2`), and
+ * extensionless text after `file:///`.
  */
 export function redactLocalPathsSafe(text: string): string {
   if (!text) return "";
   return text
-    .replace(/file:\/\/\/(?:[^\s"'<>|)\]、。，．」』）]+)/gi, (match) => {
-      const rest = match.slice("file:///".length);
-      if (!rest) return match;
-      return "[ローカルパス除去]";
-    })
+    .replace(
+      /file:\/\/[^\s"'<>|)\]、。，．」』）]*\.[A-Za-z0-9]{1,12}(?=$|[\s"'<>|)\]、。，．」』）])/gi,
+      "[ローカルパス除去]",
+    )
     .replace(/\\\\[A-Za-z0-9._-]+\\[^\s"'<>|)\]、。，．」』）]+/g, "[ローカルパス除去]")
     .replace(
-      /[A-Za-z]:(?:\\|\/)(?:[^\\\s"'<>|)\]、。，．」』）]+(?:\\|\/))*[^\\\s"'<>|)\]、。，．」』）]*/g,
+      /(?<![A-Za-z0-9_])[A-Za-z]:(?:\\|\/(?!\/))(?:[^\\\s"'<>|)\]、。，．」』）]+(?:\\|\/))*[^\\\s"'<>|)\]、。，．」』）]*/g,
       "[ローカルパス除去]",
     )
     .replace(
@@ -1676,6 +1676,7 @@ export function validateReviewStackPayloadObject(
   }
 
   const noteIds = new Set<string>();
+  const replyIds = new Set<string>();
   const notes: ReviewThreadNote[] = [];
   for (const rawN of obj.notes) {
     if (!rawN || typeof rawN !== "object" || Array.isArray(rawN)) {
@@ -1734,7 +1735,6 @@ export function validateReviewStackPayloadObject(
         error: `返信件数が上限（${RVS_MAX_REPLIES_PER_NOTE} 件）を超えています。`,
       };
     }
-    const replyIds = new Set<string>();
     const replies: ReviewNoteReply[] = [];
     for (const rawR of n.replies) {
       if (!rawR || typeof rawR !== "object" || Array.isArray(rawR)) {

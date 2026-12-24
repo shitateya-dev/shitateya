@@ -344,7 +344,9 @@ export function hydrateReviewVersionStackFromStorage(): void {
       nextQuarantined[key] = {
         __quarantined: true,
         reason: entry.reason,
-        ...(hasOwn.call(entry, "raw") ? { raw: entry.raw } : {}),
+        ...(hasOwn.call(entry, "raw")
+          ? { raw: typeof entry.raw === "string" ? entry.raw : JSON.stringify(entry.raw) }
+          : {}),
       };
       quarantineCount += 1;
       continue;
@@ -354,7 +356,7 @@ export function hydrateReviewVersionStackFromStorage(): void {
       nextQuarantined[key] = {
         __quarantined: true,
         reason: validated.error ?? "作品データ破損",
-        raw: entry,
+        raw: typeof entry === "string" ? entry : JSON.stringify(entry),
       };
       quarantineCount += 1;
       continue;
@@ -871,7 +873,7 @@ export const reviewVersionStackActions = {
     versionId: string,
     rate?: ReviewTimelineRate | null,
   ): ReviewValidationResult<true> {
-    return commitMutation(projectId, rate, (prev) => {
+    const res = commitMutation(projectId, rate, (prev) => {
       const target = prev.versions.find((v) => v.id === versionId);
       if (!target) return { ok: false, error: "対象の改訂版が見つかりません。" };
       const nextVersions = prev.versions.filter((v) => v.id !== versionId);
@@ -887,6 +889,11 @@ export const reviewVersionStackActions = {
         },
       };
     });
+    if (res.ok && filterState.versionId === versionId) {
+      filterState = { ...filterState, versionId: "all" };
+      emit();
+    }
+    return res;
   },
 
   addNote(
@@ -1093,6 +1100,9 @@ export const reviewVersionStackActions = {
     mode: ReviewImportMode,
     rate?: ReviewTimelineRate | null,
   ): ReviewValidationResult<{ readonly versionCount: number; readonly noteCount: number }> {
+    if (busy) {
+      return { ok: false, error: "別の処理を実行中です。完了後に再試行してください。" };
+    }
     if (isPollutedRawProjectId(projectId)) {
       const err = "不正な作品識別子（禁止キー）のため取り込みを拒否しました。";
       errorMessage = err;
@@ -1242,6 +1252,13 @@ export const reviewVersionStackActions = {
     hydrateReviewVersionStackFromStorage();
     const prevBuckets = cloneBucketsMap(buckets);
     const key = normalizeReviewProjectId(projectId);
+    if (hasOwn.call(quarantinedMarkers, key)) {
+      const err = `この作品のデータは破損隔離中のため取り消せません（${quarantinedMarkers[key].reason}）。`;
+      errorMessage = err;
+      noticeMessage = null;
+      emit();
+      return { ok: false, error: err };
+    }
     const prevBucket = getOrCreateBucket(key);
     if (prevBucket.past.length === 0) {
       return { ok: false, error: "取り消す履歴がありません。" };
@@ -1285,6 +1302,13 @@ export const reviewVersionStackActions = {
     hydrateReviewVersionStackFromStorage();
     const prevBuckets = cloneBucketsMap(buckets);
     const key = normalizeReviewProjectId(projectId);
+    if (hasOwn.call(quarantinedMarkers, key)) {
+      const err = `この作品のデータは破損隔離中のためやり直せません（${quarantinedMarkers[key].reason}）。`;
+      errorMessage = err;
+      noticeMessage = null;
+      emit();
+      return { ok: false, error: err };
+    }
     const prevBucket = getOrCreateBucket(key);
     if (prevBucket.future.length === 0) {
       return { ok: false, error: "やり直す履歴がありません。" };

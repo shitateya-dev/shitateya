@@ -60,7 +60,11 @@ import {
   RVS_ROLE_LABELS,
   RVS_SEVERITY_LABELS,
 } from "./reviewVersionStackEngine";
-import { reviewVersionStackActions, useReviewVersionStackProject } from "./reviewVersionStackStore";
+import {
+  getReviewVersionStackStoreSnapshot,
+  reviewVersionStackActions,
+  useReviewVersionStackProject,
+} from "./reviewVersionStackStore";
 
 export interface ReviewVersionStackPanelProps {
   readonly open: boolean;
@@ -167,7 +171,7 @@ export function ReviewVersionStackPanel({
   const [confirmState, setConfirmState] = useState<ConfirmActionState | null>(null);
 
   const isMountedRef = useRef(true);
-  const confirmLockRef = useRef(false);
+  const executedConfirmsRef = useRef<WeakSet<ConfirmActionState>>(new WeakSet());
   const fileReadGenRef = useRef(0);
   const activeReaderRef = useRef<FileReader | null>(null);
   const selfAbortedReadersRef = useRef<WeakSet<FileReader>>(new WeakSet());
@@ -222,7 +226,7 @@ export function ReviewVersionStackPanel({
     }
   }, [open, abortActiveFileReader]);
 
-  // Reset local drafts and abort pending reads when switching projects
+  // Reset local drafts, errors/notices (unless top-level corrupt), version filter & abort pending reads on project switch
   useEffect(() => {
     if (prevProjectIdRef.current !== projectId) {
       prevProjectIdRef.current = projectId;
@@ -237,6 +241,11 @@ export function ReviewVersionStackPanel({
       setImportText("");
       setImportFileName("貼り付けJSON");
       setConfirmState(null);
+      reviewVersionStackActions.setFilter({ versionId: "all" });
+      reviewVersionStackActions.clearNotice();
+      if (!getReviewVersionStackStoreSnapshot().topLevelCorrupt) {
+        reviewVersionStackActions.clearError();
+      }
     }
   }, [projectId, abortActiveFileReader]);
 
@@ -290,10 +299,10 @@ export function ReviewVersionStackPanel({
     return map;
   }, [versions]);
 
-  const scheduleBlobDownload = useCallback((blob: Blob, filename: string) => {
+  const scheduleBlobDownload = useCallback((blob: Blob, filename: string): boolean => {
     if (typeof document === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) {
       reviewVersionStackActions.setError("この環境ではファイル書き出しに対応していません。");
-      return;
+      return false;
     }
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -323,7 +332,7 @@ export function ReviewVersionStackPanel({
         }
       }
     }
-    if (clickFailed) return;
+    if (clickFailed) return false;
 
     const entry = {
       url,
@@ -337,6 +346,7 @@ export function ReviewVersionStackPanel({
       }, BLOB_REVOKE_GRACE_MS),
     };
     blobCleanupsRef.current.add(entry);
+    return true;
   }, []);
 
   const handleExport = (format: "json" | "csv" | "md" | "edl") => {
@@ -365,15 +375,17 @@ export function ReviewVersionStackPanel({
         ext = "edl";
       }
       const blob = new Blob([content], { type: mime });
-      scheduleBlobDownload(blob, `review-version-stack.${ext}`);
-      reviewVersionStackActions.setNotice(`レビュー記録（${ext.toUpperCase()}）を書き出しました`);
+      const ok = scheduleBlobDownload(blob, `review-version-stack.${ext}`);
+      if (ok) {
+        reviewVersionStackActions.setNotice(`レビュー記録（${ext.toUpperCase()}）を書き出しました`);
+      }
     } finally {
       reviewVersionStackActions.setBusy(false);
     }
   };
 
   const handleAddVersionSubmit = () => {
-    if (view.busy || confirmLockRef.current) return;
+    if (view.busy) return;
     const res = reviewVersionStackActions.addVersion(
       projectId,
       {
@@ -515,30 +527,27 @@ export function ReviewVersionStackPanel({
   };
 
   const handleConfirmExecute = () => {
-    if (!confirmState || view.busy || confirmLockRef.current) return;
-    confirmLockRef.current = true;
-    try {
-      if (confirmState.kind === "delete_version") {
-        reviewVersionStackActions.removeVersion(projectId, confirmState.version.id, rate);
-      } else if (confirmState.kind === "delete_note") {
-        reviewVersionStackActions.removeNote(projectId, confirmState.note.id, rate);
-      } else if (confirmState.kind === "import_pack") {
-        const res = reviewVersionStackActions.importPackJson(
-          projectId,
-          confirmState.rawJson,
-          confirmState.mode,
-          rate,
-        );
-        if (res.ok) {
-          setImportText("");
-          setImportFileName("貼り付けJSON");
-          setImportOpen(false);
-        }
+    if (!confirmState || view.busy || executedConfirmsRef.current.has(confirmState)) return;
+    executedConfirmsRef.current.add(confirmState);
+    const action = confirmState;
+    if (action.kind === "delete_version") {
+      reviewVersionStackActions.removeVersion(projectId, action.version.id, rate);
+    } else if (action.kind === "delete_note") {
+      reviewVersionStackActions.removeNote(projectId, action.note.id, rate);
+    } else if (action.kind === "import_pack") {
+      const res = reviewVersionStackActions.importPackJson(
+        projectId,
+        action.rawJson,
+        action.mode,
+        rate,
+      );
+      if (res.ok) {
+        setImportText("");
+        setImportFileName("貼り付けJSON");
+        setImportOpen(false);
       }
-      setConfirmState(null);
-    } finally {
-      confirmLockRef.current = false;
     }
+    setConfirmState(null);
   };
 
   const handleSubmitKeyGuard = (event: ReactKeyboardEvent, action: () => void) => {
@@ -552,13 +561,14 @@ export function ReviewVersionStackPanel({
   };
 
   const handleButtonKeyGuard = (event: ReactKeyboardEvent, action: () => void) => {
-    if (event.repeat) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (isImeComposingKeyEvent(event)) return;
-    if (event.key === "Enter" || event.key === " ") {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.repeat || isImeComposingKeyEvent(event)) {
       event.preventDefault();
-      action();
+      return;
     }
+    event.preventDefault();
+    action();
   };
 
   if (!open) return null;

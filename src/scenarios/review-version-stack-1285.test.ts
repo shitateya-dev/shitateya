@@ -1136,14 +1136,116 @@ describe("Issue #1285: カット版スタック・2版比較・タイムコー�
     });
     expect(parseAndValidateReviewStackPack(badPack).ok).toBe(false);
 
-    // ローカルパス除去（通常文 v1.0 / 1/2 を誤削除しない）
+    // 別指摘間の重複返信 ID 拒否
+    const dupReplyAcrossNotesPack = JSON.stringify({
+      schema: RVS_PACK_SCHEMA,
+      exportedAt: "2026-12-24T00:00:00.000Z",
+      fps: 30,
+      fpsNum: 30,
+      fpsDen: 1,
+      dropFrameTimecode: false,
+      versions: [
+        {
+          id: "rv_1",
+          versionLabel: "v1",
+          author: "監督",
+          role: "director",
+          summary: "",
+          approvalStatus: "in_review",
+          createdAt: "2026-12-24T00:00:00.000Z",
+          updatedAt: "2026-12-24T00:00:00.000Z",
+        },
+      ],
+      notes: [
+        {
+          id: "rn_1",
+          versionId: "rv_1",
+          frameIndex: 0,
+          author: "監督",
+          role: "director",
+          category: "direction",
+          severity: "minor",
+          assignee: "編集",
+          status: "open",
+          body: "指摘1",
+          replies: [
+            {
+              id: "rr_dup",
+              author: "編集",
+              role: "editor",
+              body: "返信1",
+              createdAt: "2026-12-24T00:00:00.000Z",
+            },
+          ],
+          createdAt: "2026-12-24T00:00:00.000Z",
+          updatedAt: "2026-12-24T00:00:00.000Z",
+        },
+        {
+          id: "rn_2",
+          versionId: "rv_1",
+          frameIndex: 10,
+          author: "音響",
+          role: "audio",
+          category: "audio",
+          severity: "minor",
+          assignee: "音響",
+          status: "open",
+          body: "指摘2",
+          replies: [
+            {
+              id: "rr_dup",
+              author: "音響",
+              role: "audio",
+              body: "返信2",
+              createdAt: "2026-12-24T00:00:00.000Z",
+            },
+          ],
+          createdAt: "2026-12-24T00:00:00.000Z",
+          updatedAt: "2026-12-24T00:00:00.000Z",
+        },
+      ],
+    });
+    expect(parseAndValidateReviewStackPack(dupReplyAcrossNotesPack).ok).toBe(false);
+
+    // ローカルパス除去（http/https URL・通常文 v1.0 / 1/2・拡張子なし file:/// 後続文を誤削除しない）
     const redacted = redactLocalPathsSafe(
-      "参照 file:///Users/alice/cut.mov v1.0 速度 1/2 /Users/bob/secret.png",
+      "参照 https://example.com/review http://example.org/a file:///Users/alice/cut.mov file://server/share/b.mp4 file:///確認事項 v1.0 速度 1/2 /Users/bob/secret.png C:\\Users\\eve\\clip.mov",
     );
-    expect(redacted).not.toContain("/Users/alice/cut.mov");
-    expect(redacted).not.toContain("/Users/bob/secret.png");
+    expect(redacted).toContain("https://example.com/review");
+    expect(redacted).toContain("http://example.org/a");
+    expect(redacted).toContain("file:///確認事項");
     expect(redacted).toContain("v1.0");
     expect(redacted).toContain("1/2");
+    expect(redacted).not.toContain("/Users/alice/cut.mov");
+    expect(redacted).not.toContain("file://server/share/b.mp4");
+    expect(redacted).not.toContain("/Users/bob/secret.png");
+    expect(redacted).not.toContain("C:\\Users\\eve\\clip.mov");
+
+    // busy 中の importPackJson 拒否
+    reviewVersionStackActions.setBusy(true);
+    expect(reviewVersionStackActions.importPackJson("busy_proj", badPack, "replace").ok).toBe(
+      false,
+    );
+    reviewVersionStackActions.setBusy(false);
+
+    // 隔離作品への undo / redo 拒否
+    reviewVersionStackActions.resetAllForTesting();
+    const qStore = new MemoryStorage();
+    qStore.rawSet(
+      RVS_STORAGE_KEY,
+      JSON.stringify({
+        schema: RVS_STORAGE_SCHEMA,
+        projects: {
+          q_proj: { schema: "broken.v0", invalid: true },
+        },
+      }),
+    );
+    reviewVersionStackActions.setStorageForTesting(qStore);
+    reviewVersionStackActions.hydrate();
+    expect(reviewVersionStackActions.undo("q_proj").ok).toBe(false);
+    expect(reviewVersionStackActions.redo("q_proj").ok).toBe(false);
+    reviewVersionStackActions.resetAllForTesting();
+    reviewVersionStackActions.setStorageForTesting(storage);
 
     // CSV 数式防御 & 単一 BOM
     expect(escapeCsvCellSafe("\u3000=SUM(A1:A2)")).toBe("'\u3000=SUM(A1:A2)");
@@ -1348,6 +1450,38 @@ describe("Issue #1285: カット版スタック・2版比較・タイムコー�
       });
       expect(getReviewVersionStackProjectSnapshot("dom_p2").bucket.versions).toHaveLength(1);
 
+      // Confirm 連打安全（同一モーダルで同期 2 回クリックしても二重削除・誤エラーなし・Undo 履歴 +1 のみ）
+      reviewVersionStackActions.setFilter({ versionId: verId });
+      const pastBeforeDelete = getReviewVersionStackProjectSnapshot("dom_p2").bucket.past.length;
+      act(() => {
+        must(
+          env.doc.querySelector(`[data-testid="rvs-version-delete-${verId}"]`),
+          "version-delete-3",
+        ).click();
+      });
+      const confirmBtn = must(
+        env.doc.querySelector('[data-testid="rvs-confirm-ok"]'),
+        "confirm-ok",
+      );
+      // Native button keyguard: repeat/IME prevented on Enter
+      expect(fireReactKeyDown(confirmBtn, { key: "Enter", repeat: true }).defaultPrevented).toBe(
+        true,
+      );
+      expect(
+        fireReactKeyDown(confirmBtn, { key: "Enter", isComposing: true }).defaultPrevented,
+      ).toBe(true);
+      act(() => {
+        confirmBtn.click();
+        confirmBtn.click();
+      });
+      expect(getReviewVersionStackProjectSnapshot("dom_p2").bucket.versions).toHaveLength(0);
+      expect(getReviewVersionStackProjectSnapshot("dom_p2").bucket.past.length).toBe(
+        pastBeforeDelete + 1,
+      );
+      expect(env.doc.querySelector('[data-testid="rvs-error-alert"]')).toBeNull();
+      // 削除された版の孤立フィルタが "all" へ戻っていること
+      expect(getReviewVersionStackStoreSnapshot().filter.versionId).toBe("all");
+
       // FileReader 境界: 1,048,577 拒否 / 空ファイル拒否 / 1,048,576 受理 / 競合 abort & 遅着無視 / 外部 onabort 通知
       act(() => {
         must(env.doc.querySelector('[data-testid="rvs-import-toggle"]'), "import-toggle").click();
@@ -1405,7 +1539,7 @@ describe("Issue #1285: カット版スタック・2版比較・タイムコー�
         "中断",
       );
 
-      // blob: anchor.click() 例外時も try/finally で removeChild & revokeObjectURL 実行
+      // blob: anchor.click() 例外時も try/finally で removeChild & revokeObjectURL 実行、かつエラー通知が出て成功通知で握り潰されない
       env.doc.throwOnAnchorClick = true;
       act(() => {
         must(env.doc.querySelector('[data-testid="rvs-export-csv"]'), "export-csv").click();
@@ -1415,6 +1549,28 @@ describe("Issue #1285: カット版スタック・2版比較・タイムコー�
       expect(
         env.doc.body.childNodes.filter((n) => n instanceof MiniElement && n.tagName === "A"),
       ).toHaveLength(0);
+      expect(env.doc.querySelector('[data-testid="rvs-error-alert"]')).not.toBeNull();
+      expect(env.doc.querySelector('[data-testid="rvs-notice"]')).toBeNull();
+
+      // 作品切替でエラーと versionId フィルタがリセットされること
+      reviewVersionStackActions.setFilter({ versionId: "stale_ver_id" });
+      act(() => {
+        root?.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(ReviewVersionStackPanel, {
+              open: true,
+              projectId: "dom_p3_switched",
+              currentFrame: 0,
+              rate,
+              onSeekToFrame: onSeek,
+            }),
+          ),
+        );
+      });
+      expect(getReviewVersionStackStoreSnapshot().errorMessage).toBeNull();
+      expect(getReviewVersionStackStoreSnapshot().filter.versionId).toBe("all");
 
       // 折りたたみ閉鎖・アンマウント後に Escape ハンドラ残留ゼロ
       env.doc.throwOnAnchorClick = false;
