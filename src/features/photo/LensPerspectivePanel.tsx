@@ -24,6 +24,7 @@ import {
   useStudioRangeSliderDrafts,
 } from "../../app/studioCanvasPointerGuards";
 import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
+import { LensOpticalCalibStudioPanel } from "./LensOpticalCalibStudioPanel";
 import {
   applyLensPerspectivePreset,
   BARREL_DISTORTION_MAX,
@@ -1567,6 +1568,13 @@ export function LensPerspectivePanel({
           </details>
         </div>
       </details>
+
+      <LensOpticalCalibStudioPanel
+        scopeKey={scopeKey}
+        canvasWidth={canvasWidth}
+        canvasHeight={canvasHeight}
+        disabled={disabled}
+      />
     </section>
   );
 }
