@@ -1,3 +1,5 @@
+mod frame_stream;
+use crate::features::timeline::domain::TimelineSequence;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -147,6 +149,26 @@ impl FfmpegVideoExporter {
         model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
         on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
     ) -> Result<VideoExportOutcome, TimelineError> {
+        self.export_project(
+            None,
+            plan,
+            encoding,
+            audio_decoder,
+            model3d_renderer,
+            on_progress,
+        )
+    }
+
+    pub(super) fn export_project(
+        &self,
+        sequence: Option<&TimelineSequence>,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        audio_decoder: &FfmpegAudioClipDecoder,
+        model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        let stream = sequence.filter(|seq| frame_stream::needed(seq, plan));
         let export_duration_ms = plan.export_duration_ms();
         let mut progress = ProgressEmitter::new(on_progress, export_duration_ms);
         progress.emit(0, "書き出し準備中...", 0, None);
@@ -189,7 +211,7 @@ impl FfmpegVideoExporter {
         let mut scratch = SubtitleScratch::default();
 
         let (subtitle_overlays, karaoke_session) =
-            if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
+            if stream.is_none() && plan.include_subtitles && !plan.subtitle_cues.is_empty() {
                 progress.emit(5, "字幕オーバーレイを生成中...", 0, None);
                 let overlay_dir = create_temp_overlay_dir(&plan.project_id)?;
                 scratch.overlay_dir = Some(overlay_dir.clone());
@@ -226,12 +248,16 @@ impl FfmpegVideoExporter {
                     )
                     .is_some();
                 let has_depth_camera_stream = cfg!(unix) && plan.has_active_depth_camera();
-                let audio_input_idx = plan.video_inputs().len()
-                    + subtitle_overlays.len()
-                    + usize::from(has_trim_path_stream)
-                    + usize::from(has_particles_behind)
-                    + usize::from(has_particles_front)
-                    + usize::from(has_depth_camera_stream);
+                let audio_input_idx = if stream.is_some() {
+                    1
+                } else {
+                    plan.video_inputs().len()
+                        + subtitle_overlays.len()
+                        + usize::from(has_trim_path_stream)
+                        + usize::from(has_particles_behind)
+                        + usize::from(has_particles_front)
+                        + usize::from(has_depth_camera_stream)
+                };
                 let audio_input_label = format!("[{audio_input_idx}:a]");
                 prepare_loudness_from_pcm(&ffmpeg.path, &pcm_path, &audio_input_label, encoding)?
             } else {
@@ -242,7 +268,7 @@ impl FfmpegVideoExporter {
         };
 
         progress.emit(15, "映像と音声をエンコード中...", 0, None);
-        let subtitles_burned_in = !subtitle_overlays.is_empty();
+        let subtitles_burned_in = plan.include_subtitles && !plan.subtitle_cues.is_empty();
         let partial_str = partial.path().to_string_lossy().to_string();
         let finish = OutputFinish {
             encoding,
@@ -250,16 +276,28 @@ impl FfmpegVideoExporter {
             gop_frames: None,
             output_path: &partial_str,
         };
-        let (args, command_result) = run_export_ffmpeg(
-            &ffmpeg.path,
-            plan,
-            &subtitle_overlays,
-            karaoke_session,
-            mixed_audio_scratch.pcm_path.as_deref(),
-            &finish,
-            model3d_renderer,
-            &mut progress,
-        )?;
+        let (args, command_result) = if let Some(sequence) = stream {
+            frame_stream::encode(
+                &ffmpeg.path,
+                sequence,
+                plan,
+                mixed_audio_scratch.pcm_path.as_deref(),
+                &finish,
+                model3d_renderer.as_deref(),
+                &mut progress,
+            )?
+        } else {
+            run_export_ffmpeg(
+                &ffmpeg.path,
+                plan,
+                &subtitle_overlays,
+                karaoke_session,
+                mixed_audio_scratch.pcm_path.as_deref(),
+                &finish,
+                model3d_renderer,
+                &mut progress,
+            )?
+        };
         drop(mixed_audio_scratch);
         drop(scratch);
 
@@ -619,6 +657,34 @@ impl FfmpegVideoExporter {
             None
         };
 
+        let smooth_zoom_indices: Vec<usize> = smooth_zoom_fifos
+            .iter()
+            .map(|(layer_idx, _, _)| *layer_idx)
+            .collect();
+        let finished_graph = plan.build_video_filter_complex_with_overlays(
+            &smooth_zoom_indices,
+            &overlay_input_indices,
+            trim_path_input_idx,
+            particle_behind_input_idx,
+            particle_front_input_idx,
+            depth_camera_input_idx,
+        );
+        Self::finish_inputs(
+            args,
+            finished_graph,
+            next_extra_idx,
+            mixed_audio_pcm,
+            finish,
+        )
+    }
+
+    fn finish_inputs(
+        mut args: Vec<String>,
+        mut finished_graph: String,
+        next_extra_idx: usize,
+        mixed_audio_pcm: Option<&Path>,
+        finish: &OutputFinish<'_>,
+    ) -> Vec<String> {
         let audio_input_idx = if let Some(pcm_path) = mixed_audio_pcm {
             let idx = next_extra_idx;
             args.extend([
@@ -636,18 +702,6 @@ impl FfmpegVideoExporter {
             None
         };
 
-        let smooth_zoom_indices: Vec<usize> = smooth_zoom_fifos
-            .iter()
-            .map(|(layer_idx, _, _)| *layer_idx)
-            .collect();
-        let mut finished_graph = plan.build_video_filter_complex_with_overlays(
-            &smooth_zoom_indices,
-            &overlay_input_indices,
-            trim_path_input_idx,
-            particle_behind_input_idx,
-            particle_front_input_idx,
-            depth_camera_input_idx,
-        );
         finished_graph.push(';');
         finished_graph.push_str(&finishing_video_chain(finish.encoding));
         if let Some(audio_chain) = &finish.audio_chain {
@@ -829,6 +883,23 @@ impl FfmpegVideoExporter {
 }
 
 impl VideoExporterPort for FfmpegVideoExporter {
+    fn export_sequence_with_progress(
+        &self,
+        sequence: &TimelineSequence,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        FfmpegVideoExporter.export_project(
+            Some(sequence),
+            plan,
+            encoding,
+            &FfmpegAudioClipDecoder::new(),
+            None,
+            on_progress,
+        )
+    }
+
     /// 計画と決めた設定で書き出す。手順は [`FfmpegVideoExporter`] の説明のとおり。
     fn export_video_encoded(
         &self,

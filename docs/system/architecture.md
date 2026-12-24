@@ -137,6 +137,8 @@ crates/shitateya-core/src/
 3. **`timeline/adapters`・`project/adapters`・`media_binaries`**: `crates/shitateya-core/src/media_binaries.rs` が `ffmpeg` / `ffprobe` バイナリを「環境変数（`SHITATEYA_FFMPEG_BIN` / `SHITATEYA_FFPROBE_BIN`）→ 実行ファイル同梱パス（`.app/Contents/MacOS/`・Tauri sidecar・`Resources/bin/`・`/usr/lib/shitateya/bin/`）→ システム `PATH`」の順で一元解決する。各アダプタ（`HostMediaProbeAdapter`・`RealTimelineFrameRenderer`・`FfmpegVideoExporter`・`FfprobeFrameRateProbe`・`BeatDetectionAdapter`）はこの共通解決ロジック経由でプロセスを起動し、未配置時もパニックせず日本語エラーを返す。
 4. **書き出しの仕上げ（`timeline/adapters/export_finishing.rs`）**: 合成の出口（`[vout]` / `[aout]`）より後ろだけを受け持ち、BT.709・通常レンジへの変換と記録、コマを混ぜる段、x264 の符号化の引数、2 パスの loudnorm による音の大きさの調整と書き出し後の測り直しを組み立てる。`FfmpegVideoExporter` は出力先を先に検査し、出力先と同じフォルダの一時ファイルへ書き出して、成功したときだけ出力先へ置き換える（失敗時は一時ファイルを消す）。
 
+**素材の多い作品の書き出し（#1393）**　通常の作品書き出しで、映像入力と有効な字幕の合計が64以上、かつ作品と合成時の画面寸法・フレームレートが一致するときは、書き出し開始時のタイムラインから各コマの表示内容を評価する。確認再生と同じ合成処理を使い、非圧縮の画素を順番に一つのエンコーダへ渡す。同じ静止画・字幕は表示中だけ保持し、Unix では固定速の動画を順次読み、表示が終わればデコーダを閉じる。音声は全編のミックスを共有し、映像の圧縮は一度だけ行う。字幕を除外する指定、色と音量の仕上げ、進捗表示、成功時にのみ出力先を更新する手順は共通。解像度や合成レートを変更した場合は従来のフィルタグラフを使う。
+
 ### 5.1 映像クリップ表示判定の単一正本（確認画面・確認用静止画・書き出しの一致）
 
 「ある時刻 `t` にどの映像クリップを映すか」の判断を各画面や書き出し処理へ個別実装すると、一部だけ直して確認画面と書き出しが食い違う原因になる（Issue #60 / #78）。この判断は次の正本へ集約し、他の箇所へ独自の判定式を重複記述することを禁止する。

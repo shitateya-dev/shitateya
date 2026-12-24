@@ -31,7 +31,7 @@ use crate::features::timeline::domain::{
     vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip, AdjustmentPlacement,
     ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, EffectKind, EffectSpec,
     Model3dClipSpec, ParticleLayerDepth, PreviewTransitionMode, RenderedTimelineFrame,
-    SmoothZoomMapping, SubtitleMotionPlan, TimelineBlendMode, TimelineError,
+    SmoothZoomMapping, SubtitleCue, SubtitleMotionPlan, TimelineBlendMode, TimelineError,
     TimelineFrameImageFormat, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
@@ -54,7 +54,7 @@ static STILL_IMAGE_CACHE: Mutex<Option<CachedStillImage>> = Mutex::new(None);
 #[derive(Default)]
 pub struct RealTimelineFrameRenderer;
 
-fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
+pub(super) fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
     let meta = fs::metadata(path).ok()?;
     let file_len = meta.len();
     let modified = meta.modified().ok();
@@ -154,6 +154,56 @@ impl RealTimelineFrameRenderer {
         model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
         format: TimelineFrameImageFormat,
     ) -> Result<RenderedTimelineFrame, TimelineError> {
+        let (canvas, active_clip_ids) = FrameSources {
+            model: model3d_renderer,
+            images: &BTreeMap::new(),
+            titles: &[],
+        }
+        .compose(spec)?;
+        let bytes = encode_rgba_frame(&canvas, spec.width, spec.height, format)?;
+
+        Ok(RenderedTimelineFrame {
+            project_id: spec.project_id.clone(),
+            revision: spec.revision,
+            time_ms: spec.time_ms,
+            frame_index: spec.frame_index,
+            width: spec.width,
+            height: spec.height,
+            mime_type: format.mime_type().to_string(),
+            bytes,
+            active_clip_ids,
+        })
+    }
+}
+
+/// 書き出しでは表示中の素材だけを再利用し、手動シークでは必要なコマを直接読む。
+#[derive(Clone, Copy)]
+pub(super) struct FrameSources<'a> {
+    pub model: Option<&'a dyn TimelineModel3dRendererPort>,
+    pub images: &'a BTreeMap<String, (Arc<RgbaImage>, bool)>,
+    pub titles: &'a [(SubtitleCue, RgbaImage)],
+}
+
+impl FrameSources<'_> {
+    fn shared(self, layer: &ActiveFrameLayer) -> Option<(Arc<RgbaImage>, bool)> {
+        self.images
+            .get(&layer.clip_id)
+            .cloned()
+            .or_else(|| load_layer_frame_shared(layer))
+    }
+
+    fn owned(self, layer: &ActiveFrameLayer) -> Option<RgbaImage> {
+        self.images
+            .get(&layer.clip_id)
+            .map(|(im, _)| (**im).clone())
+            .or_else(|| load_layer_frame(layer))
+    }
+
+    pub(super) fn compose(
+        self,
+        spec: &TimelineFrameSpec,
+    ) -> Result<(RgbaImage, Vec<String>), TimelineError> {
+        let sources = self;
         let bg = parse_hex_rgba(&spec.background_hex).unwrap_or(Rgba([20, 21, 24, 255]));
         let mut canvas = RgbaImage::from_pixel(spec.width, spec.height, bg);
         let mut active_clip_ids = Vec::new();
@@ -260,7 +310,7 @@ impl RealTimelineFrameRenderer {
                     track_order,
                     &resolve_layer_order,
                     &mut active_clip_ids,
-                    model3d_renderer,
+                    sources,
                     skip_depth_planes,
                 );
             } else {
@@ -273,7 +323,7 @@ impl RealTimelineFrameRenderer {
                     track_order,
                     &resolve_layer_order,
                     &mut active_clip_ids,
-                    model3d_renderer,
+                    sources,
                     skip_depth_planes,
                 );
                 for adj in isolated_for_track {
@@ -295,7 +345,7 @@ impl RealTimelineFrameRenderer {
                         spec,
                         depth_cam,
                         behind_particles,
-                        model3d_renderer,
+                        sources.model,
                         &mut active_clip_ids,
                     )?;
                 }
@@ -341,25 +391,20 @@ impl RealTimelineFrameRenderer {
         )?;
 
         for cue in &spec.subtitles {
+            let rendered;
             let subtitle =
-                render_subtitle_cue_rgba_at_ms(cue, spec.time_ms, spec.width, spec.height)?;
+                if let Some((_, image)) = sources.titles.iter().find(|(cached, _)| cached == cue) {
+                    image
+                } else {
+                    rendered =
+                        render_subtitle_cue_rgba_at_ms(cue, spec.time_ms, spec.width, spec.height)?;
+                    &rendered
+                };
             let motion = SubtitleMotionPlan::for_cue(cue, spec.width, spec.height).at(spec.time_ms);
-            composite_subtitle(&mut canvas, &subtitle, motion);
+            composite_subtitle(&mut canvas, subtitle, motion);
         }
 
-        let bytes = encode_rgba_frame(&canvas, spec.width, spec.height, format)?;
-
-        Ok(RenderedTimelineFrame {
-            project_id: spec.project_id.clone(),
-            revision: spec.revision,
-            time_ms: spec.time_ms,
-            frame_index: spec.frame_index,
-            width: spec.width,
-            height: spec.height,
-            mime_type: format.mime_type().to_string(),
-            bytes,
-            active_clip_ids,
-        })
+        Ok((canvas, active_clip_ids))
     }
 }
 
@@ -416,7 +461,7 @@ fn render_track_layers_onto_canvas(
     target_track_order: usize,
     resolve_layer_order: &dyn Fn(&ActiveFrameLayer) -> usize,
     active_clip_ids: &mut Vec<String>,
-    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+    sources: FrameSources<'_>,
     skip_depth_planes: bool,
 ) {
     while *idx < spec.layers.len() {
@@ -462,7 +507,7 @@ fn render_track_layers_onto_canvas(
                         &spec.custom_luts,
                         &spec.track_matte_sources,
                         frame_seed,
-                        model3d_renderer,
+                        sources,
                     ) {
                         active_clip_ids.push(outgoing.clip_id.clone());
                     }
@@ -475,7 +520,7 @@ fn render_track_layers_onto_canvas(
                         &spec.custom_luts,
                         &spec.track_matte_sources,
                         frame_seed,
-                        model3d_renderer,
+                        sources,
                     ) {
                         active_clip_ids.push(incoming.clip_id.clone());
                     }
@@ -495,7 +540,7 @@ fn render_track_layers_onto_canvas(
                         &spec.custom_luts,
                         &spec.track_matte_sources,
                         frame_seed,
-                        model3d_renderer,
+                        sources,
                     );
                     let in_canvas = render_layer_onto_transparent_canvas(
                         incoming,
@@ -507,7 +552,7 @@ fn render_track_layers_onto_canvas(
                         &spec.custom_luts,
                         &spec.track_matte_sources,
                         frame_seed,
-                        model3d_renderer,
+                        sources,
                     );
                     if out_canvas.is_some() {
                         active_clip_ids.push(outgoing.clip_id.clone());
@@ -537,7 +582,7 @@ fn render_track_layers_onto_canvas(
             &spec.custom_luts,
             &spec.track_matte_sources,
             frame_seed,
-            model3d_renderer,
+            sources,
         ) {
             active_clip_ids.push(layer.clip_id.clone());
         }
@@ -555,7 +600,7 @@ fn render_standalone_layer_onto_canvas(
     custom_luts: &BTreeMap<String, CustomLutEntry>,
     track_matte_sources: &BTreeMap<String, ActiveFrameLayer>,
     frame_seed: i32,
-    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+    sources: FrameSources<'_>,
 ) -> bool {
     if layer.is_blank_frame {
         return false;
@@ -632,7 +677,7 @@ fn render_standalone_layer_onto_canvas(
     let styled_box_h = (target_box_h_f.round() as u32).min(canvas_h).max(2);
 
     if layer.model3d.is_some() || is_model3d_path(&layer.source_path) {
-        let Some(raw_img) = render_model3d_layer_image(layer, canvas_w, canvas_h, model3d_renderer)
+        let Some(raw_img) = render_model3d_layer_image(layer, canvas_w, canvas_h, sources.model)
         else {
             return false;
         };
@@ -674,7 +719,7 @@ fn render_standalone_layer_onto_canvas(
             custom_luts,
             track_matte_sources,
             frame_seed,
-            model3d_renderer,
+            sources,
         );
         composite_full_canvas(
             canvas,
@@ -686,7 +731,7 @@ fn render_standalone_layer_onto_canvas(
     }
 
     if layer.smooth_zoom {
-        let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
+        let Some((raw_img, is_opaque)) = sources.shared(layer) else {
             return false;
         };
         let has_frame_effects = has_box_frame_effects(&layer.effects);
@@ -751,7 +796,7 @@ fn render_standalone_layer_onto_canvas(
             custom_luts,
             track_matte_sources,
             frame_seed,
-            model3d_renderer,
+            sources,
         );
         composite_full_canvas(
             canvas,
@@ -760,7 +805,7 @@ fn render_standalone_layer_onto_canvas(
             layer.blend_mode,
         );
     } else {
-        let Some(raw_img) = load_layer_frame(layer) else {
+        let Some(raw_img) = sources.owned(layer) else {
             return false;
         };
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
@@ -804,7 +849,7 @@ fn render_standalone_layer_onto_canvas(
                 custom_luts,
                 track_matte_sources,
                 frame_seed,
-                model3d_renderer,
+                sources,
             );
             composite_full_canvas(
                 canvas,
@@ -837,7 +882,7 @@ fn render_layer_onto_transparent_canvas(
     custom_luts: &BTreeMap<String, CustomLutEntry>,
     track_matte_sources: &BTreeMap<String, ActiveFrameLayer>,
     frame_seed: i32,
-    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+    sources: FrameSources<'_>,
 ) -> Option<RgbaImage> {
     if layer.is_blank_frame {
         return None;
@@ -846,7 +891,7 @@ fn render_layer_onto_transparent_canvas(
     let scaled_extra_blur = extra_blur_sigma * scale;
     let mut buf = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
     if layer.model3d.is_some() || is_model3d_path(&layer.source_path) {
-        let raw_img = render_model3d_layer_image(layer, canvas_w, canvas_h, model3d_renderer)?;
+        let raw_img = render_model3d_layer_image(layer, canvas_w, canvas_h, sources.model)?;
         let mut processed = if is_identity_clip_transform(&layer.transform) {
             raw_img
         } else {
@@ -879,7 +924,7 @@ fn render_layer_onto_transparent_canvas(
             custom_luts,
             track_matte_sources,
             frame_seed,
-            model3d_renderer,
+            sources,
         );
         composite_full_canvas(
             &mut buf,
@@ -890,7 +935,7 @@ fn render_layer_onto_transparent_canvas(
         return Some(buf);
     }
     if layer.smooth_zoom {
-        let (raw_img, is_opaque) = load_layer_frame_shared(layer)?;
+        let (raw_img, is_opaque) = sources.shared(layer)?;
         let has_frame_effects = has_box_frame_effects(&layer.effects);
         let mut processed = if has_frame_effects {
             render_box_framed_layer_onto_full_canvas(
@@ -947,7 +992,7 @@ fn render_layer_onto_transparent_canvas(
             custom_luts,
             track_matte_sources,
             frame_seed,
-            model3d_renderer,
+            sources,
         );
         composite_full_canvas(
             &mut buf,
@@ -956,7 +1001,7 @@ fn render_layer_onto_transparent_canvas(
             TimelineBlendMode::Normal,
         );
     } else {
-        let raw_img = load_layer_frame(layer)?;
+        let raw_img = sources.owned(layer)?;
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
         apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
@@ -985,7 +1030,7 @@ fn render_layer_onto_transparent_canvas(
             custom_luts,
             track_matte_sources,
             frame_seed,
-            model3d_renderer,
+            sources,
         );
     }
     Some(buf)
@@ -1058,7 +1103,7 @@ fn apply_layer_track_matte(
     custom_luts: &BTreeMap<String, CustomLutEntry>,
     track_matte_sources: &BTreeMap<String, ActiveFrameLayer>,
     frame_seed: i32,
-    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+    sources: FrameSources<'_>,
 ) {
     let Some(ref matte_spec) = layer.track_matte else {
         return;
@@ -1081,7 +1126,7 @@ fn apply_layer_track_matte(
                 custom_luts,
                 &empty_mattes,
                 frame_seed,
-                model3d_renderer,
+                sources,
             )
         });
     apply_track_matte_rgba(
@@ -1907,6 +1952,10 @@ fn composite_transformed_card(
 }
 
 fn blend_pixel(dst: &mut Rgba<u8>, src: Rgba<u8>, opacity: f64, blend_mode: TimelineBlendMode) {
+    if src[3] == 255 && opacity == 1.0 && blend_mode == TimelineBlendMode::Normal {
+        *dst = src;
+        return;
+    }
     let sa = (f64::from(src[3]) / 255.0) * opacity;
     if sa <= 0.001 {
         return;

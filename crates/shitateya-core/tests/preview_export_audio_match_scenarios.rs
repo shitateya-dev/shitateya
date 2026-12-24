@@ -19,8 +19,8 @@ use shitateya_core::features::timeline::application::flows::{TimelineFlows, Trac
 use shitateya_core::features::timeline::domain::{
     decode_audio_chunk_binary, encode_audio_chunk_binary, AudioMixPreset, AudioSplitEdit,
     ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EffectKind, EffectSpec,
-    SpeedRampSegment, SpeedRampSpec, TimelineClip, TimelineRenderPlan, TrackKind, VideoExportSpec,
-    DEFAULT_PREVIEW_CHUNK_FRAMES,
+    SpeedRampSegment, SpeedRampSpec, SubtitleCue, SubtitleStyle, TimelineClip, TimelineRenderPlan,
+    TrackKind, VideoExportSpec, DEFAULT_PREVIEW_CHUNK_FRAMES,
 };
 
 const SAMPLE_RATE: usize = 48_000;
@@ -1034,4 +1034,206 @@ fn scenario_preview_chunks_match_export_audio_across_presets_speed_overlap_and_c
         .render_timeline_audio_chunk(&project_id, 0, DEFAULT_PREVIEW_CHUNK_FRAMES, None)
         .expect("preview ignores missing source file");
     assert_eq!(resilient_preview.frame_count, DEFAULT_PREVIEW_CHUNK_FRAMES);
+}
+
+/// #1393: 多数の短いカットを一度に書き出す。最後まで再生して切替位置と音を照合する。
+#[test]
+fn large_album_delivers_every_cut_with_continuous_sound() {
+    if ffmpeg_version().is_none() {
+        return;
+    }
+    let dir = ScratchDir::new("large_album");
+    let app = ShitateyaApp::new();
+    let id = app
+        .create_project(
+            "album".into(),
+            CanvasSpec {
+                width: 160,
+                height: 90,
+                fps: 24,
+                background_hex: "#000000".into(),
+            },
+            "cli",
+        )
+        .unwrap()
+        .document
+        .id;
+    let flows = app.timeline_flows();
+    let music = baseline_dir().join("full_mix.flac");
+    flows
+        .add_clip(
+            &id,
+            "a_bgm",
+            clip("sound", &music, 0, 8000, 0),
+            ClipPlacementMode::Exact,
+        )
+        .unwrap();
+    let colors = [[225, 15, 18], [20, 220, 10], [15, 20, 225]];
+    let photos = colors.map(|rgb| {
+        let p = dir.path(&format!("{}.png", rgb[0]));
+        image::RgbImage::from_pixel(160, 90, image::Rgb(rgb))
+            .save(&p)
+            .unwrap();
+        p
+    });
+    let movie = dir.path("red.mp4");
+    run_ffmpeg(&[
+        "-loop",
+        "1",
+        "-i",
+        photos[0].to_str().unwrap(),
+        "-i",
+        baseline_dir().join("voice_only.flac").to_str().unwrap(),
+        "-vf",
+        "drawbox=x=70:y=5:w=24:h=20:color=blue:t=fill:enable='gte(n,1)'",
+        "-t",
+        "0.5",
+        "-r",
+        "24",
+        "-pix_fmt",
+        "yuv420p",
+        movie.to_str().unwrap(),
+    ]);
+    for i in 0..96 {
+        let ms = |n: usize| ((n * 1000 + 6) / 12) as u32;
+        let src = if i == 48 { &movie } else { &photos[i % 3] };
+        let mut c = clip(&format!("cut{i}"), src, ms(i), ms(i + 1) - ms(i), 0);
+        c.muted = true;
+        flows
+            .add_clip(&id, "v1", c, ClipPlacementMode::Exact)
+            .unwrap();
+    }
+    // 背景の上に写真が一枚ずつ加わる。最終コマではすべての中心が見える。
+    for j in 0..11 {
+        let track = format!("card{j}");
+        flows
+            .add_track(&id, track.clone(), track.clone(), TrackKind::Video)
+            .unwrap();
+        let start = 7000 + 75 * j;
+        let mut card = clip(&track, &photos[0], start, 8000 - start, 0);
+        card.transform.zoom = 0.13;
+        card.transform.pan_x = (f64::from(j % 6) - 2.5) * 0.15;
+        card.transform.pan_y = if j < 6 { -0.15 } else { 0.15 };
+        flows
+            .add_clip(&id, &track, card, ClipPlacementMode::Exact)
+            .unwrap();
+    }
+    flows
+        .upsert_subtitle_cue(
+            &id,
+            "sub_1",
+            SubtitleCue {
+                id: "caption".into(),
+                start_ms: 3500,
+                end_ms: 4500,
+                text: "ABC".into(),
+                style: SubtitleStyle {
+                    font_size: 220,
+                    ..SubtitleStyle::default()
+                },
+                karaoke: None,
+            },
+        )
+        .unwrap();
+    let dest = dir.path("album.mp4");
+    let mut spec = export_spec(&dest, AudioMixPreset::FullMix);
+    spec.include_subtitles = true;
+    let result = flows.export_video(&id, &spec).unwrap();
+    // 少数の素材しか重ならない作品が、全カットを同時に開く経路に戻った場合も検出する。
+    assert!(
+        result
+            .ffmpeg_args
+            .iter()
+            .filter(|s| s.as_str() == "-i")
+            .count()
+            < 16
+    );
+    let frames = dir.path("frames.rgb");
+    run_ffmpeg(&[
+        "-i",
+        dest.to_str().unwrap(),
+        "-an",
+        "-pix_fmt",
+        "rgb24",
+        "-f",
+        "rawvideo",
+        frames.to_str().unwrap(),
+    ]);
+    let data = fs::read(&frames).unwrap();
+    let bytes = 160 * 90 * 3;
+    assert_eq!(data.len(), 192 * bytes);
+    for (i, frame) in data.chunks_exact(bytes).enumerate() {
+        let channel = i / 2 % 3;
+        assert!(
+            frame[3 * (160 * 4 + 8) + channel] > 170,
+            "missing cut at {i}"
+        );
+    }
+    let last = &data[191 * bytes..];
+    for j in 0..11 {
+        let x = 20 + 24 * (j % 6);
+        let y = if j < 6 { 32 } else { 59 };
+        assert!(last[3 * (160 * y + x)] > 170, "missing card {j}");
+    }
+    let blue = |frame: usize| data[frame * bytes + 3 * (160 * 12 + 82) + 2];
+    assert!(
+        blue(96) < 60 && blue(97) > 170,
+        "video must advance on the second frame"
+    );
+    let caption_visible = |raw: &[u8], frame: usize| {
+        raw[frame * bytes..(frame + 1) * bytes]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|rgb| rgb.iter().all(|c| *c > 180))
+            .count()
+            > 4
+    };
+    for i in [83, 84, 96, 107, 108] {
+        assert_eq!(
+            caption_visible(&data, i),
+            (84..108).contains(&i),
+            "caption at {i}"
+        );
+    }
+    let source = decode_to_f32(&music, &dir, "source");
+    let actual = decode_to_f32(&dest, &dir, "output");
+    assert!(actual.len().abs_diff(source.len()) <= 2048);
+    for (i, (a, b)) in source
+        .chunks(SEGMENT_FRAMES * 2)
+        .zip(actual.chunks(SEGMENT_FRAMES * 2))
+        .enumerate()
+    {
+        let rms = |s: &[f32]| s.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+        let gain = rms(b) / rms(a);
+        assert!(
+            (0.90..=1.10).contains(&gain),
+            "audio gain {gain} in window {i}"
+        );
+        assert!(dot > 0.90 * rms(a) * rms(b), "audio drift in window {i}");
+    }
+    let baseline = fs::read(&dest).unwrap();
+    let keep = fs::read(&photos[0]).unwrap();
+    fs::write(&photos[0], b"unreadable").unwrap();
+    let error = flows.export_video(&id, &spec).unwrap_err();
+    assert!(
+        error.to_string().contains(&*photos[0].to_string_lossy()),
+        "{error}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), baseline);
+    fs::write(&photos[0], keep).unwrap();
+    spec.include_subtitles = false;
+    flows.export_video(&id, &spec).unwrap();
+    run_ffmpeg(&[
+        "-i",
+        dest.to_str().unwrap(),
+        "-an",
+        "-pix_fmt",
+        "rgb24",
+        "-f",
+        "rawvideo",
+        frames.to_str().unwrap(),
+    ]);
+    assert!(!caption_visible(&fs::read(&frames).unwrap(), 96));
 }
