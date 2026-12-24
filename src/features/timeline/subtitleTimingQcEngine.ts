@@ -162,7 +162,8 @@ export interface StrictJsonLimits {
 }
 
 export type ScanResult<T = unknown> =
-  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
+  | { readonly ok: true; readonly value: T; readonly nodeCount?: number }
+  | { readonly ok: false; readonly error: string };
 
 export const SUBTITLE_QC_PACK_FORMAT = "shitateya.subtitle-timing-qc" as const;
 export const SUBTITLE_QC_SCHEMA_VERSION = 1 as const;
@@ -1542,7 +1543,7 @@ export function scanStrictSubtitleQcJson(
       if (pos !== len) {
         return { ok: false, error: "JSON 末尾に不要なゴミ文字があります" };
       }
-      return { ok: true, value: rootValue };
+      return { ok: true, value: rootValue, nodeCount: nodes };
     }
     if (pos >= len) {
       return { ok: false, error: "JSON が途中で終了しています" };
@@ -1730,22 +1731,24 @@ export function sanitizeCsvCell(raw: unknown): string {
     return Number.isFinite(raw) ? String(normZero(raw)) : "";
   }
   const str = redactLocalPaths(String(raw ?? ""));
+  // Pure negative numbers are exempted ONLY when there are zero leading invisibles or whitespace/controls
+  if (str.length > 0 && str[0] === "-" && PURE_NEGATIVE_NUMBER_RE.test(str)) {
+    return str;
+  }
   // Skip leading invisibles INCLUDING ASCII space 0x0020 and 0x2060, while NOT skipping \t/\r/\n
   let idx = 0;
   while (idx < str.length && CSV_INVISIBLE_SKIP_RE.test(str[idx])) {
     idx += 1;
   }
   const head = idx < str.length ? str[idx] : "";
-  const restTrimmed = str.slice(idx).trim();
   const isFormulaRisk =
-    (head === "=" ||
-      head === "+" ||
-      head === "-" ||
-      head === "@" ||
-      head === "\t" ||
-      head === "\r" ||
-      head === "\n") &&
-    !PURE_NEGATIVE_NUMBER_RE.test(restTrimmed);
+    head === "=" ||
+    head === "+" ||
+    head === "-" ||
+    head === "@" ||
+    head === "\t" ||
+    head === "\r" ||
+    head === "\n";
   const guarded = isFormulaRisk ? `'${str}` : str;
   if (/[",\r\n]/.test(guarded)) {
     return `"${guarded.replaceAll('"', '""')}"`;
@@ -1811,6 +1814,13 @@ function decodeHtmlEntitiesOnce(input: string): string {
   });
 }
 
+const DANGEROUS_SCHEME_RE =
+  /(?:j[\s\t\r\n]*a[\s\t\r\n]*v[\s\t\r\n]*a[\s\t\r\n]*s[\s\t\r\n]*c[\s\t\r\n]*r[\s\t\r\n]*i[\s\t\r\n]*p[\s\t\r\n]*t|v[\s\t\r\n]*b[\s\t\r\n]*s[\s\t\r\n]*c[\s\t\r\n]*r[\s\t\r\n]*i[\s\t\r\n]*p[\s\t\r\n]*t|d[\s\t\r\n]*a[\s\t\r\n]*t[\s\t\r\n]*a)[\s\t\r\n]*:/gi;
+
+function neutralizeDangerousSchemes(text: string): string {
+  return text.replace(DANGEROUS_SCHEME_RE, (m) => `${m.replace(/[\s\t\r\n:]/g, "")}_blocked:`);
+}
+
 export function sanitizeMarkdownText(raw: string): string {
   // 1. Local path redaction FIRST
   let cur = redactLocalPaths(raw);
@@ -1828,9 +1838,17 @@ export function sanitizeMarkdownText(raw: string): string {
     return "[sanitized]";
   }
   // 3. Re-redact local paths revealed by entity decoding (e.g. file&#x3a;//) & neutralize dangerous schemes
-  cur = redactLocalPaths(cur).replace(/\b(javascript|vbscript|data)\s*:/gi, "$1_blocked:");
-  // 4. Escape '<' and flatten CR/LF for single-cell table safety
-  return cur.replaceAll("<", "&lt;").replaceAll("\r", " ").replaceAll("\n", " ");
+  cur = neutralizeDangerousSchemes(redactLocalPaths(cur));
+  // 4. Escape '<', neutralize code-fence backticks, and flatten CR/LF for single-cell table safety
+  return cur
+    .replaceAll("<", "&lt;")
+    .replaceAll("```", "'''")
+    .replaceAll("\r", " ")
+    .replaceAll("\n", " ");
+}
+
+function sanitizeSrtPreviewLine(raw: string): string {
+  return sanitizeMarkdownText(raw).replaceAll("```", "'''");
 }
 
 function escapeXmlText(raw: string): string {
@@ -2215,7 +2233,9 @@ export function exportSubtitleQcMarkdown(
     const c = sorted[i];
     lines.push(String(i + 1));
     lines.push(`${formatSrtTime(c.startMs)} --> ${formatSrtTime(c.endMs)}`);
-    lines.push(redactLocalPaths(c.text).replaceAll("<", "&lt;"));
+    for (const textLine of c.text.split(/\r?\n/)) {
+      lines.push(sanitizeSrtPreviewLine(textLine));
+    }
     lines.push("");
   }
   lines.push("```", "");

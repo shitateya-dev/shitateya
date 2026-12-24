@@ -510,12 +510,21 @@ function persistWithFullThreePointRollback(
     restoreMemory();
     return { ok: false, error: `通常保存領域の事前検証に失敗しました（${normalScan.error}）。` };
   }
+  let combinedNodes = normalScan.nodeCount ?? 0;
   if (quarantineSerialized !== null) {
     const qScan = scanStrictSubtitleQcJson(quarantineSerialized, STORAGE_SCAN_LIMITS);
     if (!qScan.ok) {
       restoreMemory();
       return { ok: false, error: `隔離保存領域の事前検証に失敗しました（${qScan.error}）。` };
     }
+    combinedNodes += qScan.nodeCount ?? 0;
+  }
+  if (combinedNodes > SUBTITLE_QC_MAX_STORAGE_NODES) {
+    restoreMemory();
+    return {
+      ok: false,
+      error: "保存データ合算ノード数が上限（100,000）を超えるため変更を巻き戻しました。",
+    };
   }
 
   // Write normal key with read-back check
@@ -677,8 +686,25 @@ export const subtitleTimingQcActions = {
     storageOverride?: Storage | null,
   ): StoreActionResult & { readonly changedCount?: number; readonly unresolvableCount?: number } {
     hydrateFromStorage(storageOverride);
+    const storage = resolveStorage(storageOverride);
+    if (storage && (!hydrated || hydratedStorageRef !== storage)) {
+      return { ok: false, error: "保存領域が初期化できていないため変更を中止しました。" };
+    }
+    if (storageCorrupted) {
+      return {
+        ok: false,
+        error: "保存領域全体が破損しています。先に破損状態の解除を実行してください。",
+      };
+    }
     const key = resolveSubtitleTimingQcProjectKey(projectId);
-    const cur = buckets.get(key)?.config ?? createDefaultSubtitleTimingQcConfig();
+    const existing = buckets.get(key);
+    if (existing?.quarantined) {
+      return {
+        ok: false,
+        error: "この作品の保存データは隔離されています。先に隔離を解除してください。",
+      };
+    }
+    const cur = existing?.config ?? createDefaultSubtitleTimingQcConfig();
     const res = autoRepairSubtitleCues(cur);
     if (res.changedCount === 0) {
       return { ok: true, changedCount: 0, unresolvableCount: res.unresolvableCount };

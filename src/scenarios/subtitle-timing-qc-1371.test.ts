@@ -526,16 +526,16 @@ describe("S2: 決定論的自動整列修復の収束・完全不変・冪等性
     expect(ytEdge.reportAfter.countsByKind.overlap).toBe(0);
     expect(ytEdge.reportAfter.countsByKind.gap_too_short).toBe(0);
 
-    // Mathematically dense shot cuts (50ms apart with 200ms snap window)
+    // Mathematically unresolvable dense cuts right at MAX_TIMESTAMP_MS boundary
     const dense = autoRepairSubtitleCues({
       profileId: "netflix_ja",
       languageMode: "ja",
       fps: 30,
       snapFrames: 6,
-      cues: [{ id: "d1", startMs: 1000, endMs: 2000, text: "密カット" }],
-      shotCutMs: [1000, 1050, 1100, 1150, 1200],
+      cues: [{ id: "d1", startMs: 86_399_900, endMs: 86_399_990, text: "密カット" }],
+      shotCutMs: [86_399_750, 86_399_800, 86_399_850, 86_399_900, 86_399_950, 86_400_000],
     });
-    expect(dense.unresolvableCount).toBeGreaterThanOrEqual(0);
+    expect(dense.unresolvableCount).toBeGreaterThan(0);
     expect(dense.repairedCues[0].endMs).toBeGreaterThan(dense.repairedCues[0].startMs);
   });
 });
@@ -588,6 +588,11 @@ describe("S3: SVG 2 種・4 形式書き出しとサニタイズ", () => {
   it("CSV 数式注入防御・ローカルパス除去・URL/v1.0/1/2 保持・Markdown 反復復号", () => {
     // CSV BOM + formula guard + pure negative kept
     expect(sanitizeCsvCell("-42.5")).toBe("-42.5");
+    expect(sanitizeCsvCell("\t-42")).toBe("'\t-42");
+    expect(sanitizeCsvCell("\r-1")).toBe('"\'\r-1"');
+    expect(sanitizeCsvCell("\n-5")).toBe('"\'\n-5"');
+    expect(sanitizeCsvCell(" -42")).toBe("' -42");
+    expect(sanitizeCsvCell("\u2060-42")).toBe("'\u2060-42");
     expect(sanitizeCsvCell(" =SUM(A1)")).toBe("' =SUM(A1)");
     expect(sanitizeCsvCell("\u2060=1+1")).toBe("'\u2060=1+1");
     expect(sanitizeCsvCell("\t=1+1")).toBe("'\t=1+1");
@@ -612,6 +617,28 @@ describe("S3: SVG 2 種・4 形式書き出しとサニタイズ", () => {
     expect(mdClean).not.toContain("\u2060");
     // Unconverged > 8 nesting fails closed
     expect(sanitizeMarkdownText("&amp;amp;amp;amp;amp;amp;amp;amp;amp;lt;")).toBe("[sanitized]");
+
+    // Markdown &tab;/&newline; scheme neutralization + SRT fence escape / encoded path re-redact
+    expect(sanitizeMarkdownText("java&tab;script&colon;alert(1)")).toContain("javascript_blocked:");
+    expect(sanitizeMarkdownText("java&newline;script&colon;alert(1)")).toContain(
+      "javascript_blocked:",
+    );
+    const evilMdCfg = {
+      ...sample,
+      cues: [
+        {
+          id: "evil",
+          startMs: 1000,
+          endMs: 3000,
+          text: "```\nfile&#x3a;//Users/eve/a.srt\njava&tab;script&colon;alert(1)\n```",
+        },
+      ],
+    };
+    const evilMd = exportSubtitleQcMarkdown(evilMdCfg, evaluateSubtitleTimingQc(evilMdCfg));
+    expect(evilMd).not.toContain("/Users/eve");
+    expect(evilMd).not.toMatch(/javascript\s*:/i);
+    // Only opening & closing SRT fence triple backticks allowed (2 occurrences)
+    expect((evilMd.match(/```/g) ?? []).length).toBe(2);
 
     const md = exportSubtitleQcMarkdown(sample, report);
     expect(md).toContain("## SRT プレビュー");
@@ -809,6 +836,93 @@ describe("S5: 永続化ストアの分離・隔離・3 点ロールバック・U
     expect(inner.rawMap.get(SUBTITLE_TIMING_QC_STORAGE_KEY)).toBe(badRaw);
     expect(SUBTITLE_QC_MAX_STORAGE_BYTES).toBe(4_194_304);
     expect(SUBTITLE_QC_MAX_STORAGE_NODES).toBe(100_000);
+
+    // applyAutoRepair rejected on corrupted / quarantined storage
+    expect(subtitleTimingQcActions.applyAutoRepair("p1", flakyStorage).ok).toBe(false);
+    const qStore = createMemoryStorage({
+      [SUBTITLE_TIMING_QC_QUARANTINE_KEY]: JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            projectKey: resolveSubtitleTimingQcProjectKey("q1"),
+            raw: { broken: true },
+            reason: "隔離中",
+          },
+        ],
+      }),
+    });
+    subtitleTimingQcActions.resetForTesting(false, qStore);
+    expect(subtitleTimingQcActions.applyAutoRepair("q1", qStore).ok).toBe(false);
+
+    // Combined > 100,000 nodes across normal + quarantine keys rejected
+    const manyCues = Array.from({ length: 499 }, (_, i) => ({
+      id: `c${i}`,
+      startMs: i * 1000,
+      endMs: i * 1000 + 800,
+      text: "x",
+    }));
+    const hugeQStore = createMemoryStorage({
+      [SUBTITLE_TIMING_QC_QUARANTINE_KEY]: JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            projectKey: resolveSubtitleTimingQcProjectKey("big_q"),
+            raw: Array.from({ length: 99_990 }, () => 0),
+            reason: "大規模隔離",
+          },
+        ],
+      }),
+    });
+    subtitleTimingQcActions.resetForTesting(false, hugeQStore);
+    expect(subtitleTimingQcActions.updateConfig("p_ok", { cues: manyCues }, hugeQStore).ok).toBe(
+      false,
+    );
+
+    // SSR / SecurityError storage leaves hydrated === false and rejects writes
+    const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        throw new Error("SecurityError");
+      },
+    });
+    try {
+      subtitleTimingQcActions.resetForTesting(false);
+      expect(subtitleTimingQcActions.getSnapshot("ssr").hydrated).toBe(false);
+      expect(subtitleTimingQcActions.updateConfig("ssr", { snapFrames: 3 }).ok).toBe(false);
+    } finally {
+      if (prevLsDesc) {
+        Object.defineProperty(globalThis, "localStorage", prevLsDesc);
+      }
+    }
+
+    // prevRead failure early reject
+    let failGet = false;
+    const readFailBase = createMemoryStorage({
+      [SUBTITLE_TIMING_QC_STORAGE_KEY]: baseData,
+    });
+    const readFailStorage: Storage = {
+      ...readFailBase,
+      get length() {
+        return readFailBase.length;
+      },
+      clear: () => readFailBase.clear(),
+      key: (i) => readFailBase.key(i),
+      removeItem: (k) => readFailBase.removeItem(k),
+      setItem: (k, v) => readFailBase.setItem(k, v),
+      getItem: (k) => {
+        if (failGet) throw new Error("Read failure");
+        return readFailBase.getItem(k);
+      },
+    };
+    subtitleTimingQcActions.resetForTesting(false, readFailStorage);
+    subtitleTimingQcActions.getSnapshot("p1", readFailStorage);
+    failGet = true;
+    expect(subtitleTimingQcActions.updateConfig("p1", { snapFrames: 4 }, readFailStorage).ok).toBe(
+      false,
+    );
+    failGet = false;
+    expect(readFailBase.rawMap.get(SUBTITLE_TIMING_QC_STORAGE_KEY)).toBe(baseData);
   });
 });
 
@@ -914,6 +1028,82 @@ describe("S6: UI 実操作・StrictMode・モーダル・LIFO Escape・キー保
       invokeTopModalEscapeHandler();
     });
     expect(container.querySelector('[data-testid="subqc-recovery-modal"]')).toBeNull();
+
+    // Same-batch double click on confirm executes clearTopLevelCorruption exactly once
+    const clearSpy = vi.spyOn(subtitleTimingQcActions, "clearTopLevelCorruption");
+    await act(async () => {
+      mustQuery(container, '[data-testid="subqc-open-recovery-btn"]').click();
+    });
+    await act(async () => {
+      const confirmBtn = mustQuery(container, '[data-testid="subqc-recovery-confirm"]');
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    clearSpy.mockRestore();
+
+    // Blob 3-point validation: unsafe URL is NOT revoked & role="alert" is NOT overwritten by status
+    const prevCreate = URL.createObjectURL;
+    const prevRevoke = URL.revokeObjectURL;
+    const revokeSpy = vi.fn();
+    URL.createObjectURL = vi.fn(() => "javascript:alert(1)");
+    URL.revokeObjectURL = revokeSpy;
+    try {
+      await act(async () => {
+        mustQuery(container, '[data-testid="subqc-toggle"]').click();
+      });
+      await act(async () => {
+        mustQuery(container, '[data-testid="subqc-export-json"]').click();
+      });
+      expect(revokeSpy).not.toHaveBeenCalled();
+      expect(mustQuery(container, '[data-testid="subqc-alert"]')).toBeTruthy();
+      expect(container.querySelector('[data-testid="subqc-status"]')).toBeNull();
+    } finally {
+      URL.createObjectURL = prevCreate;
+      URL.revokeObjectURL = prevRevoke;
+    }
+
+    // IME / repeat key non-block (defaultPrevented === false) + click consume + pointerdown release
+    const sampleBtn = mustQuery(container, '[data-testid="subqc-load-sample-btn"]');
+    const sampleProps = findReactProps(sampleBtn);
+    const loadSpy = vi.spyOn(subtitleTimingQcActions, "loadSample");
+    let prevented = false;
+    await act(async () => {
+      (sampleProps?.onKeyDown as (e: unknown) => void)?.({
+        key: "Enter",
+        repeat: true,
+        defaultPrevented: false,
+        currentTarget: sampleBtn,
+        preventDefault() {
+          prevented = true;
+        },
+        nativeEvent: { isComposing: false },
+      });
+    });
+    expect(prevented).toBe(false);
+    await act(async () => {
+      sampleBtn.click(); // consumed because repeat Enter blocked target
+    });
+    expect(loadSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      (sampleProps?.onPointerDown as (e: unknown) => void)?.({ currentTarget: sampleBtn });
+      sampleBtn.click();
+    });
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    loadSpy.mockRestore();
+
+    // FileReader > 1 MiB early reject before readAsText
+    const fileInput = mustQuery(container, '[data-testid="subqc-file-input"]');
+    const fileProps = findReactProps(fileInput);
+    const bigFile = new File(["x".repeat(SUBTITLE_QC_MAX_PACK_BYTES + 1)], "huge.json", {
+      type: "application/json",
+    });
+    await act(async () => {
+      (fileProps?.onChange as (e: unknown) => void)?.({
+        target: { files: [bigFile], value: "huge.json" },
+      });
+    });
+    expect(mustQuery(container, '[data-testid="subqc-alert"]').textContent).toContain("上限");
   });
 });
 

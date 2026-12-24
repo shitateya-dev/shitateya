@@ -301,10 +301,10 @@ export function SubtitleTimingQcStudioPanel({
 
   // 3-point validated blob download (never revokes invalid URL, immediate on error, grace timer on success)
   const triggerDownload = useCallback(
-    (content: string, mimeType: string, filename: string) => {
+    (content: string, mimeType: string, filename: string): boolean => {
       if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
         reportError("この環境ではファイルダウンロードが利用できません");
-        return;
+        return false;
       }
       const safeName = sanitizeExportFilename(filename);
       let createdUrl: unknown = null;
@@ -315,7 +315,7 @@ export function SubtitleTimingQcStudioPanel({
         createdUrl = URL.createObjectURL(blob);
         if (!isSafeSameOriginBlobUrl(createdUrl)) {
           reportError("安全でないダウンロード URL が生成されたため中止しました");
-          return;
+          return false;
         }
         anchor = document.createElement("a");
         anchor.href = createdUrl;
@@ -338,8 +338,10 @@ export function SubtitleTimingQcStudioPanel({
           downloadTimersRef.current.set(timerId, validUrl);
           scheduled = true;
         }
+        return true;
       } catch {
         reportError("ファイルの書き出しに失敗しました");
+        return false;
       } finally {
         if (anchor?.parentNode) {
           try {
@@ -828,6 +830,7 @@ export function SubtitleTimingQcStudioPanel({
                 disabled={isEditLocked}
                 value={snapshot.config.profileId}
                 onChange={(ev) => {
+                  if (isEditLocked) return;
                   const nextProfile = ev.target.value as SubtitleQcProfileId;
                   const spec = SUBTITLE_QC_PROFILE_LIST.find((p) => p.id === nextProfile);
                   const res = subtitleTimingQcActions.updateConfig(
@@ -864,6 +867,7 @@ export function SubtitleTimingQcStudioPanel({
                 disabled={isEditLocked}
                 value={String(snapshot.config.fps)}
                 onChange={(ev) => {
+                  if (isEditLocked) return;
                   const nextFps = Number(ev.target.value) as SupportedFps;
                   const res = subtitleTimingQcActions.updateConfig(
                     projectId,
@@ -895,6 +899,7 @@ export function SubtitleTimingQcStudioPanel({
                 disabled={isEditLocked}
                 value={snapshot.config.languageMode}
                 onChange={(ev) => {
+                  if (isEditLocked) return;
                   const res = subtitleTimingQcActions.updateConfig(
                     projectId,
                     { languageMode: ev.target.value as SubtitleQcLanguageMode },
@@ -922,6 +927,7 @@ export function SubtitleTimingQcStudioPanel({
                 disabled={isEditLocked}
                 value={String(snapshot.config.snapFrames)}
                 onChange={(ev) => {
+                  if (isEditLocked) return;
                   const snapFrames = Number(ev.target.value);
                   const res = subtitleTimingQcActions.updateConfig(
                     projectId,
@@ -1297,19 +1303,28 @@ export function SubtitleTimingQcStudioPanel({
               type="button"
               data-testid="subqc-export-json"
               disabled={isParentDisabled}
-              onClick={() => {
+              onClick={(ev) => {
+                if (consumeBlockedKeyClick(ev)) return;
+                if (isParentDisabled) return;
                 const res = exportSubtitleQcPackJson(snapshot.config);
                 if (!res.ok) {
                   reportError(res.error);
                   return;
                 }
-                triggerDownload(
-                  res.value,
-                  "application/json;charset=utf-8",
-                  "subtitle-timing-qc-pack.json",
-                );
-                reportOk("JSON 字幕 QC パックを書き出しました");
+                if (
+                  triggerDownload(
+                    res.value,
+                    "application/json;charset=utf-8",
+                    "subtitle-timing-qc-pack.json",
+                  )
+                ) {
+                  reportOk("JSON 字幕 QC パックを書き出しました");
+                }
               }}
+              onKeyDown={handleButtonKeyDown}
+              onKeyUp={releaseBlockedKey}
+              onBlur={releaseBlockedKey}
+              onPointerDown={releaseBlockedKey}
               className={`inline-flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] hover:bg-[var(--bg-hover)] ${DISABLED_CLASS}`}
             >
               <FileJson className="h-3 w-3" />
@@ -1319,15 +1334,23 @@ export function SubtitleTimingQcStudioPanel({
               type="button"
               data-testid="subqc-export-csv"
               disabled={isParentDisabled || !evaluation}
-              onClick={() => {
-                if (!evaluation) return;
-                triggerDownload(
-                  exportSubtitleQcCsv(evaluation),
-                  "text/csv;charset=utf-8",
-                  "subtitle-timing-qc.csv",
-                );
-                reportOk("キュー検査表 CSV を書き出しました");
+              onClick={(ev) => {
+                if (consumeBlockedKeyClick(ev)) return;
+                if (isParentDisabled || !evaluation) return;
+                if (
+                  triggerDownload(
+                    exportSubtitleQcCsv(evaluation),
+                    "text/csv;charset=utf-8",
+                    "subtitle-timing-qc.csv",
+                  )
+                ) {
+                  reportOk("キュー検査表 CSV を書き出しました");
+                }
               }}
+              onKeyDown={handleButtonKeyDown}
+              onKeyUp={releaseBlockedKey}
+              onBlur={releaseBlockedKey}
+              onPointerDown={releaseBlockedKey}
               className={`inline-flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] hover:bg-[var(--bg-hover)] ${DISABLED_CLASS}`}
             >
               <FileSpreadsheet className="h-3 w-3" />
@@ -1337,15 +1360,23 @@ export function SubtitleTimingQcStudioPanel({
               type="button"
               data-testid="subqc-export-md"
               disabled={isParentDisabled || !evaluation}
-              onClick={() => {
-                if (!evaluation) return;
-                triggerDownload(
-                  exportSubtitleQcMarkdown(snapshot.config, evaluation),
-                  "text/markdown;charset=utf-8",
-                  "subtitle-timing-qc-spec.md",
-                );
-                reportOk("仕様書 Markdown を書き出しました");
+              onClick={(ev) => {
+                if (consumeBlockedKeyClick(ev)) return;
+                if (isParentDisabled || !evaluation) return;
+                if (
+                  triggerDownload(
+                    exportSubtitleQcMarkdown(snapshot.config, evaluation),
+                    "text/markdown;charset=utf-8",
+                    "subtitle-timing-qc-spec.md",
+                  )
+                ) {
+                  reportOk("仕様書 Markdown を書き出しました");
+                }
               }}
+              onKeyDown={handleButtonKeyDown}
+              onKeyUp={releaseBlockedKey}
+              onBlur={releaseBlockedKey}
+              onPointerDown={releaseBlockedKey}
               className={`inline-flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] hover:bg-[var(--bg-hover)] ${DISABLED_CLASS}`}
             >
               <FileText className="h-3 w-3" />
@@ -1355,15 +1386,23 @@ export function SubtitleTimingQcStudioPanel({
               type="button"
               data-testid="subqc-export-svg"
               disabled={isParentDisabled || !timelineSvg}
-              onClick={() => {
-                if (!timelineSvg) return;
-                triggerDownload(
-                  timelineSvg,
-                  "image/svg+xml;charset=utf-8",
-                  "subtitle-timing-qc.svg",
-                );
-                reportOk("タイムライン図 SVG を書き出しました");
+              onClick={(ev) => {
+                if (consumeBlockedKeyClick(ev)) return;
+                if (isParentDisabled || !timelineSvg) return;
+                if (
+                  triggerDownload(
+                    timelineSvg,
+                    "image/svg+xml;charset=utf-8",
+                    "subtitle-timing-qc.svg",
+                  )
+                ) {
+                  reportOk("タイムライン図 SVG を書き出しました");
+                }
               }}
+              onKeyDown={handleButtonKeyDown}
+              onKeyUp={releaseBlockedKey}
+              onBlur={releaseBlockedKey}
+              onPointerDown={releaseBlockedKey}
               className={`inline-flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] hover:bg-[var(--bg-hover)] ${DISABLED_CLASS}`}
             >
               <ImageIcon className="h-3 w-3" />
@@ -1375,7 +1414,15 @@ export function SubtitleTimingQcStudioPanel({
             type="button"
             data-testid="subqc-open-import"
             disabled={isEditLocked}
-            onClick={() => setImportOpen((prev) => !prev)}
+            onClick={(ev) => {
+              if (consumeBlockedKeyClick(ev)) return;
+              if (isEditLocked) return;
+              setImportOpen((prev) => !prev);
+            }}
+            onKeyDown={handleButtonKeyDown}
+            onKeyUp={releaseBlockedKey}
+            onBlur={releaseBlockedKey}
+            onPointerDown={releaseBlockedKey}
             className={`inline-flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] hover:bg-[var(--bg-hover)] ${DISABLED_CLASS}`}
           >
             <Upload className="h-3 w-3" />
@@ -1389,8 +1436,17 @@ export function SubtitleTimingQcStudioPanel({
             >
               <button
                 type="button"
+                data-testid="subqc-choose-file-btn"
                 disabled={isEditLocked}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={(ev) => {
+                  if (consumeBlockedKeyClick(ev)) return;
+                  if (isEditLocked) return;
+                  fileInputRef.current?.click();
+                }}
+                onKeyDown={handleButtonKeyDown}
+                onKeyUp={releaseBlockedKey}
+                onBlur={releaseBlockedKey}
+                onPointerDown={releaseBlockedKey}
                 className={`inline-flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] hover:bg-[var(--bg-hover)] ${DISABLED_CLASS}`}
               >
                 <Download className="h-3 w-3" />
