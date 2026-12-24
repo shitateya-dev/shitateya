@@ -261,6 +261,7 @@ function NumericDraftField({
             }}
             onKeyDown={(e) => {
               if (isImeComposingStudioKey(e)) return;
+              if (e.ctrlKey || e.metaKey || e.altKey) return;
               if (e.repeat && (e.key === "Enter" || e.key === "Escape")) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -432,6 +433,14 @@ export function OpticalFlowRetimePanel({
     setLocalError(null);
   }, [disabled, abortActiveReader]);
 
+  // Abort reader, discard pending confirmation modal, and stop playback whenever panel collapses
+  useEffect(() => {
+    if (isOpen) return;
+    abortActiveReader();
+    setPendingImport(null);
+    setIsPlaying(false);
+  }, [isOpen, abortActiveReader]);
+
   // Sync when SpeedRampPanel's base interpolation changes externally
   useEffect(() => {
     if (prevBaseInterpRef.current === baseInterpolation) return;
@@ -447,16 +456,16 @@ export function OpticalFlowRetimePanel({
     }
   }, [baseInterpolation, settings, projectId, clipId, snapshot.globalCorrupted]);
 
-  // Register app-wide LIFO Escape handler ONLY while confirmation modal is open!
-  // Never register while merely expanded so Ctrl+S / Cmd+Z / Alt+1..6 / Space stay live.
+  // Register app-wide LIFO Escape handler ONLY while panel is open AND confirmation modal is open!
+  // Never register while merely expanded or collapsed so Ctrl+S / Cmd+Z / Alt+1..6 / Space stay live.
   useEffect(() => {
-    if (!pendingImport) return;
+    if (!isOpen || !pendingImport) return;
     const unregister = registerModalEscapeHandler(() => {
       setPendingImport(null);
       setStatusNotice("JSON 取り込みをキャンセルしました。");
     });
     return unregister;
-  }, [pendingImport]);
+  }, [isOpen, pendingImport]);
 
   const plan = useMemo(() => computeCadencePlan(settings), [settings]);
   const comparison = useMemo(() => computeInterpolationComparison(settings), [settings]);
@@ -542,9 +551,11 @@ export function OpticalFlowRetimePanel({
       if (!prev.has(field)) return prev;
       const next = new Set(prev);
       next.delete(field);
+      if (next.size === 0) {
+        setLocalError(null);
+      }
       return next;
     });
-    setLocalError(null);
   };
 
   const applySettingUpdate = (
@@ -636,11 +647,12 @@ export function OpticalFlowRetimePanel({
       setLocalError(null);
       setStatusNotice(`${format.toUpperCase()} 計画表を書き出しました。`);
     } catch {
+      setStatusNotice(null);
+      setLocalError("ファイルの書き出しに失敗しました。再度お試しください。");
+    } finally {
       if (objectUrl !== null) {
         revokeObjectUrlNow(objectUrl);
       }
-      setStatusNotice(null);
-      setLocalError("ファイルの書き出しに失敗しました。再度お試しください。");
     }
   };
 
@@ -795,8 +807,10 @@ export function OpticalFlowRetimePanel({
     }
   };
 
-  const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (isImeComposingStudioKey(e)) return;
+  const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (isImeComposingStudioKey(e) || e.repeat) return;
+    const targetTag = (e.target as { tagName?: string } | null)?.tagName?.toUpperCase();
+    if (targetTag === "SELECT") return;
     if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (pendingImport) return; // handled by LIFO modal Escape handler
       if (isOpen) {
@@ -913,10 +927,20 @@ export function OpticalFlowRetimePanel({
               type="button"
               data-testid="optical-flow-undo"
               disabled={disabled || !snapshot.canUndo}
+              onKeyDown={handleToggleKeyDown}
               onClick={() => {
                 const res = opticalFlowRetimeStore.undo(projectId, clipId);
                 if (!res.ok) setLocalError(res.message);
-                else if (res.changed) setStatusNotice(res.message);
+                else if (res.changed) {
+                  setStatusNotice(res.message);
+                  if (onSyncBaseInterpolation) {
+                    const latestMode = opticalFlowRetimeStore.getSnapshot(projectId, clipId)
+                      .settings.mode;
+                    const mappedBase = mapStudioModeToBaseInterpolation(latestMode);
+                    prevBaseInterpRef.current = mappedBase;
+                    onSyncBaseInterpolation(mappedBase);
+                  }
+                }
               }}
               className={`flex min-h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CLASS}`}
             >
@@ -927,10 +951,20 @@ export function OpticalFlowRetimePanel({
               type="button"
               data-testid="optical-flow-redo"
               disabled={disabled || !snapshot.canRedo}
+              onKeyDown={handleToggleKeyDown}
               onClick={() => {
                 const res = opticalFlowRetimeStore.redo(projectId, clipId);
                 if (!res.ok) setLocalError(res.message);
-                else if (res.changed) setStatusNotice(res.message);
+                else if (res.changed) {
+                  setStatusNotice(res.message);
+                  if (onSyncBaseInterpolation) {
+                    const latestMode = opticalFlowRetimeStore.getSnapshot(projectId, clipId)
+                      .settings.mode;
+                    const mappedBase = mapStudioModeToBaseInterpolation(latestMode);
+                    prevBaseInterpRef.current = mappedBase;
+                    onSyncBaseInterpolation(mappedBase);
+                  }
+                }
               }}
               className={`flex min-h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CLASS}`}
             >
@@ -941,6 +975,7 @@ export function OpticalFlowRetimePanel({
               type="button"
               data-testid="optical-flow-reset"
               disabled={disabled}
+              onKeyDown={handleToggleKeyDown}
               onClick={() => {
                 const res = opticalFlowRetimeStore.resetScope(projectId, clipId);
                 if (!res.ok) setLocalError(res.message);
@@ -948,6 +983,13 @@ export function OpticalFlowRetimePanel({
                   setInvalidFields(new Set());
                   setLocalError(null);
                   setStatusNotice(res.message);
+                  if (res.changed && onSyncBaseInterpolation) {
+                    const latestMode = opticalFlowRetimeStore.getSnapshot(projectId, clipId)
+                      .settings.mode;
+                    const mappedBase = mapStudioModeToBaseInterpolation(latestMode);
+                    prevBaseInterpRef.current = mappedBase;
+                    onSyncBaseInterpolation(mappedBase);
+                  }
                 }
               }}
               className={`ml-auto flex min-h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CLASS}`}
@@ -1315,6 +1357,7 @@ export function OpticalFlowRetimePanel({
                     data-testid="optical-flow-step-prev"
                     aria-label="1コマ戻る"
                     disabled={disabled || plan.outCount <= 1}
+                    onKeyDown={handleToggleKeyDown}
                     onClick={() => {
                       setIsPlaying(false);
                       setPlayheadFrame((cur) => {
@@ -1332,6 +1375,7 @@ export function OpticalFlowRetimePanel({
                     data-testid="optical-flow-play-toggle"
                     disabled={disabled || plan.outCount <= 1}
                     aria-pressed={isPlaying}
+                    onKeyDown={handleToggleKeyDown}
                     onClick={() => setIsPlaying((prev) => !prev)}
                     className={`flex min-h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] ${DISABLED_CLASS} ${
                       isPlaying
@@ -1351,6 +1395,7 @@ export function OpticalFlowRetimePanel({
                     data-testid="optical-flow-step-next"
                     aria-label="1コマ進む"
                     disabled={disabled || plan.outCount <= 1}
+                    onKeyDown={handleToggleKeyDown}
                     onClick={() => {
                       setIsPlaying(false);
                       setPlayheadFrame((cur) => {
@@ -1529,6 +1574,7 @@ export function OpticalFlowRetimePanel({
                   type="button"
                   data-testid={`optical-flow-export-${fmt}`}
                   disabled={disabled}
+                  onKeyDown={handleToggleKeyDown}
                   onClick={() => handleDownloadExport(fmt)}
                   className={`flex min-h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CLASS}`}
                 >
@@ -1551,6 +1597,7 @@ export function OpticalFlowRetimePanel({
                 type="button"
                 data-testid="optical-flow-import-file-btn"
                 disabled={disabled}
+                onKeyDown={handleToggleKeyDown}
                 onClick={() => fileInputRef.current?.click()}
                 className={`flex min-h-[22px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CLASS}`}
               >
@@ -1583,7 +1630,12 @@ export function OpticalFlowRetimePanel({
                   type="button"
                   data-testid="optical-flow-import-paste-submit"
                   disabled={disabled}
-                  onClick={() => queueJsonImport(jsonPasteText, "貼り付け JSON")}
+                  onKeyDown={handleToggleKeyDown}
+                  onClick={() => {
+                    abortActiveReader();
+                    setPendingImport(null);
+                    queueJsonImport(jsonPasteText, "貼り付け JSON");
+                  }}
                   className={`min-h-[22px] w-full rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] enabled:hover:brightness-110 ${DISABLED_CLASS}`}
                 >
                   検証して取り込む
@@ -1613,6 +1665,7 @@ export function OpticalFlowRetimePanel({
                 <button
                   type="button"
                   data-testid="optical-flow-import-cancel"
+                  onKeyDown={handleToggleKeyDown}
                   onClick={() => {
                     setPendingImport(null);
                     setStatusNotice("JSON 取り込みをキャンセルしました。");
@@ -1625,6 +1678,7 @@ export function OpticalFlowRetimePanel({
                   type="button"
                   data-testid="optical-flow-import-confirm"
                   disabled={disabled}
+                  onKeyDown={handleToggleKeyDown}
                   onClick={handleConfirmImport}
                   className={`min-h-[22px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110 ${DISABLED_CLASS}`}
                 >

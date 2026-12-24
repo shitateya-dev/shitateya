@@ -470,19 +470,36 @@ export function planRetimeFrames(
  */
 export function computeCadencePlan(settings: OpticalFlowRetimeSettings): CadencePlanResult {
   const { inputFrameCount, inputFps, outputFps, speedFactor, sceneCutThreshold } = settings;
-  if (!Number.isInteger(inputFrameCount) || inputFrameCount < 1) {
-    return { ok: false, message: "入力フレーム数は 1 以上の整数で指定してください。" };
+  if (
+    !Number.isInteger(inputFrameCount) ||
+    inputFrameCount < MIN_INPUT_FRAMES ||
+    inputFrameCount > MAX_INPUT_FRAMES
+  ) {
+    return {
+      ok: false,
+      message: `入力フレーム数は ${MIN_INPUT_FRAMES}〜${MAX_INPUT_FRAMES} の整数で指定してください。`,
+    };
   }
   if (
     !Number.isFinite(inputFps) ||
-    inputFps <= 0 ||
+    !VALID_FPS.has(inputFps) ||
     !Number.isFinite(outputFps) ||
-    outputFps <= 0
+    !VALID_FPS.has(outputFps)
   ) {
-    return { ok: false, message: "入出力 FPS は正の有限数で指定してください。" };
+    return {
+      ok: false,
+      message: "入出力 FPS は許可値（23.976 / 24 / 25 / 29.97 / 30 / 60）で指定してください。",
+    };
   }
-  if (!Number.isFinite(speedFactor) || speedFactor <= 0) {
-    return { ok: false, message: "速度倍率は正の有限数で指定してください。" };
+  if (
+    !Number.isFinite(speedFactor) ||
+    speedFactor < MIN_SPEED_FACTOR ||
+    speedFactor > MAX_SPEED_FACTOR
+  ) {
+    return {
+      ok: false,
+      message: `速度倍率は ${MIN_SPEED_FACTOR}〜${MAX_SPEED_FACTOR} の範囲で指定してください。`,
+    };
   }
 
   const denom = inputFps * speedFactor;
@@ -1439,12 +1456,15 @@ export function exportOpticalFlowPackJson(settings: OpticalFlowRetimeSettings):
   const plan = computeCadencePlan(settings);
   if (!plan.ok) return plan;
   const metrics = computeInterpolationComparison(settings);
+  const scrubbedNote = Array.from(stripLocalAbsolutePaths(settings.note))
+    .slice(0, MAX_NOTE_LENGTH)
+    .join("");
   const payload = {
     schema: OPTICAL_FLOW_PACK_SCHEMA,
     version: OPTICAL_FLOW_PACK_VERSION,
     settings: {
       ...settings,
-      note: stripLocalAbsolutePaths(settings.note),
+      note: scrubbedNote,
     },
     summary: {
       outCount: plan.outCount,
@@ -1496,8 +1516,8 @@ export function parseOpticalFlowPackJson(
  */
 export function stripLocalAbsolutePaths(raw: string): string {
   if (typeof raw !== "string") return "";
-  // 1) file:// URIs (stop before whitespace/quotes/brackets so trailing normal words stay intact)
-  let out = raw.replace(/\bfile:\/\/\/[^\s"'<>)\]]+/gi, "[path]");
+  // 1) file:// URIs including file://localhost/... (stop before whitespace/quotes/brackets so trailing normal words stay intact)
+  let out = raw.replace(/\bfile:\/\/[^\s"'<>)\]]+/gi, "[path]");
   // 2) Windows absolute paths e.g. C:\dir\file.mp4 or D:/dir/file.mov
   out = out.replace(/\b[A-Za-z]:[\\/][^\s"'<>)\]]+/g, "[path]");
   // 3) Known Unix absolute local roots — protect http(s):// by checking preceding char
@@ -1576,11 +1596,11 @@ export function sanitizeMarkdownCell(raw: unknown): string {
   }
   // 1) Scrub local paths FIRST before escaping so URLs/normal words stay intact
   let s = stripLocalAbsolutePaths(raw);
-  // 2) Strip BOM / zero-width chars before blocking dangerous URI schemes
+  // 2) Strip BOM / zero-width chars and flatten line breaks/tabs BEFORE scheme check
   s = s.replace(/[\uFEFF\u200B-\u200D\u2060]/g, "");
-  // 3) Single-pass scheme neutralization + line break flattening + Markdown/HTML escaping
+  s = s.replace(/[\r\n\t]+/g, "");
+  // 3) Single-pass scheme neutralization + Markdown/HTML escaping
   s = s.replace(/(?:javascript|vbscript|data)\s*:/gi, "[blocked-scheme]:");
-  s = s.replace(/[\r\n\t]+/g, " ");
   s = s.replace(/[&<>\\|`*[\]_]/g, (ch) => {
     switch (ch) {
       case "&":

@@ -52,6 +52,7 @@ class MemoryStorage implements Storage {
   private map = new Map<string, string>();
   failSetItem = false;
   failReadbackMismatch = false;
+  private readbackMismatchPending = false;
   failGetItem = false;
   getItemCalls = 0;
 
@@ -65,7 +66,10 @@ class MemoryStorage implements Storage {
     this.getItemCalls += 1;
     if (this.failGetItem) throw new Error("getItem failed");
     const val = this.map.get(key) ?? null;
-    if (this.failReadbackMismatch && val !== null) return `${val}__corrupt`;
+    if (this.readbackMismatchPending && val !== null) {
+      this.readbackMismatchPending = false;
+      return `${val}__corrupt`;
+    }
     return val;
   }
   key(index: number): string | null {
@@ -77,6 +81,9 @@ class MemoryStorage implements Storage {
   setItem(key: string, value: string): void {
     if (this.failSetItem) throw new Error("QuotaExceededError");
     this.map.set(key, value);
+    if (this.failReadbackMismatch) {
+      this.readbackMismatchPending = true;
+    }
   }
   peek(key: string): string | null {
     return this.map.get(key) ?? null;
@@ -564,12 +571,24 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
 
       // MAX_RETIME_OUTPUT_FRAMES 超過
       expect(planRetimeFrames(10_000, 23.976, 60, 0.01).ok).toBe(false);
-      // 不正値拒否
+      // 不正値拒否（planRetimeFrames & computeCadencePlan）
       expect(planRetimeFrames(0, 24, 60, 1).ok).toBe(false);
       expect(planRetimeFrames(10.5, 24, 60, 1).ok).toBe(false);
       expect(planRetimeFrames(10, Number.NaN, 60, 1).ok).toBe(false);
       expect(planRetimeFrames(10, 24, 0, 1).ok).toBe(false);
       expect(planRetimeFrames(10, 24, 60, -1).ok).toBe(false);
+      expect(
+        computeCadencePlan({
+          ...createDefaultOpticalFlowSettings(),
+          inputFps: 15 as unknown as 24,
+        }).ok,
+      ).toBe(false);
+      expect(
+        computeCadencePlan({
+          ...createDefaultOpticalFlowSettings(),
+          speedFactor: 9.0,
+        }).ok,
+      ).toBe(false);
     });
 
     it("4 方式の残像／コスト順序、シャッター角単調性、5 プリセット一意性、双方向同期が成立する", () => {
@@ -700,9 +719,11 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
       expect(stripLocalAbsolutePaths("/Users/alice/shot.mp4 https://example.com/v1.0 1/2")).toBe(
         "[path] https://example.com/v1.0 1/2",
       );
-      expect(stripLocalAbsolutePaths("C:\\work\\clip.mov file:///tmp/x.mp4 v1.0")).toBe(
-        "[path] [path] v1.0",
-      );
+      expect(
+        stripLocalAbsolutePaths(
+          "C:\\work\\clip.mov file:///tmp/x.mp4 file://localhost/Users/bob/a.mp4 v1.0",
+        ),
+      ).toBe("[path] [path] [path] v1.0");
 
       // CSV 数式防御（NBSP / 全角空白 / 改行 / 混入 BOM / \t / \r 非スキップ）
       for (const payload of [
@@ -740,6 +761,8 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
       // Markdown 無害化
       expect(sanitizeMarkdownCell(Number.NaN)).toBe("—");
       expect(sanitizeMarkdownCell("NaN")).toBe("—");
+      expect(sanitizeMarkdownCell("java\tscript:alert(1)")).not.toContain("javascript:");
+      expect(sanitizeMarkdownCell("java\nscript:alert(1)")).not.toContain("javascript:");
       const md = exportOpticalFlowMarkdown(settings, plan, metrics);
       expect(md.ok).toBe(true);
       if (md.ok) {
@@ -832,9 +855,10 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
         MAX_OPTICAL_FLOW_HISTORY,
       );
 
-      // 3 点ロールバック（setItem 例外 + 読戻し不一致）
+      // 3 点ロールバック（setItem 例外 + 読戻し不一致 + prevReadOk=false 生データ非上書き）
       const beforeRollback = opticalFlowRetimeStore.getSnapshot("projA", "clip1").settings
         .shutterAngleDeg;
+      const beforeRawJson = storage.peek(OPTICAL_FLOW_STORAGE_KEY);
       storage.failSetItem = true;
       const failRes = opticalFlowRetimeStore.updateSettings("projA", "clip1", {
         ...createDefaultOpticalFlowSettings(),
@@ -845,6 +869,7 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
       expect(opticalFlowRetimeStore.getSnapshot("projA", "clip1").settings.shutterAngleDeg).toBe(
         beforeRollback,
       );
+      expect(storage.peek(OPTICAL_FLOW_STORAGE_KEY)).toBe(beforeRawJson);
       storage.failSetItem = false;
 
       storage.failReadbackMismatch = true;
@@ -853,10 +878,42 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
         shutterAngleDeg: 350,
       });
       expect(mismatchRes.ok).toBe(false);
+      expect(mismatchRes.rolledBack).toBe(true);
       expect(opticalFlowRetimeStore.getSnapshot("projA", "clip1").settings.shutterAngleDeg).toBe(
         beforeRollback,
       );
+      expect(storage.peek(OPTICAL_FLOW_STORAGE_KEY)).toBe(beforeRawJson);
+      expect(storage.peek(OPTICAL_FLOW_STORAGE_KEY)).not.toContain("__corrupt");
       storage.failReadbackMismatch = false;
+      // Clear any pending flag left by rollback's own setItem
+      storage.getItem(OPTICAL_FLOW_STORAGE_KEY);
+
+      // prevReadOk=false（直前 getItem 例外）でも既存生データを上書きしない
+      storage.failGetItem = true;
+      storage.failSetItem = true;
+      const unreadableRes = opticalFlowRetimeStore.updateSettings("projA", "clip1", {
+        ...createDefaultOpticalFlowSettings(),
+        shutterAngleDeg: 340,
+      });
+      expect(unreadableRes.ok).toBe(false);
+      expect(storage.peek(OPTICAL_FLOW_STORAGE_KEY)).toBe(beforeRawJson);
+      storage.failGetItem = false;
+      storage.failSetItem = false;
+
+      // コールドスタート（getSnapshot 未呼出）での updateSettings 先頭ハイドレート
+      opticalFlowRetimeStore.resetStoreForTests();
+      const coldRes = opticalFlowRetimeStore.updateSettings("projCold", "clipCold", {
+        ...createDefaultOpticalFlowSettings(),
+        shutterAngleDeg: 45,
+      });
+      expect(coldRes.message).toBe("設定を更新しました。");
+      expect(coldRes.ok).toBe(true);
+      expect(opticalFlowRetimeStore.getSnapshot("projA", "clip1").settings.shutterAngleDeg).toBe(
+        beforeRollback,
+      );
+      expect(opticalFlowRetimeStore.getSnapshot("projB", "clip1").settings.shutterAngleDeg).toBe(
+        270,
+      );
 
       // スコープ単位隔離（無汚染 __quarantined 保持＋他スコープ保存＋隔離解除再保存）
       opticalFlowRetimeStore.resetStoreForTests();
@@ -980,46 +1037,100 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
       // 通常展開中はグローバルモーダル Escape スタック未登録（Ctrl+S/Cmd+Z/Alt+1/Space 非遮断）
       expect(hasActiveModalEscapeHandler()).toBe(false);
 
-      // 修飾キー付き Ctrl+S / Alt+1 / Cmd+S / IME Enter はトグルを誤発動させない
+      // 修飾キー付き Enter/Space・repeat・IME は defaultPrevented=true でボタン誤発動抑止、
+      // 一方 Ctrl+S / Alt+1 / Cmd+S は defaultPrevented=false で全体ショートカットを遮断しない
       const toggle = must(
         first.container.querySelector('[data-testid="optical-flow-retime-toggle"]'),
         "toggle",
       );
       await act(async () => {
-        toggle.dispatchEvent({
+        const ctrlEnter = {
           type: "keydown",
           key: "Enter",
           ctrlKey: true,
           bubbles: true,
           cancelable: true,
+          defaultPrevented: false,
           target: toggle,
-        });
-        toggle.dispatchEvent({
+        };
+        const altSpace = {
           type: "keydown",
           key: " ",
           altKey: true,
           bubbles: true,
           cancelable: true,
+          defaultPrevented: false,
           target: toggle,
-        });
-        toggle.dispatchEvent({
-          type: "keydown",
-          key: "Enter",
-          metaKey: true,
-          bubbles: true,
-          cancelable: true,
-          target: toggle,
-        });
-        toggle.dispatchEvent({
+        };
+        const imeEnter = {
           type: "keydown",
           key: "Enter",
           isComposing: true,
           bubbles: true,
           cancelable: true,
+          defaultPrevented: false,
           target: toggle,
+        };
+        const ctrlS = {
+          type: "keydown",
+          key: "s",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+          defaultPrevented: false,
+          target: toggle,
+        };
+        const alt1 = {
+          type: "keydown",
+          key: "1",
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+          defaultPrevented: false,
+          target: toggle,
+        };
+        toggle.dispatchEvent(ctrlEnter);
+        toggle.dispatchEvent(altSpace);
+        toggle.dispatchEvent(imeEnter);
+        toggle.dispatchEvent(ctrlS);
+        toggle.dispatchEvent(alt1);
+        expect(ctrlEnter.defaultPrevented).toBe(true);
+        expect(altSpace.defaultPrevented).toBe(true);
+        expect(imeEnter.defaultPrevented).toBe(true);
+        expect(ctrlS.defaultPrevented).toBe(false);
+        expect(alt1.defaultPrevented).toBe(false);
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+      // <select> 上での Escape はスタジオを誤閉鎖しない
+      const fpsSelect = must(
+        first.container.querySelector('[data-testid="optical-flow-input-fps"]'),
+        "input fps select",
+      );
+      await act(async () => {
+        fpsSelect.dispatchEvent({
+          type: "keydown",
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+          target: fpsSelect,
         });
       });
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+      // 二重マウント ID 一意性（first と second の両方を同時に展開状態で比較）
+      const second = await mountPanel(doc, {
+        projectId: "projB",
+        clipId: "clipB",
+        baseInterpolation: "nearest",
+        defaultOpen: true,
+      });
+      const ids = doc
+        .querySelectorAll("[id]")
+        .map((el) => el.id)
+        .filter(Boolean);
+      expect(ids.length).toBeGreaterThanOrEqual(14);
+      expect(new Set(ids).size).toBe(ids.length);
 
       // パネルローカル Escape で折りたたみ閉鎖
       const studio = must(
@@ -1036,19 +1147,6 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
         });
       });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
-
-      // 二重マウント ID 一意性
-      const second = await mountPanel(doc, {
-        projectId: "projB",
-        clipId: "clipB",
-        baseInterpolation: "nearest",
-        defaultOpen: true,
-      });
-      const ids = doc
-        .querySelectorAll("[id]")
-        .map((el) => el.id)
-        .filter(Boolean);
-      expect(new Set(ids).size).toBe(ids.length);
 
       await first.unmount();
       await second.unmount();
@@ -1119,7 +1217,15 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
       });
       expect(playBtn.getAttribute("aria-pressed")).toBe("false");
 
+      // 再生中アンマウントで cancelAnimationFrame が呼ばれる
+      doc.hidden = false;
+      await act(async () => {
+        clickButton(playBtn);
+      });
+      expect(playBtn.getAttribute("aria-pressed")).toBe("true");
+      const cancelsBeforeUnmount = cancelRaf.mock.calls.length;
       await mounted.unmount();
+      expect(cancelRaf.mock.calls.length).toBeGreaterThan(cancelsBeforeUnmount);
     });
 
     it("FileReader 全境界・競合・切替・外部/自己 onabort・確認モーダル Cancel/WeakSet 連打防止・blob URL try/finally 回収", async () => {
@@ -1202,6 +1308,20 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
       });
       expect(readers).toHaveLength(0);
       expect(mounted.container.querySelector('[role="alert"]')?.textContent).toContain("1 MiB");
+
+      // 1b) ちょうど 1,048,576 B は事前拒否せず FileReader を起動する
+      const exactMax = new File(["x"], "exact.json", { type: "application/json" });
+      Object.defineProperty(exactMax, "size", { value: MAX_PACK_JSON_BYTES });
+      await act(async () => {
+        fileInput.files = [exactMax];
+        fileInput.dispatchEvent({ type: "change", bubbles: true, target: fileInput });
+      });
+      const rExact = readers[readers.length - 1];
+      expect(rExact).toBeDefined();
+      await act(async () => {
+        rExact.abort();
+      });
+      readers.length = 0;
 
       // 2) 空ファイル拒否
       const emptyFile = new File([], "empty.json", { type: "application/json" });
@@ -1303,6 +1423,74 @@ describe("Issue #1292: オプティカルフロー補間・変換計画＆シャ
         mounted.container.querySelector('[data-testid="optical-flow-import-modal"]'),
       ).toBeNull();
       expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // 6b) 同一 clipId で projectId のみ切替時もモーダル閉鎖 & reader abort
+      await act(async () => {
+        fileInput.files = [f2];
+        fileInput.dispatchEvent({ type: "change", bubbles: true, target: fileInput });
+      });
+      const rProjSwitch = readers[5];
+      await mounted.rerender({
+        projectId: "projOther",
+        clipId: "clipOther",
+        baseInterpolation: "optical_flow",
+        defaultOpen: true,
+      });
+      expect(rProjSwitch.aborted).toBe(true);
+
+      // 6c) 確認モーダル表示中にパネルを閉じると Escape ハンドラ残留ゼロ
+      await act(async () => {
+        fileInput.files = [f2];
+        fileInput.dispatchEvent({ type: "change", bubbles: true, target: fileInput });
+      });
+      await act(async () => {
+        readers[6].triggerLoad(validText);
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+      const toggleBtn = must(
+        mounted.container.querySelector('[data-testid="optical-flow-retime-toggle"]'),
+        "toggle btn",
+      );
+      await act(async () => {
+        clickButton(toggleBtn);
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+      await act(async () => {
+        clickButton(toggleBtn);
+      });
+      expect(
+        mounted.container.querySelector('[data-testid="optical-flow-import-modal"]'),
+      ).toBeNull();
+
+      // 6d) disabled 遷移で読込中 FileReader を abort（再展開後の file input を再取得）
+      const fileInputReopened = must(
+        mounted.container.querySelector('[data-testid="optical-flow-file-input"]'),
+        "reopened file input",
+      );
+      await act(async () => {
+        fileInputReopened.files = [f2];
+        fileInputReopened.dispatchEvent({
+          type: "change",
+          bubbles: true,
+          target: fileInputReopened,
+        });
+      });
+      const rDisabled = must(readers[readers.length - 1], "disabled reader");
+      await mounted.rerender({
+        projectId: "projOther",
+        clipId: "clipOther",
+        baseInterpolation: "optical_flow",
+        disabled: true,
+        defaultOpen: true,
+      });
+      expect(rDisabled.aborted).toBe(true);
+      await mounted.rerender({
+        projectId: "projOther",
+        clipId: "clipOther",
+        baseInterpolation: "optical_flow",
+        disabled: false,
+        defaultOpen: true,
+      });
 
       // 7) blob: 書き出し例外（createObjectURL 失敗 & anchor.click() 失敗）→ 成功通知抑止＆即時回収
       failCreateObjectUrl = true;

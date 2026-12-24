@@ -1,8 +1,10 @@
 import {
   areOpticalFlowSettingsEqual,
   createDefaultOpticalFlowSettings,
+  MAX_STORAGE_JSON_BYTES,
   type OpticalFlowRetimeSettings,
   STORAGE_JSON_LIMITS,
+  utf8ByteLength,
   validateAndParseStrictJson,
   validateOpticalFlowSettingsObject,
 } from "./opticalFlowRetimeEngine";
@@ -309,6 +311,9 @@ function createOpticalFlowRetimeStore() {
     let payload: string;
     try {
       payload = serializeBuckets(nextBuckets);
+      if (utf8ByteLength(payload) > MAX_STORAGE_JSON_BYTES) {
+        throw new Error("storage payload exceeds 4 MiB limit");
+      }
     } catch {
       buckets = prevBuckets;
       globalCorrupted = prevGlobalCorrupted;
