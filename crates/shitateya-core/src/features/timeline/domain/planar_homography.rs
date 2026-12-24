@@ -33,7 +33,7 @@ pub const MAX_REFINE_ITERATIONS: usize = 50;
 const SINGULAR_EPS: f64 = 1e-12;
 const COLLINEAR_REL_EPS: f64 = 1e-9;
 const MIN_EDGE_LEN_PX: f64 = 1e-6;
-const JACOBI_MAX_SWEEPS: usize = 100;
+const JACOBI_MAX_ROTATIONS: usize = 36 * 50;
 const JACOBI_OFF_DIAG_EPS: f64 = 1e-15;
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
 
@@ -136,19 +136,18 @@ impl Homography3x3 {
         Ok(Self { m: out })
     }
 
-    /// Computes the determinant of the 3×3 matrix.
+    /// Computes the determinant of the 3×3 matrix with `-0.0` normalized to `0.0`.
     pub fn determinant(&self) -> f64 {
         let a = &self.m;
-        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+        normalize_zero(
+            a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+                - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]),
+        )
     }
 
-    /// Computes the exact 3×3 inverse matrix with scale-relative singularity checking.
-    ///
-    /// Normalizes `m[2][2] == 1.0` when `|inv[2][2]| > 1e-12`; otherwise preserves the
-    /// finite cofactor/`det` values with `-0.0` normalized.
-    pub fn inverse(&self) -> Result<Self, TimelineError> {
+    /// Computes the exact algebraic inverse `adj(self) / det(self)` preserving sign.
+    fn raw_inverse(&self) -> Result<Self, TimelineError> {
         if !self.is_finite() {
             return Err(TimelineError::InvalidSpec(
                 "cannot invert non-finite homography matrix".to_string(),
@@ -186,7 +185,15 @@ impl Homography3x3 {
                 (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * inv_det,
             ],
         ];
-        let checked = Self::from_rows(raw)?;
+        Self::from_rows(raw)
+    }
+
+    /// Computes the exact 3×3 inverse matrix with scale-relative singularity checking.
+    ///
+    /// Normalizes `m[2][2] == 1.0` when `|inv[2][2]| > 1e-12`; otherwise preserves the
+    /// finite cofactor/`det` values with `-0.0` normalized.
+    pub fn inverse(&self) -> Result<Self, TimelineError> {
+        let checked = self.raw_inverse()?;
         if checked.m[2][2].abs() > SINGULAR_EPS {
             checked.normalize()
         } else {
@@ -589,7 +596,15 @@ fn smallest_eigenvector_sym_9x9(mut a: [[f64; 9]; 9]) -> Option<[f64; 9]> {
         row[i] = 1.0;
     }
 
-    for _ in 0..JACOBI_MAX_SWEEPS {
+    let mut scale = 1.0f64;
+    for row in &a {
+        for &val in row {
+            scale = scale.max(val.abs());
+        }
+    }
+    let off_tol = scale * JACOBI_OFF_DIAG_EPS;
+
+    for _ in 0..JACOBI_MAX_ROTATIONS {
         let mut p = 0usize;
         let mut q = 1usize;
         let mut max_off = 0.0f64;
@@ -603,7 +618,7 @@ fn smallest_eigenvector_sym_9x9(mut a: [[f64; 9]; 9]) -> Option<[f64; 9]> {
                 }
             }
         }
-        if max_off <= JACOBI_OFF_DIAG_EPS {
+        if max_off <= off_tol {
             break;
         }
         let app = a[p][p];
@@ -721,14 +736,56 @@ pub fn estimate_homography_dlt(
         solve_dlt_ata(&norm_src, &norm_dst)?
     };
 
-    let h_unnorm = t_dst_inv.mul(&h_norm)?.mul(&t_src)?;
+    let mut h_unnorm = t_dst_inv.mul(&h_norm)?.mul(&t_src)?;
+    // Align projective sign so the source centroid sits on the positive side (w > 0),
+    // preserving valid front-facing projections even when the vanishing line separates
+    // the origin from the quad (e.g., rectifying a right-side 1080p billboard).
+    let cx = src_points.iter().map(|p| p[0]).sum::<f64>() / src_points.len() as f64;
+    let cy = src_points.iter().map(|p| p[1]).sum::<f64>() / src_points.len() as f64;
+    let mut w_ref = h_unnorm.homogeneous_w(cx, cy);
+    if w_ref.abs() <= SINGULAR_EPS {
+        for pt in src_points {
+            let w_pt = h_unnorm.homogeneous_w(pt[0], pt[1]);
+            if w_pt.abs() > SINGULAR_EPS {
+                w_ref = w_pt;
+                break;
+            }
+        }
+    }
+    if w_ref < 0.0 {
+        for row in &mut h_unnorm.m {
+            for val in row {
+                *val = normalize_zero(-*val);
+            }
+        }
+    }
     let h = if h_unnorm.m[2][2].abs() > SINGULAR_EPS {
-        h_unnorm.normalize()?
+        let denom = h_unnorm.m[2][2].abs();
+        let mut rows = [[0.0f64; 3]; 3];
+        for (dst_row, src_row) in rows.iter_mut().zip(h_unnorm.m.iter()) {
+            for (dst, &val) in dst_row.iter_mut().zip(src_row.iter()) {
+                *dst = normalize_zero(val / denom);
+            }
+        }
+        let norm_h = Homography3x3::from_rows(rows)?;
+        if norm_h.m[2][2] > 0.0 {
+            Homography3x3::from_rows([
+                norm_h.m[0],
+                norm_h.m[1],
+                [norm_h.m[2][0], norm_h.m[2][1], 1.0],
+            ])?
+        } else {
+            Homography3x3::from_rows([
+                norm_h.m[0],
+                norm_h.m[1],
+                [norm_h.m[2][0], norm_h.m[2][1], -1.0],
+            ])?
+        }
     } else {
         h_unnorm
     };
     // Verify non-singularity.
-    let _ = h.inverse()?;
+    let _ = h.raw_inverse()?;
     Ok(h)
 }
 
@@ -837,20 +894,20 @@ fn evaluate_symmetric_inliers(
     (mask, count, fwd_sq_sum)
 }
 
-/// Refines a normalized homography (`h[2][2] == 1.0`) over the given inliers using
-/// damped Levenberg-Marquardt minimization of forward reprojection error.
+/// Refines a homography (preserving `h[2][2]` scale/sign so front-facing `w > 0`
+/// remains intact even across vanishing-line sign flips) over the given inliers
+/// using damped Levenberg-Marquardt minimization of forward reprojection error.
 fn refine_homography_lm(
     initial: Homography3x3,
     src_inliers: &[[f64; 2]],
     dst_inliers: &[[f64; 2]],
     iterations: usize,
 ) -> Homography3x3 {
-    if iterations == 0 || src_inliers.len() < 4 {
+    if iterations == 0 || src_inliers.len() < 4 || !initial.is_finite() {
         return initial;
     }
-    let Ok(mut cur) = initial.normalize() else {
-        return initial;
-    };
+    let mut cur = initial;
+    let h22_fixed = cur.m[2][2];
     let Ok(mut cur_rmse) = compute_reprojection_rmse(&cur, src_inliers, dst_inliers) else {
         return initial;
     };
@@ -924,13 +981,13 @@ fn refine_homography_lm(
         let cand_rows = [
             [m[0][0] + delta[0], m[0][1] + delta[1], m[0][2] + delta[2]],
             [m[1][0] + delta[3], m[1][1] + delta[4], m[1][2] + delta[5]],
-            [m[2][0] + delta[6], m[2][1] + delta[7], 1.0],
+            [m[2][0] + delta[6], m[2][1] + delta[7], h22_fixed],
         ];
         let Ok(cand) = Homography3x3::from_rows(cand_rows) else {
             lambda = (lambda * 4.0).min(1e12);
             continue;
         };
-        if cand.inverse().is_err() {
+        if cand.raw_inverse().is_err() {
             lambda = (lambda * 4.0).min(1e12);
             continue;
         }
@@ -1024,7 +1081,7 @@ pub fn estimate_homography_ransac(
         let Ok(cand_h) = estimate_homography_dlt(&s4, &d4) else {
             continue;
         };
-        let Ok(cand_inv) = cand_h.inverse() else {
+        let Ok(cand_inv) = cand_h.raw_inverse() else {
             continue;
         };
 
@@ -1073,37 +1130,32 @@ pub fn estimate_homography_ransac(
     let refined_h =
         refine_homography_lm(refit_h, &inlier_src, &inlier_dst, config.refine_iterations);
 
-    let (final_mask, final_count, final_sq_sum) = match refined_h.inverse() {
-        Ok(inv) => evaluate_symmetric_inliers(
-            &refined_h,
+    // Strictly compare each candidate with its own algebraic inverse (never cross-pair),
+    // choosing the best valid model by (inlier_count desc, forward sq_sum asc).
+    let mut chosen_h = seed_h;
+    let mut chosen_mask = best_mask;
+    let mut chosen_count = best_count;
+    let mut chosen_sq_sum = best_sq_sum;
+    for cand in [refit_h, refined_h] {
+        let Ok(inv) = cand.raw_inverse() else {
+            continue;
+        };
+        let (mask, count, sq_sum) = evaluate_symmetric_inliers(
+            &cand,
             &inv,
             src_points,
             dst_points,
             config.inlier_threshold_px,
-        ),
-        Err(_) => (vec![false; n], 0, f64::INFINITY),
-    };
-
-    let (chosen_h, chosen_mask, chosen_count, chosen_sq_sum) =
-        if final_count >= best_count && final_count >= config.min_inliers {
-            (refined_h, final_mask, final_count, final_sq_sum)
-        } else {
-            let fallback_inv = refit_h
-                .inverse()
-                .unwrap_or_else(|_| seed_h.inverse().expect("seed inv"));
-            let (fb_mask, fb_count, fb_sq) = evaluate_symmetric_inliers(
-                &refit_h,
-                &fallback_inv,
-                src_points,
-                dst_points,
-                config.inlier_threshold_px,
-            );
-            if fb_count >= config.min_inliers {
-                (refit_h, fb_mask, fb_count, fb_sq)
-            } else {
-                (seed_h, best_mask, best_count, best_sq_sum)
-            }
-        };
+        );
+        if count >= config.min_inliers
+            && (count > chosen_count || (count == chosen_count && sq_sum < chosen_sq_sum))
+        {
+            chosen_h = cand;
+            chosen_mask = mask;
+            chosen_count = count;
+            chosen_sq_sum = sq_sum;
+        }
+    }
 
     let inlier_ratio = normalize_zero(chosen_count as f64 / n as f64);
     let inlier_rmse_px = normalize_zero((chosen_sq_sum / chosen_count as f64).sqrt());

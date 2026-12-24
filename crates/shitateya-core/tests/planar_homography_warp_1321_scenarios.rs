@@ -283,20 +283,74 @@ fn s2_deterministic_ransac_outliers_lm_and_min_inliers_boundary() {
     assert_eq!(rep_no_lm.inlier_count, 16);
     assert_eq!(rep_lm.inlier_count, 16);
     assert!(
-        rep_lm.inlier_rmse_px <= rep_no_lm.inlier_rmse_px + 1e-12,
-        "LM refinement must not worsen RMSE: lm={} vs no_lm={}",
+        rep_lm.inlier_rmse_px < rep_no_lm.inlier_rmse_px,
+        "LM refinement must strictly improve noisy RMSE: lm={} vs no_lm={}",
         rep_lm.inlier_rmse_px,
         rep_no_lm.inlier_rmse_px
     );
 
+    // 消失線が原点 (0,0) と四角形の間を通る 1080p 右側看板の回帰（順方向 RANSAC + 逆方向 DLT/RMSE/RANSAC）
+    let h_billboard =
+        Homography3x3::from_rows([[-0.2, 0.0, 1200.0], [-0.2, 1.0, 200.0], [-0.001, 0.0, 1.0]])
+            .expect("billboard H");
+    let mut bb_src = Vec::with_capacity(16);
+    let mut bb_dst = Vec::with_capacity(16);
+    for iy in 0..4 {
+        for ix in 0..4 {
+            let sx = ix as f64 * (400.0 / 3.0);
+            let sy = iy as f64 * 100.0;
+            bb_src.push([sx, sy]);
+            bb_dst.push(h_billboard.transform_point(sx, sy).expect("bb fwd"));
+        }
+    }
+    let bb_cfg = RansacHomographyConfig {
+        max_iterations: 200,
+        inlier_threshold_px: 1.0,
+        min_inliers: 16,
+        refine_iterations: 5,
+        ..RansacHomographyConfig::default()
+    };
+    let bb_fwd_rep =
+        estimate_homography_ransac(&bb_src, &bb_dst, &bb_cfg).expect("billboard fwd RANSAC");
+    assert_eq!(bb_fwd_rep.inlier_count, 16);
+    assert!(bb_fwd_rep.inlier_rmse_px < 1e-6);
+
+    // 逆方向（1080p 右側看板 -> 正面矩形）：m[2][2] が負でも全 src 点で w > 0 を維持
+    let bb_rect_h = estimate_homography_dlt(&bb_dst, &bb_src).expect("billboard rectify DLT");
+    let bb_rect_rmse = compute_reprojection_rmse(&bb_rect_h, &bb_dst, &bb_src).expect("rect rmse");
+    assert!(
+        bb_rect_rmse < 1e-6,
+        "billboard rectify RMSE too high: {bb_rect_rmse}"
+    );
+    let bb_rev_rep =
+        estimate_homography_ransac(&bb_dst, &bb_src, &bb_cfg).expect("billboard rev RANSAC");
+    assert_eq!(bb_rev_rep.inlier_count, 16);
+    assert!(bb_rev_rep.inlier_rmse_px < 1e-6);
+
+    // 過剰決定 N=64 Jacobi 収束回帰
+    let mut big_src = Vec::with_capacity(64);
+    let mut big_dst = Vec::with_capacity(64);
+    for iy in 0..8 {
+        for ix in 0..8 {
+            let sx = 10.0 + ix as f64 * 52.0;
+            let sy = 12.0 + iy as f64 * 38.0;
+            big_src.push([sx, sy]);
+            big_dst.push(h_billboard.transform_point(sx, sy).expect("big fwd"));
+        }
+    }
+    let h_big = estimate_homography_dlt(&big_src, &big_dst).expect("64pt DLT");
+    let rmse_big = compute_reprojection_rmse(&h_big, &big_src, &big_dst).expect("64pt rmse");
+    assert!(rmse_big < 1e-6, "64pt Jacobi RMSE too high: {rmse_big}");
+
     println!(
-        "[S2] inliers={}/24 iters={} ransac_rmse={:.3e}px plain_dlt_rmse={:.3}px noisy_no_lm={:.6}px noisy_lm={:.6}px",
+        "[S2] inliers={}/24 iters={} ransac_rmse={:.3e}px plain_dlt_rmse={:.3}px noisy_no_lm={:.6}px noisy_lm={:.6}px bb_rmse={:.3e}px",
         report.inlier_count,
         report.iterations_run,
         report.inlier_rmse_px,
         plain_dlt_inlier_rmse,
         rep_no_lm.inlier_rmse_px,
-        rep_lm.inlier_rmse_px
+        rep_lm.inlier_rmse_px,
+        bb_rect_rmse
     );
 }
 
@@ -775,10 +829,26 @@ fn s5_invalid_inputs_oom_guards_negative_zero_and_determinism() {
     let tp = h_neg0.transform_point(-0.0, -0.0).unwrap();
     assert!(is_pos_zero(tp[0]) && is_pos_zero(tp[1]));
 
+    // |inv[2][2]| <= 1e-12 保持の回帰 + determinant -0.0 正規化
+    let zero_cof =
+        Homography3x3::from_rows([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]).unwrap();
+    let zero_cof_inv = zero_cof.inverse().expect("valid inverse");
+    assert_matrix_no_neg_zero(&zero_cof_inv);
+    let neg_zero_det =
+        Homography3x3::from_rows([[-0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]).unwrap();
+    assert!(is_pos_zero(neg_zero_det.determinant()));
+    let h_inv_zero22 =
+        Homography3x3::from_rows([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]).unwrap();
+    let inv_zero22 = h_inv_zero22
+        .inverse()
+        .expect("|inv[2][2]| == 0 must be preserved");
+    assert_eq!(inv_zero22.m[2][2], 0.0);
+    assert_matrix_no_neg_zero(&inv_zero22);
+
     // 画素予算超過・乗算オーバーフロー (バッファ長不一致より先に拒否)
     let cfg = CornerPinWarpConfig::default();
     let valid_quad = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-    let dummy = vec![0u8; 4];
+    let dummy = [0u8; 4];
     for (sw, sh) in [(4096u32, 4097u32), (65536u32, 65536u32), (u32::MAX, 2u32)] {
         let err = warp_corner_pin_rgba8(&dummy, sw, sh, 8, 8, valid_quad, &cfg)
             .expect_err("must reject src budget/overflow");
