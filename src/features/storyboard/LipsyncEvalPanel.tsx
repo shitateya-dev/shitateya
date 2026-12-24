@@ -34,6 +34,7 @@ import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/us
 import type { BibleVersionDocument } from "../bible/bibleVersionEngine";
 import type { ShotCastingDocument } from "../bible/shotCastingEngine";
 import type { WorldBibleEntry } from "../bible/worldBibleEngine";
+import { AutoExpressionLipsyncStudioPanel } from "./AutoExpressionLipsyncStudioPanel";
 import {
   BLINK_STATE_META,
   BLINK_STATE_ORDER,
@@ -164,6 +165,7 @@ function getActiveWindowEscapeEvent(): {
 }
 
 export interface LipsyncEvalPanelProps {
+  readonly projectId?: string | null;
   readonly activeCutId?: string | null;
   readonly bibleEntries?: readonly WorldBibleEntry[];
   readonly bibleVersionDoc?: BibleVersionDocument | null;
@@ -524,6 +526,7 @@ function persistDocumentSafe(doc: LipsyncEvalDocument): void {
 }
 
 export function LipsyncEvalPanel({
+  projectId,
   activeCutId,
   bibleEntries,
   bibleVersionDoc,
@@ -2992,6 +2995,8 @@ export function LipsyncEvalPanel({
             </div>
           </div>
         )}
+
+        <AutoExpressionLipsyncStudioPanel projectId={projectId ?? null} />
       </div>
     </div>
   );
