@@ -3,6 +3,7 @@ mod frequency_response;
 mod multiband_dynamics;
 mod pitch_time_stretch;
 mod presets;
+mod spatial_surround_panner;
 mod spectral_denoise;
 mod stem_export;
 
@@ -37,6 +38,15 @@ pub use pitch_time_stretch::{
 pub use presets::{
     builtin_audio_dsp_presets, find_audio_dsp_preset_by_slug, find_builtin_audio_dsp_preset,
     AudioDspPreset, AudioDspPresetId,
+};
+pub use spatial_surround_panner::{
+    compute_speaker_gains, evaluate_trajectory, folddown_to_stereo_and_mono,
+    render_binaural_spatial, render_spatial_surround, validate_spatial_budget,
+    BinauralRenderReport, BinauralRenderResult, FolddownReport, FolddownResult,
+    SpatialChannelLayout, SpatialPannerConfig, SpatialPannerReport, SpatialPannerResult,
+    SpatialPosition, SpatialTrajectory, HEAD_RADIUS_M, ITU_BS775_COEFF, LFE_CROSSOVER_HZ,
+    MAX_LFE_CROSSOVER_HZ, MAX_LFE_SEND_DB, MAX_SPATIAL_CHANNELS, MAX_SPATIAL_OUTPUT_SAMPLES,
+    MIN_LFE_CROSSOVER_HZ, MIN_LFE_SEND_DB, SPEED_OF_SOUND_M_S,
 };
 pub use spectral_denoise::{
     estimate_noise_profile, restore_voice_pcm, DeEsserConfig, DePlosiveConfig, HumRemovalConfig,
