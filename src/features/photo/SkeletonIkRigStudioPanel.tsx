@@ -315,11 +315,25 @@ export function SkeletonIkRigStudioPanel({
     setInvalidField(null);
     setConfirmAction(null);
     setJsonText("");
-    setSelectedBoneId(config.bones[0]?.id ?? null);
+    setTargetXDraft(String(config.targetX));
+    setTargetYDraft(String(config.targetY));
+    setPoseBXDraft(String(config.poseBTargetX));
+    setPoseBYDraft(String(config.poseBTargetY));
+    setIterDraft(String(config.maxIterations));
+    setStretchDraft(String(config.maxStretchRatio));
+    const firstBone = config.bones[0] ?? null;
+    setSelectedBoneId(firstBone?.id ?? null);
+    if (firstBone) {
+      setBoneLabelDraft(firstBone.label);
+      setBoneLenDraft(String(firstBone.lengthPx));
+      setBoneFkDraft(String(firstBone.fkAngleDeg));
+      setBoneMinDraft(String(firstBone.minAngleDeg));
+      setBoneMaxDraft(String(firstBone.maxAngleDeg));
+    }
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
-  }, [scopeKey, abortActiveReader, config.bones]);
+  }, [scopeKey, abortActiveReader, config]);
 
   // Register Escape handler ONLY while confirm modal is open (LIFO)
   useEffect(() => {
@@ -685,10 +699,8 @@ export function SkeletonIkRigStudioPanel({
     };
 
     reader.onabort = () => {
-      if (state.selfAborted) return;
-      if (activeReaderRef.current?.token === token) {
-        activeReaderRef.current = null;
-      }
+      if (state.selfAborted || activeReaderRef.current?.token !== token) return;
+      activeReaderRef.current = null;
       setNotice({ tone: "error", text: "ファイルの読み込みが外部要因で中断されました。" });
     };
 

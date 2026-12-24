@@ -717,7 +717,7 @@ describe("Issue #1333: 2DスケルトンIKリギングスタジオ総合シナ�
     expect(Math.sign(solCw.poleCrossProduct)).toBe(-Math.sign(solCcw.poleCrossProduct));
     expect(Math.abs(solCw.poleCrossProduct)).toBeGreaterThan(1);
 
-    // 2-Bone 特異点 (target === root / 内側限界 |L1-L2| / 外側限界 L1+L2) 非 NaN
+    // 2-Bone 特異点 (target === root / 内側限界 |L1-L2| / 外側限界 L1+L2 / L1<L2 内側限界) 非 NaN & 精密収束
     for (const pt of [
       { x: armCw.rootX, y: armCw.rootY },
       { x: armCw.rootX + 12, y: armCw.rootY },
@@ -734,6 +734,19 @@ describe("Issue #1333: 2DスケルトンIKリギングスタジオ総合シナ�
       }
       expect(Number.isFinite(singSol.metrics.endEffectorErrorPx)).toBe(true);
     }
+    // L1 < L2 内側限界 (L1=40, L2=100, target=(60,0)) で跳ねなく到達誤差 < 1e-4 px
+    const innerShortFirst = solveSkeletonIkRig({
+      ...cloneIkRigConfig(armCw),
+      rootX: 0,
+      rootY: 0,
+      targetX: 60,
+      targetY: 0,
+      bones: [
+        { ...armCw.bones[0], lengthPx: 40, minAngleDeg: -180, maxAngleDeg: 180, locked: false },
+        { ...armCw.bones[1], lengthPx: 100, minAngleDeg: -180, maxAngleDeg: 180, locked: false },
+      ],
+    });
+    expect(innerShortFirst.metrics.endEffectorErrorPx).toBeLessThan(1e-4);
 
     // 2-Bone ストレッチ有効/無効 & 上限頭打ち
     const stretchCfg = getIkSampleSpec("elastic_stretch_punch").config;
@@ -871,6 +884,19 @@ describe("Issue #1333: 2DスケルトンIKリギングスタジオ総合シナ�
     });
     expect(h.container.byTestId("skeleton-ik-notice")).toBeNull();
     expect(txInput.value).toBe(String(createDefaultIkRigConfig().targetX));
+
+    // 無効数値入力のまま onBlur せず別作品 (同じ targetX=212) へ切替 -> 下書きが有効値へ復帰
+    act(() => {
+      callReactOnChange(txInput, "99999");
+    });
+    expect(txInput.value).toBe("99999");
+    h.rerender(
+      createElement(SkeletonIkRigStudioPanel, { projectId: "proj-num-b", disabled: false }),
+    );
+    expect(h.container.byTestId("skeleton-ik-notice")).toBeNull();
+    expect(h.container.byTestId("skeleton-ik-target-x")?.value).toBe(
+      String(createDefaultIkRigConfig().targetX),
+    );
     h.unmount();
   });
 
@@ -1003,6 +1029,36 @@ describe("Issue #1333: 2DスケルトンIKリギングスタジオ総合シナ�
         maxDepth: IK_MAX_DEPTH,
       }).ok,
     ).toBe(false);
+
+    // 重複 scopeKey & 未知エンベロープキーはエンベロープ隔離
+    resetIkRigStoreForTest();
+    storage.seedRaw(
+      IK_RIG_STORAGE_KEY,
+      JSON.stringify({
+        format: IK_RIG_FORMAT,
+        schemaVersion: IK_RIG_SCHEMA_VERSION,
+        entries: [
+          [
+            buildIkScopeKey("dup-p"),
+            { config: createDefaultIkRigConfig(), undoStack: [], redoStack: [] },
+          ],
+          [buildIkScopeKey("dup-p"), { config: { invalid: true }, undoStack: [], redoStack: [] }],
+        ],
+      }),
+    );
+    expect(getIkRigSnapshot(buildIkScopeKey("dup-p")).quarantined).toBe(true);
+
+    resetIkRigStoreForTest();
+    storage.seedRaw(
+      IK_RIG_STORAGE_KEY,
+      JSON.stringify({
+        format: IK_RIG_FORMAT,
+        schemaVersion: IK_RIG_SCHEMA_VERSION,
+        extraUnknown: 123,
+        entries: [],
+      }),
+    );
+    expect(getIkRigSnapshot(buildIkScopeKey("any-p")).quarantined).toBe(true);
 
     // 作品切替時に隔離解除モーダル・通知・進行中 FileReader 非持ち越し
     resetIkRigStoreForTest();
@@ -1199,13 +1255,14 @@ describe("Issue #1333: 2DスケルトンIKリギングスタジオ総合シナ�
     expect(mdPath).not.toContain("/home/bob");
     expect(mdPath).not.toContain("\\[パス非表示\\]");
 
-    // SVG: HEX 解決・var(-- 0件・rgba( 0件・外部参照 0件・XML エスケープ
-    const svg = exportIkRigSvg(createDefaultIkRigConfig(), "<script>alert(1)</script>");
+    // SVG: HEX 解決・var(-- 0件・rgba( 0件・外部参照 0件・XML エスケープ・孤立サロゲート除去
+    const svg = exportIkRigSvg(createDefaultIkRigConfig(), "<script>alert(1)</script>\uD800");
     expect(svg).not.toContain("var(--");
     expect(svg).not.toContain("rgba(");
     expect(svg).not.toContain("href=");
     expect(svg).not.toContain("url(");
     expect(svg).not.toContain("<script>");
+    expect(svg).not.toContain("\uD800");
     expect(svg).toContain("&lt;script&gt;");
 
     // FileReader 競合: 1本目読込中に 2本目 0B 選択 -> 1本目 abort() & 遅着 onload 無視 & input.value === ""
@@ -1235,6 +1292,29 @@ describe("Issue #1333: 2DスケルトンIKリギングスタジオ総合シナ�
     });
     expect(h.container.byTestId("skeleton-ik-confirm-modal")).toBeNull();
     expect(h.container.byTestId("skeleton-ik-notice")?.textContent).toContain("0 B");
+
+    // 遅着 onabort（旧世代リーダー）が最新リーダー・通知を上書きしない
+    act(() => {
+      callReactFileChange(fileInput, f1);
+    });
+    const r2 = readers[readers.length - 1];
+    act(() => {
+      callReactFileChange(fileInput, f1);
+    });
+    const r3 = readers[readers.length - 1];
+    expect(r2).not.toBe(r3);
+    act(() => {
+      r2.onabort?.({});
+    });
+    expect(h.container.byTestId("skeleton-ik-notice")?.textContent).not.toContain("外部要因");
+    act(() => {
+      r3.result = validPack;
+      r3.onload?.({});
+    });
+    expect(h.container.byTestId("skeleton-ik-confirm-modal")).not.toBeNull();
+    act(() => {
+      h.container.byTestId("skeleton-ik-confirm-cancel")?.click();
+    });
 
     // blob: URL 不正返却時は click() 非実行 & エラー通知
     const createSpy = vi.fn(() => "javascript:alert(1)");

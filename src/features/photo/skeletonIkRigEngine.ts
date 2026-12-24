@@ -923,14 +923,20 @@ function solveTwoBoneAnalytic(
     let rawRelB: number;
 
     if (dist < 1e-9) {
-      rawRelA = wrapAngleDeg(radToDeg(targetDir) - baseWorldDeg);
-      rawRelB = sL1 >= sL2 ? 180 : 0;
+      rawRelA =
+        sL1 >= sL2
+          ? wrapAngleDeg(radToDeg(targetDir) - baseWorldDeg)
+          : wrapAngleDeg(radToDeg(targetDir + Math.PI) - baseWorldDeg);
+      rawRelB = 180;
     } else if (dist >= maxReach - 1e-12) {
       rawRelA = wrapAngleDeg(radToDeg(targetDir) - baseWorldDeg);
       rawRelB = 0;
     } else if (dist <= minReach + 1e-12) {
-      rawRelA = wrapAngleDeg(radToDeg(targetDir) - baseWorldDeg);
-      rawRelB = sL1 >= sL2 ? 180 : 0;
+      rawRelA =
+        sL1 >= sL2
+          ? wrapAngleDeg(radToDeg(targetDir) - baseWorldDeg)
+          : wrapAngleDeg(radToDeg(targetDir + Math.PI) - baseWorldDeg);
+      rawRelB = 180;
     } else {
       const cosAlpha = clampNum((sL1 * sL1 + dist * dist - sL2 * sL2) / (2 * sL1 * dist), -1, 1);
       const cosBeta = clampNum((sL1 * sL1 + sL2 * sL2 - dist * dist) / (2 * sL1 * sL2), -1, 1);
@@ -2264,6 +2270,17 @@ function stripXmlControls(raw: string): string {
       (code >= 0x7f && code <= 0x9f) ||
       code === 0xfeff
     ) {
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += raw.slice(i, i + 2);
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
       continue;
     }
     out += raw[i];

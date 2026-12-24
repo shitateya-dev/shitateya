@@ -29,6 +29,7 @@ import {
   IK_STORAGE_MAX_UTF8_BYTES,
   type IkRigConfig,
   isPollutedKey,
+  measureUtf8Bytes,
   scanAndParseStrictJson,
   validateIkConfigStrict,
 } from "./skeletonIkRigEngine";
@@ -207,6 +208,12 @@ function serializeEnvelope(
 }
 
 function writeStorageRaw(serialized: string): { ok: true } | { ok: false; error: string } {
+  if (measureUtf8Bytes(serialized) > IK_STORAGE_MAX_UTF8_BYTES) {
+    return {
+      ok: false,
+      error: `合算保存サイズが上限（${IK_STORAGE_MAX_UTF8_BYTES.toLocaleString("en-US")} B）を超えています。`,
+    };
+  }
   const storage = getStorage();
   if (!storage) return { ok: true };
   try {
@@ -287,8 +294,11 @@ export function hydrateIkRigStoreFromStorage(): void {
     return;
   }
 
+  const ALLOWED_ENVELOPE_KEYS = new Set(["format", "schemaVersion", "entries"]);
+  const ALLOWED_QUARANTINE_KEYS = new Set(["__quarantined", "rawPayload", "reason"]);
   const root = parsedRes.value;
   if (
+    Object.keys(root).some((k) => !ALLOWED_ENVELOPE_KEYS.has(k)) ||
     !Object.hasOwn(root, "format") ||
     root.format !== IK_RIG_FORMAT ||
     !Object.hasOwn(root, "schemaVersion") ||
@@ -300,6 +310,7 @@ export function hydrateIkRigStoreFromStorage(): void {
     return;
   }
 
+  const seenScopeKeys = new Set<string>();
   for (const row of root.entries) {
     if (
       !Array.isArray(row) ||
@@ -311,8 +322,17 @@ export function hydrateIkRigStoreFromStorage(): void {
       return;
     }
     const scopeKey = row[0];
+    if (seenScopeKeys.has(scopeKey)) {
+      markEnvelopeQuarantined(raw);
+      return;
+    }
+    seenScopeKeys.add(scopeKey);
     const entry = row[1];
     if (isQuarantinedMarker(entry)) {
+      if (Object.keys(entry).some((k) => !ALLOWED_QUARANTINE_KEYS.has(k))) {
+        markEnvelopeQuarantined(raw);
+        return;
+      }
       quarantinedScopes.set(scopeKey, makeQuarantineMarker(entry.rawPayload, entry.reason));
       continue;
     }
