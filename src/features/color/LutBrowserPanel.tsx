@@ -33,6 +33,7 @@ import {
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import { ColorTransferLutPanel } from "./ColorTransferLutPanel";
 import {
   applyLutToRgbaBuffer,
   buildStudioLutTestPlate,
@@ -1870,6 +1871,14 @@ export function LutBrowserPanel({
           </div>
         )}
       </div>
+
+      {/* Color Transfer & 3D LUT Auto-Distillation Studio (Issue #1305) */}
+      <ColorTransferLutPanel
+        scopeKey={scopeKey}
+        sourceImage={sourceImage}
+        disabled={disabled}
+        onImportLut={onImportLut}
+      />
 
       {/* Category Filter Tabs */}
       <div
