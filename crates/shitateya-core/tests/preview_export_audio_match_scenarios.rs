@@ -1082,6 +1082,10 @@ fn large_album_delivers_every_cut_with_continuous_sound() {
         "1",
         "-i",
         photos[0].to_str().unwrap(),
+        "-i",
+        baseline_dir().join("voice_only.flac").to_str().unwrap(),
+        "-vf",
+        "drawbox=x=70:y=5:w=24:h=20:color=blue:t=fill:enable='gte(n,1)'",
         "-t",
         "0.5",
         "-r",
@@ -1171,22 +1175,54 @@ fn large_album_delivers_every_cut_with_continuous_sound() {
         let y = if j < 6 { 32 } else { 59 };
         assert!(last[3 * (160 * y + x)] > 170, "missing card {j}");
     }
-    let caption_visible = |raw: &[u8]| {
-        raw[96 * bytes..97 * bytes]
-            .chunks_exact(3)
-            .any(|rgb| rgb.iter().all(|c| *c > 180))
+    let blue = |frame: usize| data[frame * bytes + 3 * (160 * 12 + 82) + 2];
+    assert!(
+        blue(96) < 60 && blue(97) > 170,
+        "video must advance on the second frame"
+    );
+    let caption_visible = |raw: &[u8], frame: usize| {
+        raw[frame * bytes..(frame + 1) * bytes]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|rgb| rgb.iter().all(|c| *c > 180))
+            .count()
+            > 4
     };
-    assert!(caption_visible(&data));
+    for i in [83, 84, 96, 107, 108] {
+        assert_eq!(
+            caption_visible(&data, i),
+            (84..108).contains(&i),
+            "caption at {i}"
+        );
+    }
+    let source = decode_to_f32(&music, &dir, "source");
+    let actual = decode_to_f32(&dest, &dir, "output");
+    assert!(actual.len().abs_diff(source.len()) <= 2048);
+    for (i, (a, b)) in source
+        .chunks(SEGMENT_FRAMES * 2)
+        .zip(actual.chunks(SEGMENT_FRAMES * 2))
+        .enumerate()
+    {
+        let rms = |s: &[f32]| s.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+        let gain = rms(b) / rms(a);
+        assert!(
+            (0.90..=1.10).contains(&gain),
+            "audio gain {gain} in window {i}"
+        );
+        assert!(dot > 0.90 * rms(a) * rms(b), "audio drift in window {i}");
+    }
     let baseline = fs::read(&dest).unwrap();
-    let keep = fs::read(&photos[2]).unwrap();
-    fs::write(&photos[2], b"unreadable").unwrap();
+    let keep = fs::read(&photos[0]).unwrap();
+    fs::write(&photos[0], b"unreadable").unwrap();
     let error = flows.export_video(&id, &spec).unwrap_err();
     assert!(
-        error.to_string().contains(&*photos[2].to_string_lossy()),
+        error.to_string().contains(&*photos[0].to_string_lossy()),
         "{error}"
     );
     assert_eq!(fs::read(&dest).unwrap(), baseline);
-    fs::write(&photos[2], keep).unwrap();
+    fs::write(&photos[0], keep).unwrap();
     spec.include_subtitles = false;
     flows.export_video(&id, &spec).unwrap();
     run_ffmpeg(&[
@@ -1199,17 +1235,5 @@ fn large_album_delivers_every_cut_with_continuous_sound() {
         "rawvideo",
         frames.to_str().unwrap(),
     ]);
-    assert!(!caption_visible(&fs::read(&frames).unwrap()));
-    let source = decode_to_f32(&music, &dir, "source");
-    let actual = decode_to_f32(&dest, &dir, "output");
-    assert!(actual.len().abs_diff(source.len()) <= 2048);
-    for (i, (a, b)) in source
-        .chunks(SEGMENT_FRAMES * 2)
-        .zip(actual.chunks(SEGMENT_FRAMES * 2))
-        .enumerate()
-    {
-        let rms = |s: &[f32]| s.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
-        assert!(dot > 0.90 * rms(a) * rms(b), "audio drift in window {i}");
-    }
+    assert!(!caption_visible(&fs::read(&frames).unwrap(), 96));
 }
