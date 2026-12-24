@@ -910,12 +910,12 @@ fn s3_mcp_discovery_full_toolset_audio_and_strict_rejections() {
         );
     }
 
-    // 3. Full mode = 151 tools; --toolset audio = 3 meta + 10 audio = 13 tools.
+    // 3. Full mode = 152 tools; --toolset audio = 3 meta + 11 audio = 14 tools.
     let full = McpSession::with_exposure(&app, McpToolExposureConfig::full());
     let full_list = full
         .handle_line(&json!({ "jsonrpc": "2.0", "id": 20, "method": "tools/list" }).to_string())
         .unwrap();
-    assert_eq!(full_list["result"]["tools"].as_array().unwrap().len(), 151);
+    assert_eq!(full_list["result"]["tools"].as_array().unwrap().len(), 152);
 
     let (ts_out, ts_lines) = run_mcp_stdio(
         &["--toolset", "audio"],
@@ -923,7 +923,7 @@ fn s3_mcp_discovery_full_toolset_audio_and_strict_rejections() {
     );
     assert_eq!(ts_out.status.code(), Some(0));
     let audio_tools = ts_lines[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(audio_tools.len(), 13, "3 meta + 10 audio = 13");
+    assert_eq!(audio_tools.len(), 14, "3 meta + 11 audio = 14");
     assert!(audio_tools
         .iter()
         .any(|t| t["name"] == "export_audio_stems"));

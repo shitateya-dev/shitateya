@@ -939,8 +939,8 @@ fn scenario_all_86_mcp_tools_reject_wrong_types_and_unknown_keys_without_mutatin
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        151,
-        "expected exact 151 MCP tools (148 catalog + 3 discovery meta-tools) in full mode tools/list, got {}",
+        152,
+        "expected exact 152 MCP tools (149 catalog + 3 discovery meta-tools) in full mode tools/list, got {}",
         tools.len()
     );
 

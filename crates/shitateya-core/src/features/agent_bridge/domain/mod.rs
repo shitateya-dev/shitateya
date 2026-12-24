@@ -904,6 +904,28 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "audio_pitch_time_stretch",
+            "Pure-Rust pitch-independent time stretching and duration-independent pitch shifting on a mono/stereo WAV file (16/24-bit PCM or 32-bit IEEE float, including WAVE_FORMAT_EXTENSIBLE) with WSOLA (speech), identity-phase-locked STFT phase vocoder (music), or deterministic auto mode, transient preservation, dry/wet mix, optional peak limiter, atomic non-overwriting output, and quantitative telemetry report",
+            json!({
+                "type": "object",
+                "required": ["input_path", "output_path"],
+                "properties": {
+                    "input_path": { "type": "string" },
+                    "output_path": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["auto", "speech_wsola", "wsola", "music_phase_vocoder", "phase_vocoder_locked"] },
+                    "time_ratio": { "type": "number", "minimum": 0.25, "maximum": 4.0 },
+                    "pitch_semitones": { "type": "number", "minimum": -24.0, "maximum": 24.0 },
+                    "fft_size": { "type": "integer", "enum": [1024, 2048, 4096] },
+                    "preserve_transients": { "type": "boolean" },
+                    "transient_sensitivity": { "type": "number", "minimum": 0.5, "maximum": 5.0 },
+                    "dry_wet_mix": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "limiter_ceiling_linear": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                    "output_bit_depth": { "type": "string", "enum": ["pcm16", "pcm24", "float32", "16", "24", "32"] },
+                    "overwrite": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool(
             "upsert_subtitle_cue",
             "Create or update a timed subtitle cue with full styling and animation on a subtitle track",
             json!({
