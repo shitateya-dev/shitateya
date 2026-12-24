@@ -934,7 +934,11 @@ describe("Issue #1295 写真修復・RAW現像スタジオ シナリオ", () => 
       }).ok,
     ).toBe(true);
 
-    // 5) __quarantined rejected at pack import entrance
+    // 5) __quarantined rejected at pack import entrance (top-level AND nested metrics)
+    const sampleMetrics = computeRestorationMetrics(
+      generateDeterministicRestorationTestImage(8, 8),
+      generateDeterministicRestorationTestImage(8, 8),
+    );
     expect(
       validateAndParseRestorationPackJson(
         JSON.stringify({
@@ -944,10 +948,32 @@ describe("Issue #1295 写真修復・RAW現像スタジオ シナリオ", () => 
           label: "x",
           updatedAt: "",
           recipe: DEFAULT_PHOTO_RESTORATION_RECIPE,
-          metrics: computeRestorationMetrics(
-            generateDeterministicRestorationTestImage(8, 8),
-            generateDeterministicRestorationTestImage(8, 8),
-          ),
+          metrics: sampleMetrics,
+        }),
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateAndParseRestorationPackJson(
+        JSON.stringify({
+          format: PHOTO_RESTORATION_FORMAT,
+          schemaVersion: PHOTO_RESTORATION_SCHEMA_VERSION,
+          label: "nested-q",
+          updatedAt: "",
+          recipe: DEFAULT_PHOTO_RESTORATION_RECIPE,
+          metrics: { ...sampleMetrics, __quarantined: true },
+        }),
+      ).ok,
+    ).toBe(false);
+    // Prototype-chain key "toString" in recipe must be rejected
+    expect(
+      validateAndParseRestorationPackJson(
+        JSON.stringify({
+          format: PHOTO_RESTORATION_FORMAT,
+          schemaVersion: PHOTO_RESTORATION_SCHEMA_VERSION,
+          label: "proto-key",
+          updatedAt: "",
+          recipe: { ...DEFAULT_PHOTO_RESTORATION_RECIPE, toString: 1 },
+          metrics: sampleMetrics,
         }),
       ).ok,
     ).toBe(false);
@@ -1021,6 +1047,45 @@ describe("Issue #1295 写真修復・RAW現像スタジオ シナリオ", () => 
       expect(cleared.ok).toBe(true);
       expect(getPhotoRestorationSnapshot("corrupt").quarantined).toBe(false);
       expect(getPhotoRestorationSnapshot("corrupt").alertMessage).toBeNull();
+
+      // projectId = "toString" must not collide with Object.prototype
+      expect(getPhotoRestorationSnapshot("toString").undoCount).toBe(0);
+      expect(
+        photoRestorationActions.commitMutation("toString", {
+          ...DEFAULT_PHOTO_RESTORATION_RECIPE,
+          dehaze: 12,
+        }).ok,
+      ).toBe(true);
+      expect(getPhotoRestorationSnapshot("toString").recipe.dehaze).toBe(12);
+
+      // Empty reason quarantined marker must fall back to non-empty alert message
+      photoRestorationActions.resetHydrationForTests();
+      env.storage.setItem(
+        PHOTO_RESTORATION_STORAGE_KEY,
+        JSON.stringify({
+          format: PHOTO_RESTORATION_FORMAT,
+          schemaVersion: PHOTO_RESTORATION_SCHEMA_VERSION,
+          projects: {
+            "empty-reason": { __quarantined: true, rawPayload: "{bad}", reason: "   " },
+          },
+        }),
+      );
+      const emptyReasonSnap = getPhotoRestorationSnapshot("empty-reason");
+      expect(emptyReasonSnap.quarantined).toBe(true);
+      expect((emptyReasonSnap.alertMessage ?? "").trim().length).toBeGreaterThan(0);
+
+      // Corrupt envelope raw payload stays preserved across blocked writes + secondary rollback error handled
+      photoRestorationActions.resetHydrationForTests();
+      const corruptEnvRaw = "{not-valid-json";
+      env.storage.setItem(PHOTO_RESTORATION_STORAGE_KEY, corruptEnvRaw);
+      expect(
+        photoRestorationActions.commitMutation("any", {
+          ...DEFAULT_PHOTO_RESTORATION_RECIPE,
+          dehaze: 10,
+        }).ok,
+      ).toBe(false);
+      expect(env.storage.getItem(PHOTO_RESTORATION_STORAGE_KEY)).toBe(corruptEnvRaw);
+      expect(photoRestorationActions.getRawCorruptEnvelope()).toBe(corruptEnvRaw);
     } finally {
       env.restore();
     }
@@ -1051,11 +1116,23 @@ describe("Issue #1295 写真修復・RAW現像スタジオ シナリオ", () => 
     expect(csv).not.toContain("/Users/alice/secret.png");
     expect(escapeCsvCell("=SUM(A1)")).toBe("'=SUM(A1)");
     expect(escapeCsvCell("\t=1+1")).toBe("'\t=1+1");
+    expect(escapeCsvCell(" \tfoo")).toBe("' \tfoo");
+    expect(escapeCsvCell("\u00A0\tfoo")).toBe("'\u00A0\tfoo");
+    expect(escapeCsvCell("\u3000\tfoo")).toBe("'\u3000\tfoo");
+    expect(escapeCsvCell("\u200B\rfoo")).toBe('"\'\u200B\rfoo"');
+    expect(escapeCsvCell("\uFEFF\tfoo")).toBe("'\uFEFF\tfoo");
     expect(escapeCsvCell("\r+1")).toBe('"\'\r+1"');
     expect(escapeCsvCell("\u00A0=1")).toBe("'\u00A0=1");
     expect(escapeCsvCell("\u3000=1")).toBe("'\u3000=1");
     expect(escapeCsvCell("\u200B=1")).toBe("'\u200B=1");
     expect(escapeCsvCell("\uFEFF@cmd")).toBe("'\uFEFF@cmd");
+
+    // Extension-less file:/// URI must be stripped while trailing v1.0 & literal __URL_PH_0__ remain intact
+    expect(sanitizeLocalPaths("file:///Users/alice/project v1.0")).toBe("[ローカルパス省略] v1.0");
+    expect(sanitizeLocalPaths("file:///etc/passwd")).toBe("[ローカルパス省略]");
+    expect(sanitizeLocalPaths("https://example.com/a __URL_PH_0__ 1/2")).toBe(
+      "https://example.com/a __URL_PH_0__ 1/2",
+    );
 
     // Markdown single-pass escape, BOM scheme neutralize, NaN -> "—"
     const md = exportRestorationMarkdown(
@@ -1175,13 +1252,66 @@ describe("Issue #1295 写真修復・RAW現像スタジオ シナリオ", () => 
       });
       expect(m2.container.querySelector('[role="alert"]')?.textContent?.length).toBeGreaterThan(0);
 
-      // Confirm modal LIFO Escape & auto-close on disable & WeakSet double-click guard
+      // FileReader: competing self-abort produces NO alert & ignores late onload; external onabort shows alert
+      act(() => {
+        inp.files = [{ size: 1_048_576, name: "a.json" }];
+        fireChange(inp, "");
+      });
+      const rSelf = FakeFileReader.instances[1];
+      act(() => {
+        inp.files = [{ size: 1_048_576, name: "b.json" }];
+        fireChange(inp, "");
+      });
+      const rExt = FakeFileReader.instances[2];
+      expect(rSelf.aborted).toBe(true);
+      act(() => {
+        rSelf.result = exportRestorationJson(recipe, metrics, "LATE");
+        rSelf.onload?.();
+      });
+      expect(
+        m2.container.querySelector('[data-testid="photo-restoration-confirm-modal"]'),
+      ).toBeNull();
+      act(() => {
+        rExt.onabort?.();
+      });
+      expect(m2.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+      // Real onKeyDown check on active undoBtn (IME, repeat, Ctrl/Alt/Meta ignored; plain Enter activates)
+      const presetBtn2 = m2.container.querySelector(
+        '[data-testid="photo-restoration-preset-night_iso"]',
+      );
+      if (!presetBtn2) throw new Error("presetBtn2 missing");
+      act(() => fireClick(presetBtn2));
+      const undoBtn = m2.container.querySelector('[data-testid="photo-restoration-undo-btn"]');
+      if (!undoBtn) throw new Error("undoBtn missing");
+      expect(fireKeyDown(undoBtn, { key: "Enter", isComposing: true, keyCode: 229 })).toBe(false);
+      expect(fireKeyDown(undoBtn, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireKeyDown(undoBtn, { key: "Enter", ctrlKey: true })).toBe(false);
+      expect(fireKeyDown(undoBtn, { key: "Enter", altKey: true })).toBe(false);
+      expect(fireKeyDown(undoBtn, { key: "Enter", metaKey: true })).toBe(false);
+      expect(getPhotoRestorationSnapshot("proj-dom-2").undoCount).toBe(1);
+      let enterPrevented = false;
+      act(() => {
+        enterPrevented = fireKeyDown(undoBtn, { key: "Enter" });
+      });
+      expect(enterPrevented).toBe(true);
+      expect(getPhotoRestorationSnapshot("proj-dom-2").undoCount).toBe(0);
+
+      // Confirm modal LIFO Escape, WeakSet double-click single execution & auto-close on disable
       const resetBtn = m2.container.querySelector('[data-testid="photo-restoration-reset-btn"]');
       if (!resetBtn) throw new Error("resetBtn missing");
-      // IME / modifier / repeat do NOT trigger button shortcut
-      expect(fireKeyDown(resetBtn, { key: "Enter", isComposing: true, keyCode: 229 })).toBe(false);
-      expect(fireKeyDown(resetBtn, { key: "s", ctrlKey: true })).toBe(false);
-      expect(fireKeyDown(resetBtn, { key: "1", altKey: true })).toBe(false);
+      act(() => fireClick(presetBtn2));
+      act(() => fireClick(resetBtn));
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+      const okBtn = m2.container.querySelector('[data-testid="photo-restoration-confirm-ok"]');
+      if (!okBtn) throw new Error("okBtn missing");
+      const commitSpy = vi.spyOn(photoRestorationActions, "commitMutation");
+      act(() => {
+        fireClick(okBtn);
+        fireClick(okBtn);
+      });
+      expect(commitSpy).toHaveBeenCalledTimes(1);
+      expect(hasActiveModalEscapeHandler()).toBe(false);
 
       act(() => fireClick(resetBtn));
       expect(hasActiveModalEscapeHandler()).toBe(true);

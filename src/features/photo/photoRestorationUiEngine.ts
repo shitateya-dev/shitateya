@@ -748,6 +748,9 @@ export function computeRestorationMetrics(
   assertValidImageBuffer(before);
   assertValidImageBuffer(after);
   const { width, height } = before;
+  if (after.width !== width || after.height !== height) {
+    throw new Error("処理前後の画像寸法が一致しません。");
+  }
   const n = width * height;
   const bP = extractPlanes(before);
   const aP = extractPlanes(after);
@@ -911,6 +914,9 @@ export function composeSplitPreviewRgba(
 ): PhotoRestorationImageBuffer {
   assertValidImageBuffer(before);
   assertValidImageBuffer(after);
+  if (before.width !== after.width || before.height !== after.height) {
+    throw new Error("処理前後の画像寸法が一致しません。");
+  }
   const clamped = Number.isFinite(splitPct) ? Math.max(0, Math.min(100, splitPct)) : 50;
   const splitCol = Math.round((clamped / 100) * before.width);
   const out = new Uint8ClampedArray(before.data.length);
@@ -933,6 +939,7 @@ export interface StrictJsonLimits {
   readonly maxUtf8Bytes: number;
   readonly maxNodes: number;
   readonly maxDepth: number;
+  readonly rejectQuarantinedKey?: boolean;
 }
 
 function isJsonWhitespace(ch: number): boolean {
@@ -1137,6 +1144,9 @@ export function scanAndParseStrictJson(
         if (PROTO_POLLUTION_KEYS.has(keyRes.decoded)) {
           return `禁止された危険なキー（${keyRes.decoded}）が含まれています。`;
         }
+        if (limits.rejectQuarantinedKey && keyRes.decoded === "__quarantined") {
+          return "隔離マーカー（__quarantined）を含む JSON は読み込めません。";
+        }
         if (seenKeys.has(keyRes.decoded)) {
           return `JSON オブジェクト内に重複したキー（${keyRes.decoded}）があります。`;
         }
@@ -1290,13 +1300,13 @@ export function validateRecipeStrict(
   if (!isPlainRecord(value)) {
     return { ok: false, error: "レシピ情報がオブジェクトではありません。" };
   }
-  if ("__quarantined" in value) {
+  if (Object.hasOwn(value, "__quarantined")) {
     return { ok: false, error: "隔離マーカーを含むデータは読み込めません。" };
   }
-  const keys = Object.keys(value) as Array<keyof PhotoRestorationRecipe>;
+  const keys = Object.keys(value);
   const expectedKeys = Object.keys(PHOTO_RESTORATION_LIMITS) as PhotoRestorationParamKey[];
   for (const k of expectedKeys) {
-    if (!(k in value)) {
+    if (!Object.hasOwn(value, k)) {
       return { ok: false, error: `レシピ項目「${PARAM_LABELS[k]}」が不足しています。` };
     }
     const rawNum = value[k];
@@ -1315,7 +1325,7 @@ export function validateRecipeStrict(
     }
   }
   for (const k of keys) {
-    if (!(k in PHOTO_RESTORATION_LIMITS)) {
+    if (!Object.hasOwn(PHOTO_RESTORATION_LIMITS, k)) {
       return { ok: false, error: `未知のレシピ項目「${String(k)}」が含まれています。` };
     }
   }
@@ -1341,6 +1351,7 @@ export function validateAndParseRestorationPackJson(
     maxUtf8Bytes: PHOTO_RESTORATION_PACK_MAX_UTF8_BYTES,
     maxNodes: PHOTO_RESTORATION_PACK_MAX_NODES,
     maxDepth: PHOTO_RESTORATION_MAX_DEPTH,
+    rejectQuarantinedKey: true,
   });
   if (!scanned.ok) return scanned;
   const obj = scanned.value;
@@ -1418,28 +1429,15 @@ export function validateAndParseRestorationPackJson(
 // --- Hardened Exporters (JSON / CSV / Markdown / SVG) ---
 
 /**
- * Strips local filesystem paths while preserving http(s) URLs and normal text like `v1.0` or `1/2`.
+ * Strips local filesystem paths (including extension-less `file:///` URIs)
+ * while preserving `http(s)://` URLs and normal text like `v1.0` or `1/2`.
+ * Uses single-pass alternation so literal tokens are never collided or erased.
  */
 export function sanitizeLocalPaths(input: string): string {
-  const placeholders: string[] = [];
-  const withPlaceholders = input.replace(/https?:\/\/[^\s"'<>|)\]]+/gi, (url) => {
-    const idx = placeholders.length;
-    placeholders.push(url);
-    return `__URL_PH_${idx}__`;
-  });
-
-  // Strip file:/// URLs only when they point to a file with path/extension; leave extension-less trailing prose intact.
-  const withoutFileUrls = withPlaceholders.replace(
-    /file:\/\/\/(?:[^\s"'<>|)\]]*\/)*[^\s"'<>|)\]]+\.[A-Za-z0-9]{1,10}/gi,
-    "[ローカルパス省略]",
+  return input.replace(
+    /(https?:\/\/[^\s"'<>|)\]]+)|file:\/\/\/[^\s"'<>|)\]]+|[A-Za-z]:\\(?:[^\s"'<>|)\]]+\\?)+|(?:^|(?<=[\s"'`(「『]))(?:\/Users\/|\/home\/)[^\s"'<>|)\]]+/gi,
+    (match, httpUrl: string | undefined) => (httpUrl ? match : "[ローカルパス省略]"),
   );
-
-  // Strip Windows drive paths & Unix home/Users absolute paths
-  const withoutPaths = withoutFileUrls
-    .replace(/[A-Za-z]:\\(?:[^\s"'<>|)\]]+\\?)+/g, "[ローカルパス省略]")
-    .replace(/(?:^|(?<=[\s"'`(「『]))(?:\/Users\/|\/home\/)[^\s"'<>|)\]]+/g, "[ローカルパス省略]");
-
-  return withoutPaths.replace(/__URL_PH_(\d+)__/g, (_, n) => placeholders[Number(n)] ?? "");
 }
 
 function formatMetricNumber(val: number, suffix = "%"): string {
@@ -1449,6 +1447,8 @@ function formatMetricNumber(val: number, suffix = "%"): string {
 }
 
 function isCsvIgnorableLeadChar(code: number): boolean {
+  // Never skip \t (0x09) or \r (0x0d) so leading whitespace/NBSP/BOM cannot hide them
+  if (code === 0x09 || code === 0x0d) return false;
   return (
     code <= 0x20 ||
     code === 0x7f ||
@@ -1491,11 +1491,11 @@ export function escapeCsvCell(value: string | number): string {
     return Number.isFinite(value) ? String(value) : "—";
   }
   const sanitized = sanitizeLocalPaths(value);
-  // Inspect first char after skipping whitespace, NBSP, fullwidth space, zero-width, BOM, and control chars
+  // Inspect first char after skipping non-tab/non-CR whitespace, NBSP, fullwidth, zero-width, BOM, and control chars
   const stripped = stripLeadingIgnorableCsv(sanitized);
-  const rawStartsTabOrCr = sanitized.startsWith("\t") || sanitized.startsWith("\r");
   const startsFormula =
-    rawStartsTabOrCr ||
+    stripped.startsWith("\t") ||
+    stripped.startsWith("\r") ||
     stripped.startsWith("=") ||
     stripped.startsWith("+") ||
     stripped.startsWith("-") ||

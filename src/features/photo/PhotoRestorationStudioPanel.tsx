@@ -256,7 +256,8 @@ export function PhotoRestorationStudioPanel({
     }
   }, [snapshot.recipe, sourceImageBuffer]);
 
-  // Draw split-wipe preview onto canvas when canvas 2D context is available
+  // Draw split-wipe preview onto canvas when canvas 2D context is available.
+  // Adjust splitPct into zoomed canvas coordinates so the divider aligns visually at 100/200/400%.
   useEffect(() => {
     if (!previewResult.ok) return;
     const canvas = canvasRef.current;
@@ -264,7 +265,8 @@ export function PhotoRestorationStudioPanel({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const { before, after } = previewResult.value;
-    const composed = composeSplitPreviewRgba(before, after, splitPct);
+    const effectiveSplitPct = Math.max(0, Math.min(100, 50 + ((splitPct - 50) * 100) / zoom));
+    const composed = composeSplitPreviewRgba(before, after, effectiveSplitPct);
     canvas.width = composed.width;
     canvas.height = composed.height;
     if (typeof ctx.createImageData === "function" && typeof ctx.putImageData === "function") {
@@ -272,7 +274,7 @@ export function PhotoRestorationStudioPanel({
       imgData.data.set(composed.data);
       ctx.putImageData(imgData, 0, 0);
     }
-  }, [previewResult, splitPct]);
+  }, [previewResult, splitPct, zoom]);
 
   const activePresetId = useMemo(() => detectActivePresetId(snapshot.recipe), [snapshot.recipe]);
 
@@ -287,7 +289,12 @@ export function PhotoRestorationStudioPanel({
   const previewError = previewResult.ok ? null : previewResult.error;
   // Single role="alert" contract: prioritize actionable error, then field error, then quarantine, then preview error
   const activeAlertText =
-    actionError ?? firstFieldError ?? snapshot.alertMessage ?? previewError ?? null;
+    actionError ??
+    firstFieldError ??
+    snapshot.alertMessage ??
+    (snapshot.quarantined ? "保存データが隔離中のため変更を保護しています。" : null) ??
+    previewError ??
+    null;
 
   const setErrorFeedback = (msg: string) => {
     setStatusMessage(null);
@@ -299,17 +306,25 @@ export function PhotoRestorationStudioPanel({
     setStatusMessage(msg);
   };
 
-  const commitRecipe = (nextRecipe: PhotoRestorationRecipe, nextLabel?: string, okMsg?: string) => {
-    if (effectiveDisabled) return;
+  const commitRecipe = (
+    nextRecipe: PhotoRestorationRecipe,
+    nextLabel?: string,
+    okMsg?: string,
+    clearStatus = false,
+  ): boolean => {
+    if (effectiveDisabled) return false;
     const res = photoRestorationActions.commitMutation(projectId, nextRecipe, nextLabel);
     if (!res.ok) {
       setErrorFeedback(res.error ?? "設定の保存に失敗しました。");
-      return;
+      return false;
     }
     setActionError(null);
     if (okMsg) {
       setStatusMessage(okMsg);
+    } else if (clearStatus) {
+      setStatusMessage(null);
     }
+    return true;
   };
 
   const handleSliderChange = (key: PhotoRestorationParamKey, rawValue: string) => {
@@ -325,8 +340,16 @@ export function PhotoRestorationStudioPanel({
       delete next[key];
       return next;
     });
-    setDrafts((prev) => ({ ...prev, [key]: formatDraftNumber(key, checked.value) }));
-    commitRecipe({ ...snapshot.recipe, [key]: checked.value });
+    const ok = commitRecipe(
+      { ...snapshot.recipe, [key]: checked.value },
+      undefined,
+      undefined,
+      true,
+    );
+    setDrafts((prev) => ({
+      ...prev,
+      [key]: formatDraftNumber(key, ok ? checked.value : snapshot.recipe[key]),
+    }));
   };
 
   const handleNumberDraftChange = (key: PhotoRestorationParamKey, rawValue: string) => {
@@ -344,7 +367,7 @@ export function PhotoRestorationStudioPanel({
       delete next[key];
       return next;
     });
-    commitRecipe({ ...snapshot.recipe, [key]: checked.value });
+    commitRecipe({ ...snapshot.recipe, [key]: checked.value }, undefined, undefined, true);
   };
 
   const handleApplyPreset = (presetId: PhotoRestorationPresetId) => {

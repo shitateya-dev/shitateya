@@ -96,11 +96,14 @@ function createDefaultBucket(): ProjectRestorationBucket {
   };
 }
 
+const DEFAULT_QUARANTINE_REASON =
+  "保存データの一部が破損していたため隔離しました。明示的な隔離解除で復旧できます。";
+
 let hydrated = false;
 let envelopeQuarantined = false;
 let envelopeQuarantineReason: string | null = null;
 let envelopeCorruptRaw: string | null = null;
-let buckets: Record<string, ProjectRestorationBucket> = {};
+let buckets = new Map<string, ProjectRestorationBucket>();
 const quarantinedByScope = new Map<string, QuarantinedBucketMarker>();
 // Fixed cache per corrupted key so repeated reads + StrictMode double renders never oscillate alerts
 const snapshotCache = new Map<string, ProjectRestorationSnapshot>();
@@ -120,12 +123,14 @@ function parseSingleProjectBucket(
   rawEntry: unknown,
 ): { ok: true; bucket: ProjectRestorationBucket } | { ok: false; marker: QuarantinedBucketMarker } {
   if (isQuarantinedMarker(rawEntry)) {
+    const normalizedReason =
+      rawEntry.reason.trim().length > 0 ? rawEntry.reason : DEFAULT_QUARANTINE_REASON;
     return {
       ok: false,
       marker: {
         __quarantined: true,
         rawPayload: rawEntry.rawPayload,
-        reason: rawEntry.reason,
+        reason: normalizedReason,
       },
     };
   }
@@ -225,7 +230,7 @@ export function hydrateFromStorage(): void {
   }
 
   if (raw === null || raw.trim().length === 0) {
-    buckets = {};
+    buckets = new Map();
     quarantinedByScope.clear();
     envelopeQuarantined = false;
     envelopeQuarantineReason = null;
@@ -238,6 +243,7 @@ export function hydrateFromStorage(): void {
     maxUtf8Bytes: PHOTO_RESTORATION_STORAGE_MAX_UTF8_BYTES,
     maxNodes: PHOTO_RESTORATION_STORAGE_MAX_NODES,
     maxDepth: PHOTO_RESTORATION_MAX_DEPTH,
+    rejectQuarantinedKey: false,
   });
   if (!parsed.ok || !isPlainRecord(parsed.value)) {
     envelopeQuarantined = true;
@@ -245,7 +251,7 @@ export function hydrateFromStorage(): void {
     envelopeQuarantineReason = parsed.ok
       ? "保存データ全体の構造が不正なため隔離しました。明示的な初期化で復旧できます。"
       : `保存データ全体が破損していたため隔離しました（${parsed.error}）。`;
-    buckets = {};
+    buckets = new Map();
     quarantinedByScope.clear();
     clearCaches();
     return;
@@ -261,19 +267,19 @@ export function hydrateFromStorage(): void {
     envelopeCorruptRaw = raw;
     envelopeQuarantineReason =
       "保存データの形式またはバージョンが不正なため隔離しました。明示的な初期化で復旧できます。";
-    buckets = {};
+    buckets = new Map();
     quarantinedByScope.clear();
     clearCaches();
     return;
   }
 
-  const nextBuckets: Record<string, ProjectRestorationBucket> = {};
+  const nextBuckets = new Map<string, ProjectRestorationBucket>();
   const nextQuarantined = new Map<string, QuarantinedBucketMarker>();
 
   for (const [scopeKey, entry] of Object.entries(env.projects)) {
     const res = parseSingleProjectBucket(entry);
     if (res.ok) {
-      nextBuckets[scopeKey] = res.bucket;
+      nextBuckets.set(scopeKey, res.bucket);
     } else {
       nextQuarantined.set(scopeKey, res.marker);
     }
@@ -291,8 +297,8 @@ export function hydrateFromStorage(): void {
 }
 
 function buildEnvelope(): StorageEnvelope {
-  const projects: Record<string, PersistedBucket> = {};
-  for (const [scope, bucket] of Object.entries(buckets)) {
+  const projects: Record<string, PersistedBucket> = Object.create(null);
+  for (const [scope, bucket] of buckets.entries()) {
     projects[scope] = bucket;
   }
   for (const [scope, marker] of quarantinedByScope.entries()) {
@@ -330,7 +336,7 @@ function safeRollbackStorage(
 }
 
 function persistWithRollback(
-  prevBuckets: Record<string, ProjectRestorationBucket>,
+  prevBuckets: Map<string, ProjectRestorationBucket>,
   prevEnvelopeQuarantined: boolean,
   prevEnvelopeReason: string | null,
   prevEnvelopeRaw: string | null,
@@ -373,11 +379,13 @@ export function getPhotoRestorationSnapshot(projectId?: string | null): ProjectR
   const qMarker = quarantinedByScope.get(scopeId);
   const quarantined = envelopeQuarantined || qMarker !== undefined;
   const alertMessage = envelopeQuarantined
-    ? envelopeQuarantineReason
+    ? (envelopeQuarantineReason ?? DEFAULT_QUARANTINE_REASON)
     : qMarker
-      ? qMarker.reason
+      ? qMarker.reason.trim().length > 0
+        ? qMarker.reason
+        : DEFAULT_QUARANTINE_REASON
       : null;
-  const bucket = buckets[scopeId] ?? createDefaultBucket();
+  const bucket = buckets.get(scopeId) ?? createDefaultBucket();
 
   const snapshot: ProjectRestorationSnapshot = Object.freeze({
     scopeId,
@@ -432,15 +440,15 @@ function isScopeBlocked(scopeId: string): { blocked: true; error: string } | { b
   return { blocked: false };
 }
 
-function cloneBuckets(): Record<string, ProjectRestorationBucket> {
-  const out: Record<string, ProjectRestorationBucket> = {};
-  for (const [k, v] of Object.entries(buckets)) {
-    out[k] = {
+function cloneBuckets(): Map<string, ProjectRestorationBucket> {
+  const out = new Map<string, ProjectRestorationBucket>();
+  for (const [k, v] of buckets.entries()) {
+    out.set(k, {
       ...v,
       recipe: { ...v.recipe },
       undoStack: v.undoStack.map((r) => ({ ...r })),
       redoStack: v.redoStack.map((r) => ({ ...r })),
-    };
+    });
   }
   return out;
 }
@@ -465,7 +473,7 @@ export const photoRestorationActions = {
     if (!valid.ok) {
       return { ok: false, changed: false, error: valid.error };
     }
-    const current = buckets[scopeId] ?? createDefaultBucket();
+    const current = buckets.get(scopeId) ?? createDefaultBucket();
     const labelToUse = nextLabel !== undefined ? nextLabel : current.label;
     if (areRecipesEqual(current.recipe, valid.recipe) && labelToUse === current.label) {
       return { ok: true, changed: false, error: null };
@@ -480,16 +488,15 @@ export const photoRestorationActions = {
     const nextUndo = [...current.undoStack, { ...current.recipe }].slice(
       -PHOTO_RESTORATION_HISTORY_LIMIT,
     );
-    buckets = {
-      ...buckets,
-      [scopeId]: {
-        recipe: valid.recipe,
-        label: labelToUse,
-        updatedAt: new Date().toISOString(),
-        undoStack: nextUndo,
-        redoStack: [],
-      },
-    };
+    const nextMap = cloneBuckets();
+    nextMap.set(scopeId, {
+      recipe: valid.recipe,
+      label: labelToUse,
+      updatedAt: new Date().toISOString(),
+      undoStack: nextUndo,
+      redoStack: [],
+    });
+    buckets = nextMap;
     clearCaches();
 
     const persisted = persistWithRollback(prevBuckets, prevEnvQ, prevEnvR, prevEnvRaw, prevQ);
@@ -508,7 +515,7 @@ export const photoRestorationActions = {
     if (gate.blocked) {
       return { ok: false, changed: false, error: gate.error };
     }
-    const current = buckets[scopeId];
+    const current = buckets.get(scopeId);
     if (!current || current.undoStack.length === 0) {
       return { ok: true, changed: false, error: null };
     }
@@ -525,16 +532,15 @@ export const photoRestorationActions = {
       -PHOTO_RESTORATION_HISTORY_LIMIT,
     );
 
-    buckets = {
-      ...buckets,
-      [scopeId]: {
-        ...current,
-        recipe: target,
-        updatedAt: new Date().toISOString(),
-        undoStack: nextUndo,
-        redoStack: nextRedo,
-      },
-    };
+    const nextMap = cloneBuckets();
+    nextMap.set(scopeId, {
+      ...current,
+      recipe: target,
+      updatedAt: new Date().toISOString(),
+      undoStack: nextUndo,
+      redoStack: nextRedo,
+    });
+    buckets = nextMap;
     clearCaches();
 
     const persisted = persistWithRollback(prevBuckets, prevEnvQ, prevEnvR, prevEnvRaw, prevQ);
@@ -553,7 +559,7 @@ export const photoRestorationActions = {
     if (gate.blocked) {
       return { ok: false, changed: false, error: gate.error };
     }
-    const current = buckets[scopeId];
+    const current = buckets.get(scopeId);
     if (!current || current.redoStack.length === 0) {
       return { ok: true, changed: false, error: null };
     }
@@ -570,16 +576,15 @@ export const photoRestorationActions = {
       -PHOTO_RESTORATION_HISTORY_LIMIT,
     );
 
-    buckets = {
-      ...buckets,
-      [scopeId]: {
-        ...current,
-        recipe: target,
-        updatedAt: new Date().toISOString(),
-        undoStack: nextUndo,
-        redoStack: nextRedo,
-      },
-    };
+    const nextMap = cloneBuckets();
+    nextMap.set(scopeId, {
+      ...current,
+      recipe: target,
+      updatedAt: new Date().toISOString(),
+      undoStack: nextUndo,
+      redoStack: nextRedo,
+    });
+    buckets = nextMap;
     clearCaches();
 
     const persisted = persistWithRollback(prevBuckets, prevEnvQ, prevEnvR, prevEnvRaw, prevQ);
@@ -604,11 +609,13 @@ export const photoRestorationActions = {
       envelopeQuarantined = false;
       envelopeQuarantineReason = null;
       envelopeCorruptRaw = null;
-      buckets = { [scopeId]: createDefaultBucket() };
+      buckets = new Map([[scopeId, createDefaultBucket()]]);
       quarantinedByScope.clear();
     } else {
       quarantinedByScope.delete(scopeId);
-      buckets = { ...buckets, [scopeId]: createDefaultBucket() };
+      const nextMap = cloneBuckets();
+      nextMap.set(scopeId, createDefaultBucket());
+      buckets = nextMap;
     }
     clearCaches();
 
@@ -635,7 +642,7 @@ export const photoRestorationActions = {
     envelopeQuarantined = false;
     envelopeQuarantineReason = null;
     envelopeCorruptRaw = null;
-    buckets = {};
+    buckets = new Map();
     quarantinedByScope.clear();
     clearCaches();
     notifyListeners();
