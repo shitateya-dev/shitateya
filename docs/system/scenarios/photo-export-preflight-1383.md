@@ -49,7 +49,7 @@
    - 過拡大：`scaleRatio > 2.0 + EPS` → **`fail`**、`1.25 + EPS < scaleRatio <= 2.0 + EPS` → **`warn`**。
    - 歪み：`aspectDriftPct > 10.0 + EPS` → **`fail`**、`2.0 + EPS < aspectDriftPct <= 10.0 + EPS` → **`warn`**。
    - ナイキストエイリアシング危険：`minScaleRatio < 0.25 - EPS` かつ（`usmAmountPct > 0 && usmRadiusPx >= 1.5 - EPS` または `minScaleRatio < 0.125 - EPS`）→ **`warn`**。
-   - `social_sns_compressed` の長辺上限：`max(targetW, targetH) > 4096` → **`warn`**（`2048 < maxDim <= 4096` も推奨超過 **`warn`**）。
+   - `social_sns_compressed` の長辺上限：`max(targetW, targetH) > 2048` → **`warn`**（推奨超過）。
    - `web_screen_72ppi` の過小サイズ：`max(targetW, targetH) < 320` → **`warn`**。
 2. **アンシャープマスク（USM）1D ステップエッジ応答＆ハロ厳密単調性**：
    - 入力 1D ステップエッジ（21 点 `x = -10..+10` px）：`x < 0` は `0.25`、`x === 0` は `0.50`、`x > 0` は `0.75`（ステップ高 `Δ = 0.50`）。
@@ -79,9 +79,9 @@
 5. **6 種プロ書き出し見本（具体パラメータ固定・単一確定期待値）**：
    - `web_hero_avif_pass`：`web_screen_72ppi` / 3840×2160 → 1920×1080 / USM 45, 0.8, 4 / `srgb` / ICC true / GPS除去 true / シリアル除去 true / 著作権 true / `avif` q80 8bit → **`pass`**
    - `sns_portrait_webp_pass`：`social_sns_compressed` / 4000×5000 → 1638×2048 / USM 55, 0.9, 3 / `srgb` / ICC true / GPS除去 true / シリアル除去 true / 著作権 true / `webp` q82 8bit → **`pass`**
-   - `print_glossy_p3_pass`：`print_glossy_300ppi` / 4200×2800 → 3508×2480 / USM 65, 1.1, 3 / `display_p3` / ICC true / GPS除去 true / シリアル除去 true / 著作権 true / `png` q92 16bit → **`pass`**
-   - `print_matte_adobe_pass`：`print_matte_300ppi` / 4200×2800 → 3508×2480 / USM 120, 1.4, 2 / `adobe_rgb` / ICC true / GPS除去 true / シリアル除去 true / 著作権 true / `avif` q90 16bit → **`pass`**
-   - `oversharpen_upscale_warn`：`web_screen_72ppi` / 1200×800 → 1800×1200（1.5x 軽度拡大）/ USM 160, 1.6, 0（ハロ `warn` 域・`fail` 未満）/ `srgb` / ICC true / GPS除去 true / シリアル除去 true / 著作権 true / `jpeg` q85 8bit → **`warn`**
+   - `print_glossy_p3_pass`：`print_glossy_300ppi` / 4200×2970 → 3508×2480（比 1.414→1.415、歪み 0.03%）/ USM 65, 1.1, 3 / `display_p3` / ICC true / GPS除去 true / シリアル除去 true / 著作権 true / `png` q92 16bit → **`pass`**
+   - `print_matte_adobe_pass`：`print_matte_300ppi` / 4200×2970 → 3508×2480（比 1.414→1.415、歪み 0.03%）/ USM 120, 1.4, 2 / `adobe_rgb` / ICC true / GPS除去 true / シリアル除去 true / 著作権 true / `avif` q90 16bit → **`pass`**
+   - `oversharpen_upscale_warn`：`web_screen_72ppi` / 1200×800 → 1800×1200（1.5x 軽度拡大）/ USM 110, 1.6, 0（ハロ 26.55%、`warn` 域 `(18.0, 32.0]`）/ `srgb` / ICC true / GPS除去 true / シリアル除去 true / 著作権 true / `jpeg` q85 8bit → **`warn`**
    - `gps_leak_adobe_web_fail`：`social_sns_compressed` / 1200×800 → 3000×2000（2.5x 過拡大）/ USM 240, 2.0, 0 / `adobe_rgb` / ICC false / GPS除去 false / シリアル除去 false / 著作権 false / `jpeg` q75 8bit → **`fail`**
 
 ## シナリオ 3（S3）：リアルタイム SVG 2 種・4 形式書き出し＆多層無害化
