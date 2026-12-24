@@ -5,16 +5,18 @@ import type {
   ActionMacroStepExecutor,
   MacroActionStep,
 } from "./actionsMacroEngine";
+import { MotionGraphicsTemplatePanel } from "./MotionGraphicsTemplatePanel";
 import { type PresetBrowserScope, PresetsBrowserPanel } from "./PresetsBrowserPanel";
 import { PresetTunerPanel } from "./PresetTunerPanel";
 import { type CreativePreset, findBuiltinPreset, type PresetWorkspaceMode } from "./presetCatalog";
 import { presetStoreActions } from "./presetStore";
 
-export type PresetsStudioViewTab = "catalog" | "actions";
+export type PresetsStudioViewTab = "catalog" | "actions" | "mogrt";
 
 export interface PresetsStudioPanelProps {
   activeStudioMode?: PresetWorkspaceMode;
   initialViewTab?: PresetsStudioViewTab;
+  projectId?: string;
   onApplyPreset?: (preset: CreativePreset) => void | Promise<void>;
   onSelectPreset?: (preset: CreativePreset) => void;
   onExecuteActionStep?: ActionMacroStepExecutor;
@@ -29,6 +31,7 @@ export interface PresetsStudioPanelProps {
 export function PresetsStudioPanel({
   activeStudioMode,
   initialViewTab = "catalog",
+  projectId = "default",
   onApplyPreset,
   onSelectPreset,
   onExecuteActionStep,
@@ -84,9 +87,9 @@ export function PresetsStudioPanel({
       <div
         role="tablist"
         aria-label="プリセットスタジオ表示切替"
-        className="flex h-[28px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2"
+        className="flex min-h-[28px] shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1"
       >
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             role="tab"
@@ -115,13 +118,29 @@ export function PresetsStudioPanel({
           >
             アクション記録
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewTab === "mogrt"}
+            data-testid="presets-studio-tab-mogrt"
+            onClick={() => setViewTab("mogrt")}
+            className={`h-[20px] shrink-0 rounded-[2px] border px-2.5 text-[10px] font-semibold transition-colors ${
+              viewTab === "mogrt"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-transparent bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            動き付きテロップ
+          </button>
         </div>
-        <span className="truncate text-[9px] text-[var(--text-muted)]">
+        <span className="truncate text-[10px] text-[var(--text-muted)]">
           {viewTab === "catalog"
             ? browserScope === "scene"
               ? "複数素材・Nスロットシーン構成・字幕既定"
               : "単体プリセット検索・詳細調整"
-            : "複数手順の記録・一括再生・共有"}
+            : viewTab === "mogrt"
+              ? "時間保護・比率別プレビュー・書き出し"
+              : "複数手順の記録・一括再生・共有"}
         </span>
       </div>
 
@@ -147,6 +166,8 @@ export function PresetsStudioPanel({
             />
           )}
         </div>
+      ) : viewTab === "mogrt" ? (
+        <MotionGraphicsTemplatePanel projectId={projectId} className="min-h-0 flex-1" />
       ) : (
         <ActionsMacroPanel
           activeStudioMode={activeStudioMode}
