@@ -36,6 +36,7 @@ fn main() {
         | Some("pitch-time-stretch")
         | Some("content-aware-fill")
         | Some("photo-restore")
+        | Some("alpha-matting")
         | Some("color-transfer") => {
             shitateya_lib::observability::init_cli();
             let code = shitateya_lib::headless::run_cli(&args[1..]);

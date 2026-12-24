@@ -1,7 +1,7 @@
 //! End-to-end scenario tests for Issue #1335:
 //! Pure-Rust CIELAB optimal transport color match transfer & `.cube` 3D LUT
 //! distillation / tetrahedral interpolation across CLI (`color-transfer`),
-//! MCP (`shitateya_color_transfer_lut`, catalog 149 / full 152 /
+//! MCP (`shitateya_color_transfer_lut`, catalog 150 / full 153 /
 //! `--toolset color` 12 / `--toolset core,color` 19), and Tauri IPC
 //! (`shitateya_color_transfer_lut`).
 
@@ -412,8 +412,8 @@ fn s1_catalog_148_discovery_and_three_way_parity() {
     // Help & CLI info checks
     let (hcode, help_text, _) = run_cli(&["--help"]);
     assert_eq!(hcode, 0);
-    assert!(help_text.contains("152 tools"));
-    assert!(help_text.contains("149 operations"));
+    assert!(help_text.contains("153 tools"));
+    assert!(help_text.contains("150 operations"));
     assert!(help_text.contains("color-transfer"));
 
     let (icode, info_stdout, _) = run_cli(&["cli", "info"]);
@@ -428,11 +428,11 @@ fn s1_catalog_148_discovery_and_three_way_parity() {
     let (lcode, list_stdout, _) = run_cli(&["cli", "list-ops", "--json"]);
     assert_eq!(lcode, 0);
     let ops: Value = serde_json::from_str(&list_stdout).expect("parse list-ops");
-    assert_eq!(ops["total_catalog_count"], 149);
-    assert_eq!(ops["returned_count"], 149);
-    assert_eq!(default_mcp_tools().len(), 149);
+    assert_eq!(ops["total_catalog_count"], 150);
+    assert_eq!(ops["returned_count"], 150);
+    assert_eq!(default_mcp_tools().len(), 150);
 
-    // MCP exposure modes: compact (10, hidden), full (152), toolset color (12), core,color (19)
+    // MCP exposure modes: compact (10, hidden), full (153), toolset color (12), core,color (19)
     let list_req = [json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})];
     let (c_code, compact, _) = run_mcp_stdio(&[], &list_req);
     assert_eq!(c_code, 0);
@@ -444,7 +444,7 @@ fn s1_catalog_148_discovery_and_three_way_parity() {
 
     let (f_code, full, _) = run_mcp_stdio(&["--tool-exposure", "full"], &list_req);
     assert_eq!(f_code, 0);
-    assert_eq!(full[0]["result"]["tools"].as_array().unwrap().len(), 152);
+    assert_eq!(full[0]["result"]["tools"].as_array().unwrap().len(), 153);
 
     let (col_code, col_resp, _) = run_mcp_stdio(&["--toolset", "color"], &list_req);
     assert_eq!(col_code, 0);

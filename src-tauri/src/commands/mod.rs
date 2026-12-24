@@ -1,4 +1,5 @@
 pub mod agent_bridge;
+pub mod alpha_matting;
 pub mod asset_library;
 pub mod audio_dsp;
 pub mod audio_playback;

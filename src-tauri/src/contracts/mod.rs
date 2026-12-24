@@ -5,6 +5,7 @@
 //! than JSON IPC payloads.
 
 pub mod agent_bridge;
+pub mod alpha_matting;
 pub mod asset_library;
 pub mod audio_playback;
 pub mod audio_stems;
@@ -21,6 +22,7 @@ pub mod spectral_denoise;
 pub mod timeline;
 
 pub use agent_bridge::*;
+pub use alpha_matting::*;
 pub use asset_library::*;
 pub use audio_playback::*;
 pub use audio_stems::*;
