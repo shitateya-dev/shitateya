@@ -273,6 +273,7 @@ export function hydrateFromStorage(): void {
 
   hydrated = true;
   buckets = new Map();
+  snapshotCache = new Map();
   storageCorrupted = false;
   corruptedRawCache = null;
   lastError = null;

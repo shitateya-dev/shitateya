@@ -389,6 +389,7 @@ export function FilmHalationWeaveStudioPanel({
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null);
 
   const alertId = useId();
+  const bodyId = useId();
   const confirmSeqRef = useRef(1);
   const executedConfirmRef = useRef<WeakSet<ConfirmKind>>(new WeakSet());
   const blockedKeyTargetRef = useRef<EventTarget | null>(null);
@@ -643,7 +644,7 @@ export function FilmHalationWeaveStudioPanel({
 
   const handleConfirmAction = useCallback(() => {
     if (!confirmModal) return;
-    if (disabled && isClearModal) return;
+    if (disabled) return;
     const action = confirmModal.action;
     if (executedConfirmRef.current.has(action)) return;
     executedConfirmRef.current.add(action);
@@ -673,7 +674,7 @@ export function FilmHalationWeaveStudioPanel({
               : "保存領域の破損状態を解除しました。";
       showStatus(doneMsg);
     }
-  }, [confirmModal, disabled, isClearModal, scopeKey, showError, showStatus]);
+  }, [confirmModal, disabled, scopeKey, showError, showStatus]);
 
   const activeAlertText =
     localError ??
@@ -891,7 +892,7 @@ export function FilmHalationWeaveStudioPanel({
         type="button"
         data-testid="film-halation-weave-toggle"
         aria-expanded={open}
-        aria-controls="film-halation-weave-body"
+        aria-controls={bodyId}
         disabled={disabled}
         onKeyDown={(ev) => handleGuardedKeyDown(ev, disabled, ["Enter", " "])}
         onKeyUp={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
@@ -983,7 +984,7 @@ export function FilmHalationWeaveStudioPanel({
       {/* Expandable body */}
       {open && (
         <div
-          id="film-halation-weave-body"
+          id={bodyId}
           data-testid="film-halation-weave-body"
           className="min-w-0 space-y-2 overflow-x-hidden border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
         >
@@ -1132,6 +1133,10 @@ export function FilmHalationWeaveStudioPanel({
               onBlur={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
               onPointerDown={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
               onChange={(ev) => {
+                if (blockedKeyTargetRef.current === ev.currentTarget) {
+                  blockedKeyTargetRef.current = null;
+                  return;
+                }
                 if (disabled || isProtected || ev.currentTarget.disabled) return;
                 commitPatch({ flareTone: ev.currentTarget.value as FlareToneId });
               }}
@@ -1402,8 +1407,15 @@ export function FilmHalationWeaveStudioPanel({
               <button
                 type="button"
                 data-testid="film-halation-weave-confirm-ok"
-                disabled={disabled && isClearModal}
-                onClick={handleConfirmAction}
+                disabled={disabled}
+                onKeyDown={(ev) => handleGuardedKeyDown(ev, disabled, ["Enter", " "])}
+                onKeyUp={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+                onBlur={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+                onPointerDown={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+                onClick={(ev) => {
+                  if (consumeBlockedKeyClick(ev) || disabled || ev.currentTarget.disabled) return;
+                  handleConfirmAction();
+                }}
                 className={`rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${DISABLED_CONTROL_CLASS}`}
               >
                 確定

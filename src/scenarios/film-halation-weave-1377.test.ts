@@ -930,6 +930,66 @@ describe("Issue #1377: 物理フィルムハレーション・アナモルフィ
       });
       expect(preventCalled).toBe(false);
 
+      // Blocked <select> keydown while locked suppresses subsequent onChange even after unlock
+      const selectScope = JSON.stringify(["proj-1", "v1", "clip-1"]);
+      await act(async () => {
+        root?.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(FilmHalationWeaveStudioPanel, {
+              scopeKey: selectScope,
+              disabled: true,
+              defaultOpen: true,
+            }),
+          ),
+        );
+      });
+      const lockedSelect = mustFind(container, "film-halation-weave-flare-tone");
+      await act(async () => {
+        (getReactProps(lockedSelect).onKeyDown as (ev: unknown) => void)({
+          key: "ArrowDown",
+          isComposing: false,
+          repeat: false,
+          altKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          currentTarget: lockedSelect,
+          preventDefault() {
+            preventCalled = true;
+          },
+        });
+      });
+      expect(preventCalled).toBe(false);
+      // Unlock without keyup/blur/pointerdown -> onChange MUST still be suppressed once
+      await act(async () => {
+        root?.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(FilmHalationWeaveStudioPanel, {
+              scopeKey: selectScope,
+              disabled: false,
+              defaultOpen: true,
+            }),
+          ),
+        );
+      });
+      const unlockedSelect = mustFind(container, "film-halation-weave-flare-tone");
+      await act(async () => {
+        (getReactProps(unlockedSelect).onChange as (ev: unknown) => void)({
+          currentTarget: Object.assign(unlockedSelect, { value: "cobalt_blue" }),
+        });
+      });
+      expect(getFilmHalationSnapshot(selectScope).config.flareTone).toBe("warm_amber");
+      // Second normal onChange succeeds after blocked ref was consumed
+      await act(async () => {
+        (getReactProps(unlockedSelect).onChange as (ev: unknown) => void)({
+          currentTarget: Object.assign(unlockedSelect, { value: "cobalt_blue" }),
+        });
+      });
+      expect(getFilmHalationSnapshot(selectScope).config.flareTone).toBe("cobalt_blue");
+
       // 5. Quarantine banner & clear modal stay visible even when parent disabled={true}
       const qScope = normalizeFilmHalationScopeKey(JSON.stringify(["proj-q", "v1", "clip-q"]));
       mem.map.set(
@@ -1097,9 +1157,14 @@ describe("Issue #1377: 物理フィルムハレーション・アナモルフィ
       });
       const okBtn = mustFind(container, "film-halation-weave-confirm-ok");
       await act(async () => {
-        const handler = getReactProps(okBtn).onClick as () => void;
-        handler();
-        handler();
+        const handler = getReactProps(okBtn).onClick as (ev: unknown) => void;
+        const clickEv = {
+          currentTarget: okBtn,
+          preventDefault() {},
+          stopPropagation() {},
+        };
+        handler(clickEv);
+        handler(clickEv);
       });
       expect(mem.setCount).toBe(setBeforeConfirm + 1);
     } finally {
@@ -1291,17 +1356,64 @@ describe("Issue #1377: 物理フィルムハレーション・アナモルフィ
     expect(mem.map.has(FILM_HALATION_STORAGE_KEY)).toBe(false);
     expect(getFilmHalationSnapshot("new-scope").undoCount).toBe(0);
 
-    // Combined 4 MiB storage limit rejected before write
+    // Combined 4 MiB storage limit rejected inside persistWithThreePointRollback
     filmHalationWeaveActions.resetForTesting(true);
-    const hugeLabel = "x".repeat(FILM_MAX_STORAGE_BYTES);
-    expect(filmHalationWeaveActions.commitConfig("huge", { ...baseCfg, label: hugeLabel }).ok).toBe(
-      false,
+    const nearLimitPayload = "z".repeat(FILM_MAX_STORAGE_BYTES - 160);
+    mem.map.set(
+      FILM_HALATION_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        scopes: [],
+        quarantined: [{ scopeKey: "k=q-big", raw: nearLimitPayload, reason: "oversize-check" }],
+      }),
     );
+    filmHalationWeaveActions.resetForTesting(false);
+    expect(getFilmHalationSnapshot("q-big").quarantined).toBe(true);
+    const over4MiB = filmHalationWeaveActions.applyPreset("sibling-ok", "vintage_16mm_doc");
+    expect(over4MiB.ok).toBe(false);
+    expect(over4MiB.error).toContain("4 MiB");
 
-    // SecurityError / unreadable storage keeps hydrated = false
+    // Combined 100,000 node limit rejected inside persistWithThreePointRollback
+    filmHalationWeaveActions.resetForTesting(true);
+    const bigArr = Array(99_990).fill(1);
+    mem.map.set(
+      FILM_HALATION_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        scopes: [],
+        quarantined: [{ scopeKey: "k=q-nodes", raw: bigArr, reason: "node-limit-check" }],
+      }),
+    );
+    filmHalationWeaveActions.resetForTesting(false);
+    expect(getFilmHalationSnapshot("q-nodes").quarantined).toBe(true);
+    const overNodes = filmHalationWeaveActions.applyPreset("sibling-node", "vintage_16mm_doc");
+    expect(overNodes.ok).toBe(false);
+    expect(overNodes.error).toContain("ノード数");
+
+    // SecurityError / unreadable storage keeps hydrated = false AND clears stale snapshotCache on recovery
+    mem.map.set(
+      FILM_HALATION_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        scopes: [
+          {
+            scopeKey: "k=recover-me",
+            config: FILM_HALATION_PRESETS[2].config,
+            updatedAt: "2026-12-24T00:00:00.000Z",
+          },
+        ],
+        quarantined: [],
+      }),
+    );
     mem.setFailGet(true);
     filmHalationWeaveActions.resetForTesting(false);
-    expect(filmHalationWeaveActions.applyPreset("unhyd", "vintage_16mm_doc").ok).toBe(false);
+    const unhydSnap = getFilmHalationSnapshot("recover-me");
+    expect(unhydSnap.config.presetId).toBe("kodak_35mm_balanced");
+    expect(filmHalationWeaveActions.applyPreset("recover-me", "imax_clean_halation").ok).toBe(
+      false,
+    );
     mem.setFailGet(false);
+    const recoveredSnap = getFilmHalationSnapshot("recover-me");
+    expect(recoveredSnap.config.presetId).toBe("vintage_16mm_doc");
   });
 });

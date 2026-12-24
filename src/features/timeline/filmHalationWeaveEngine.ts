@@ -771,7 +771,11 @@ export function evaluateFilmHalationWeave(
   // 1. Red backscatter halation (strict monotonic non-decreasing as threshold decreases)
   let halationCoveragePct = 0;
   let halationRedEnergy = 0;
-  let halationRgb = { r: 0, g: 0, b: 0 };
+  const halationRgb = {
+    r: 255,
+    g: Math.round(28 + warmth * 124),
+    b: Math.round(10 + warmth * 12),
+  };
   if (halStrength > 0 && radiusPx > 0) {
     let activeCount = 0;
     let energySum = 0;
@@ -786,11 +790,6 @@ export function evaluateFilmHalationWeave(
     }
     halationCoveragePct = normalizeZero((activeCount / SCENE_LUMA_SAMPLES.length) * 100);
     halationRedEnergy = normalizeZero(energySum / SCENE_LUMA_SAMPLES.length);
-    halationRgb = {
-      r: 255,
-      g: Math.round(28 + warmth * 124),
-      b: Math.round(10 + warmth * 12),
-    };
   }
 
   // 2. Anamorphic horizontal streak flare
