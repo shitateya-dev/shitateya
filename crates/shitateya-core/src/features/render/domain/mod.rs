@@ -1,6 +1,7 @@
 pub mod blend_modes;
 pub mod brush;
 pub mod color_space;
+pub mod color_transfer_lut;
 pub mod compositor;
 pub mod content_aware_fill;
 pub mod curves;
@@ -25,6 +26,16 @@ pub use brush::{
     BrushStrokeSpec, BrushTarget,
 };
 pub use color_space::{linear_to_srgb, parse_hex_rgba, srgb_to_linear, LinearRgba};
+pub use color_transfer_lut::{
+    apply_cube_lut_tetrahedral, cielab_to_srgb_u8, delta_e76, fit_color_transfer_model,
+    generate_color_transfer_cube_lut, parse_cube_lut, serialize_cube_lut, srgb_u8_to_cielab,
+    transfer_color_look, ColorTransferConfig, ColorTransferMode, ColorTransferModel,
+    ColorTransferReport, ColorTransferResult, CubeLut3D, DEFAULT_COLOR_TRANSFER_MAX_GAIN,
+    DEFAULT_COVARIANCE_EPS, DEFAULT_CUBE_LUT_SIZE, MAX_COLOR_TRANSFER_MAX_GAIN,
+    MAX_COLOR_TRANSFER_PIXELS, MAX_COVARIANCE_EPS, MAX_CUBE_DOMAIN_SPAN, MAX_CUBE_LUT_SIZE,
+    MAX_CUBE_LUT_TEXT_BYTES, MIN_COLOR_TRANSFER_MAX_GAIN, MIN_COVARIANCE_EPS, MIN_CUBE_DOMAIN_SPAN,
+    MIN_CUBE_LUT_SIZE,
+};
 pub use compositor::{
     composite_pro_scene, composite_retouch_layers, composite_retouch_scene, composite_scene,
     LinearCanvas, RetouchLayerSource,
