@@ -395,7 +395,7 @@ fn scenario_1_cool_to_warm_transfer_weighted_stats_and_d65_lab_accuracy() {
     let mut w_src = Vec::with_capacity((ww * wh * 4) as usize);
     let mut w_ref = Vec::with_capacity((ww * wh * 4) as usize);
     for i in 0..(ww * wh) {
-        if i % 4 == 0 {
+        if i.is_multiple_of(4) {
             // Heavy opaque warm pixels.
             w_src.extend_from_slice(&[200, 140, 90, 255]);
             w_ref.extend_from_slice(&[90, 150, 210, 255]);
@@ -1002,14 +1002,52 @@ DOMAIN_MAX 0.8 0.9 1.0
 1.0 1.0 1.0
 ";
     let aniso = parse_cube_lut(aniso_cube).expect("aniso parse");
-    // Input (0.5, 0.5, 0.5) => normalized ((0.5-0.2)/0.6, (0.5-0.1)/0.8, 0.5) = (0.5, 0.5, 0.5)
-    let mid_px = [128u8, 128, 128, 255];
-    let mid_out = apply_cube_lut_tetrahedral(&mid_px, 1, 1, &aniso, 1.0).expect("aniso mid");
-    assert!((i32::from(mid_out[0]) - 128).abs() <= 1);
-    // Out-of-domain low (0.0 -> clamped to 0.0) and high (1.0 -> clamped to 1.0)
-    let edge_px = [0u8, 255, 128, 255];
-    let edge_out = apply_cube_lut_tetrahedral(&edge_px, 1, 1, &aniso, 1.0).expect("aniso edge");
-    assert_eq!([edge_out[0], edge_out[1]], [0, 255]);
+    // Off-center in-domain point: r=89 (~0.349 -> 0.248 -> 63), g=77 (~0.302 -> 0.252 -> 64), b=128 -> 128.
+    let off_px = [89u8, 77, 128, 255];
+    let off_out = apply_cube_lut_tetrahedral(&off_px, 1, 1, &aniso, 1.0).expect("aniso off-center");
+    assert!(
+        (i32::from(off_out[0]) - 63).abs() <= 1,
+        "aniso r got {}",
+        off_out[0]
+    );
+    assert!(
+        (i32::from(off_out[1]) - 64).abs() <= 1,
+        "aniso g got {}",
+        off_out[1]
+    );
+    assert!(
+        (i32::from(off_out[2]) - 128).abs() <= 1,
+        "aniso b got {}",
+        off_out[2]
+    );
+    // Non-extreme out-of-domain low (r=26 < 0.2*255, g=13 < 0.1*255) and high (r=230 > 0.8*255, g=242 > 0.9*255).
+    let low_ood = apply_cube_lut_tetrahedral(&[26u8, 13, 128, 255], 1, 1, &aniso, 1.0)
+        .expect("aniso low ood");
+    assert_eq!([low_ood[0], low_ood[1]], [0, 0]);
+    assert!((i32::from(low_ood[2]) - 128).abs() <= 1);
+    let high_ood = apply_cube_lut_tetrahedral(&[230u8, 242, 128, 255], 1, 1, &aniso, 1.0)
+        .expect("aniso high ood");
+    assert_eq!([high_ood[0], high_ood[1]], [255, 255]);
+    assert!((i32::from(high_ood[2]) - 128).abs() <= 1);
+
+    // Narrow valid domain and tiny negative domain roundtrip without -0.000000 collapse.
+    let narrow_valid = CubeLut3D {
+        title: "NarrowValid".to_string(),
+        grid_size: 2,
+        domain_min: [-1e-9, 0.0, 0.0],
+        domain_max: [1e-7, 1.0, 1.0],
+        entries: lut2.entries.clone(),
+    };
+    let narrow_text = serialize_cube_lut(&narrow_valid).expect("serialize narrow valid");
+    assert!(
+        !narrow_text
+            .split_ascii_whitespace()
+            .any(|tok| tok == "-0.000000" || tok == "-0"),
+        "unexpected negative zero token: {narrow_text}"
+    );
+    let narrow_rt = parse_cube_lut(&narrow_text).expect("parse narrow valid roundtrip");
+    assert!((narrow_rt.domain_max[0] - 1e-7).abs() <= 1e-15);
+    assert!((narrow_rt.domain_min[0] + 1e-9).abs() <= 1e-17);
 }
 
 #[test]
@@ -1023,11 +1061,11 @@ fn scenario_5_straight_alpha_invariance_degenerate_determinism_and_strict_reject
         let mut r = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             for x in 0..w {
-                if (x + y) % 3 == 0 {
+                if (x + y).is_multiple_of(3) {
                     s.extend_from_slice(&[hidden_rgb[0], hidden_rgb[1], hidden_rgb[2], 0]);
                     r.extend_from_slice(&[hidden_rgb[0], hidden_rgb[1], hidden_rgb[2], 0]);
                 } else {
-                    let a = if (x + y) % 5 == 0 { 128 } else { 255 };
+                    let a = if (x + y).is_multiple_of(5) { 128 } else { 255 };
                     s.extend_from_slice(&[(40 + x * 10) as u8, (90 + y * 8) as u8, 180, a]);
                     r.extend_from_slice(&[(180 + x * 4) as u8, (120 + y * 6) as u8, 60, a]);
                 }
@@ -1097,6 +1135,16 @@ fn scenario_5_straight_alpha_invariance_degenerate_determinism_and_strict_reject
     )
     .expect("z_grn");
     assert_eq!(z_red.rgba, z_grn.rgba);
+    for (p_in, p_out) in s_red
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(z_red.rgba.as_chunks::<4>().0.iter())
+    {
+        if p_in[3] == 0 {
+            assert_eq!(*p_out, [0, 0, 0, 0], "strength=0 alpha==0 must normalize");
+        }
+    }
 
     let lut = generate_color_transfer_cube_lut(&m_red, 17, "AlphaTest", false, 1.0).expect("lut");
     let l_red = apply_cube_lut_tetrahedral(&s_red, w, h, &lut, 1.0).expect("l_red");
@@ -1105,6 +1153,20 @@ fn scenario_5_straight_alpha_invariance_degenerate_determinism_and_strict_reject
     let lz_red = apply_cube_lut_tetrahedral(&s_red, w, h, &lut, 0.0).expect("lz_red");
     let lz_grn = apply_cube_lut_tetrahedral(&s_grn, w, h, &lut, 0.0).expect("lz_grn");
     assert_eq!(lz_red, lz_grn);
+    for (p_in, p_out) in s_red
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(lz_red.as_chunks::<4>().0.iter())
+    {
+        if p_in[3] == 0 {
+            assert_eq!(
+                *p_out,
+                [0, 0, 0, 0],
+                "lut strength=0 alpha==0 must normalize"
+            );
+        }
+    }
 
     // 2. Solid / degenerate inputs, odd/tiny dimensions, all-transparent LUT apply, determinism.
     let solid_a = [60u8, 120, 190, 255];
@@ -1148,6 +1210,10 @@ fn scenario_5_straight_alpha_invariance_degenerate_determinism_and_strict_reject
         for (ea, eb) in l1.entries.iter().zip(l2.entries.iter()) {
             assert_vec3_bits_eq(*ea, *eb, "lut_determinism");
         }
+        let l_text = serialize_cube_lut(&l1).expect("deg serialize");
+        let l_parsed = parse_cube_lut(&l_text).expect("deg parse");
+        let l_applied = apply_cube_lut_tetrahedral(&s, dw, dh, &l_parsed, 1.0).expect("deg apply");
+        assert_eq!(l_applied.len(), (dw * dh * 4) as usize);
         let s_solid = [70u8, 100, 170, 255].repeat((dw * dh) as usize);
         let ms =
             fit_color_transfer_model(&s_solid, dw, dh, &s, dw, dh, cfg).expect("solid->varied");
@@ -1353,9 +1419,40 @@ fn scenario_5_straight_alpha_invariance_degenerate_determinism_and_strict_reject
         "narrow domain",
     );
     assert_invalid(
+        parse_cube_lut("LUT_3D_SIZE 2\nDOMAIN_MIN 0.5 0 0\nDOMAIN_MAX 0.5 1 1\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").map(|_| ()),
+        "equal domain",
+    );
+    assert_invalid(
+        parse_cube_lut("LUT_3D_SIZE 2\ninf 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n")
+            .map(|_| ()),
+        "inf entry",
+    );
+    assert_invalid(
+        parse_cube_lut(
+            "LUT_3D_SIZE 2\n-inf 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+        )
+        .map(|_| ()),
+        "neg inf entry",
+    );
+    assert_invalid(
         parse_cube_lut("LUT_3D_SIZE 2\r0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n")
             .map(|_| ()),
         "bare CR",
+    );
+    assert_invalid(
+        parse_cube_lut("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\r")
+            .map(|_| ()),
+        "EOF bare CR",
+    );
+    assert_invalid(
+        parse_cube_lut("TITLE \"Bad\0Title\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n")
+            .map(|_| ()),
+        "NUL char",
+    );
+    assert_invalid(
+        parse_cube_lut("TITLE \"Bad\u{2028}Title\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n")
+            .map(|_| ()),
+        "U+2028 line sep",
     );
     let oversized = " ".repeat(MAX_CUBE_LUT_TEXT_BYTES + 1);
     assert_invalid(parse_cube_lut(&oversized).map(|_| ()), "oversized text");
@@ -1431,6 +1528,42 @@ fn scenario_5_straight_alpha_invariance_degenerate_determinism_and_strict_reject
         generate_color_transfer_cube_lut(&bad_model, 17, "X", false, 1.0).map(|_| ()),
         "bad model eps",
     );
+    bad_model = m_red;
+    bad_model.ref_mean_lab = [1e105, 0.0, 0.0];
+    assert_invalid(
+        generate_color_transfer_cube_lut(&bad_model, 17, "X", false, 1.0).map(|_| ()),
+        "bad model huge lab mean",
+    );
+    bad_model = m_red;
+    bad_model.transform_matrix[0][1] = 0.9;
+    bad_model.transform_matrix[1][0] = 0.0;
+    assert_invalid(
+        generate_color_transfer_cube_lut(&bad_model, 17, "X", false, 1.0).map(|_| ()),
+        "bad model asymmetric T",
+    );
+    bad_model = m_red;
+    bad_model.transform_matrix = [[5.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert_invalid(
+        generate_color_transfer_cube_lut(&bad_model, 17, "X", false, 1.0).map(|_| ()),
+        "bad model T exceeds max_gain",
+    );
+    bad_model = m_red;
+    bad_model.mode = ColorTransferMode::ReinhardDiagonal;
+    bad_model.transform_matrix = [[1.0, 0.5, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert_invalid(
+        generate_color_transfer_cube_lut(&bad_model, 17, "X", false, 1.0).map(|_| ()),
+        "bad model reinhard non-diagonal",
+    );
+    bad_model = m_red;
+    bad_model.src_cov_lab[0][0] = -1.0;
+    assert_invalid(
+        generate_color_transfer_cube_lut(&bad_model, 17, "X", false, 1.0).map(|_| ()),
+        "bad model negative cov diag",
+    );
+
+    // Extreme finite CIELAB values must clamp safely to white rather than NaN -> black.
+    assert_eq!(cielab_to_srgb_u8([1e105, 0.0, 0.0]), [255, 255, 255]);
+    assert_eq!(cielab_to_srgb_u8([-1e105, 0.0, 0.0]), [0, 0, 0]);
 
     println!("BENCH_S5_GUARDS alpha_invariance=OK determinism=OK invalid_rejections=ALL_OK");
 }

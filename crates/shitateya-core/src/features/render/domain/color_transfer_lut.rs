@@ -142,21 +142,11 @@ impl ColorTransferModel {
                     .to_string(),
             ));
         }
-        if !self.src_mean_lab.iter().all(|v| v.is_finite())
-            || !self.ref_mean_lab.iter().all(|v| v.is_finite())
-        {
-            return Err(RenderError::InvalidRequest(
-                "ColorTransferModel mean vectors must be finite".to_string(),
-            ));
-        }
-        if !is_finite_mat3(&self.src_cov_lab)
-            || !is_finite_mat3(&self.ref_cov_lab)
-            || !is_finite_mat3(&self.transform_matrix)
-        {
-            return Err(RenderError::InvalidRequest(
-                "ColorTransferModel matrices must contain only finite values".to_string(),
-            ));
-        }
+        validate_lab_mean(&self.src_mean_lab, "src_mean_lab")?;
+        validate_lab_mean(&self.ref_mean_lab, "ref_mean_lab")?;
+        validate_covariance_mat3(&self.src_cov_lab, "src_cov_lab")?;
+        validate_covariance_mat3(&self.ref_cov_lab, "ref_cov_lab")?;
+        validate_transform_mat3(&self.transform_matrix, self.mode, self.max_gain)?;
         Ok(())
     }
 }
@@ -255,6 +245,95 @@ fn normalize_mat3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 #[inline]
 fn is_finite_mat3(m: &[[f64; 3]; 3]) -> bool {
     m.iter().all(|row| row.iter().all(|v| v.is_finite()))
+}
+
+fn validate_lab_mean(mean: &[f64; 3], label: &str) -> Result<(), RenderError> {
+    if !mean.iter().all(|v| v.is_finite()) {
+        return Err(RenderError::InvalidRequest(format!(
+            "ColorTransferModel {label} must contain only finite values"
+        )));
+    }
+    if !(-100.0..=200.0).contains(&mean[0])
+        || !(-500.0..=500.0).contains(&mean[1])
+        || !(-500.0..=500.0).contains(&mean[2])
+    {
+        return Err(RenderError::InvalidRequest(format!(
+            "ColorTransferModel {label} out of safe CIELAB range: {mean:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_covariance_mat3(cov: &[[f64; 3]; 3], label: &str) -> Result<(), RenderError> {
+    if !is_finite_mat3(cov) {
+        return Err(RenderError::InvalidRequest(format!(
+            "ColorTransferModel {label} must contain only finite values"
+        )));
+    }
+    for (i, j) in [(0usize, 1usize), (0, 2), (1, 2)] {
+        if (cov[i][j] - cov[j][i]).abs() > 1e-6 {
+            return Err(RenderError::InvalidRequest(format!(
+                "ColorTransferModel {label} must be symmetric"
+            )));
+        }
+    }
+    for (c, row) in cov.iter().enumerate() {
+        if row[c] < -1e-9 {
+            return Err(RenderError::InvalidRequest(format!(
+                "ColorTransferModel {label} diagonal variance on axis {c} must be non-negative (got {})",
+                row[c]
+            )));
+        }
+    }
+    let scale = cov
+        .iter()
+        .flat_map(|row| row.iter())
+        .fold(0.0_f64, |acc, &x| acc.max(x.abs()))
+        .max(1.0);
+    let (eigs, _) = sym3_jacobi_eigen(cov);
+    if eigs.iter().any(|&e| !e.is_finite() || e < -1e-6 * scale) {
+        return Err(RenderError::InvalidRequest(format!(
+            "ColorTransferModel {label} must be positive semidefinite (eigs={eigs:?})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_transform_mat3(
+    mat: &[[f64; 3]; 3],
+    mode: ColorTransferMode,
+    max_gain: f64,
+) -> Result<(), RenderError> {
+    if !is_finite_mat3(mat) {
+        return Err(RenderError::InvalidRequest(
+            "ColorTransferModel transform_matrix must contain only finite values".to_string(),
+        ));
+    }
+    for (i, j) in [(0usize, 1usize), (0, 2), (1, 2)] {
+        if (mat[i][j] - mat[j][i]).abs() > 1e-6 {
+            return Err(RenderError::InvalidRequest(
+                "ColorTransferModel transform_matrix must be symmetric".to_string(),
+            ));
+        }
+        if mode == ColorTransferMode::ReinhardDiagonal
+            && (mat[i][j].abs() > 1e-6 || mat[j][i].abs() > 1e-6)
+        {
+            return Err(RenderError::InvalidRequest(
+                "ColorTransferModel transform_matrix must be diagonal for ReinhardDiagonal"
+                    .to_string(),
+            ));
+        }
+    }
+    let (eigs, _) = sym3_jacobi_eigen(mat);
+    if eigs
+        .iter()
+        .any(|&e| !e.is_finite() || e < -1e-6 || e > max_gain + 1e-6)
+    {
+        return Err(RenderError::InvalidRequest(format!(
+            "ColorTransferModel transform_matrix eigenvalues {eigs:?} exceed [0.0, {max_gain}]"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_unit_strength(strength: f64, name: &str) -> Result<(), RenderError> {
@@ -359,6 +438,9 @@ fn validate_image_buffer(
 
 #[inline]
 fn srgb_to_linear_f64(c: f64) -> f64 {
+    if !c.is_finite() {
+        return if c.is_sign_positive() { 1.0 } else { 0.0 };
+    }
     let x = c.clamp(0.0, 1.0);
     if x <= 0.040_45 {
         x / 12.92
@@ -369,6 +451,9 @@ fn srgb_to_linear_f64(c: f64) -> f64 {
 
 #[inline]
 fn linear_to_srgb_f64(c: f64) -> f64 {
+    if !c.is_finite() {
+        return if c.is_sign_positive() { 1.0 } else { 0.0 };
+    }
     let x = c.clamp(0.0, 1.0);
     if x <= 0.003_130_8 {
         x * 12.92
@@ -412,9 +497,23 @@ fn srgb_norm_to_cielab(rgb: [f64; 3]) -> [f64; 3] {
 }
 
 fn cielab_to_srgb_norm(lab: [f64; 3]) -> [f64; 3] {
-    let l = if lab[0].is_finite() { lab[0] } else { 0.0 };
-    let a = if lab[1].is_finite() { lab[1] } else { 0.0 };
-    let b = if lab[2].is_finite() { lab[2] } else { 0.0 };
+    let l = if lab[0].is_finite() {
+        lab[0].clamp(-1000.0, 1000.0)
+    } else if lab[0].is_sign_positive() {
+        1000.0
+    } else {
+        0.0
+    };
+    let a = if lab[1].is_finite() {
+        lab[1].clamp(-2000.0, 2000.0)
+    } else {
+        0.0
+    };
+    let b = if lab[2].is_finite() {
+        lab[2].clamp(-2000.0, 2000.0)
+    } else {
+        0.0
+    };
 
     let fy = (l + 16.0) / 116.0;
     let fx = fy + a / 500.0;
@@ -582,8 +681,10 @@ fn sym3_jacobi_eigen(mat: &[[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
     let scale = a
         .iter()
         .flat_map(|row| row.iter())
-        .fold(0.0_f64, |acc, &x| acc.max(x.abs()))
-        .max(1.0);
+        .fold(0.0_f64, |acc, &x| acc.max(x.abs()));
+    if scale == 0.0 || !scale.is_finite() {
+        return ([a[0][0], a[1][1], a[2][2]], v);
+    }
     let tol = JACOBI_TOL * scale;
 
     for _ in 0..JACOBI_MAX_SWEEPS {
@@ -902,13 +1003,45 @@ pub fn generate_color_transfer_cube_lut(
         }
     }
 
-    Ok(CubeLut3D {
+    let lut = CubeLut3D {
         title: clean_title,
         grid_size,
         domain_min: [0.0, 0.0, 0.0],
         domain_max: [1.0, 1.0, 1.0],
         entries,
-    })
+    };
+    lut.validate()?;
+    Ok(lut)
+}
+
+fn format_domain_value(raw: f64) -> String {
+    let v = normalize_zero(raw);
+    let fixed = format!("{v:.6}");
+    let normalized_fixed = if fixed == "-0.000000" {
+        "0.000000".to_string()
+    } else {
+        fixed
+    };
+    if let Ok(parsed) = normalized_fixed.parse::<f64>() {
+        if (parsed - v).abs() <= 1e-12 && (v == 0.0 || parsed != 0.0) {
+            return normalized_fixed;
+        }
+    }
+    let exact = format!("{v}");
+    if exact == "-0" {
+        "0".to_string()
+    } else {
+        exact
+    }
+}
+
+fn format_entry_value(raw: f64) -> String {
+    let fixed = format!("{:.6}", normalize_zero(raw));
+    if fixed == "-0.000000" {
+        "0.000000".to_string()
+    } else {
+        fixed
+    }
 }
 
 /// Serializes a validated [`CubeLut3D`] to Adobe / DaVinci `.cube` text format.
@@ -919,23 +1052,23 @@ pub fn serialize_cube_lut(lut: &CubeLut3D) -> Result<String, RenderError> {
     out.push_str(&format!("TITLE \"{safe_title}\"\n"));
     out.push_str(&format!("LUT_3D_SIZE {}\n", lut.grid_size));
     out.push_str(&format!(
-        "DOMAIN_MIN {:.6} {:.6} {:.6}\n",
-        normalize_zero(lut.domain_min[0]),
-        normalize_zero(lut.domain_min[1]),
-        normalize_zero(lut.domain_min[2]),
+        "DOMAIN_MIN {} {} {}\n",
+        format_domain_value(lut.domain_min[0]),
+        format_domain_value(lut.domain_min[1]),
+        format_domain_value(lut.domain_min[2]),
     ));
     out.push_str(&format!(
-        "DOMAIN_MAX {:.6} {:.6} {:.6}\n",
-        normalize_zero(lut.domain_max[0]),
-        normalize_zero(lut.domain_max[1]),
-        normalize_zero(lut.domain_max[2]),
+        "DOMAIN_MAX {} {} {}\n",
+        format_domain_value(lut.domain_max[0]),
+        format_domain_value(lut.domain_max[1]),
+        format_domain_value(lut.domain_max[2]),
     ));
     for entry in &lut.entries {
         out.push_str(&format!(
-            "{:.6} {:.6} {:.6}\n",
-            normalize_zero(entry[0]),
-            normalize_zero(entry[1]),
-            normalize_zero(entry[2]),
+            "{} {} {}\n",
+            format_entry_value(entry[0]),
+            format_entry_value(entry[1]),
+            format_entry_value(entry[2]),
         ));
     }
     if out.len() > MAX_CUBE_LUT_TEXT_BYTES {
@@ -1042,9 +1175,12 @@ pub fn parse_cube_lut(text: &str) -> Result<CubeLut3D, RenderError> {
     let mut entries: Vec<[f64; 3]> = Vec::new();
     let mut started_data = false;
 
-    for (line_idx, raw_line) in body.split('\n').enumerate() {
+    for (line_idx, raw_line) in body.split_inclusive('\n').enumerate() {
         let line_no = line_idx + 1;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let line = match raw_line.strip_suffix('\n') {
+            Some(no_lf) => no_lf.strip_suffix('\r').unwrap_or(no_lf),
+            None => raw_line,
+        };
         if line.chars().any(|c| {
             (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}')
         }) {
