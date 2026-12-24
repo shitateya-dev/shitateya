@@ -344,9 +344,7 @@ impl DoubleSat {
 
     fn rebuild_from_slice(&mut self, width: usize, height: usize, values: &[f64]) {
         let stride = self.stride;
-        for x in 0..=width {
-            self.data[x] = 0.0;
-        }
+        self.data[..=width].fill(0.0);
         for y in 0..height {
             let mut row_sum = 0.0;
             let src_row = y * width;
