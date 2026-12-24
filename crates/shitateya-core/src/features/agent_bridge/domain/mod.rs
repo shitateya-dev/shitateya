@@ -1504,6 +1504,29 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "photo_alpha_matting",
+            "Extract a Straight Alpha RGBA8 PNG cutout and optional grayscale L8 alpha matte PNG from a PNG/JPEG/WebP/AVIF image and same-size trimap using pure-Rust color-guided alpha matting and foreground boundary decontamination, returning deterministic pixel/spill metrics and writing atomically",
+            json!({
+                "type": "object",
+                "required": ["input_path", "trimap_path", "output_path"],
+                "additionalProperties": false,
+                "properties": {
+                    "input_path": { "type": "string" },
+                    "trimap_path": { "type": "string" },
+                    "output_path": { "type": "string" },
+                    "output_matte_path": { "type": "string" },
+                    "radius": { "type": "integer", "minimum": 1, "maximum": 32 },
+                    "epsilon": { "type": "number", "minimum": 1e-8, "maximum": 1.0 },
+                    "iterations": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "edge_shift": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+                    "feather_radius": { "type": "integer", "minimum": 0, "maximum": 16 },
+                    "contrast_boost": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "decontaminate_strength": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "overwrite": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool(
             "shitateya_color_transfer_lut",
             "Transfer CIELAB color look from a reference image (optimal transport covariance or Reinhard diagonal) with optional Adobe/DaVinci .cube 3D LUT distillation (2..=65, default 33), or apply an existing .cube 3D LUT via tetrahedral interpolation on PNG/JPEG/WebP/AVIF files with atomic output and before/after delta-E metrics",
             json!({

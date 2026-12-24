@@ -1,6 +1,6 @@
 //! E2E scenario tests for Issue #1277: Content-Aware Fill / object removal
 //! across CLI (`shitateya cli content-aware-fill` & `shitateya content-aware-fill`)
-//! and MCP (`content_aware_fill_image`, catalog 149 / full 152).
+//! and MCP (`content_aware_fill_image`, catalog 150 / full 153).
 //!
 //! Reference scenario: `docs/system/scenarios/content-aware-fill-e2e-1277.md`
 

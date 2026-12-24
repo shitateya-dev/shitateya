@@ -35,6 +35,7 @@ use crate::commands::agent_bridge::{
     get_agent_bridge_status, get_app_info, get_launch_project_path, list_mcp_tools,
     list_recent_sync_events, record_client_telemetry_event,
 };
+use crate::commands::alpha_matting::photo_alpha_matting;
 use crate::commands::asset_library::{
     delete_asset_library_entry, get_asset_library_entry, import_library_asset_to_project,
     list_asset_library_entries, save_asset_to_library, update_asset_library_entry,
@@ -503,6 +504,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             clear_layer_brush_strokes,
             content_aware_fill_image,
             shitateya_restore_photo,
+            photo_alpha_matting,
             shitateya_color_transfer_lut,
             sample_photo_pixel,
             undo_project,

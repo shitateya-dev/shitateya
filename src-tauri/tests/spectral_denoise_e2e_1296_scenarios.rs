@@ -805,12 +805,12 @@ fn s2_mcp_restore_voice_discovery_and_quantitative_quality() {
         .iter()
         .any(|t| t["name"] == "restore_voice_audio"));
 
-    // Full mode exposes 152 (149 catalog + 3 meta), --toolset audio exposes 13 (3 meta + 11 audio)
+    // Full mode exposes 153 (150 catalog + 3 meta), --toolset audio exposes 13 (3 meta + 11 audio)
     let full = mcp_roundtrip(
         &["--tool-exposure", "full"],
         &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })],
     );
-    assert_eq!(full[0]["result"]["tools"].as_array().unwrap().len(), 152);
+    assert_eq!(full[0]["result"]["tools"].as_array().unwrap().len(), 153);
 
     let audio_ts = mcp_roundtrip(
         &["--toolset", "audio"],

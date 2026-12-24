@@ -62,6 +62,7 @@ export const commands = {
 	clearLayerBrushStrokes: (input: ClearLayerBrushStrokesInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("clear_layer_brush_strokes", { input }, options),
 	contentAwareFillImage: (input: ContentAwareFillImageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ContentAwareFillImageResultDto>("content_aware_fill_image", { input }, options),
 	shitateyaRestorePhoto: (input: RestorePhotoImageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RestorePhotoImageResultDto_Serialize>("shitateya_restore_photo", { input }, options),
+	photoAlphaMatting: (input: AlphaMattingImageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AlphaMattingImageResultDto_Serialize>("photo_alpha_matting", { input }, options),
 	shitateyaColorTransferLut: (input: ColorTransferLutInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ColorTransferLutResultDto_Serialize>("shitateya_color_transfer_lut", { input }, options),
 	samplePhotoPixel: (input: SamplePhotoPixelInput, options?: InvokeOptions) => __TAURI_INVOKE<SampledPixelDto>("sample_photo_pixel", { input }, options),
 	undoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("undo_project", { projectId }, options),
@@ -422,6 +423,98 @@ export type AgentSyncEventDto = {
 	source: string,
 	summary: string,
 	occurredAt: string,
+};
+
+export type AlphaMattingImageInput = AlphaMattingImageInput_Serialize | AlphaMattingImageInput_Deserialize;
+
+export type AlphaMattingImageInput_Deserialize = {
+	inputPath: string,
+	trimapPath: string,
+	outputPath: string,
+	outputMattePath?: string | null,
+	radius?: number | null,
+	epsilon?: number | null,
+	iterations?: number | null,
+	edgeShift?: number | null,
+	featherRadius?: number | null,
+	contrastBoost?: number | null,
+	decontaminateStrength?: number | null,
+	overwrite?: boolean | null,
+};
+
+export type AlphaMattingImageInput_Serialize = {
+	inputPath: string,
+	trimapPath: string,
+	outputPath: string,
+	outputMattePath: string | null,
+	radius: number | null,
+	epsilon: number | null,
+	iterations: number | null,
+	edgeShift: number | null,
+	featherRadius: number | null,
+	contrastBoost: number | null,
+	decontaminateStrength: number | null,
+	overwrite: boolean | null,
+};
+
+export type AlphaMattingImageResultDto = AlphaMattingImageResultDto_Serialize | AlphaMattingImageResultDto_Deserialize;
+
+export type AlphaMattingImageResultDto_Deserialize = {
+	outputPath: string,
+	outputMattePath?: string | null,
+	width: number,
+	height: number,
+	inputFormat: string,
+	trimapFormat: string,
+	outputFormat: string,
+	radius: number,
+	epsilon: number | null,
+	iterations: number,
+	edgeShift: number | null,
+	featherRadius: number,
+	contrastBoost: number | null,
+	decontaminateStrength: number | null,
+	foregroundPixels: number,
+	backgroundPixels: number,
+	unknownPixels: number,
+	semiTransparentPixels: number,
+	decontaminatedPixels: number,
+	transparentNormalizedPixels: number,
+	meanUnknownAlpha: number | null,
+	spillGreenMeanAfter: number | null,
+	spillBlueMeanAfter: number | null,
+	outputBytes: number,
+	matteBytes?: number | null,
+	elapsedMs: number,
+};
+
+export type AlphaMattingImageResultDto_Serialize = {
+	outputPath: string,
+	outputMattePath: string | null,
+	width: number,
+	height: number,
+	inputFormat: string,
+	trimapFormat: string,
+	outputFormat: string,
+	radius: number,
+	epsilon: number | null,
+	iterations: number,
+	edgeShift: number | null,
+	featherRadius: number,
+	contrastBoost: number | null,
+	decontaminateStrength: number | null,
+	foregroundPixels: number,
+	backgroundPixels: number,
+	unknownPixels: number,
+	semiTransparentPixels: number,
+	decontaminatedPixels: number,
+	transparentNormalizedPixels: number,
+	meanUnknownAlpha: number | null,
+	spillGreenMeanAfter: number | null,
+	spillBlueMeanAfter: number | null,
+	outputBytes: number,
+	matteBytes: number | null,
+	elapsedMs: number,
 };
 
 export type AnalyzeClipMotionTrackInput = AnalyzeClipMotionTrackInput_Serialize | AnalyzeClipMotionTrackInput_Deserialize;

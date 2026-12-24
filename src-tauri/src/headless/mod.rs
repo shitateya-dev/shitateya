@@ -5,6 +5,7 @@
 //! `timeline`, `audio`, `subtitles`, `presets`) so concurrent changes in separate
 //! studios stay isolated within their own submodule.
 
+mod alpha_matting;
 mod args;
 mod audio;
 mod bible;
@@ -70,11 +71,12 @@ Usage:\n\
   shitateya pitch-time-stretch --input <in.wav> --output <out.wav> [options]  Pitch-independent time stretch & pitch shift\n\
   shitateya content-aware-fill --input <in.png> --output <out.png> [options]  Remove unwanted objects with exemplar fill\n\
   shitateya photo-restore --input <in.img> --output <out.img> [options]  Restore photo (NLM denoise, dehaze, clarity, sharpen)\n\
+  shitateya alpha-matting --input <in.img> --trimap <t.img> --output <out.png> [options]  Color-guided alpha matting & decontamination\n\
   shitateya color-transfer --source <in.img> (--reference <ref.img> | --apply-cube <in.cube>) --output <out.img> [options]  CIELAB color match transfer & .cube 3D LUT\n\
   shitateya mcp [options]                          Run headless stdio MCP server (JSON-RPC 2.0, default: compact 10 tools)\n\
 \n\
 MCP options:\n\
-  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 152 tools\n\
+  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 153 tools\n\
   --toolset <csv>                                  Expose 3 discovery meta-tools + selected domain toolset(s)\n\
                                                    (core, video, project, photo, timeline, color, audio, subtitles,\n\
                                                     mograph, scene3d, keying_tracking, presets, library, timesheet,\n\
@@ -84,7 +86,7 @@ MCP options:\n\
 CLI subcommands:\n\
   shitateya cli info                               Print engine capabilities as JSON\n\
   shitateya cli tools                              List available MCP tool descriptors as JSON\n\
-  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 149 operations (0 MCP tokens)\n\
+  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 150 operations (0 MCP tokens)\n\
   shitateya cli describe-op <name> [--json]        Show inputSchema & accepted keys for one operation\n\
   shitateya cli create [name_or_file] [options]    Create a .sht project in the default projects folder
   shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file at a path\n\
@@ -100,6 +102,7 @@ CLI subcommands:\n\
   shitateya cli pitch-time-stretch --input <in.wav> --output <out.wav> [options]\n\
   shitateya cli content-aware-fill --input <in.png> --output <out.png> [options]\n\
   shitateya cli photo-restore --input <in.img> --output <out.img> [options]\n\
+  shitateya cli alpha-matting --input <in.img> --trimap <t.img> --output <out.png> [options]\n\
   shitateya cli color-transfer --source <in.img> (--reference <ref.img> | --apply-cube <in.cube>) --output <out.img> [options]\n\
   shitateya cli bundle-projects --output <dir> --projects <a.sht> [...] [--exclude-non-redistributable <p> ...]\n\
   shitateya cli extract-bundle-project --project <bundled.sht> --output <dir>\n"
@@ -418,6 +421,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
         if let Some(result) = photo::try_execute_stateless(self, tool_name, args) {
             return result;
         }
+        if let Some(result) = alpha_matting::try_execute_stateless(self, tool_name, args) {
+            return result;
+        }
         if let Some(result) = color_transfer_lut::try_execute_stateless(self, tool_name, args) {
             return result;
         }
@@ -536,7 +542,7 @@ pub fn mcp_usage_text() -> &'static str {
     "Usage: shitateya mcp [--tool-exposure compact|full] [--toolset <csv>]\n\
 \n\
 Options:\n\
-  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (152 tools)\n\
+  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (153 tools)\n\
   --toolset <csv>                 Expose 3 discovery meta-tools + selected toolset(s)\n\
                                   Valid: core, video, project, photo, timeline, color, audio,\n\
                                   subtitles, mograph, scene3d, keying_tracking, presets,\n\

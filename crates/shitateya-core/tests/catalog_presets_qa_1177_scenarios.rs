@@ -192,7 +192,7 @@ fn assert_preset_numbers_clean(preset: &CreativePreset, label: &str) {
 #[test]
 fn s1_search_hygiene_limits_dedup_determinism_and_cli_formatting() {
     let catalog = default_mcp_tools();
-    assert_eq!(catalog.len(), 149);
+    assert_eq!(catalog.len(), 150);
 
     // 1. Whitespace, full-width space, line/para separators, BOM, and control-only queries
     //    must behave identically to an empty overview query.
@@ -207,14 +207,14 @@ fn s1_search_hygiene_limits_dedup_determinism_and_cli_formatting() {
     ] {
         let res = search_catalog_tools(&catalog, Some(blank_query), None, Some(20))
             .unwrap_or_else(|e| panic!("blank query {blank_query:?} must succeed: {e}"));
-        assert_eq!(res["total_catalog_count"], 149);
-        assert_eq!(res["total_matches"], 149);
+        assert_eq!(res["total_catalog_count"], 150);
+        assert_eq!(res["total_matches"], 150);
         assert_eq!(res["returned_count"], 20);
         assert_eq!(res["truncated"], true);
         let cats = res["categories"].as_array().expect("categories overview");
         assert_eq!(cats.len(), 14);
         let cat_sum: u64 = cats.iter().filter_map(|c| c["count"].as_u64()).sum();
-        assert_eq!(cat_sum, 149);
+        assert_eq!(cat_sum, 150);
     }
 
     // 2. Mixed query with mid-word NUL separator, BOM, U+2028/U+2029, full-width space, and case mix.
@@ -260,20 +260,20 @@ fn s1_search_hygiene_limits_dedup_determinism_and_cli_formatting() {
 
     // 4. Limit boundaries in search_catalog_tools
     let zero_cap = search_catalog_tools(&catalog, None, None, Some(0)).unwrap();
-    assert_eq!(zero_cap["total_matches"], 149);
+    assert_eq!(zero_cap["total_matches"], 150);
     assert_eq!(zero_cap["returned_count"], 0);
     assert_eq!(zero_cap["truncated"], true);
     assert_eq!(zero_cap["tools"], json!([]));
 
     let max_cap = search_catalog_tools(&catalog, None, None, Some(usize::MAX)).unwrap();
-    assert_eq!(max_cap["total_matches"], 149);
-    assert_eq!(max_cap["returned_count"], 149);
+    assert_eq!(max_cap["total_matches"], 150);
+    assert_eq!(max_cap["returned_count"], 150);
     assert_eq!(max_cap["truncated"], false);
 
     // 5. execute_search_tools limit & bad-type boundaries (including u64 overflow and empty catalog)
     for bad_arg in [
         json!({ "limit": 0 }),
-        json!({ "limit": 150 }),
+        json!({ "limit": 151 }),
         json!({ "limit": u64::MAX }),
         json!({ "limit": -1 }),
         json!({ "limit": 1.5 }),
@@ -360,8 +360,8 @@ fn s1_search_hygiene_limits_dedup_determinism_and_cli_formatting() {
     dup_entries.extend(dup_cat);
     let normal_empty = search_catalog_tools(&catalog, None, None, None).unwrap();
     let dup_empty = search_catalog_tools(&dup_entries, None, None, None).unwrap();
-    assert_eq!(dup_empty["total_catalog_count"], 149);
-    assert_eq!(dup_empty["total_matches"], 149);
+    assert_eq!(dup_empty["total_catalog_count"], 150);
+    assert_eq!(dup_empty["total_matches"], 150);
     assert_eq!(
         dup_empty["categories"]
             .as_array()
@@ -369,7 +369,7 @@ fn s1_search_hygiene_limits_dedup_determinism_and_cli_formatting() {
             .iter()
             .filter_map(|c| c["count"].as_u64())
             .sum::<u64>(),
-        149
+        150
     );
     let normal_names: Vec<&str> = normal_empty["tools"]
         .as_array()
@@ -420,19 +420,19 @@ fn s1_search_hygiene_limits_dedup_determinism_and_cli_formatting() {
 
     // 8. format_cli_ops_text across non-truncated, partial truncated, and limit=0 truncated.
     let full_text = format_cli_ops_text(&search_catalog_tools(&catalog, None, None, None).unwrap());
-    assert!(full_text.contains("Shitateya 操作一覧（149 / 149 件）:"));
+    assert!(full_text.contains("Shitateya 操作一覧（150 / 150 件）:"));
     assert!(!full_text.contains("先頭"));
 
     let partial_text =
         format_cli_ops_text(&search_catalog_tools(&catalog, None, None, Some(3)).unwrap());
     assert!(
-        partial_text.contains("149 / 149 件中・先頭 3 件を表示"),
+        partial_text.contains("150 / 150 件中・先頭 3 件を表示"),
         "unexpected partial header: {partial_text}"
     );
 
     let zero_text = format_cli_ops_text(&zero_cap);
     assert!(
-        zero_text.contains("149 件") && zero_text.contains("表示は 0 件"),
+        zero_text.contains("150 件") && zero_text.contains("表示は 0 件"),
         "limit=0 must not falsely say 0 matches: {zero_text}"
     );
     assert!(!zero_text.contains("該当する操作は 0 件です"));
@@ -453,7 +453,7 @@ fn s2_exposure_toolset_describe_call_guards_and_141_contract_parity() {
         );
         assert!(!DISCOVERY_META_TOOL_NAMES.contains(&desc.name.as_str()));
     }
-    assert_eq!(cat_seen.len(), 149);
+    assert_eq!(cat_seen.len(), 150);
     assert_eq!(CORE_RESIDENT_TOOL_NAMES.len(), 7);
     for core in CORE_RESIDENT_TOOL_NAMES {
         assert!(cat_seen.contains(core), "missing core tool {core}");
@@ -587,8 +587,8 @@ fn s2_exposure_toolset_describe_call_guards_and_141_contract_parity() {
     polluted.extend(catalog.clone());
     let full_exposed = exposed_tools_for_config(&polluted, &McpToolExposureConfig::full());
     let full_names: BTreeSet<&str> = full_exposed.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(full_exposed.len(), 152);
-    assert_eq!(full_names.len(), 152);
+    assert_eq!(full_exposed.len(), 153);
+    assert_eq!(full_names.len(), 153);
 
     for ts in ["video,timeline", "core,project"] {
         let cfg = McpToolExposureConfig::with_toolsets(ts).unwrap();

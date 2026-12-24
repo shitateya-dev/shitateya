@@ -4,6 +4,7 @@
 //! translate bounded-context types across `project`, `render`, `timeline`,
 //! `presets`, and `agent_bridge`.
 
+mod alpha_matting_bridge;
 mod asset_library_bridge;
 mod audio_stems_bridge;
 mod color_transfer_lut_bridge;
@@ -19,6 +20,10 @@ mod scene3d_bridge;
 mod scene_presets_bridge;
 mod spectral_denoise_bridge;
 
+pub use alpha_matting_bridge::{
+    execute_alpha_matting_image_file, AlphaMattingImageReport, AlphaMattingImageRequest,
+    AlphaMattingInputFormat, MAX_ENCODED_ALPHA_MATTING_IMAGE_BYTES,
+};
 pub use audio_stems_bridge::{
     parse_checksheet_format_strict, parse_individual_stem_role_strict,
     parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,

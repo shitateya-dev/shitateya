@@ -138,7 +138,7 @@ pub enum McpToolExposure {
     /// Default compact progressive discovery (3 meta + 7 core = 10 resident tools).
     #[default]
     Compact,
-    /// Full catalog exposure (3 meta + all catalog tools = 152 tools).
+    /// Full catalog exposure (3 meta + all catalog tools = 153 tools).
     Full,
 }
 
@@ -256,7 +256,7 @@ impl McpToolExposureConfig {
     }
 }
 
-/// Canonical 14 domain categories covering all 149 Shitateya catalog tools.
+/// Canonical 14 domain categories covering all 150 Shitateya catalog tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpToolCategory {
@@ -354,7 +354,7 @@ impl McpToolCategory {
     const fn search_terms_ja(self) -> &'static str {
         match self {
             Self::Project => "プロジェクト 作成 検査 メディア 素材 書き出し エクスポート プレビュー 取り消し やり直し 事前点検 再リンク 収集 欠損",
-            Self::Photo => "写真 画像 レイヤー テキスト 文字 図形 シェイプ 変形 効果 ブラー マスク 反転 ブラシ 選択 切り抜き クロップ スポイト ヒストグラム psd 複製 削除 改名 ロック",
+            Self::Photo => "写真 画像 レイヤー テキスト 文字 図形 シェイプ 変形 効果 ブラー マスク 反転 ブラシ 選択 切り抜き クロップ スポイト ヒストグラム psd 複製 削除 改名 ロック マッティング アルファマット トライマップ 色かぶり デコンタミネーション 髪の毛 半透明 境界 抽出 matte matting trimap decontaminate",
             Self::Timeline => "タイムライン 動画 トラック クリップ 配置 移動 トリム 分割 削除 回転 ズーム パン 合成 ブレンド トランジション キーフレーム 速度 マーカー 複合クリップ 型抜き リフレーム 縦長 画角 フィット EDL FCPXML 往復 交換 DaVinci Resolve Premiere",
             Self::Color => "色調 カラー グレーディング 補正 カーブ トーンカーブ ホイール カラーホイール 調整クリップ lut ルック フィルム hsl クオリファイア パワーウィンドウ カラーマッチ 色味 転写 最適輸送 cielab cube 3d 四面体 transfer optimal transport tetrahedral reinhard",
             Self::Audio => "音声 オーディオ 音 音量 ミュート 消音 ダッキング bgm ナレーション eq リバーブ エコー 雑音 ノイズ 整音 ピッチ ピッチシフト タイムストレッチ ストレッチ 伸縮 尺 速度 テンポ pitch shift time stretch wsola phase vocoder クロスフェード ビート bpm ステム 分離 納品 wav lufs dbtp チェックシート M&E stem stems export broadcast ハム 電源ハム 歯擦音 吹かれ音 ポップ デプロッシブ ディエッサー スペクトル 音声修復 hum de-esser de-plosive restore voice denoise",
@@ -407,7 +407,7 @@ pub fn categorize_mcp_tool(tool_name: &str) -> Option<McpToolCategory> {
         | "export_psd"
         | "export_video" => Project,
 
-        // Photo (25)
+        // Photo (26)
         "add_layer"
         | "add_text_layer"
         | "add_shape_layer"
@@ -432,6 +432,7 @@ pub fn categorize_mcp_tool(tool_name: &str) -> Option<McpToolCategory> {
         | "sample_photo_pixel"
         | "content_aware_fill_image"
         | "shitateya_restore_photo"
+        | "photo_alpha_matting"
         | "set_layer_mask_options" => Photo,
 
         // Timeline (33)
@@ -634,13 +635,13 @@ pub fn discovery_meta_tools() -> Vec<McpToolDescriptor> {
     vec![
         McpToolDescriptor {
             name: "search_tools".to_string(),
-            description: "Search all 149 Shitateya tools by JA/EN keyword or category. Call with {} for category overview.".to_string(),
+            description: "Search all 150 Shitateya tools by JA/EN keyword or category. Call with {} for category overview.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "JA/EN keywords (space-separated AND)" },
                     "category": { "type": "string", "description": "Canonical category id" },
-                    "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 149 }
+                    "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 150 }
                 }
             }),
         },
@@ -657,7 +658,7 @@ pub fn discovery_meta_tools() -> Vec<McpToolDescriptor> {
         },
         McpToolDescriptor {
             name: "call_tool".to_string(),
-            description: "Execute any of the 149 catalog tools with identical validation and persistence. Rejects meta-tools.".to_string(),
+            description: "Execute any of the 150 catalog tools with identical validation and persistence. Rejects meta-tools.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "required": ["name"],

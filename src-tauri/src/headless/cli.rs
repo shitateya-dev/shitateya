@@ -112,6 +112,11 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
         positional_args: &[],
     },
     CliSubcommandSpec {
+        name: "alpha-matting",
+        usage: "Usage: shitateya [cli] alpha-matting --input <in.img> --trimap <trimap.img> --output <out.png> [--output-matte <matte.png>] [--radius <1..32>] [--epsilon <1e-8..1.0>] [--iterations <1..8>] [--edge-shift <-1.0..1.0>] [--feather-radius <0..16>] [--contrast-boost <0.0..1.0>] [--decontaminate-strength <0.0..1.0>] [--overwrite] [--json]",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
         name: "color-transfer",
         usage: "Usage: shitateya [cli] color-transfer --source <in.img> (--reference <ref.img> | --apply-cube <in.cube>) --output <out.img> [--method optimal_transport|reinhard_diagonal] [--strength <0..1>] [--preserve-luminance] [--max-gain <1..16>] [--covariance-eps <1e-12..100>] [--lut-grid-size <2..65>] [--output-cube <out.cube>] [--lut-title <title>] [--format png|jpeg|webp|avif] [--quality <1..100>] [--speed <1..10>] [--overwrite] [--json]",
         positional_args: &[],
@@ -212,7 +217,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "pitch-time-stretch", "content-aware-fill", "photo-restore", "color-transfer", "bundle-projects", "extract-bundle-project"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "pitch-time-stretch", "content-aware-fill", "photo-restore", "alpha-matting", "color-transfer", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -239,6 +244,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         "pitch-time-stretch" => run_cli_pitch_time_stretch(&executor, sub_args, spec.usage),
         "content-aware-fill" => run_cli_content_aware_fill(&executor, sub_args, spec.usage),
         "photo-restore" => run_cli_photo_restore(&executor, sub_args, spec.usage),
+        "alpha-matting" => run_cli_alpha_matting(&executor, sub_args, spec.usage),
         "color-transfer" => run_cli_color_transfer(&executor, sub_args, spec.usage),
         "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
         "extract-bundle-project" => run_cli_extract_bundle_project(&executor, sub_args, spec.usage),
@@ -2467,6 +2473,223 @@ fn run_cli_color_transfer(
                         result["elapsed_ms"].as_u64().unwrap_or(0),
                     );
                 }
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            1
+        }
+    }
+}
+
+fn run_cli_alpha_matting(executor: &ShitateyaMcpExecutor<'_>, args: &[String], usage: &str) -> i32 {
+    let mut input_path: Option<String> = None;
+    let mut trimap_path: Option<String> = None;
+    let mut output_path: Option<String> = None;
+    let mut output_matte_path: Option<String> = None;
+    let mut radius: Option<u32> = None;
+    let mut epsilon: Option<f64> = None;
+    let mut iterations: Option<u32> = None;
+    let mut edge_shift: Option<f64> = None;
+    let mut feather_radius: Option<u32> = None;
+    let mut contrast_boost: Option<f64> = None;
+    let mut decontaminate_strength: Option<f64> = None;
+    let mut overwrite = false;
+    let mut as_json = false;
+
+    let parse_finite = |v: &str, flag: &str| -> Result<f64, String> {
+        v.parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("{flag} は有限の数値で指定してください（指定値: '{v}'）。"))
+    };
+    let parse_u32 = |v: &str, flag: &str| -> Result<u32, String> {
+        v.parse::<u32>()
+            .map_err(|_| format!("{flag} は非負整数で指定してください（指定値: '{v}'）。"))
+    };
+    let set_once = |slot: &mut Option<String>, val: String, flag: &str| -> Result<(), String> {
+        if slot.is_some() {
+            return Err(format!(
+                "オプション '{flag}' が重複して指定されています。\n{usage}"
+            ));
+        }
+        *slot = Some(val);
+        Ok(())
+    };
+    let set_once_num = |slot: &mut Option<f64>, val: f64, flag: &str| -> Result<(), String> {
+        if slot.is_some() {
+            return Err(format!(
+                "オプション '{flag}' が重複して指定されています。\n{usage}"
+            ));
+        }
+        *slot = Some(val);
+        Ok(())
+    };
+    let set_once_u32 = |slot: &mut Option<u32>, val: u32, flag: &str| -> Result<(), String> {
+        if slot.is_some() {
+            return Err(format!(
+                "オプション '{flag}' が重複して指定されています。\n{usage}"
+            ));
+        }
+        *slot = Some(val);
+        Ok(())
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw = args[i].as_str();
+        let (flag, inline_val) = match raw.split_once('=') {
+            Some((k, v)) if k.starts_with('-') => (k, Some(v)),
+            _ => (raw, None),
+        };
+        let take_val = |idx: &mut usize, flag_name: &str| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                Ok(v.to_string())
+            } else {
+                *idx += 1;
+                args.get(*idx)
+                    .cloned()
+                    .ok_or_else(|| format!("{flag_name} の値が不足しています。\n{usage}"))
+            }
+        };
+        let reject_inline = |flag_name: &str| -> Result<(), String> {
+            if inline_val.is_some() {
+                Err(format!(
+                    "{flag_name} は値を取らないオプションです。\n{usage}"
+                ))
+            } else {
+                Ok(())
+            }
+        };
+
+        let parsed =
+            match flag {
+                "--input" => take_val(&mut i, "--input")
+                    .and_then(|v| set_once(&mut input_path, v, "--input")),
+                "--trimap" => take_val(&mut i, "--trimap")
+                    .and_then(|v| set_once(&mut trimap_path, v, "--trimap")),
+                "--output" => take_val(&mut i, "--output")
+                    .and_then(|v| set_once(&mut output_path, v, "--output")),
+                "--output-matte" => take_val(&mut i, "--output-matte")
+                    .and_then(|v| set_once(&mut output_matte_path, v, "--output-matte")),
+                "--radius" => take_val(&mut i, "--radius")
+                    .and_then(|v| parse_u32(&v, "--radius"))
+                    .and_then(|n| set_once_u32(&mut radius, n, "--radius")),
+                "--epsilon" => take_val(&mut i, "--epsilon")
+                    .and_then(|v| parse_finite(&v, "--epsilon"))
+                    .and_then(|n| set_once_num(&mut epsilon, n, "--epsilon")),
+                "--iterations" => take_val(&mut i, "--iterations")
+                    .and_then(|v| parse_u32(&v, "--iterations"))
+                    .and_then(|n| set_once_u32(&mut iterations, n, "--iterations")),
+                "--edge-shift" => take_val(&mut i, "--edge-shift")
+                    .and_then(|v| parse_finite(&v, "--edge-shift"))
+                    .and_then(|n| set_once_num(&mut edge_shift, n, "--edge-shift")),
+                "--feather-radius" => take_val(&mut i, "--feather-radius")
+                    .and_then(|v| parse_u32(&v, "--feather-radius"))
+                    .and_then(|n| set_once_u32(&mut feather_radius, n, "--feather-radius")),
+                "--contrast-boost" => take_val(&mut i, "--contrast-boost")
+                    .and_then(|v| parse_finite(&v, "--contrast-boost"))
+                    .and_then(|n| set_once_num(&mut contrast_boost, n, "--contrast-boost")),
+                "--decontaminate-strength" => take_val(&mut i, "--decontaminate-strength")
+                    .and_then(|v| parse_finite(&v, "--decontaminate-strength"))
+                    .and_then(|n| {
+                        set_once_num(&mut decontaminate_strength, n, "--decontaminate-strength")
+                    }),
+                "--overwrite" => reject_inline("--overwrite").and_then(|()| {
+                    if overwrite {
+                        return Err(format!(
+                            "オプション '--overwrite' が重複して指定されています。\n{usage}"
+                        ));
+                    }
+                    overwrite = true;
+                    Ok(())
+                }),
+                "--json" => reject_inline("--json").and_then(|()| {
+                    if as_json {
+                        return Err(format!(
+                            "オプション '--json' が重複して指定されています。\n{usage}"
+                        ));
+                    }
+                    as_json = true;
+                    Ok(())
+                }),
+                other if other.starts_with('-') => {
+                    Err(format!("不明なオプション '{other}' です。\n{usage}"))
+                }
+                extra => Err(format!("想定外の位置引数 '{extra}' です。\n{usage}")),
+            };
+        if let Err(err) = parsed {
+            eprintln!("Error: {err}");
+            return 2;
+        }
+        i += 1;
+    }
+
+    let Some(input_path) = input_path else {
+        eprintln!("Error: --input <in.img> が必須です。\n{usage}");
+        return 2;
+    };
+    let Some(trimap_path) = trimap_path else {
+        eprintln!("Error: --trimap <trimap.img> が必須です。\n{usage}");
+        return 2;
+    };
+    let Some(output_path) = output_path else {
+        eprintln!("Error: --output <out.png> が必須です。\n{usage}");
+        return 2;
+    };
+
+    let mut payload = Map::new();
+    payload.insert("input_path".to_string(), Value::String(input_path));
+    payload.insert("trimap_path".to_string(), Value::String(trimap_path));
+    payload.insert("output_path".to_string(), Value::String(output_path));
+    if let Some(v) = output_matte_path {
+        payload.insert("output_matte_path".to_string(), Value::String(v));
+    }
+    if let Some(v) = radius {
+        payload.insert("radius".to_string(), json!(v));
+    }
+    if let Some(v) = epsilon {
+        payload.insert("epsilon".to_string(), json!(v));
+    }
+    if let Some(v) = iterations {
+        payload.insert("iterations".to_string(), json!(v));
+    }
+    if let Some(v) = edge_shift {
+        payload.insert("edge_shift".to_string(), json!(v));
+    }
+    if let Some(v) = feather_radius {
+        payload.insert("feather_radius".to_string(), json!(v));
+    }
+    if let Some(v) = contrast_boost {
+        payload.insert("contrast_boost".to_string(), json!(v));
+    }
+    if let Some(v) = decontaminate_strength {
+        payload.insert("decontaminate_strength".to_string(), json!(v));
+    }
+    if overwrite {
+        payload.insert("overwrite".to_string(), Value::Bool(true));
+    }
+
+    match executor.execute_tool("photo_alpha_matting", &Value::Object(payload)) {
+        Ok(result) => {
+            if as_json {
+                print_pretty_json(&result)
+            } else {
+                println!(
+                    "Alpha matting complete: {} ({}x{}, fg={} bg={} unk={} semi={} decontam={} spill_g={:.4} spill_b={:.4}, {} ms)",
+                    result["output_path"].as_str().unwrap_or(""),
+                    result["width"].as_u64().unwrap_or(0),
+                    result["height"].as_u64().unwrap_or(0),
+                    result["foreground_pixels"].as_u64().unwrap_or(0),
+                    result["background_pixels"].as_u64().unwrap_or(0),
+                    result["unknown_pixels"].as_u64().unwrap_or(0),
+                    result["semi_transparent_pixels"].as_u64().unwrap_or(0),
+                    result["decontaminated_pixels"].as_u64().unwrap_or(0),
+                    result["spill_green_mean_after"].as_f64().unwrap_or(0.0),
+                    result["spill_blue_mean_after"].as_f64().unwrap_or(0.0),
+                    result["elapsed_ms"].as_u64().unwrap_or(0),
+                );
                 0
             }
         }

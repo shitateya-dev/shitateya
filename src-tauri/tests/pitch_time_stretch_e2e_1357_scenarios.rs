@@ -1,6 +1,6 @@
 //! E2E scenario tests for Issue #1357: Pure-Rust pitch-independent time stretching
 //! and duration-independent pitch shifting across CLI (`shitateya [cli] pitch-time-stretch`),
-//! MCP (`audio_pitch_time_stretch`, catalog 149 / full 152 / `--toolset audio` 14),
+//! MCP (`audio_pitch_time_stretch`, catalog 150 / full 153 / `--toolset audio` 14),
 //! and Tauri IPC (`audio_pitch_time_stretch`).
 //!
 //! Reference scenario: `docs/system/scenarios/pitch-time-stretch-e2e-1357.md` (commit `421abe35`)
@@ -1151,16 +1151,16 @@ fn s4_cli_mcp_149_discovery_and_tauri_ipc_e2e_parity() {
     assert_eq!(help.status.code(), Some(0));
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.contains("pitch-time-stretch"));
-    assert!(help_text.contains("152 tools"));
-    assert!(help_text.contains("149 operations"));
+    assert!(help_text.contains("153 tools"));
+    assert!(help_text.contains("150 operations"));
 
     let info = run_cli_json(&["cli", "info"]);
     let cmds = info["commands"].as_array().expect("commands array");
     assert!(cmds.iter().any(|c| c == "pitch-time-stretch"));
 
     let list_ops = run_cli_json(&["cli", "list-ops", "--json"]);
-    assert_eq!(list_ops["total_catalog_count"], 149);
-    assert_eq!(list_ops["returned_count"], 149);
+    assert_eq!(list_ops["total_catalog_count"], 150);
+    assert_eq!(list_ops["returned_count"], 150);
 
     // MCP exposure modes
     let list_req = [json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})];
@@ -1173,7 +1173,7 @@ fn s4_cli_mcp_149_discovery_and_tauri_ipc_e2e_parity() {
 
     let full = mcp_roundtrip(&["--tool-exposure", "full"], &list_req);
     let full_tools = full[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(full_tools.len(), 152);
+    assert_eq!(full_tools.len(), 153);
     assert!(full_tools
         .iter()
         .any(|t| t["name"] == "audio_pitch_time_stretch"));
