@@ -288,17 +288,15 @@ function applyRollbackFrame(frame: RollbackFrame, restoreStorage: boolean): void
 function persistBothKeysWithReadback(
   nextNormal: string | null,
   nextQuarantine: string | null,
-): { ok: true } | { ok: false; error: string } {
-  if (nextNormal !== null && utf8ByteLength(nextNormal) > CEL_LIGHTING_STORAGE_MAX_BYTES) {
+): { ok: true } | { ok: false; wrote: boolean; error: string } {
+  const combinedBytes =
+    (nextNormal !== null ? utf8ByteLength(nextNormal) : 0) +
+    (nextQuarantine !== null ? utf8ByteLength(nextQuarantine) : 0);
+  if (combinedBytes > CEL_LIGHTING_STORAGE_MAX_BYTES) {
     return {
       ok: false,
+      wrote: false,
       error: `合算保存サイズが上限（${CEL_LIGHTING_STORAGE_MAX_BYTES.toLocaleString("en-US")} B）を超えています。`,
-    };
-  }
-  if (nextQuarantine !== null && utf8ByteLength(nextQuarantine) > CEL_LIGHTING_STORAGE_MAX_BYTES) {
-    return {
-      ok: false,
-      error: `隔離保存サイズが上限（${CEL_LIGHTING_STORAGE_MAX_BYTES.toLocaleString("en-US")} B）を超えています。`,
     };
   }
   const storage = getStorage();
@@ -314,6 +312,7 @@ function persistBothKeysWithReadback(
   } catch {
     return {
       ok: false,
+      wrote: true,
       error: "保存領域への書き込みに失敗しました（容量または権限を確認してください）。",
     };
   }
@@ -323,12 +322,14 @@ function persistBothKeysWithReadback(
     if (check.normal !== nextNormal || check.quarantine !== nextQuarantine) {
       return {
         ok: false,
+        wrote: true,
         error: "保存データの読み戻し照合に失敗したため直前状態へ巻き戻しました。",
       };
     }
   } catch {
     return {
       ok: false,
+      wrote: true,
       error: "保存データの読み戻し確認に失敗したため直前状態へ巻き戻しました。",
     };
   }
@@ -377,7 +378,13 @@ export function hydrateLightingFromStorage(): void {
         nextTopCorrupt = true;
         nextError = TOP_LEVEL_CORRUPT_REASON;
       } else {
-        if (typeof qEnv.topLevelCorruptRaw === "string" && qEnv.topLevelCorruptRaw.length > 0) {
+        if (qEnv.topLevelCorruptRaw !== null && typeof qEnv.topLevelCorruptRaw !== "string") {
+          nextTopCorrupt = true;
+          nextError = TOP_LEVEL_CORRUPT_REASON;
+        } else if (
+          typeof qEnv.topLevelCorruptRaw === "string" &&
+          qEnv.topLevelCorruptRaw.length > 0
+        ) {
           nextTopCorrupt = true;
           nextError = TOP_LEVEL_CORRUPT_REASON;
         }
@@ -582,7 +589,7 @@ export function commitLightingConfig(
   const nextQuarantine = buildNextQuarantineSerialized();
   const write = persistBothKeysWithReadback(nextNormal, nextQuarantine);
   if (!write.ok) {
-    applyRollbackFrame(frame, true);
+    applyRollbackFrame(frame, write.wrote);
     notify();
     return { ok: false, changed: false, error: write.error };
   }
@@ -621,7 +628,7 @@ export function undoLightingConfig(projectId?: string | null): CelLightingAction
     buildNextQuarantineSerialized(),
   );
   if (!write.ok) {
-    applyRollbackFrame(frame, true);
+    applyRollbackFrame(frame, write.wrote);
     notify();
     return { ok: false, changed: false, error: write.error };
   }
@@ -660,7 +667,7 @@ export function redoLightingConfig(projectId?: string | null): CelLightingAction
     buildNextQuarantineSerialized(),
   );
   if (!write.ok) {
-    applyRollbackFrame(frame, true);
+    applyRollbackFrame(frame, write.wrote);
     notify();
     return { ok: false, changed: false, error: write.error };
   }
@@ -684,7 +691,7 @@ export function clearScopeQuarantine(projectId?: string | null): CelLightingActi
   const nextQuarantine = buildNextQuarantineSerialized();
   const write = persistBothKeysWithReadback(nextNormal, nextQuarantine);
   if (!write.ok) {
-    applyRollbackFrame(frame, true);
+    applyRollbackFrame(frame, write.wrote);
     notify();
     return { ok: false, changed: false, error: write.error };
   }
@@ -707,7 +714,7 @@ export function clearTopLevelCorruption(): CelLightingActionResult {
 
   const write = persistBothKeysWithReadback(null, null);
   if (!write.ok) {
-    applyRollbackFrame(frame, true);
+    applyRollbackFrame(frame, write.wrote);
     notify();
     return { ok: false, changed: false, error: write.error };
   }

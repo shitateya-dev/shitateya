@@ -410,7 +410,7 @@ function normalizeHex(hex: string): string {
 }
 
 export function isValidHexColor(hex: unknown): hex is string {
-  return typeof hex === "string" && HEX_RE.test(hex.trim());
+  return typeof hex === "string" && HEX_RE.test(hex);
 }
 
 export function hexToRgb01(hex: string): readonly [number, number, number] {
@@ -774,7 +774,20 @@ export function computeCelSceneLighting(config: CelLightingConfig): CelLightingM
     const sh1Drop = (settings.shadow1DepthPct / 100) * 62;
     const sh2Drop = (settings.shadow2ExtraPct / 100) * 44;
 
-    const shadow1 = shiftToneLightness(litBase, sh1Drop, effectiveHueShift, 1.08);
+    const rawShadow1 = shiftToneLightness(litBase, sh1Drop, effectiveHueShift, 1.08);
+    // Above +1.0 EV, HDR overexposure carries into Shadow 1 and can blow out highlights (> 98 L*)
+    const shadow1 =
+      settings.exposureEv > 1.0
+        ? (() => {
+            const [sr1, sg1, sb1] = hexToRgb01(rawShadow1.hex);
+            const overGain = 2 ** (settings.exposureEv - 1.0);
+            return sampleFromLinearRgb(
+              srgbToLinear(sr1) * overGain,
+              srgbToLinear(sg1) * overGain,
+              srgbToLinear(sb1) * overGain,
+            );
+          })()
+        : rawShadow1;
     const shadow2 = shiftToneLightness(shadow1, sh2Drop, effectiveHueShift * 0.65, 1.05);
     const rimHighlight = buildRimHighlight(litBase, settings.rimHighlightPct, settings.rimKelvin);
 
@@ -1174,8 +1187,11 @@ export function scanAndParseStrictJson(
           const u1 = parseHex4(pos + 1);
           if (u1 < 0) return { ok: false, error: "不正な \\uXXXX エスケープです。" };
           pos += 5;
-          if (u1 < 0x20 || u1 === 0x7f) {
-            return { ok: false, error: "制御文字の \\uXXXX エスケープは許可されていません。" };
+          if (u1 < 0x20 || u1 === 0x7f || u1 === 0xfeff) {
+            return {
+              ok: false,
+              error: "制御文字または内部 BOM の \\uXXXX エスケープは許可されていません。",
+            };
           }
           if (u1 >= 0xd800 && u1 <= 0xdbff) {
             if (pos + 6 > len || src[pos] !== "\\" || src[pos + 1] !== "u") {
@@ -1474,7 +1490,7 @@ export function scanAndParseStrictJson(
 
 // Single-pass local path removal preserving https?://, v1.0, 1/2, #RRGGBB
 const LOCAL_PATH_SINGLE_PASS_RE =
-  /file:\/\/[^\s"'<>]*|\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._\\-]+|[A-Za-z]:\\(?:[^\s"'<>\\]+\\)*[^\s"'<>\\]*|(?<![A-Za-z0-9:/_.-])(?:\/(?:Users|home|tmp|var|etc|opt|private)\/[^\s"'<>]*)/gi;
+  /file:\/\/[^\s"'<>]*|\\\\[^\s"'<>\\]+\\[^\s"'<>]+|[A-Za-z]:\\(?:[^\s"'<>\\]+\\)*[^\s"'<>\\]*|(?<![A-Za-z0-9:/_.])(?:\/(?:Users|home|tmp|var|etc|opt|private)\/[^\s"'<>]*)/gi;
 
 export function stripLocalPathsSinglePass(text: string): string {
   return text.replace(LOCAL_PATH_SINGLE_PASS_RE, "[PATH]");
@@ -1743,6 +1759,46 @@ export function importLightingPackJson(
     }
     if (!seen.has("skin")) {
       return { ok: false, error: "必須パーツ「skin」が欠落しています。" };
+    }
+  }
+  if (Object.hasOwn(root, "audit")) {
+    if (!isRecord(root.audit)) {
+      return { ok: false, error: "audit フィールドはオブジェクト形式である必要があります。" };
+    }
+    const allowedAudit = new Set([
+      "status",
+      "minShadow1DeltaL",
+      "eyeContrastDeltaL",
+      "darkCrushCount",
+      "shadowBlowoutCount",
+      "skinHueDriftDeg",
+    ]);
+    for (const k of Object.keys(root.audit)) {
+      if (!allowedAudit.has(k)) {
+        return { ok: false, error: `audit に未知のキー「${k}」が含まれています。` };
+      }
+    }
+    if (
+      Object.hasOwn(root.audit, "status") &&
+      root.audit.status !== "pass" &&
+      root.audit.status !== "warn" &&
+      root.audit.status !== "fail"
+    ) {
+      return { ok: false, error: "audit.status の値が不正です。" };
+    }
+    for (const nk of [
+      "minShadow1DeltaL",
+      "eyeContrastDeltaL",
+      "darkCrushCount",
+      "shadowBlowoutCount",
+      "skinHueDriftDeg",
+    ]) {
+      if (
+        Object.hasOwn(root.audit, nk) &&
+        (typeof root.audit[nk] !== "number" || !Number.isFinite(root.audit[nk]))
+      ) {
+        return { ok: false, error: `audit.${nk} は有限な数値である必要があります。` };
+      }
     }
   }
   return cfgRes;

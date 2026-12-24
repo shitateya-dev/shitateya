@@ -839,8 +839,11 @@ export function CelSceneLightingStudioPanel({
 
   // Single exclusive role="alert": priority = topLevel/scope quarantine error > notice error
   // When healthy and no error notice, renders ZERO role="alert" elements (protects #1240 tests).
-  const alertText =
-    notice?.tone === "error" ? notice.text : isProtected ? snapshot.lastError : snapshot.lastError;
+  const alertText = isProtected
+    ? (snapshot.lastError ?? (notice?.tone === "error" ? notice.text : null))
+    : notice?.tone === "error"
+      ? notice.text
+      : snapshot.lastError;
   const statusText = notice?.tone === "status" ? notice.text : null;
 
   return (
@@ -1132,7 +1135,12 @@ export function CelSceneLightingStudioPanel({
                         }
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !isImeComposingKeyEvent(e) && !getEventRepeat(e)) {
+                        if (
+                          e.key === "Enter" &&
+                          !isImeComposingKeyEvent(e) &&
+                          !getEventRepeat(e) &&
+                          !hasModifier(e)
+                        ) {
                           handleHexCommit(spec.id);
                         }
                       }}
@@ -1160,7 +1168,14 @@ export function CelSceneLightingStudioPanel({
                     type="button"
                     data-testid={`cel-scene-lighting-fmt-${fmt}`}
                     aria-pressed={exportFormat === fmt}
-                    onClick={() => setExportFormat(fmt)}
+                    onKeyDown={guardButtonKeyDown}
+                    onKeyUp={clearBlockedKeyTarget}
+                    onBlur={clearBlockedKeyTarget}
+                    onPointerDown={clearBlockedKeyTarget}
+                    onClick={(e) => {
+                      if (consumeBlockedKeyClick(e.currentTarget)) return;
+                      setExportFormat(fmt);
+                    }}
                     className={exportFormat === fmt ? BTN_ACCENT : BTN_NEUTRAL}
                   >
                     {fmt.toUpperCase()}
@@ -1258,7 +1273,14 @@ export function CelSceneLightingStudioPanel({
               <button
                 type="button"
                 data-testid="cel-scene-lighting-confirm-cancel"
-                onClick={() => setConfirmAction(null)}
+                onKeyDown={guardButtonKeyDown}
+                onKeyUp={clearBlockedKeyTarget}
+                onBlur={clearBlockedKeyTarget}
+                onPointerDown={clearBlockedKeyTarget}
+                onClick={(e) => {
+                  if (consumeBlockedKeyClick(e.currentTarget)) return;
+                  setConfirmAction(null);
+                }}
                 className={BTN_NEUTRAL}
               >
                 キャンセル

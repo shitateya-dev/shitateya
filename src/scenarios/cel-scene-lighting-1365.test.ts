@@ -570,21 +570,26 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
       darkCrush.audit.issues.some((i) => i.code === "dark_crush" && i.severity === "fail"),
     ).toBe(true);
 
-    // (d) shadow_blowout only (pure white base + minimal drop so shadow1 stays > 98 L*)
+    // (d) shadow_blowout only (HDR overexposure > +1.0 EV blows out bright sclera shadow1 > 98 L*)
     const blowout = computeCelSceneLighting({
       presetId: "custom",
       settings: { ...basePreset, exposureEv: 1.5, ambientMixPct: 0, shadow1DepthPct: 5 },
       baseColors: { ...baseColors, sclera: "#FFFFFF" },
     });
-    // Verify high lightness shadow check triggers cleanly when L*(shadow1) > 98
     const scleraPart = blowout.parts.find((p) => p.id === "sclera");
     if (!scleraPart) throw new Error("missing sclera");
-    const scleraSh1L = scleraPart.shadow1.lab.l;
-    if (scleraSh1L > 98.0) {
-      expect(blowout.audit.shadowBlowoutCount).toBeGreaterThan(0);
-    } else {
-      // With 5% shadow drop (3.1 L*) from L*=100, shadow1 is ~96.9 < 98.0, confirming threshold precision
-      expect(blowout.audit.shadowBlowoutCount).toBe(0);
+    expect(scleraPart.shadow1.lab.l).toBeGreaterThan(98.0);
+    expect(blowout.audit.shadowBlowoutCount).toBeGreaterThan(0);
+    expect(
+      blowout.audit.issues.some((i) => i.code === "shadow_blowout" && i.severity === "fail"),
+    ).toBe(true);
+
+    // (e) S2.3 strict rim highlight ordering (L*(highlight) > L*(litBase) when rimHighlightPct > 0 on non-white parts)
+    const daylightRes = computeCelSceneLighting(createDefaultLightingConfig());
+    for (const part of daylightRes.parts) {
+      if (part.litBase.lab.l < 99.0) {
+        expect(part.rimHighlight.lab.l).toBeGreaterThan(part.litBase.lab.l);
+      }
     }
   });
 
@@ -637,6 +642,7 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
     ]) {
       expect(svg).not.toContain(forbidden);
     }
+    expect(svg).not.toMatch(/\son[a-z]+\s*=/i);
     expect(svg.startsWith("<svg ")).toBe(true);
     expect(svg.endsWith("</svg>")).toBe(true);
     expect(svg).toMatch(/fill="#[0-9A-F]{6}"/);
@@ -666,6 +672,7 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
     expect(scanAndParseStrictJson("\uFEFF").ok).toBe(false);
     expect(scanAndParseStrictJson('\uFEFF\uFEFF{"a":1}').ok).toBe(false);
     expect(scanAndParseStrictJson('{"a":"\uFEFF"}').ok).toBe(false);
+    expect(scanAndParseStrictJson('{"a":"\\uFEFF"}').ok).toBe(false);
 
     // UTF-8 1 MiB exact boundary (before BOM strip)
     const prefix = '\uFEFF"';
@@ -736,6 +743,22 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
     outRange.settings.shadow1DepthPct = 99;
     expect(importLightingPackJson(JSON.stringify(outRange)).ok).toBe(false);
 
+    // Strict HEX rejects leading/trailing spaces & control chars (no trim)
+    for (const badHex of ["\t#F4C9AA", "\n#F4C9AA", "#F4C9AA\r", " #F4C9AA "]) {
+      const badHexObj = structuredClone(validObj);
+      badHexObj.baseColors.skin = badHex;
+      expect(importLightingPackJson(JSON.stringify(badHexObj)).ok).toBe(false);
+    }
+
+    // Invalid audit field rejected
+    const badAudit = structuredClone(validObj);
+    badAudit.audit = "garbage";
+    expect(importLightingPackJson(JSON.stringify(badAudit)).ok).toBe(false);
+
+    // Local path regex handles -/Users/... and non-ASCII UNC paths
+    expect(stripLocalPathsSinglePass("-/Users/alice/x.png")).toBe("-[PATH]");
+    expect(stripLocalPathsSinglePass("\\\\サーバー\\共有\\ファイル.png")).toBe("[PATH]");
+
     // Check parts length
     expect(CEL_LIGHTING_PART_IDS.length).toBe(6);
   });
@@ -750,8 +773,11 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
     expect(encodeLightingScopeKey("__quarantined")).toBe("p:__quarantined");
     expect(encodeLightingScopeKey("p:foo")).not.toBe(encodeLightingScopeKey("foo"));
 
-    // Unhydrated guard blocks mutations
+    // Unhydrated guard blocks mutations, undo, redo, clear
     expect(commitLightingConfig("p1", createDefaultLightingConfig()).ok).toBe(false);
+    expect(undoLightingConfig("p1").ok).toBe(false);
+    expect(redoLightingConfig("p1").ok).toBe(false);
+    expect(clearScopeQuarantine("p1").ok).toBe(false);
     expect(clearTopLevelCorruption().ok).toBe(false);
 
     // Hydrate performs ZERO writes/removals
@@ -869,8 +895,84 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
     expect(memStorage.data.get(CEL_LIGHTING_STORAGE_KEY)).toBe("{corrupt_top_level");
     expect(memStorage.data.get(CEL_LIGHTING_QUARANTINE_KEY)).toBe("{corrupt_q");
 
-    // 4 MiB storage cap check
-    expect(CEL_LIGHTING_STORAGE_MAX_BYTES).toBe(4_194_304);
+    // clearTopLevelCorruption partial single-key removeItem failure rolls back ALL 5 items
+    __resetLightingStoreForTests(false);
+    memStorage.data.clear();
+    memStorage.data.set(CEL_LIGHTING_STORAGE_KEY, "{corrupt_top_level");
+    memStorage.data.set(CEL_LIGHTING_QUARANTINE_KEY, "{corrupt_q");
+    hydrateLightingFromStorage();
+    const prevErrPartial = getLightingSnapshot("default").lastError;
+    const origRemovePartial = memStorage.removeItem.bind(memStorage);
+    memStorage.removeItem = (k: string) => {
+      if (k === CEL_LIGHTING_QUARANTINE_KEY) throw new Error("partial remove failure");
+      memStorage.data.delete(k);
+    };
+    const partialFail = clearTopLevelCorruption();
+    memStorage.removeItem = origRemovePartial;
+    expect(partialFail.ok).toBe(false);
+    expect(getLightingSnapshot("default").topLevelCorrupted).toBe(true);
+    expect(getLightingSnapshot("default").lastError).toBe(prevErrPartial);
+    expect(memStorage.data.get(CEL_LIGHTING_STORAGE_KEY)).toBe("{corrupt_top_level");
+    expect(memStorage.data.get(CEL_LIGHTING_QUARANTINE_KEY)).toBe("{corrupt_q");
+
+    // commit/undo/redo/clearScopeQuarantine write failure rolls back cleanly
+    __resetLightingStoreForTests(false);
+    memStorage.data.clear();
+    hydrateLightingFromStorage();
+    expect(commitLightingConfig("rb", sunsetCfg).ok).toBe(true);
+    const origSetRb = memStorage.setItem.bind(memStorage);
+    memStorage.setItem = () => {
+      throw new Error("quota");
+    };
+    const commitFail = commitLightingConfig("rb", custom);
+    memStorage.setItem = origSetRb;
+    expect(commitFail.ok).toBe(false);
+    expect(getLightingSnapshot("rb").config.presetId).toBe("golden_sunset");
+    expect(getLightingSnapshot("rb").undoCount).toBe(1);
+    memStorage.setItem = () => {
+      throw new Error("quota");
+    };
+    expect(undoLightingConfig("rb").ok).toBe(false);
+    memStorage.setItem = origSetRb;
+    expect(getLightingSnapshot("rb").config.presetId).toBe("golden_sunset");
+    expect(undoLightingConfig("rb").ok).toBe(true);
+    memStorage.setItem = () => {
+      throw new Error("quota");
+    };
+    expect(redoLightingConfig("rb").ok).toBe(false);
+    memStorage.setItem = origSetRb;
+    expect(getLightingSnapshot("rb").redoCount).toBe(1);
+
+    // Combined 4 MiB storage cap: rejects before writing & rolls back cleanly
+    __resetLightingStoreForTests(false);
+    memStorage.data.clear();
+    const hugeNormal = JSON.stringify({
+      format: CEL_LIGHTING_FORMAT,
+      version: CEL_LIGHTING_SCHEMA_VERSION,
+      entries: [[encodeLightingScopeKey("big"), { config: custom, undoStack: [], redoStack: [] }]],
+    });
+    const padQ = "あ".repeat(
+      Math.floor((CEL_LIGHTING_STORAGE_MAX_BYTES - Buffer.byteLength(hugeNormal, "utf8")) / 3) +
+        200,
+    );
+    memStorage.data.set(CEL_LIGHTING_STORAGE_KEY, hugeNormal);
+    memStorage.data.set(
+      CEL_LIGHTING_QUARANTINE_KEY,
+      JSON.stringify({
+        format: `${CEL_LIGHTING_FORMAT}.quarantine`,
+        version: CEL_LIGHTING_SCHEMA_VERSION,
+        topLevelCorruptRaw: null,
+        entries: [
+          [encodeLightingScopeKey("qbig"), { __quarantined: true, rawPayload: padQ, reason: "r" }],
+        ],
+      }),
+    );
+    hydrateLightingFromStorage();
+    const callsBeforeCap = memStorage.setCalls;
+    const capRes = commitLightingConfig("big", sunsetCfg);
+    expect(capRes.ok).toBe(false);
+    expect(memStorage.setCalls).toBe(callsBeforeCap); // Pre-write rejected: zero setItem calls
+    expect(getLightingSnapshot("big").config.presetId).toBe("daylight_normal");
   });
 
   it("S6: 折りたたみゼロ書込・健全時 alert 0 件・隔離バナー常時可視（disabled=true含む）・WeakSet・LIFO Escape・FileReader世代・Blob 3点検証・StrictMode", async () => {
@@ -930,7 +1032,8 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
       harness.container.querySelector('[data-testid="cel-scene-lighting-confirm-modal"]'),
     ).toBeNull();
 
-    // Open confirm modal again & double-click OK in same tick
+    // Open confirm modal again & double-click OK in same tick -> undoCount increments EXACTLY once
+    const undoBeforeReset = getLightingSnapshot("ui-test").undoCount;
     await act(async () => {
       harness?.container.querySelector('[data-testid="cel-scene-lighting-reset-btn"]')?.click();
     });
@@ -942,27 +1045,129 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
       okBtn?.click();
     });
     expect(getLightingSnapshot("ui-test").config.presetId).toBe("daylight_normal");
+    expect(getLightingSnapshot("ui-test").undoCount).toBe(undoBeforeReset + 1);
 
-    // Blob 3-point validation: invalid URL calls neither click() nor revokeObjectURL()
+    // Failed confirm action releases WeakSet lock so user can retry cleanly
+    await act(async () => {
+      harness?.container
+        .querySelector('[data-testid="cel-scene-lighting-sample-golden_sunset"]')
+        ?.click();
+    });
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-scene-lighting-reset-btn"]')?.click();
+    });
+    const origSetModal = memStorage.setItem.bind(memStorage);
+    memStorage.setItem = () => {
+      throw new Error("quota");
+    };
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-scene-lighting-confirm-ok"]')?.click();
+    });
+    memStorage.setItem = origSetModal;
+    expect(getLightingSnapshot("ui-test").config.presetId).toBe("golden_sunset");
+    expect(
+      harness.container.querySelector('[data-testid="cel-scene-lighting-confirm-modal"]'),
+    ).not.toBeNull();
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-scene-lighting-confirm-ok"]')?.click();
+    });
+    expect(getLightingSnapshot("ui-test").config.presetId).toBe("daylight_normal");
+
+    // Open confirm modal while enabled, then disable=true -> OK button blocked
+    await act(async () => {
+      harness?.container
+        .querySelector('[data-testid="cel-scene-lighting-sample-midnight_moonlight"]')
+        ?.click();
+    });
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-scene-lighting-reset-btn"]')?.click();
+    });
+    await act(async () => {
+      harness?.root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(CelSceneLightingStudioPanel, { projectId: "ui-test", disabled: true }),
+        ),
+      );
+    });
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-scene-lighting-confirm-ok"]')?.click();
+    });
+    expect(getLightingSnapshot("ui-test").config.presetId).toBe("midnight_moonlight");
+    await act(async () => {
+      harness?.root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(CelSceneLightingStudioPanel, { projectId: "ui-test", disabled: false }),
+        ),
+      );
+    });
+    await act(async () => {
+      harness?.container
+        .querySelector('[data-testid="cel-scene-lighting-confirm-cancel"]')
+        ?.click();
+    });
+
+    // Button guard: IME / repeat / modifier leave defaultPrevented===false & block click until pointerdown/keyup/blur clears
+    const fmtCsvBtn = harness.container.querySelector('[data-testid="cel-scene-lighting-fmt-csv"]');
+    if (!fmtCsvBtn) throw new Error("missing fmt csv btn");
+    const imeEv = {
+      type: "keydown",
+      key: "Enter",
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+      defaultPrevented: false,
+    };
+    await act(async () => {
+      fmtCsvBtn.dispatchEvent(imeEv);
+    });
+    expect(imeEv.defaultPrevented).toBe(false);
+    await act(async () => {
+      fmtCsvBtn.click(); // blocked
+    });
+    expect(fmtCsvBtn.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => {
+      fmtCsvBtn.dispatchEvent({ type: "pointerdown", bubbles: true });
+      fmtCsvBtn.click(); // cleared -> succeeds
+    });
+    expect(fmtCsvBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Blob 3-point validation: invalid URLs call neither click() nor revokeObjectURL()
     let clicked = false;
     harness.doc.onClickHook = (el) => {
       if (el.tagName === "A") clicked = true;
     };
-    const revokeSpy = vi.fn();
-    vi.stubGlobal("URL", {
-      ...URL,
-      createObjectURL: () => "javascript:alert(1)",
-      revokeObjectURL: revokeSpy,
-    });
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const createSpy = vi.spyOn(URL, "createObjectURL");
+    for (const badUrl of [
+      "javascript:alert(1)",
+      "http://example.com/a",
+      "blob:bad url",
+      "blob:ok\u0007",
+    ]) {
+      createSpy.mockReturnValue(badUrl);
+      await act(async () => {
+        harness?.container
+          .querySelector('[data-testid="cel-scene-lighting-download-btn"]')
+          ?.click();
+      });
+      expect(clicked).toBe(false);
+      expect(revokeSpy).not.toHaveBeenCalled();
+      expect(harness.container.querySelectorAll('[role="alert"]').length).toBe(1);
+    }
+    // click() throws -> finally schedules revoke and unmount cleans it up
+    createSpy.mockReturnValue("blob:null/test-valid-1");
+    harness.doc.onClickHook = (el) => {
+      if (el.tagName === "A") throw new Error("click boom");
+    };
     await act(async () => {
       harness?.container.querySelector('[data-testid="cel-scene-lighting-download-btn"]')?.click();
     });
-    expect(clicked).toBe(false);
-    expect(revokeSpy).not.toHaveBeenCalled();
     expect(harness.container.querySelectorAll('[role="alert"]').length).toBe(1);
-    vi.unstubAllGlobals();
-
-    // FileReader generation token / abort test
+    // Keep URL stubbed until unmount check below verifies pending blob cleanup
     const readers: Array<{
       abort: () => void;
       onload: (() => void) | null;
@@ -988,7 +1193,7 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
       '[data-testid="cel-scene-lighting-import-input"]',
     );
     if (!inputEl) throw new Error("missing import input");
-    // Trigger valid-size read #1, then 0B read #2 -> #1 must be aborted first
+    // #1 valid-size -> #2 0B aborts #1
     inputEl.files = [new File(["{}"], "a.json", { type: "application/json" })];
     await act(async () => {
       inputEl.dispatchEvent({ type: "change", bubbles: true });
@@ -999,9 +1204,46 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
       inputEl.dispatchEvent({ type: "change", bubbles: true });
     });
     expect(readers[0].abort).toHaveBeenCalledTimes(1);
-    vi.unstubAllGlobals();
 
-    // Quarantine banner always visible even when collapsed AND disabled=true
+    // #3 valid-size -> #4 >1MiB aborts #3
+    inputEl.files = [new File(["{}"], "b.json", { type: "application/json" })];
+    await act(async () => {
+      inputEl.dispatchEvent({ type: "change", bubbles: true });
+    });
+    expect(readers.length).toBe(2);
+    const bigFile = new File(["x"], "huge.json", { type: "application/json" });
+    Object.defineProperty(bigFile, "size", { value: CEL_LIGHTING_SINGLE_MAX_BYTES + 1 });
+    inputEl.files = [bigFile];
+    await act(async () => {
+      inputEl.dispatchEvent({ type: "change", bubbles: true });
+    });
+    expect(readers[1].abort).toHaveBeenCalledTimes(1);
+
+    // Stale onload from #3 with valid preset JSON must be discarded
+    const sunsetJson = exportLightingJson(
+      computeCelSceneLighting({
+        presetId: "golden_sunset",
+        settings: { ...CEL_LIGHTING_PRESETS[1].settings },
+        baseColors: createDefaultBaseColors(),
+      }),
+    );
+    readers[1].result = sunsetJson;
+    await act(async () => {
+      readers[1].onload?.();
+    });
+    expect(getLightingSnapshot("ui-test").config.presetId).toBe("midnight_moonlight");
+
+    // Non-string result rejected with alert
+    inputEl.files = [new File(["{}"], "c.json", { type: "application/json" })];
+    await act(async () => {
+      inputEl.dispatchEvent({ type: "change", bubbles: true });
+    });
+    readers[2].result = new ArrayBuffer(4);
+    await act(async () => {
+      readers[2].onload?.();
+    });
+    expect(harness.container.querySelectorAll('[role="alert"]').length).toBe(1);
+    // FileReader cleaned up; URL remains stubbed until unmount check below
     __resetLightingStoreForTests(false);
     memStorage.data.set(CEL_LIGHTING_STORAGE_KEY, "{corrupt!");
     hydrateLightingFromStorage();
@@ -1019,6 +1261,11 @@ describe("Issue #1365 環境光カラーモデル＆影生成スタジオ シナ
       harness.container.querySelector('[data-testid="cel-scene-lighting-quarantine-clear-btn"]')
         ?.disabled,
     ).toBe(true);
+    // Unmount cleans up pending blob timer & revokes valid blob URL
+    harness.cleanup();
+    harness = null;
+    expect(revokeSpy).toHaveBeenCalledWith("blob:null/test-valid-1");
+    vi.unstubAllGlobals();
   });
 
   it("S7: テーマトークン準拠・禁止クラスゼロ・window.addEventListener('keydown') ゼロ静的監査", () => {
