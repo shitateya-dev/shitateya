@@ -189,23 +189,42 @@ fn s1_energy_conservation_and_axis_monotonicity() {
         }
     }
 
-    // Real-waveform RMS confirmation for L/R pan_x on Stereo 2.0.
+    // Real-waveform RMS confirmation for L/R pan_x on Stereo 2.0, Surround 5.1, and Atmos 7.1.4.
     let probe = sine_mono(1_000.0, 0.05, 0.5, SR);
-    let mut prev_rms_l = f64::INFINITY;
-    let mut prev_rms_r = -1.0_f64;
-    for &x in &[-1.0, 0.0, 1.0] {
-        let cfg = SpatialPannerConfig {
-            layout: SpatialChannelLayout::Stereo2_0,
-            pan_x: x,
-            ..Default::default()
-        };
-        let res = render_spatial_surround(&probe, SR, &cfg).unwrap();
-        let rl = channel_rms(&res.samples, 2, 0, 0);
-        let rr = channel_rms(&res.samples, 2, 1, 0);
-        assert!(rl < prev_rms_l);
-        assert!(rr > prev_rms_r);
-        prev_rms_l = rl;
-        prev_rms_r = rr;
+    for &(layout, div, l_ch, r_ch) in &[
+        (SpatialChannelLayout::Stereo2_0, 1.0, 0usize, 1usize),
+        (SpatialChannelLayout::Surround5_1, 0.0, 0usize, 1usize),
+        (SpatialChannelLayout::Atmos7_1_4, 0.0, 0usize, 1usize),
+    ] {
+        let chs = layout.channel_count();
+        let mut prev_rms_l = f64::INFINITY;
+        let mut prev_rms_r = -1.0_f64;
+        for &x in &[-1.0, 0.0, 1.0] {
+            let cfg = SpatialPannerConfig {
+                layout,
+                pan_x: x,
+                pan_y: 1.0,
+                center_divergence: div,
+                ..Default::default()
+            };
+            let res = render_spatial_surround(&probe, SR, &cfg).unwrap();
+            let rl = channel_rms(&res.samples, chs, l_ch, 0);
+            let rr = channel_rms(&res.samples, chs, r_ch, 0);
+            assert!(
+                rl <= prev_rms_l + 1e-12,
+                "RMS L not non-increasing for {layout:?} x={x}: {rl} > {prev_rms_l}"
+            );
+            assert!(
+                rr + 1e-12 >= prev_rms_r,
+                "RMS R not non-decreasing for {layout:?} x={x}: {rr} < {prev_rms_r}"
+            );
+            if layout == SpatialChannelLayout::Stereo2_0 {
+                assert!(rl < prev_rms_l);
+                assert!(rr > prev_rms_r);
+            }
+            prev_rms_l = rl;
+            prev_rms_r = rr;
+        }
     }
 
     // Front-back pan_y monotonicity on 5.1 / 7.1.4 and invariance on 2.0.
@@ -485,19 +504,23 @@ fn s2_five_trajectories_smooth_sample_accurate_and_checkpoints() {
             }
         }
         if traj == SpatialTrajectory::FlybyFrontToRear {
-            let frame_top = |fi: usize| -> f64 {
+            let frame_energy = |fi: usize, idxs: &[usize]| -> f64 {
                 let f = &res.samples[fi * ch_count..(fi + 1) * ch_count];
-                [8, 9, 10, 11]
-                    .iter()
-                    .map(|&i| (f64::from(f[i]) / 0.5).powi(2))
-                    .sum()
+                idxs.iter().map(|&i| (f64::from(f[i]) / 0.5).powi(2)).sum()
             };
-            let top_start = frame_top(0);
-            let top_mid = frame_top((frames - 1) / 2);
-            let top_end = frame_top(frames - 1);
-            assert!(top_start <= 1e-5);
-            assert!(top_mid > 0.99);
-            assert!(top_end <= 1e-5);
+            let top_idxs = &[8, 9, 10, 11];
+            let front_floor_idxs = &[0, 1, 2];
+            let rear_floor_idxs = &[6, 7];
+            let f_start = 0;
+            let f_mid = (frames - 1) / 2;
+            let f_end = frames - 1;
+            assert!(frame_energy(f_start, top_idxs) <= 1e-5);
+            assert!(frame_energy(f_start, front_floor_idxs) > 0.99);
+            assert!(frame_energy(f_start, rear_floor_idxs) <= 1e-5);
+            assert!(frame_energy(f_mid, top_idxs) > 0.99);
+            assert!(frame_energy(f_end, top_idxs) <= 1e-5);
+            assert!(frame_energy(f_end, rear_floor_idxs) > 0.99);
+            assert!(frame_energy(f_end, front_floor_idxs) <= 1e-5);
         }
         if traj == SpatialTrajectory::LrPendulum {
             let f0 = &res.samples[0..ch_count];
@@ -506,13 +529,28 @@ fn s2_five_trajectories_smooth_sample_accurate_and_checkpoints() {
             let f100 = &res.samples[(frames - 1) * ch_count..frames * ch_count];
             let el0: f64 = [0, 4, 6, 8, 10]
                 .iter()
-                .map(|&i| f64::from(f0[i]).powi(2))
+                .map(|&i| (f64::from(f0[i]) / 0.5).powi(2))
+                .sum();
+            let er0: f64 = [1, 5, 7, 9, 11]
+                .iter()
+                .map(|&i| (f64::from(f0[i]) / 0.5).powi(2))
+                .sum();
+            let el50: f64 = [0, 4, 6, 8, 10]
+                .iter()
+                .map(|&i| (f64::from(f50[i]) / 0.5).powi(2))
                 .sum();
             let er50: f64 = [1, 5, 7, 9, 11]
                 .iter()
-                .map(|&i| f64::from(f50[i]).powi(2))
+                .map(|&i| (f64::from(f50[i]) / 0.5).powi(2))
                 .sum();
-            assert!(el0 > 0.0 && er50 > 0.0);
+            assert!(
+                el0 > er0 && er0 <= 1e-5,
+                "LrPendulum t=0 must be hard left: L={el0}, R={er0}"
+            );
+            assert!(
+                er50 > el50 && el50 <= 1e-5,
+                "LrPendulum t=0.5 must be hard right: L={el50}, R={er50}"
+            );
             for (a, b) in f0.iter().zip(f100.iter()) {
                 assert!((a - b).abs() <= 1e-6);
             }
@@ -911,6 +949,45 @@ fn s5_binaural_itd_ild_symmetry_validation_and_determinism() {
         b_elev.report.peak_itd_ms,
         b_right.report.peak_itd_ms
     );
+    let elev_peak_l = peak_idx(&b_elev.samples, 0);
+    assert!(
+        elev_peak_l < r_peak_l,
+        "elevation z=1 waveform left-ear delay must shorten ({elev_peak_l} vs {r_peak_l})"
+    );
+
+    // 3b. Continuous head-shadow alpha across theta = 0 at 192 kHz / 15 kHz (regression for B1).
+    let s15k_192 = sine_mono(15_000.0, 0.01, 0.5, 192_000);
+    let b_c192 = render_binaural_spatial(
+        &s15k_192,
+        192_000,
+        &SpatialPannerConfig {
+            pan_x: 0.0,
+            pan_y: 0.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let b_tiny_192 = render_binaural_spatial(
+        &s15k_192,
+        192_000,
+        &SpatialPannerConfig {
+            pan_x: 1e-9,
+            pan_y: 0.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let max_zero_cross_diff = b_c192
+        .samples
+        .iter()
+        .zip(b_tiny_192.samples.iter())
+        .map(|(&a, &b)| (f64::from(a) - f64::from(b)).abs())
+        .fold(0.0_f64, f64::max);
+    println!("[S5] 192kHz/15kHz pan_x=0 vs 1e-9 max_diff={max_zero_cross_diff:.3e}");
+    assert!(
+        max_zero_cross_diff <= 1e-5,
+        "discontinuity crossing pan_x=0 at 192 kHz / 15 kHz: {max_zero_cross_diff}"
+    );
 
     // 4. LrPendulum crossing pan_x=0 stays smooth without clicks.
     let freq = 440.0_f64;
@@ -946,6 +1023,7 @@ fn s5_binaural_itd_ild_symmetry_validation_and_determinism() {
     assert!(render_spatial_surround(&[0.1], 192_000, &right_cfg).is_ok());
     assert!(render_spatial_surround(&[], SR, &right_cfg).is_err());
     assert!(render_spatial_surround(&[f32::NAN], SR, &right_cfg).is_err());
+    assert!(render_spatial_surround(&[-f32::NAN], SR, &right_cfg).is_err());
     assert!(render_spatial_surround(&[f32::INFINITY], SR, &right_cfg).is_err());
     assert!(render_spatial_surround(
         &[0.1],
@@ -974,20 +1052,34 @@ fn s5_binaural_itd_ild_symmetry_validation_and_determinism() {
         }
     )
     .is_err());
+    assert!(folddown_to_stereo_and_mono(&[], SpatialChannelLayout::Stereo2_0, SR).is_err());
     assert!(folddown_to_stereo_and_mono(&[0.1; 5], SpatialChannelLayout::Surround5_1, SR).is_err());
     assert!(
         folddown_to_stereo_and_mono(&[f32::NAN; 2], SpatialChannelLayout::Stereo2_0, SR).is_err()
     );
+    assert!(
+        folddown_to_stereo_and_mono(&[-f32::NAN; 2], SpatialChannelLayout::Stereo2_0, SR).is_err()
+    );
     assert!(validate_spatial_budget(usize::MAX, 12).is_err());
     assert!(validate_spatial_budget(MAX_SPATIAL_OUTPUT_SAMPLES / 12 + 1, 12).is_err());
     assert!(render_binaural_spatial(&[f32::NEG_INFINITY], SR, &right_cfg).is_err());
+    assert!(render_binaural_spatial(&[-f32::NAN], SR, &right_cfg).is_err());
 
-    // Silence with mixed +0.0 / -0.0 produces zero -0.0 bits.
+    // Silence with mixed +0.0 / -0.0 produces zero -0.0 bits in both samples and reports.
     let mixed_zero = vec![0.0_f32, -0.0_f32, 0.0_f32, -0.0_f32];
     let z_sp = render_spatial_surround(&mixed_zero, SR, &right_cfg).unwrap();
     let z_bi = render_binaural_spatial(&mixed_zero, SR, &right_cfg).unwrap();
     assert_no_neg_zero_f32(&z_sp.samples, "S5/zero_spatial");
     assert_no_neg_zero_f32(&z_bi.samples, "S5/zero_binaural");
+    assert_no_neg_zero_f64(z_sp.report.lfe_crossover_hz, "S5/z_sp.lfe_crossover_hz");
+    assert_no_neg_zero_f64(z_sp.report.lfe_send_db, "S5/z_sp.lfe_send_db");
+    assert_no_neg_zero_f64(z_sp.report.lfe_peak_linear, "S5/z_sp.lfe_peak_linear");
+    assert_no_neg_zero_f64(z_sp.report.peak_linear, "S5/z_sp.peak_linear");
+    assert_no_neg_zero_f64(z_bi.report.left_rms, "S5/z_bi.left_rms");
+    assert_no_neg_zero_f64(z_bi.report.right_rms, "S5/z_bi.right_rms");
+    assert_no_neg_zero_f64(z_bi.report.left_peak_linear, "S5/z_bi.left_peak_linear");
+    assert_no_neg_zero_f64(z_bi.report.right_peak_linear, "S5/z_bi.right_peak_linear");
+    assert_no_neg_zero_f64(z_bi.report.peak_itd_ms, "S5/z_bi.peak_itd_ms");
 
     // Bit-for-bit determinism across repeated executions.
     let det_sp_1 = render_spatial_surround(

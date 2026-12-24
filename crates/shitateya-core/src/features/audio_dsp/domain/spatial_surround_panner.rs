@@ -643,7 +643,9 @@ pub fn render_binaural_spatial(
             (0.0, 0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2, 1.0, 1.0)
         } else {
             let fc = f_high * (log_ratio * amt).exp();
-            let shadow_alpha = (1.0 - (-2.0 * PI * fc / sr).exp()).clamp(0.0, 1.0);
+            let raw_alpha = (1.0 - (-2.0 * PI * fc / sr).exp()).clamp(0.0, 1.0);
+            // Blend continuously toward 1.0 as amt -> 0 so crossing theta = 0 never jumps.
+            let shadow_alpha = (1.0 - amt * (1.0 - raw_alpha)).clamp(0.0, 1.0);
             if theta > 0.0 {
                 // Sound on the right: right ear near/unfiltered, left ear delayed/shadowed.
                 (itd_samples, 0.0, g_far, g_near, shadow_alpha, 1.0)
