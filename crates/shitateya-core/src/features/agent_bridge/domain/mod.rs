@@ -1114,7 +1114,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "fps": { "type": "integer" },
                     "mix_preset": { "type": "string", "enum": ["full_mix", "music_only", "voice_only"] },
                     "include_subtitles": { "type": "boolean", "default": true },
-                    "quality": { "type": "string", "enum": ["social_high", "balanced", "draft"], "default": "social_high", "description": "social_high = x264 slow CRF 17 (SNS upload), balanced = medium CRF 21, draft = veryfast CRF 26 (quick check)" },
+                    "quality": { "type": "string", "enum": ["social_high", "balanced", "draft", "master"], "default": "social_high", "description": "social_high = x264 slow CRF 17 (SNS upload), balanced = medium CRF 21, draft = veryfast CRF 26 (quick check), master = slow CRF 14 (archive)" },
                     "crf": { "type": "integer", "minimum": 0, "maximum": 51, "description": "Overrides the CRF chosen by quality (lower = finer)" },
                     "encoder_preset": { "type": "string", "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"], "description": "Overrides the x264 speed chosen by quality" },
                     "video_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 200000, "description": "Use a bitrate cap instead of CRF; the average video bitrate stays at or below this value" },

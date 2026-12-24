@@ -14,7 +14,7 @@
 
 | 項目 | 受け付ける値 | 既定 |
 | :--- | :--- | :--- |
-| 画質 `quality` | `social_high`（SNS 投稿向けの高画質）/ `balanced` / `draft`（急ぎの確認用） | `social_high` |
+| 画質 `quality` | `social_high`（SNS 投稿向けの高画質）/ `balanced` / `draft`（急ぎの確認用） / `master`（保存用） | `social_high` |
 | 圧縮の細かさ `crf` | 整数 0〜51（画質の名前より優先） | 画質の名前で決まる |
 | 書き出し速度 `encoder_preset` | `ultrafast` `superfast` `veryfast` `faster` `fast` `medium` `slow` `slower` `veryslow`（画質の名前より優先） | 画質の名前で決まる |
 | 目標ビットレート `video_bitrate_kbps` | 整数 100〜200000。指定すると圧縮の細かさの代わりに使い、映像の平均がこの値を超えないように書き出す | なし |
