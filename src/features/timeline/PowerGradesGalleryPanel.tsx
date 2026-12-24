@@ -310,6 +310,7 @@ export function PowerGradesGalleryPanel({
       return;
     }
     if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+      setLocalFeedback(null);
       setLocalError("この環境ではクリップボードへのコピーに対応していません。");
       return;
     }
@@ -323,6 +324,7 @@ export function PowerGradesGalleryPanel({
       );
     } catch {
       if (!mountedRef.current || scopeEpochRef.current !== startEpoch) return;
+      setLocalFeedback(null);
       setLocalError("クリップボードへのコピーに失敗しました。");
     }
   };

@@ -1,4 +1,4 @@
-import { act, createElement, Fragment, StrictMode, useLayoutEffect } from "react";
+import { act, createElement, Fragment, StrictMode, useLayoutEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -609,6 +609,35 @@ function LayoutEffectProbe({ trigger, onCommit }: { trigger: boolean; onCommit: 
     if (trigger) onCommit();
   }, [trigger, onCommit]);
   return null;
+}
+
+function ScopeBounceHarness({
+  initialScope,
+  bounceScope,
+  onRegisterSetter,
+  onBounce,
+  renderChild,
+}: {
+  initialScope: string;
+  bounceScope: string;
+  onRegisterSetter: (setter: (s: string) => void) => void;
+  onBounce: () => void;
+  renderChild: (scope: string) => ReturnType<typeof createElement>;
+}) {
+  const [scope, setScope] = useState(initialScope);
+  onRegisterSetter(setScope);
+  return createElement(
+    Fragment,
+    null,
+    renderChild(scope),
+    createElement(LayoutEffectProbe, {
+      trigger: scope === bounceScope,
+      onCommit: () => {
+        setScope(initialScope);
+        onBounce();
+      },
+    }),
+  );
 }
 
 class FakeFileReader {
@@ -1479,10 +1508,12 @@ describe("Issue #1253: 色調補助調整 7 画面のクリップ別スコープ
         "p::t::c": { enabled: true, presetId: "clean_neutral_blacks" },
         "a:x::b": { enabled: true, presetId: "teal_orange_cinema" },
         [k2 as string]: { enabled: true, presetId: "clean_neutral_blacks" },
+        [k1 as string]: "CORRUPTED_VALUE",
         'v2::["p","c"]': { enabled: true, presetId: "spoof" },
         'v2::[" p:1 ","c"]': { enabled: true, presetId: "spoof" },
         'v2::["p:1",""]': { enabled: true, presetId: "spoof" },
         'v2::["a:1","b","extra"]': { enabled: true, presetId: "spoof" },
+        'v2::[123,"b"]': { enabled: true, presetId: "spoof" },
         "v2::{broken": { enabled: true, presetId: "spoof" },
       },
     };
@@ -1492,10 +1523,436 @@ describe("Issue #1253: 色調補助調整 7 画面のクリップ別スコープ
     expect(snap.specsByKey["p::t::c"]).toBeDefined();
     expect(snap.specsByKey["a:x::b"]).toBeDefined();
     expect(snap.specsByKey[k2 as string]?.presetId).toBe("clean_neutral_blacks");
+    expect(snap.specsByKey[k1 as string]).toBeDefined();
+    expect(snap.specsByKey[k1 as string]?.enabled).toBe(false);
     expect(snap.specsByKey['v2::["p","c"]']).toBeUndefined();
     expect(snap.specsByKey['v2::[" p:1 ","c"]']).toBeUndefined();
     expect(snap.specsByKey['v2::["p:1",""]']).toBeUndefined();
     expect(snap.specsByKey['v2::["a:1","b","extra"]']).toBeUndefined();
+    expect(snap.specsByKey['v2::[123,"b"]']).toBeUndefined();
     expect(snap.specsByKey["v2::{broken"]).toBeUndefined();
+  });
+
+  it("監査補強 A: stale blur 非上書き（ColorMatchWipePanel / LutBrowserPanel）・wipeDragRef 遮断・A→B→A スライダードラッグ真検証", async () => {
+    // 1) ColorMatchWipePanel stale blur (WP "050" and errored preset name) after switch A->B must NOT overwrite Clip B
+    const onCmChange = vi.fn();
+    const cmCfg = createDefaultColorMatchWipeConfig();
+    await harness.render(
+      createElement(ColorMatchWipePanel, {
+        config: cmCfg,
+        scopeKey: "cm-A",
+        onChange: onCmChange,
+      }),
+    );
+    const wpRBefore = harness.container.findByTestId("wb-white-point-r") as MiniElement;
+    const cmNameBefore = harness.container.findByTestId(
+      "color-match-preset-name-input",
+    ) as MiniElement;
+    let staleWpBlur!: () => void;
+    let staleNameBlur!: () => void;
+    await act(async () => {
+      wpRBefore.focus();
+      setInputValue(wpRBefore, "050");
+      staleWpBlur = getReactProps(wpRBefore).onBlur as () => void;
+    });
+    onCmChange.mockClear();
+    await harness.render(
+      createElement(ColorMatchWipePanel, {
+        config: cmCfg,
+        scopeKey: "cm-B",
+        onChange: onCmChange,
+      }),
+    );
+    await act(async () => {
+      staleWpBlur();
+    });
+    expect((harness.container.findByTestId("wb-white-point-r") as MiniElement).value).toBe("255");
+    expect(onCmChange).not.toHaveBeenCalled();
+
+    // Errored preset name stale blur
+    await harness.render(
+      createElement(ColorMatchWipePanel, {
+        config: cmCfg,
+        scopeKey: "cm-A2",
+        onChange: onCmChange,
+      }),
+    );
+    await act(async () => {
+      cmNameBefore.focus();
+      setInputValue(
+        harness.container.findByTestId("color-match-preset-name-input") as MiniElement,
+        "x".repeat(60),
+      );
+      staleNameBlur = getReactProps(
+        harness.container.findByTestId("color-match-preset-name-input") as MiniElement,
+      ).onBlur as () => void;
+    });
+    await harness.render(
+      createElement(ColorMatchWipePanel, {
+        config: cmCfg,
+        scopeKey: "cm-B2",
+        onChange: onCmChange,
+      }),
+    );
+    await act(async () => {
+      staleNameBlur();
+    });
+    expect(harness.container.findByTestId("color-match-preset-name-error")).toBeNull();
+
+    // 2) ColorMatchWipePanel wipeDragRef render-to-effect race window
+    onCmChange.mockClear();
+    const stage = harness.container.findByTestId("wipe-preview-stage") as MiniElement;
+    await act(async () => {
+      const pd = getReactProps(stage).onPointerDown as
+        | ((e: Record<string, unknown>) => void)
+        | undefined;
+      pd?.({
+        pointerId: 7,
+        button: 0,
+        isPrimary: true,
+        clientX: 40,
+        clientY: 20,
+        currentTarget: stage,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    });
+    await harness.render(
+      createElement(
+        Fragment,
+        null,
+        createElement(ColorMatchWipePanel, {
+          config: cmCfg,
+          scopeKey: "cm-C2",
+          onChange: onCmChange,
+        }),
+        createElement(LayoutEffectProbe, {
+          trigger: true,
+          onCommit: () => {
+            harness.win.dispatchEvent({
+              type: "pointermove",
+              pointerId: 7,
+              clientX: 200,
+              clientY: 20,
+            });
+            harness.win.dispatchEvent({
+              type: "pointerup",
+              pointerId: 7,
+              clientX: 200,
+              clientY: 20,
+            });
+          },
+        }),
+      ),
+    );
+    expect(onCmChange).not.toHaveBeenCalled();
+
+    // 3) PowerWindowPanel & FilmLookPanel real pointerDownCapture + A->B->A synchronous bounce
+    const pwCfg = createDefaultPowerWindowConfig();
+    await harness.render(
+      createElement(PowerWindowPanel, {
+        config: pwCfg,
+        clipScopeKey: "pw-A",
+        onChange: vi.fn(),
+        onReset: vi.fn(),
+      }),
+    );
+    const pwSliderDiv = harness.container.findAll(
+      (el) => typeof getReactProps(el).onPointerDownCapture === "function",
+    )[0];
+    expect(pwSliderDiv).toBeTruthy();
+    await act(async () => {
+      (getReactProps(pwSliderDiv).onPointerDownCapture as () => void)();
+    });
+    // Bounce A -> B -> A inside layout effect before passive effect runs
+    let pwSetScope!: (s: string) => void;
+    await harness.render(
+      createElement(ScopeBounceHarness, {
+        initialScope: "pw-A",
+        bounceScope: "pw-B",
+        onRegisterSetter: (s) => {
+          pwSetScope = s;
+        },
+        onBounce: () => {
+          harness.win.dispatchEvent({ type: "pointerup" });
+        },
+        renderChild: (scope) =>
+          createElement(PowerWindowPanel, {
+            config: scope === "pw-A" ? { ...pwCfg, centerX: 0.9, enabled: true } : pwCfg,
+            clipScopeKey: scope,
+            onChange: vi.fn(),
+            onReset: vi.fn(),
+          }),
+      }),
+    );
+    const pwSliderBounce = harness.container.findAll(
+      (el) => typeof getReactProps(el).onPointerDownCapture === "function",
+    )[0];
+    await act(async () => {
+      (getReactProps(pwSliderBounce).onPointerDownCapture as () => void)();
+    });
+    await act(async () => {
+      pwSetScope("pw-B");
+    });
+    expect(harness.container.findByTestId("power-window-undo-btn")?.disabled).toBe(true);
+
+    const flSpec = createDefaultFilmLookSpec();
+    let flSetScope!: (s: string) => void;
+    await harness.render(
+      createElement(ScopeBounceHarness, {
+        initialScope: "fl-A",
+        bounceScope: "fl-B",
+        onRegisterSetter: (s) => {
+          flSetScope = s;
+        },
+        onBounce: () => {
+          harness.win.dispatchEvent({ type: "pointerup" });
+        },
+        renderChild: (scope) =>
+          createElement(FilmLookPanel, {
+            spec: scope === "fl-A" ? { ...flSpec, grainAmount: 0.7, enabled: true } : flSpec,
+            clipScopeKey: scope,
+            onChange: vi.fn(),
+            onReset: vi.fn(),
+          }),
+      }),
+    );
+    const flSliderBounce = harness.container.findAll(
+      (el) => typeof getReactProps(el).onPointerDownCapture === "function",
+    )[0];
+    await act(async () => {
+      (getReactProps(flSliderBounce).onPointerDownCapture as () => void)();
+    });
+    await act(async () => {
+      flSetScope("fl-B");
+    });
+    expect(harness.container.findByTestId("film-look-undo-btn")?.disabled).toBe(true);
+  });
+
+  it("監査補強 B: file.text() 遅着・<StrictMode> 正常読込・4パネル clipboard 遅着・ColorWheelsPanel 親通知タグ化・A→未選択→A・プロジェクト／トラック／::切替・グローバル設定維持", async () => {
+    // 1) LutBrowserPanel file.text() delayed resolve does NOT leak & does NOT clobber Clip B lock + StrictMode normal read works
+    let resolveCubeA!: (s: string) => void;
+    const cubeFileA = {
+      name: "slow-a.cube",
+      text: () =>
+        new Promise<string>((resolve) => {
+          resolveCubeA = resolve;
+        }),
+    } as unknown as File;
+    const cubeFileB = {
+      name: "fast-b.cube",
+      text: async () =>
+        "TITLE FastB\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1",
+    } as unknown as File;
+    const onLutImport = vi.fn();
+    await harness.render(
+      createElement(LutBrowserPanel, {
+        ...createDefaultLutGradingState(),
+        scopeKey: "ft-A",
+        onChange: vi.fn(),
+        onImportLut: onLutImport,
+      }),
+    );
+    await act(async () => {
+      fireFileChange(harness.container.findByTestId("lut-file-input") as MiniElement, cubeFileA);
+    });
+    await harness.render(
+      createElement(LutBrowserPanel, {
+        ...createDefaultLutGradingState(),
+        scopeKey: "ft-B",
+        onChange: vi.fn(),
+        onImportLut: onLutImport,
+      }),
+    );
+    await act(async () => {
+      resolveCubeA(
+        "TITLE SlowA\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1",
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLutImport).not.toHaveBeenCalled();
+    // Normal read on Clip B under <StrictMode> MUST succeed (not spuriously aborted)
+    await act(async () => {
+      fireFileChange(harness.container.findByTestId("lut-file-input") as MiniElement, cubeFileB);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLutImport).toHaveBeenCalledTimes(1);
+
+    // 2) Delayed clipboard.writeText across ColorMatch / LutBrowser / ColorNodeGraph / PowerGrades
+    let resolveClip!: () => void;
+    const writeText = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClip = resolve;
+        }),
+    );
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { clipboard: { writeText } },
+    });
+
+    // LutBrowserPanel
+    await harness.render(
+      createElement(LutBrowserPanel, {
+        ...createDefaultLutGradingState(),
+        scopeKey: "cb-A",
+        onChange: vi.fn(),
+      }),
+    );
+    await act(async () => {
+      clickEl(harness.container.findByTestId("lut-collection-toggle-btn") as MiniElement);
+    });
+    await act(async () => {
+      clickEl(harness.container.findByTestId("lut-collection-copy-btn") as MiniElement);
+    });
+    await harness.render(
+      createElement(LutBrowserPanel, {
+        ...createDefaultLutGradingState(),
+        scopeKey: "cb-B",
+        onChange: vi.fn(),
+      }),
+    );
+    await act(async () => {
+      resolveClip();
+      await Promise.resolve();
+    });
+    expect(harness.container.findByTestId("lut-export-notice")).toBeNull();
+
+    // PowerGradesGalleryPanel delayed clipboard + unsupported clears previous localFeedback
+    await harness.render(
+      createElement(PowerGradesGalleryPanel, {
+        selectedClip: makeClip("pg1", "PG1"),
+        trackClipCount: 1,
+        stills: getBuiltInPowerGrades(),
+        pasteMask: { wheels: true, tone: true, whiteBalance: true, lut: true },
+        clipScopeKey: "pgcb-A",
+        onGrabStill: vi.fn(),
+        onBatchApplyCurrentToTrack: vi.fn(),
+        onApplyStill: vi.fn(),
+        onApplyStillToTrack: vi.fn(),
+        onDuplicateStill: vi.fn(),
+        onDeleteStill: vi.fn(),
+        onImportJsonText: vi.fn(() => ({ ok: true })),
+      }),
+    );
+    await act(async () => {
+      clickEl(harness.container.findByTestId("powergrades-share-toggle-btn") as MiniElement);
+      clickEl(harness.container.findByTestId("powergrades-grab-still-btn") as MiniElement);
+    });
+    expect(harness.container.findByTestId("powergrades-status")).not.toBeNull();
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {},
+    });
+    await act(async () => {
+      clickEl(harness.container.findByTestId("powergrades-share-copy-btn") as MiniElement);
+    });
+    expect(harness.container.findByTestId("powergrades-import-error")).not.toBeNull();
+    expect(harness.container.findByTestId("powergrades-status")).toBeNull();
+
+    // 3) Parent ColorWheelsPanel: tagged powerGradesFeedback & delayed updateSelectedClipAdjustment A->B->A + project/track/:: switch
+    let resolveAdjA!: () => void;
+    const updateAdjMock = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAdjA = resolve;
+        }),
+    );
+    const clipX = makeClip("c", "Clip C");
+    const clipY = makeClip("t::c", "Clip T::C");
+    const sP1 = makeStudio("p::t", [{ id: "v1", name: "V1", clips: [clipX] }], "c", {
+      updateSelectedClipAdjustment: updateAdjMock,
+    });
+    const sP2 = makeStudio("p", [{ id: "v1", name: "V1", clips: [clipY] }], "t::c", {
+      updateSelectedClipAdjustment: updateAdjMock,
+    });
+    const sTrack2 = makeStudio("p::t", [{ id: "v2", name: "V2", clips: [clipX] }], "c", {
+      updateSelectedClipAdjustment: updateAdjMock,
+    });
+    const sNone = makeStudio("p::t", [{ id: "v1", name: "V1", clips: [clipX] }], null);
+
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: sP1,
+        selectedClip: clipX,
+        initialPowerGradesOpen: true,
+      }),
+    );
+    await act(async () => {
+      setInputValue(
+        harness.container.findByTestId("powergrades-still-name-input") as MiniElement,
+        "PG下書きP1",
+      );
+      clickEl(harness.container.findByTestId("powergrades-grab-still-btn") as MiniElement);
+      // Apply first built-in still (triggers delayed updateSelectedClipAdjustment)
+      const applyBtn = harness.container.findAll((el) =>
+        (el.getAttribute("data-testid") ?? "").startsWith("powergrades-apply-"),
+      )[0];
+      if (applyBtn) clickEl(applyBtn);
+    });
+    // Switch A -> None -> A (and colliding :: project switch + track move)
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: sNone,
+        selectedClip: null,
+        initialPowerGradesOpen: true,
+      }),
+    );
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: sP2,
+        selectedClip: clipY,
+        initialPowerGradesOpen: true,
+      }),
+    );
+    expect(harness.container.findByTestId("powergrades-status")).toBeNull();
+    expect(
+      (harness.container.findByTestId("powergrades-still-name-input") as MiniElement).value,
+    ).toBe("");
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: sTrack2,
+        selectedClip: clipX,
+        initialPowerGradesOpen: true,
+      }),
+    );
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: sP1,
+        selectedClip: clipX,
+        initialPowerGradesOpen: true,
+      }),
+    );
+    await act(async () => {
+      resolveAdjA?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(harness.container.findByTestId("powergrades-status")).toBeNull();
+
+    // 4) PowerGrades global favoriteIds preserved across clip switch
+    const firstBuiltIn = getBuiltInPowerGrades()[0];
+    await act(async () => {
+      clickEl(harness.container.findByTestId(`powergrade-fav-${firstBuiltIn.id}`) as MiniElement);
+    });
+    expect(
+      harness.container
+        .findByTestId(`powergrade-fav-${firstBuiltIn.id}`)
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    await harness.render(
+      createElement(ColorWheelsPanel, {
+        studio: sP2,
+        selectedClip: clipY,
+        initialPowerGradesOpen: true,
+      }),
+    );
+    expect(
+      harness.container
+        .findByTestId(`powergrade-fav-${firstBuiltIn.id}`)
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 });

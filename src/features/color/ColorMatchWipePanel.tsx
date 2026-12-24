@@ -1021,7 +1021,7 @@ export function ColorMatchWipePanel({
       setShareError(null);
       setFeedback(null);
       wipeDragEpochRef.current = null;
-      focusedEpochRef.current = null;
+      focusedEpochRef.current = -1;
       opLocksRef.current.clear();
       return;
     }
@@ -1215,19 +1215,25 @@ export function ColorMatchWipePanel({
   const handleWhitePointBlur = (channelIndex: 0 | 1 | 2) => {
     const startEpoch = focusedEpochRef.current;
     wpFocusedRef.current[channelIndex] = false;
+    if (skipNextWpBlurRef.current[channelIndex]) {
+      skipNextWpBlurRef.current[channelIndex] = false;
+      if (
+        focusedFieldRef.current?.kind === "wp" &&
+        focusedFieldRef.current.channel === channelIndex
+      ) {
+        focusedFieldRef.current = null;
+      }
+      return;
+    }
+    if (startEpoch !== null && startEpoch !== scopeEpochRef.current) {
+      return;
+    }
     if (
       focusedFieldRef.current?.kind === "wp" &&
       focusedFieldRef.current.channel === channelIndex
     ) {
       focusedFieldRef.current = null;
       focusedEpochRef.current = null;
-    }
-    if (skipNextWpBlurRef.current[channelIndex]) {
-      skipNextWpBlurRef.current[channelIndex] = false;
-      return;
-    }
-    if (startEpoch !== null && startEpoch !== scopeEpochRef.current) {
-      return;
     }
     const validated = validateWhitePointDraft(wpDrafts[channelIndex]);
     if (validated.value === null) {
@@ -3013,15 +3019,18 @@ export function ColorMatchWipePanel({
             }}
             onBlur={() => {
               const startEpoch = focusedEpochRef.current;
+              if (skipNextPresetNameBlurRef.current) {
+                skipNextPresetNameBlurRef.current = false;
+                if (focusedFieldRef.current?.kind === "name") {
+                  focusedFieldRef.current = null;
+                }
+                return;
+              }
+              if (startEpoch !== null && startEpoch !== scopeEpochRef.current) return;
               if (focusedFieldRef.current?.kind === "name") {
                 focusedFieldRef.current = null;
                 focusedEpochRef.current = null;
               }
-              if (skipNextPresetNameBlurRef.current) {
-                skipNextPresetNameBlurRef.current = false;
-                return;
-              }
-              if (startEpoch !== null && startEpoch !== scopeEpochRef.current) return;
               if (presetNameError !== null) {
                 setPresetNameError(
                   validateTextDraft(presetNameInput, MAX_PRESET_NAME_UTF16, "設定名", true),
@@ -3067,15 +3076,18 @@ export function ColorMatchWipePanel({
             }}
             onBlur={() => {
               const startEpoch = focusedEpochRef.current;
+              if (skipNextPresetNoteBlurRef.current) {
+                skipNextPresetNoteBlurRef.current = false;
+                if (focusedFieldRef.current?.kind === "note") {
+                  focusedFieldRef.current = null;
+                }
+                return;
+              }
+              if (startEpoch !== null && startEpoch !== scopeEpochRef.current) return;
               if (focusedFieldRef.current?.kind === "note") {
                 focusedFieldRef.current = null;
                 focusedEpochRef.current = null;
               }
-              if (skipNextPresetNoteBlurRef.current) {
-                skipNextPresetNoteBlurRef.current = false;
-                return;
-              }
-              if (startEpoch !== null && startEpoch !== scopeEpochRef.current) return;
               if (presetNoteError !== null) {
                 setPresetNoteError(
                   validateTextDraft(presetNoteInput, MAX_PRESET_NOTE_UTF16, "用途メモ", true),
