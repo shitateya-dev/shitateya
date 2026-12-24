@@ -87,9 +87,7 @@ export function normalizeTempoScopeKey(input?: string | null): string {
 
 function getSafeStorage(): Storage | null {
   try {
-    if (typeof globalThis === "undefined") return null;
-    const desc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    if (!desc) return null;
+    if (typeof globalThis === "undefined" || !("localStorage" in globalThis)) return null;
     const ls = (globalThis as { localStorage?: Storage }).localStorage;
     if (!ls || typeof ls.getItem !== "function" || typeof ls.setItem !== "function") {
       return null;

@@ -1577,23 +1577,22 @@ export function computeTempoBeatGrid(params: TempoBeatGridParams): TempoBeatGrid
   }
 
   // Time-weighted effective average BPM & min/max BPM over the active window
-  const effectiveDurationSec = durationSec - Math.max(0, offsetSec);
+  const activeStartSec = Math.max(0, offsetSec);
+  const maxReachableSec = Math.min(durationSec, beatToTimeSec(MAX_BEAT_POSITION, params));
+  const effectiveDurationSec = maxReachableSec - activeStartSec;
   const totalBeatsInWindow =
     effectiveDurationSec > EPS
-      ? Math.max(
-          0,
-          timeSecToBeat(durationSec, params) - timeSecToBeat(Math.max(0, offsetSec), params),
-        )
+      ? Math.max(0, timeSecToBeat(maxReachableSec, params) - timeSecToBeat(activeStartSec, params))
       : 0;
   const averageBpm =
     effectiveDurationSec > EPS && totalBeatsInWindow > 0
       ? normalizeZero((totalBeatsInWindow * 60) / effectiveDurationSec)
       : normalizeZero(params.tempoNodes[0]?.bpm ?? 120);
 
-  // Sample curve densely for smooth SVG rendering (handles step jumps cleanly!)
+  // Sample curve densely for smooth SVG rendering (handles step jumps & exponential ramp curves!)
   const curveSamples: TempoCurveSample[] = [];
-  const startBeat = timeSecToBeat(Math.max(0, offsetSec), params);
-  const endBeat = timeSecToBeat(durationSec, params);
+  const startBeat = timeSecToBeat(activeStartSec, params);
+  const endBeat = timeSecToBeat(maxReachableSec, params);
   let minBpm = Number.POSITIVE_INFINITY;
   let maxBpm = Number.NEGATIVE_INFINITY;
 
@@ -1617,6 +1616,17 @@ export function computeTempoBeatGrid(params: TempoBeatGridParams): TempoBeatGrid
       if (node.beatPosition > endBeat + EPS) break;
       if (i > 0) {
         const prev = params.tempoNodes[i - 1];
+        if (prev.transition === "ramp" && prev.bpm !== node.bpm) {
+          const segStart = Math.max(prev.beatPosition, startBeat);
+          const segEnd = Math.min(node.beatPosition, endBeat);
+          if (segEnd > segStart + EPS) {
+            const steps = 12;
+            for (let s = 1; s < steps; s += 1) {
+              const midBeat = segStart + ((segEnd - segStart) * s) / steps;
+              pushSample(midBeat, evaluateBpmAtBeat(midBeat, params.tempoNodes));
+            }
+          }
+        }
         if (node.beatPosition >= startBeat - EPS && prev.transition === "step") {
           pushSample(node.beatPosition, prev.bpm);
         }
@@ -2406,6 +2416,13 @@ export function exportTempoCueSheetMarkdown(
           : "細分";
     lines.push(
       `| ${sanitizeMarkdownText(t.bbtLabel)} | ${sanitizeMarkdownText(t.timecode)} | ${formatFiniteOrDash(t.timeSec, 3)} | ${t.frame} | ${formatFiniteOrDash(t.bpm, 1)} | ${kind} |`,
+    );
+  }
+  const omitted = computed.ticks.length - shown.length;
+  if (omitted > 0) {
+    lines.push(
+      "",
+      `- ※ 全 ${computed.ticks.length} 件中先頭 ${shown.length} 件を表示（残り ${omitted} 件省略）`,
     );
   }
   return lines.join("\n");

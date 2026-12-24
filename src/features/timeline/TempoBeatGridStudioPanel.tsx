@@ -343,6 +343,7 @@ export function TempoBeatGridStudioPanel({
     const frame = timeSecToFrame(t, params.fps);
     return {
       ok: true as const,
+      timeSec: t,
       beat,
       bbtLabel: formatBbtLabel(bbt),
       frame,
@@ -364,7 +365,7 @@ export function TempoBeatGridStudioPanel({
     setConvError(null);
     commitParams({
       ...params,
-      probeTimeSec: clampFinite(Number(convTimeSec), 0, params.durationSec, 0),
+      probeTimeSec: clampFinite(convTimeResult.timeSec, 0, params.durationSec, 0),
     });
   };
 
@@ -1157,8 +1158,23 @@ export function TempoBeatGridStudioPanel({
                 value={swingDraft}
                 onChange={(e) => setSwingDraft(e.target.value)}
                 onBlur={() => {
-                  setInvalidField((prev) => (prev === "swingPct" ? null : prev));
-                  setSwingDraft(String(params.swingPct));
+                  const num = parseStrictFiniteNumber(swingDraft);
+                  if (num !== null && num >= MIN_SWING_PCT && num <= MAX_SWING_PCT) {
+                    if (num !== params.swingPct) {
+                      commitNumericField(
+                        "swingPct",
+                        swingDraft,
+                        MIN_SWING_PCT,
+                        MAX_SWING_PCT,
+                        "スウィング量",
+                      );
+                    } else {
+                      setInvalidField((prev) => (prev === "swingPct" ? null : prev));
+                    }
+                  } else {
+                    setInvalidField((prev) => (prev === "swingPct" ? null : prev));
+                    setSwingDraft(String(params.swingPct));
+                  }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !isImeComposingStudioKey(e)) {
@@ -1188,8 +1204,24 @@ export function TempoBeatGridStudioPanel({
                 value={offsetDraft}
                 onChange={(e) => setOffsetDraft(e.target.value)}
                 onBlur={() => {
-                  setInvalidField((prev) => (prev === "offsetMs" ? null : prev));
-                  setOffsetDraft(String(params.offsetMs));
+                  const num = parseStrictInteger(offsetDraft);
+                  if (num !== null && num >= MIN_OFFSET_MS && num <= MAX_OFFSET_MS) {
+                    if (num !== params.offsetMs) {
+                      commitNumericField(
+                        "offsetMs",
+                        offsetDraft,
+                        MIN_OFFSET_MS,
+                        MAX_OFFSET_MS,
+                        "開始オフセット",
+                        true,
+                      );
+                    } else {
+                      setInvalidField((prev) => (prev === "offsetMs" ? null : prev));
+                    }
+                  } else {
+                    setInvalidField((prev) => (prev === "offsetMs" ? null : prev));
+                    setOffsetDraft(String(params.offsetMs));
+                  }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !isImeComposingStudioKey(e)) {
@@ -1220,8 +1252,23 @@ export function TempoBeatGridStudioPanel({
                 value={durationDraft}
                 onChange={(e) => setDurationDraft(e.target.value)}
                 onBlur={() => {
-                  setInvalidField((prev) => (prev === "durationSec" ? null : prev));
-                  setDurationDraft(String(params.durationSec));
+                  const num = parseStrictFiniteNumber(durationDraft);
+                  if (num !== null && num >= MIN_DURATION_SEC && num <= MAX_DURATION_SEC) {
+                    if (num !== params.durationSec) {
+                      commitNumericField(
+                        "durationSec",
+                        durationDraft,
+                        MIN_DURATION_SEC,
+                        MAX_DURATION_SEC,
+                        "総尺",
+                      );
+                    } else {
+                      setInvalidField((prev) => (prev === "durationSec" ? null : prev));
+                    }
+                  } else {
+                    setInvalidField((prev) => (prev === "durationSec" ? null : prev));
+                    setDurationDraft(String(params.durationSec));
+                  }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !isImeComposingStudioKey(e)) {
@@ -1251,8 +1298,23 @@ export function TempoBeatGridStudioPanel({
                 value={probeDraft}
                 onChange={(e) => setProbeDraft(e.target.value)}
                 onBlur={() => {
-                  setInvalidField((prev) => (prev === "probeTimeSec" ? null : prev));
-                  setProbeDraft(String(params.probeTimeSec));
+                  const num = parseStrictFiniteNumber(probeDraft);
+                  if (num !== null && num >= 0 && num <= params.durationSec) {
+                    if (num !== params.probeTimeSec) {
+                      commitNumericField(
+                        "probeTimeSec",
+                        probeDraft,
+                        0,
+                        params.durationSec,
+                        "プローブ時刻",
+                      );
+                    } else {
+                      setInvalidField((prev) => (prev === "probeTimeSec" ? null : prev));
+                    }
+                  } else {
+                    setInvalidField((prev) => (prev === "probeTimeSec" ? null : prev));
+                    setProbeDraft(String(params.probeTimeSec));
+                  }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !isImeComposingStudioKey(e)) {
@@ -1404,53 +1466,194 @@ export function TempoBeatGridStudioPanel({
               {params.tempoNodes.map((node, idx) => (
                 <div
                   key={node.id}
-                  className="flex flex-wrap items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1"
+                  className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
                 >
-                  <span className="min-w-0 flex-1 font-mono tabular-nums break-words">
-                    拍{node.beatPosition} · {node.bpm} BPM ·{" "}
-                    {node.transition === "ramp" ? "加速/減速" : "瞬間"}
-                    {node.label ? ` · ${node.label}` : ""}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      data-testid={`tempo-node-lock-${node.id}`}
-                      aria-label={`${node.id} ロック切替`}
-                      disabled={editDisabled}
-                      onKeyDown={editBtnGuard}
-                      onClick={() => {
-                        const res = updateTempoNode(params, node.id, { locked: !node.locked });
-                        if (res.ok && res.value) commitParams(res.value);
-                      }}
-                      className={BTN_BASE}
-                    >
-                      {node.locked ? (
-                        <Lock className="h-3 w-3 shrink-0" />
-                      ) : (
-                        <Unlock className="h-3 w-3 shrink-0" />
-                      )}
-                    </button>
-                    {idx > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="min-w-0 flex-1 font-mono tabular-nums break-words">
+                      拍{node.beatPosition} · {node.bpm} BPM ·{" "}
+                      {node.transition === "ramp" ? "加速/減速" : "瞬間"}
+                      {node.label ? ` · ${node.label}` : ""}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        data-testid={`tempo-node-remove-${node.id}`}
-                        aria-label={`${node.id} 削除`}
-                        disabled={editDisabled || node.locked}
+                        data-testid={`tempo-node-lock-${node.id}`}
+                        aria-label={`${node.id} ロック切替`}
+                        disabled={editDisabled}
                         onKeyDown={editBtnGuard}
                         onClick={() => {
-                          const res = removeTempoNode(params, node.id);
-                          if (!res.ok || !res.value)
-                            setNotice({
-                              kind: "alert",
-                              message: res.error ?? "削除できませんでした。",
-                            });
-                          else commitParams(res.value);
+                          const res = updateTempoNode(params, node.id, { locked: !node.locked });
+                          if (res.ok && res.value) commitParams(res.value);
                         }}
                         className={BTN_BASE}
                       >
-                        <Trash2 className="h-3 w-3 shrink-0" />
+                        {node.locked ? (
+                          <Lock className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Unlock className="h-3 w-3 shrink-0" />
+                        )}
                       </button>
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          data-testid={`tempo-node-remove-${node.id}`}
+                          aria-label={`${node.id} 削除`}
+                          disabled={editDisabled || node.locked}
+                          onKeyDown={editBtnGuard}
+                          onClick={() => {
+                            const res = removeTempoNode(params, node.id);
+                            if (!res.ok || !res.value)
+                              setNotice({
+                                kind: "alert",
+                                message: res.error ?? "削除できませんでした。",
+                              });
+                            else commitParams(res.value);
+                          }}
+                          className={BTN_BASE}
+                        >
+                          <Trash2 className="h-3 w-3 shrink-0" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {idx > 0 && (
+                      <input
+                        key={`${node.id}-beat-${node.beatPosition}`}
+                        aria-label={`${node.id} 拍位置`}
+                        data-testid={`tempo-node-edit-beat-${node.id}`}
+                        type="text"
+                        inputMode="decimal"
+                        defaultValue={String(node.beatPosition)}
+                        disabled={editDisabled || node.locked}
+                        aria-invalid={invalidField === `node-beat-${node.id}` ? "true" : undefined}
+                        onBlur={(e) => {
+                          const parsed = parseStrictFiniteNumber(e.target.value);
+                          if (parsed === null) {
+                            e.target.value = String(node.beatPosition);
+                            setInvalidField(`node-beat-${node.id}`);
+                            setNotice({
+                              kind: "alert",
+                              message: "拍位置は有効な数値で入力してください。",
+                            });
+                            return;
+                          }
+                          if (parsed === node.beatPosition) return;
+                          const res = updateTempoNode(params, node.id, { beatPosition: parsed });
+                          if (!res.ok || !res.value) {
+                            e.target.value = String(node.beatPosition);
+                            setInvalidField(`node-beat-${node.id}`);
+                            setNotice({
+                              kind: "alert",
+                              message: res.error ?? "拍位置を更新できませんでした。",
+                            });
+                          } else {
+                            commitParams(res.value);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !isImeComposingStudioKey(e)) {
+                            e.preventDefault();
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className={INPUT_BASE}
+                      />
                     )}
+                    <input
+                      key={`${node.id}-bpm-${node.bpm}`}
+                      aria-label={`${node.id} BPM`}
+                      data-testid={`tempo-node-edit-bpm-${node.id}`}
+                      type="text"
+                      inputMode="decimal"
+                      defaultValue={String(node.bpm)}
+                      disabled={editDisabled || node.locked}
+                      aria-invalid={invalidField === `node-bpm-${node.id}` ? "true" : undefined}
+                      onBlur={(e) => {
+                        const parsed = parseStrictFiniteNumber(e.target.value);
+                        if (parsed === null) {
+                          e.target.value = String(node.bpm);
+                          setInvalidField(`node-bpm-${node.id}`);
+                          setNotice({
+                            kind: "alert",
+                            message: "BPM は有効な数値で入力してください。",
+                          });
+                          return;
+                        }
+                        if (parsed === node.bpm) return;
+                        const res = updateTempoNode(params, node.id, { bpm: parsed });
+                        if (!res.ok || !res.value) {
+                          e.target.value = String(node.bpm);
+                          setInvalidField(`node-bpm-${node.id}`);
+                          setNotice({
+                            kind: "alert",
+                            message: res.error ?? "BPM を更新できませんでした。",
+                          });
+                        } else {
+                          commitParams(res.value);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isImeComposingStudioKey(e)) {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      className={INPUT_BASE}
+                    />
+                    <select
+                      aria-label={`${node.id} 遷移種別`}
+                      data-testid={`tempo-node-edit-transition-${node.id}`}
+                      value={node.transition}
+                      disabled={editDisabled || node.locked}
+                      onChange={(e) => {
+                        const res = updateTempoNode(params, node.id, {
+                          transition: e.target.value as TempoTransition,
+                        });
+                        if (!res.ok || !res.value) {
+                          setNotice({
+                            kind: "alert",
+                            message: res.error ?? "遷移種別を更新できませんでした。",
+                          });
+                        } else {
+                          commitParams(res.value);
+                        }
+                      }}
+                      className={SELECT_BASE}
+                    >
+                      <option value="step">瞬間 (step)</option>
+                      <option value="ramp">ランプ (ramp)</option>
+                    </select>
+                    <input
+                      key={`${node.id}-label-${node.label}`}
+                      aria-label={`${node.id} ラベル`}
+                      data-testid={`tempo-node-edit-label-${node.id}`}
+                      type="text"
+                      defaultValue={node.label}
+                      disabled={editDisabled || node.locked}
+                      aria-invalid={invalidField === `node-label-${node.id}` ? "true" : undefined}
+                      onBlur={(e) => {
+                        if (e.target.value === node.label) return;
+                        const res = updateTempoNode(params, node.id, { label: e.target.value });
+                        if (!res.ok || !res.value) {
+                          e.target.value = node.label;
+                          setInvalidField(`node-label-${node.id}`);
+                          setNotice({
+                            kind: "alert",
+                            message: res.error ?? "ラベルを更新できませんでした。",
+                          });
+                        } else {
+                          commitParams(res.value);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isImeComposingStudioKey(e)) {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      className={INPUT_BASE}
+                    />
                   </div>
                 </div>
               ))}
@@ -1523,51 +1726,152 @@ export function TempoBeatGridStudioPanel({
               {params.timeSignatures.map((ts, idx) => (
                 <div
                   key={ts.id}
-                  className="flex flex-wrap items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1"
+                  className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
                 >
-                  <span className="font-mono tabular-nums">
-                    {ts.barNumber} 小節目 · {ts.numerator}/{ts.denominator}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      data-testid={`ts-node-lock-${ts.id}`}
-                      aria-label={`${ts.id} 拍子ロック切替`}
-                      disabled={editDisabled}
-                      onKeyDown={editBtnGuard}
-                      onClick={() => {
-                        const res = updateTimeSignatureNode(params, ts.id, { locked: !ts.locked });
-                        if (res.ok && res.value) commitParams(res.value);
-                      }}
-                      className={BTN_BASE}
-                    >
-                      {ts.locked ? (
-                        <Lock className="h-3 w-3 shrink-0" />
-                      ) : (
-                        <Unlock className="h-3 w-3 shrink-0" />
-                      )}
-                    </button>
-                    {idx > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="font-mono tabular-nums">
+                      {ts.barNumber} 小節目 · {ts.numerator}/{ts.denominator}
+                    </span>
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        data-testid={`ts-node-remove-${ts.id}`}
-                        aria-label={`${ts.id} 拍子削除`}
-                        disabled={editDisabled || ts.locked}
+                        data-testid={`ts-node-lock-${ts.id}`}
+                        aria-label={`${ts.id} 拍子ロック切替`}
+                        disabled={editDisabled}
                         onKeyDown={editBtnGuard}
                         onClick={() => {
-                          const res = removeTimeSignatureNode(params, ts.id);
-                          if (!res.ok || !res.value)
-                            setNotice({
-                              kind: "alert",
-                              message: res.error ?? "削除できませんでした。",
-                            });
-                          else commitParams(res.value);
+                          const res = updateTimeSignatureNode(params, ts.id, {
+                            locked: !ts.locked,
+                          });
+                          if (res.ok && res.value) commitParams(res.value);
                         }}
                         className={BTN_BASE}
                       >
-                        <Trash2 className="h-3 w-3 shrink-0" />
+                        {ts.locked ? (
+                          <Lock className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Unlock className="h-3 w-3 shrink-0" />
+                        )}
                       </button>
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          data-testid={`ts-node-remove-${ts.id}`}
+                          aria-label={`${ts.id} 拍子削除`}
+                          disabled={editDisabled || ts.locked}
+                          onKeyDown={editBtnGuard}
+                          onClick={() => {
+                            const res = removeTimeSignatureNode(params, ts.id);
+                            if (!res.ok || !res.value)
+                              setNotice({
+                                kind: "alert",
+                                message: res.error ?? "削除できませんでした。",
+                              });
+                            else commitParams(res.value);
+                          }}
+                          className={BTN_BASE}
+                        >
+                          <Trash2 className="h-3 w-3 shrink-0" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {idx > 0 && (
+                      <input
+                        key={`${ts.id}-bar-${ts.barNumber}`}
+                        aria-label={`${ts.id} 小節番号`}
+                        data-testid={`ts-node-edit-bar-${ts.id}`}
+                        type="text"
+                        inputMode="numeric"
+                        defaultValue={String(ts.barNumber)}
+                        disabled={editDisabled || ts.locked}
+                        aria-invalid={invalidField === `ts-bar-${ts.id}` ? "true" : undefined}
+                        onBlur={(e) => {
+                          const parsed = parseStrictInteger(e.target.value);
+                          if (parsed === null) {
+                            e.target.value = String(ts.barNumber);
+                            setInvalidField(`ts-bar-${ts.id}`);
+                            setNotice({
+                              kind: "alert",
+                              message: "小節番号は整数で入力してください。",
+                            });
+                            return;
+                          }
+                          if (parsed === ts.barNumber) return;
+                          const res = updateTimeSignatureNode(params, ts.id, { barNumber: parsed });
+                          if (!res.ok || !res.value) {
+                            e.target.value = String(ts.barNumber);
+                            setInvalidField(`ts-bar-${ts.id}`);
+                            setNotice({
+                              kind: "alert",
+                              message: res.error ?? "小節番号を更新できませんでした。",
+                            });
+                          } else {
+                            commitParams(res.value);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !isImeComposingStudioKey(e)) {
+                            e.preventDefault();
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className={INPUT_BASE}
+                      />
                     )}
+                    <select
+                      aria-label={`${ts.id} 分子`}
+                      data-testid={`ts-node-edit-num-${ts.id}`}
+                      value={String(ts.numerator)}
+                      disabled={editDisabled || ts.locked}
+                      onChange={(e) => {
+                        const res = updateTimeSignatureNode(params, ts.id, {
+                          numerator: Number(e.target.value) as TimeSignatureNumerator,
+                        });
+                        if (!res.ok || !res.value) {
+                          setNotice({
+                            kind: "alert",
+                            message: res.error ?? "分子を更新できませんでした。",
+                          });
+                        } else {
+                          commitParams(res.value);
+                        }
+                      }}
+                      className={SELECT_BASE}
+                    >
+                      {ALLOWED_NUMERATORS.map((n) => (
+                        <option key={n} value={String(n)}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label={`${ts.id} 分母`}
+                      data-testid={`ts-node-edit-den-${ts.id}`}
+                      value={String(ts.denominator)}
+                      disabled={editDisabled || ts.locked}
+                      onChange={(e) => {
+                        const res = updateTimeSignatureNode(params, ts.id, {
+                          denominator: Number(e.target.value) as TimeSignatureDenominator,
+                        });
+                        if (!res.ok || !res.value) {
+                          setNotice({
+                            kind: "alert",
+                            message: res.error ?? "分母を更新できませんでした。",
+                          });
+                        } else {
+                          commitParams(res.value);
+                        }
+                      }}
+                      className={SELECT_BASE}
+                    >
+                      {ALLOWED_DENOMINATORS.map((d) => (
+                        <option key={d} value={String(d)}>
+                          /{d}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               ))}

@@ -1222,8 +1222,101 @@ describe("Issue #1331: 可変テンポマップ・拍子変更・スウィング
     });
     expect(offsetInput.getAttribute("aria-invalid")).toBeNull();
 
+    // Regression (#2266-2): valid numeric onBlur commits WITHOUT pressing Enter!
+    act(() => {
+      callHandler(offsetInput, "onChange", { target: { value: "500" } });
+    });
+    act(() => {
+      callHandler(offsetInput, "onBlur");
+    });
+    expect(getTempoScopeSnapshot("dom_s1").params.offsetMs).toBe(500);
+
+    // Regression (#2266-3): fullwidth "２．５" in conv-time-input applies probeTimeSec = 2.5 (NOT 0!)
+    const convTimeInput = must(m.container.byTestId("conv-time-input"), "convTimeInput");
+    act(() => {
+      callHandler(convTimeInput, "onChange", { target: { value: "２．５" } });
+    });
+    act(() => {
+      callHandler(must(m.container.byTestId("conv-time-apply"), "convTimeApply"), "onClick");
+    });
+    expect(getTempoScopeSnapshot("dom_s1").params.probeTimeSec).toBeCloseTo(2.5, 6);
+
+    // Regression (#2266-1): inline editing of first tempo node (beat 0 BPM) & first time sig (bar 1) + lock disables edit
+    const firstBpmEdit = must(m.container.byTestId("tempo-node-edit-bpm-tn_0"), "firstBpmEdit");
+    act(() => {
+      callHandler(firstBpmEdit, "onBlur", { target: { value: "135" } });
+    });
+    expect(getTempoScopeSnapshot("dom_s1").params.tempoNodes[0].bpm).toBe(135);
+
+    const firstNumEdit = must(m.container.byTestId("ts-node-edit-num-ts_1"), "firstNumEdit");
+    const firstDenEdit = must(m.container.byTestId("ts-node-edit-den-ts_1"), "firstDenEdit");
+    act(() => {
+      callHandler(firstNumEdit, "onChange", { target: { value: "6" } });
+    });
+    act(() => {
+      callHandler(firstDenEdit, "onChange", { target: { value: "8" } });
+    });
+    expect(getTempoScopeSnapshot("dom_s1").params.timeSignatures[0]).toMatchObject({
+      barNumber: 1,
+      numerator: 6,
+      denominator: 8,
+    });
+
+    // Locking node disables its inline BPM input
+    act(() => {
+      callHandler(must(m.container.byTestId("tempo-node-lock-tn_0"), "lockTn0"), "onClick");
+    });
+    expect(must(m.container.byTestId("tempo-node-edit-bpm-tn_0"), "lockedBpmEdit").disabled).toBe(
+      true,
+    );
+
+    // Regression (#2266-5): 240 BPM @ 600s avgBpm consistency, Markdown omission notice, smooth ramp curve samples
+    const fastLong = computeTempoBeatGrid({
+      ...createDefaultTempoParams(),
+      tempoNodes: [
+        { id: "t0", beatPosition: 0, bpm: 240, transition: "step", label: "", locked: false },
+      ],
+      durationSec: 600,
+    });
+    expect(fastLong.metrics.averageBpm).toBeCloseTo(240, 6);
+
+    const mdDefault = exportTempoCueSheetMarkdown(
+      createDefaultTempoParams(),
+      computeTempoBeatGrid(createDefaultTempoParams()),
+    );
+    expect(mdDefault).toContain("省略");
+
+    const waltzCurve = computeTempoBeatGrid(getTempoPreset("waltz_accelerando").params);
+    expect(waltzCurve.curveSamples.length).toBeGreaterThan(10);
+
     // Unmount cleans up modal escape handler
     m.unmount();
     expect(hasActiveModalEscapeHandler()).toBe(false);
+
+    // Regression (#2266-4): prototype-inherited localStorage works safely
+    const protoHost = Object.getPrototypeOf(globalThis) as Record<string, unknown>;
+    const hadProtoLs = Object.hasOwn(protoHost, "localStorage");
+    const prevProtoDesc = Object.getOwnPropertyDescriptor(protoHost, "localStorage");
+    const ownLsDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    try {
+      delete (globalThis as Record<string, unknown>).localStorage;
+      Object.defineProperty(protoHost, "localStorage", {
+        value: mockLs.storage,
+        configurable: true,
+        writable: true,
+      });
+      tempoBeatGridStoreActions.resetForTesting({ clearStorage: false });
+      expect(
+        tempoBeatGridStoreActions.commit("proto_scope", {
+          ...createDefaultTempoParams(),
+          offsetMs: 321,
+        }).ok,
+      ).toBe(true);
+    } finally {
+      if (hadProtoLs && prevProtoDesc)
+        Object.defineProperty(protoHost, "localStorage", prevProtoDesc);
+      else delete protoHost.localStorage;
+      if (ownLsDesc) Object.defineProperty(globalThis, "localStorage", ownLsDesc);
+    }
   });
 });
