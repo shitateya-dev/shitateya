@@ -13,6 +13,7 @@ import {
   Layers,
   Palette,
   Pause,
+  Pin,
   Play,
   Plus,
   Redo2,
@@ -45,7 +46,9 @@ import {
 } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import { saveXdtsSession, XDTS_SESSION_STORAGE_KEY } from "../timesheet/xdtsSession";
+import { CelLightTablePanel, type LightTableExternalFeedback } from "./CelLightTablePanel";
 import { CelPaletteStudioPanel, type PaletteExternalFeedback } from "./CelPaletteStudioPanel";
+import { celLightTableActions, useCelLightTableState } from "./celLightTableStore";
 import { buildCellColorMap, resolvePaletteVariation } from "./celPaletteEngine";
 import {
   celPaletteActions,
@@ -383,8 +386,20 @@ export function CelTimesheetStudioModal({
   projectId,
 }: CelTimesheetStudioModalProps) {
   const normProjectId = normalizePaletteProjectId(projectId);
-  const [activeTab, setActiveTab] = useState<"timesheet" | "palette">("timesheet");
+  const [activeTab, setActiveTab] = useState<"timesheet" | "palette" | "lighttable">("timesheet");
   const paletteState = useCelPaletteState(normProjectId);
+  const lightTableState = useCelLightTableState(normProjectId);
+  const [lightTableExtFeedback, setLightTableExtFeedback] =
+    useState<LightTableExternalFeedback | null>(null);
+  const [stopFlipbookSignal, setStopFlipbookSignal] = useState(0);
+  const lightTableFeedbackSeqRef = useRef(0);
+  const emitLightTableFeedback = useCallback((tone: "ok" | "error", message: string) => {
+    lightTableFeedbackSeqRef.current += 1;
+    setLightTableExtFeedback({ seq: lightTableFeedbackSeqRef.current, tone, message });
+  }, []);
+  const handleFlipbookPlayingChange = useCallback((playing: boolean) => {
+    if (playing) setIsPlaying(false);
+  }, []);
   const [paletteExtFeedback, setPaletteExtFeedback] = useState<PaletteExternalFeedback | null>(
     null,
   );
@@ -801,12 +816,22 @@ export function CelTimesheetStudioModal({
   }, [open]);
 
   const handleUndo = useCallback(() => {
-    runLockedSync("undo", activeTab === "palette" ? "palette" : "sheet", () => {
+    const scope =
+      activeTab === "palette" ? "palette" : activeTab === "lighttable" ? "lighttable" : "sheet";
+    runLockedSync("undo", scope, () => {
       if (activeTab === "palette") {
         const res = celPaletteActions.undo(normProjectId);
         emitPaletteFeedback(
           res.ok ? "ok" : "error",
           res.ok ? "パレット操作を元に戻しました" : (res.error ?? "これ以上元に戻せません"),
+        );
+        return;
+      }
+      if (activeTab === "lighttable") {
+        const res = celLightTableActions.undo(normProjectId);
+        emitLightTableFeedback(
+          res.ok ? "ok" : "error",
+          res.ok ? "ライトテーブル操作を元に戻しました" : (res.error ?? "これ以上元に戻せません"),
         );
         return;
       }
@@ -818,15 +843,32 @@ export function CelTimesheetStudioModal({
           : { tone: "error", message: res.error ?? "これ以上元に戻せません" },
       );
     });
-  }, [activeTab, clearEditorDrafts, emitPaletteFeedback, normProjectId, runLockedSync]);
+  }, [
+    activeTab,
+    clearEditorDrafts,
+    emitLightTableFeedback,
+    emitPaletteFeedback,
+    normProjectId,
+    runLockedSync,
+  ]);
 
   const handleRedo = useCallback(() => {
-    runLockedSync("redo", activeTab === "palette" ? "palette" : "sheet", () => {
+    const scope =
+      activeTab === "palette" ? "palette" : activeTab === "lighttable" ? "lighttable" : "sheet";
+    runLockedSync("redo", scope, () => {
       if (activeTab === "palette") {
         const res = celPaletteActions.redo(normProjectId);
         emitPaletteFeedback(
           res.ok ? "ok" : "error",
           res.ok ? "パレット操作をやり直しました" : (res.error ?? "やり直す操作がありません"),
+        );
+        return;
+      }
+      if (activeTab === "lighttable") {
+        const res = celLightTableActions.redo(normProjectId);
+        emitLightTableFeedback(
+          res.ok ? "ok" : "error",
+          res.ok ? "ライトテーブル操作をやり直しました" : (res.error ?? "やり直す操作がありません"),
         );
         return;
       }
@@ -838,7 +880,14 @@ export function CelTimesheetStudioModal({
           : { tone: "error", message: res.error ?? "やり直す操作がありません" },
       );
     });
-  }, [activeTab, clearEditorDrafts, emitPaletteFeedback, normProjectId, runLockedSync]);
+  }, [
+    activeTab,
+    clearEditorDrafts,
+    emitLightTableFeedback,
+    emitPaletteFeedback,
+    normProjectId,
+    runLockedSync,
+  ]);
 
   // Capture-phase Undo/Redo shortcut handler (repeat 保護＋二重発火防止)
   useEffect(() => {
@@ -1080,6 +1129,7 @@ export function CelTimesheetStudioModal({
 
   const handleStep = (delta: number) => {
     runLockedSync("step", String(delta), () => {
+      setStopFlipbookSignal((n) => n + 1);
       setIsPlaying(false);
       const next = (sheet.currentFrame + delta + sheet.totalFrames) % sheet.totalFrames;
       celTimesheetActions.setCurrentFrame(next);
@@ -1659,6 +1709,19 @@ export function CelTimesheetStudioModal({
       });
       return;
     }
+    if (activeTab === "lighttable") {
+      runLockedSync("reset", "lighttable", () => {
+        setStopFlipbookSignal((n) => n + 1);
+        const res = celLightTableActions.resetProject(normProjectId);
+        emitLightTableFeedback(
+          res.ok ? "ok" : "error",
+          res.ok
+            ? (res.summary ?? "現在の作品のライトテーブルを初期状態に戻しました")
+            : (res.error ?? "初期化できませんでした"),
+        );
+      });
+      return;
+    }
     runLockedSync("reset", "sheet", () => {
       setIsPlaying(false);
       celTimesheetActions.resetToDefault();
@@ -1908,7 +1971,11 @@ export function CelTimesheetStudioModal({
               type="button"
               data-testid="cel-undo-btn"
               disabled={
-                activeTab === "palette" ? paletteState.undoCount === 0 : sheet.undoCount === 0
+                activeTab === "palette"
+                  ? paletteState.undoCount === 0
+                  : activeTab === "lighttable"
+                    ? lightTableState.undoCount === 0
+                    : sheet.undoCount === 0
               }
               onKeyDown={guardButtonKeyDown}
               onClick={handleUndo}
@@ -1922,7 +1989,11 @@ export function CelTimesheetStudioModal({
               type="button"
               data-testid="cel-redo-btn"
               disabled={
-                activeTab === "palette" ? paletteState.redoCount === 0 : sheet.redoCount === 0
+                activeTab === "palette"
+                  ? paletteState.redoCount === 0
+                  : activeTab === "lighttable"
+                    ? lightTableState.redoCount === 0
+                    : sheet.redoCount === 0
               }
               onKeyDown={guardButtonKeyDown}
               onClick={handleRedo}
@@ -1998,7 +2069,10 @@ export function CelTimesheetStudioModal({
               type="button"
               data-testid="cel-play-btn"
               onKeyDown={guardButtonKeyDown}
-              onClick={() => setIsPlaying((prev) => !prev)}
+              onClick={() => {
+                setStopFlipbookSignal((n) => n + 1);
+                setIsPlaying((prev) => !prev);
+              }}
               className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
             >
               {isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
@@ -2023,6 +2097,7 @@ export function CelTimesheetStudioModal({
             max={Math.max(0, sheet.totalFrames - 1)}
             value={sheet.currentFrame}
             onChange={(e) => {
+              setStopFlipbookSignal((n) => n + 1);
               setIsPlaying(false);
               celTimesheetActions.setCurrentFrame(Number(e.target.value));
             }}
@@ -2110,6 +2185,37 @@ export function CelTimesheetStudioModal({
               {resolvedActivePalette.variation.name}
             </span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="cel-tab-lighttable"
+            aria-selected={activeTab === "lighttable"}
+            onKeyDown={guardButtonKeyDown}
+            onClick={() => {
+              setIsPlaying(false);
+              setRecipesOpen(false);
+              setShareOpen(false);
+              syncDrawerStack("recipes", false);
+              syncDrawerStack("share", false);
+              setActiveTab("lighttable");
+              setPaletteExtFeedback(null);
+              setLightTableExtFeedback(null);
+              setFeedback(null);
+            }}
+            className={`inline-flex items-center gap-1 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium ${
+              activeTab === "lighttable"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Pin className="h-3 w-3 shrink-0" />
+            <span>ライトテーブル</span>
+            {lightTableState.pins.length > 0 && (
+              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                {lightTableState.pins.length}
+              </span>
+            )}
+          </button>
         </div>
 
         {/* Body */}
@@ -2119,6 +2225,16 @@ export function CelTimesheetStudioModal({
             existingCellKeys={existingCellKeys}
             cellDisplayLabels={cellDisplayLabels}
             externalFeedback={paletteExtFeedback}
+          />
+        ) : activeTab === "lighttable" ? (
+          <CelLightTablePanel
+            projectId={normProjectId}
+            layers={sheet.layers}
+            totalFrames={sheet.totalFrames}
+            currentSourceFrame={resolvedSource}
+            externalFeedback={lightTableExtFeedback}
+            stopFlipbookSignal={stopFlipbookSignal}
+            onFlipbookPlayingChange={handleFlipbookPlayingChange}
           />
         ) : (
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 text-[11px] lg:flex-row">
