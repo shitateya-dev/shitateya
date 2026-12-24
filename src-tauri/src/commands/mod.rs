@@ -2,6 +2,7 @@ pub mod agent_bridge;
 pub mod asset_library;
 pub mod audio_dsp;
 pub mod audio_playback;
+pub mod color_transfer_lut;
 pub mod photo;
 pub mod presets;
 pub mod project_hub;

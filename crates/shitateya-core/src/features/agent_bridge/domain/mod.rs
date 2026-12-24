@@ -1482,6 +1482,39 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "shitateya_color_transfer_lut",
+            "Transfer CIELAB color look from a reference image (optimal transport covariance or Reinhard diagonal) with optional Adobe/DaVinci .cube 3D LUT distillation (2..=65, default 33), or apply an existing .cube 3D LUT via tetrahedral interpolation on PNG/JPEG/WebP/AVIF files with atomic output and before/after delta-E metrics",
+            json!({
+                "type": "object",
+                "required": ["source_path", "output_path"],
+                "additionalProperties": false,
+                "properties": {
+                    "source_path": { "type": "string" },
+                    "reference_path": { "type": "string" },
+                    "apply_cube_lut_path": { "type": "string" },
+                    "output_path": { "type": "string" },
+                    "method": {
+                        "type": "string",
+                        "enum": ["optimal_transport", "reinhard_diagonal"]
+                    },
+                    "strength": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "preserve_luminance": { "type": "boolean" },
+                    "max_gain": { "type": "number", "minimum": 1.0, "maximum": 16.0 },
+                    "covariance_eps": { "type": "number", "minimum": 1e-12, "maximum": 100.0 },
+                    "lut_grid_size": { "type": "integer", "minimum": 2, "maximum": 65 },
+                    "output_cube_lut_path": { "type": "string" },
+                    "lut_title": { "type": "string" },
+                    "output_format": {
+                        "type": "string",
+                        "enum": ["png", "jpeg", "webp", "avif"]
+                    },
+                    "quality": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "speed": { "type": "integer", "minimum": 1, "maximum": 10 },
+                    "overwrite": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool(
             "set_track_audio_mix",
             "Set track-level audio mixer gain_db ([-60.0, 24.0]) and stereo pan ([-1.0, 1.0]) on a timeline track",
             json!({

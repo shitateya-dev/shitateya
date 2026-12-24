@@ -138,7 +138,7 @@ pub enum McpToolExposure {
     /// Default compact progressive discovery (3 meta + 7 core = 10 resident tools).
     #[default]
     Compact,
-    /// Full catalog exposure (3 meta + all catalog tools = 150 tools).
+    /// Full catalog exposure (3 meta + all catalog tools = 151 tools).
     Full,
 }
 
@@ -256,7 +256,7 @@ impl McpToolExposureConfig {
     }
 }
 
-/// Canonical 14 domain categories covering all 147 Shitateya catalog tools.
+/// Canonical 14 domain categories covering all 148 Shitateya catalog tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpToolCategory {
@@ -356,7 +356,7 @@ impl McpToolCategory {
             Self::Project => "プロジェクト 作成 検査 メディア 素材 書き出し エクスポート プレビュー 取り消し やり直し 事前点検 再リンク 収集 欠損",
             Self::Photo => "写真 画像 レイヤー テキスト 文字 図形 シェイプ 変形 効果 ブラー マスク 反転 ブラシ 選択 切り抜き クロップ スポイト ヒストグラム psd 複製 削除 改名 ロック",
             Self::Timeline => "タイムライン 動画 トラック クリップ 配置 移動 トリム 分割 削除 回転 ズーム パン 合成 ブレンド トランジション キーフレーム 速度 マーカー 複合クリップ 型抜き リフレーム 縦長 画角 フィット EDL FCPXML 往復 交換 DaVinci Resolve Premiere",
-            Self::Color => "色調 カラー グレーディング 補正 カーブ トーンカーブ ホイール カラーホイール 調整クリップ lut ルック フィルム hsl クオリファイア パワーウィンドウ",
+            Self::Color => "色調 カラー グレーディング 補正 カーブ トーンカーブ ホイール カラーホイール 調整クリップ lut ルック フィルム hsl クオリファイア パワーウィンドウ カラーマッチ 色味 転写 最適輸送 cielab cube 3d 四面体 transfer optimal transport tetrahedral reinhard",
             Self::Audio => "音声 オーディオ 音 音量 ミュート 消音 ダッキング bgm ナレーション eq リバーブ エコー 雑音 ノイズ 整音 ピッチ クロスフェード ビート bpm ステム 分離 納品 wav lufs dbtp チェックシート M&E stem stems export broadcast ハム 電源ハム 歯擦音 吹かれ音 ポップ デプロッシブ ディエッサー スペクトル 音声修復 hum de-esser de-plosive restore voice denoise",
             Self::Subtitles => "字幕 テロップ srt カラオケ 強調 歌詞",
             Self::Mograph => "モーション 奥行き カメラ 被写界深度 パーティクル 粒子 雨 紙吹雪 親子 支点 アンカー トリムパス 描き進む 線 連番 png 透過連番",
@@ -469,7 +469,7 @@ pub fn categorize_mcp_tool(tool_name: &str) -> Option<McpToolCategory> {
         | "export_timeline_interchange"
         | "import_timeline_interchange" => Timeline,
 
-        // Color (8)
+        // Color (9)
         "set_tone_curve"
         | "set_color_wheels"
         | "upsert_adjustment_clip"
@@ -477,7 +477,8 @@ pub fn categorize_mcp_tool(tool_name: &str) -> Option<McpToolCategory> {
         | "upsert_custom_lut"
         | "delete_custom_lut"
         | "get_clip_advanced_color"
-        | "set_clip_advanced_color" => Color,
+        | "set_clip_advanced_color"
+        | "shitateya_color_transfer_lut" => Color,
 
         // Audio (10)
         "upsert_ducking_rule"
@@ -632,13 +633,13 @@ pub fn discovery_meta_tools() -> Vec<McpToolDescriptor> {
     vec![
         McpToolDescriptor {
             name: "search_tools".to_string(),
-            description: "Search all 147 Shitateya tools by JA/EN keyword or category. Call with {} for category overview.".to_string(),
+            description: "Search all 148 Shitateya tools by JA/EN keyword or category. Call with {} for category overview.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "JA/EN keywords (space-separated AND)" },
                     "category": { "type": "string", "description": "Canonical category id" },
-                    "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 147 }
+                    "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 148 }
                 }
             }),
         },
@@ -655,7 +656,7 @@ pub fn discovery_meta_tools() -> Vec<McpToolDescriptor> {
         },
         McpToolDescriptor {
             name: "call_tool".to_string(),
-            description: "Execute any of the 147 catalog tools with identical validation and persistence. Rejects meta-tools.".to_string(),
+            description: "Execute any of the 148 catalog tools with identical validation and persistence. Rejects meta-tools.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "required": ["name"],
@@ -741,7 +742,7 @@ fn usage_note_ja(name: &str, category: Option<McpToolCategory>, is_meta: bool) -
                     .to_string()
             }
             "call_tool" => {
-                "通常カタログ147件を直接呼び出しと同等に実行します。メタツール自身の再帰呼び出しは拒否されます。"
+                "通常カタログ148件を直接呼び出しと同等に実行します。メタツール自身の再帰呼び出しは拒否されます。"
                     .to_string()
             }
             _ => "段階的発見用のメタツールです。".to_string(),

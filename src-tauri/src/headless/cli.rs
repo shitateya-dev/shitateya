@@ -107,6 +107,11 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
         positional_args: &[],
     },
     CliSubcommandSpec {
+        name: "color-transfer",
+        usage: "Usage: shitateya [cli] color-transfer --source <in.img> (--reference <ref.img> | --apply-cube <in.cube>) --output <out.img> [--method optimal_transport|reinhard_diagonal] [--strength <0..1>] [--preserve-luminance] [--max-gain <1..16>] [--covariance-eps <1e-12..100>] [--lut-grid-size <2..65>] [--output-cube <out.cube>] [--lut-title <title>] [--format png|jpeg|webp|avif] [--quality <1..100>] [--speed <1..10>] [--overwrite] [--json]",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
         name: "bundle-projects",
         usage: "Usage: shitateya cli bundle-projects --output <dir> --projects <a.sht> [b.sht ...] [--exclude-non-redistributable <path> ...]",
         positional_args: &[],
@@ -202,7 +207,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "content-aware-fill", "photo-restore", "bundle-projects", "extract-bundle-project"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "content-aware-fill", "photo-restore", "color-transfer", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -228,6 +233,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         "restore-voice" => run_cli_restore_voice(&executor, sub_args, spec.usage),
         "content-aware-fill" => run_cli_content_aware_fill(&executor, sub_args, spec.usage),
         "photo-restore" => run_cli_photo_restore(&executor, sub_args, spec.usage),
+        "color-transfer" => run_cli_color_transfer(&executor, sub_args, spec.usage),
         "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
         "extract-bundle-project" => run_cli_extract_bundle_project(&executor, sub_args, spec.usage),
         _ => unreachable!("subcommand validated against CLI_SUBCOMMANDS"),
@@ -2101,6 +2107,203 @@ fn run_cli_photo_restore(executor: &ShitateyaMcpExecutor<'_>, args: &[String], u
                     result["transparent_pixels"].as_u64().unwrap_or(0),
                     result["elapsed_ms"].as_u64().unwrap_or(0),
                 );
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            1
+        }
+    }
+}
+
+fn run_cli_color_transfer(
+    executor: &ShitateyaMcpExecutor<'_>,
+    args: &[String],
+    usage: &str,
+) -> i32 {
+    let mut source_path: Option<String> = None;
+    let mut reference_path: Option<String> = None;
+    let mut apply_cube_lut_path: Option<String> = None;
+    let mut output_path: Option<String> = None;
+    let mut method: Option<String> = None;
+    let mut strength: Option<f64> = None;
+    let mut preserve_luminance = false;
+    let mut max_gain: Option<f64> = None;
+    let mut covariance_eps: Option<f64> = None;
+    let mut lut_grid_size: Option<u32> = None;
+    let mut output_cube_lut_path: Option<String> = None;
+    let mut lut_title: Option<String> = None;
+    let mut output_format: Option<String> = None;
+    let mut quality: Option<u32> = None;
+    let mut speed: Option<u32> = None;
+    let mut overwrite = false;
+    let mut as_json = false;
+
+    let parse_finite = |v: &str, flag: &str| -> Result<f64, String> {
+        v.parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("{flag} は有限の数値で指定してください（指定値: '{v}'）。"))
+    };
+    let parse_u32 = |v: &str, flag: &str| -> Result<u32, String> {
+        v.parse::<u32>()
+            .map_err(|_| format!("{flag} は非負整数で指定してください（指定値: '{v}'）。"))
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let take_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{flag} の値が不足しています。\n{usage}"))
+        };
+        let parsed = match args[i].as_str() {
+            "--source" => take_val(&mut i, "--source").map(|v| source_path = Some(v)),
+            "--reference" => take_val(&mut i, "--reference").map(|v| reference_path = Some(v)),
+            "--apply-cube" => {
+                take_val(&mut i, "--apply-cube").map(|v| apply_cube_lut_path = Some(v))
+            }
+            "--output" => take_val(&mut i, "--output").map(|v| output_path = Some(v)),
+            "--method" => take_val(&mut i, "--method").map(|v| method = Some(v)),
+            "--strength" => take_val(&mut i, "--strength")
+                .and_then(|v| parse_finite(&v, "--strength"))
+                .map(|n| strength = Some(n)),
+            "--preserve-luminance" => {
+                preserve_luminance = true;
+                Ok(())
+            }
+            "--max-gain" => take_val(&mut i, "--max-gain")
+                .and_then(|v| parse_finite(&v, "--max-gain"))
+                .map(|n| max_gain = Some(n)),
+            "--covariance-eps" => take_val(&mut i, "--covariance-eps")
+                .and_then(|v| parse_finite(&v, "--covariance-eps"))
+                .map(|n| covariance_eps = Some(n)),
+            "--lut-grid-size" => take_val(&mut i, "--lut-grid-size")
+                .and_then(|v| parse_u32(&v, "--lut-grid-size"))
+                .map(|n| lut_grid_size = Some(n)),
+            "--output-cube" => {
+                take_val(&mut i, "--output-cube").map(|v| output_cube_lut_path = Some(v))
+            }
+            "--lut-title" => take_val(&mut i, "--lut-title").map(|v| lut_title = Some(v)),
+            "--format" => take_val(&mut i, "--format").map(|v| output_format = Some(v)),
+            "--quality" => take_val(&mut i, "--quality")
+                .and_then(|v| parse_u32(&v, "--quality"))
+                .map(|n| quality = Some(n)),
+            "--speed" => take_val(&mut i, "--speed")
+                .and_then(|v| parse_u32(&v, "--speed"))
+                .map(|n| speed = Some(n)),
+            "--overwrite" => {
+                overwrite = true;
+                Ok(())
+            }
+            "--json" => {
+                as_json = true;
+                Ok(())
+            }
+            other if other.starts_with('-') => {
+                Err(format!("不明なオプション '{other}' です。\n{usage}"))
+            }
+            extra => Err(format!("想定外の位置引数 '{extra}' です。\n{usage}")),
+        };
+        if let Err(err) = parsed {
+            eprintln!("Error: {err}");
+            return 2;
+        }
+        i += 1;
+    }
+
+    let Some(source_path) = source_path else {
+        eprintln!("Error: --source <in.img> が必須です。\n{usage}");
+        return 2;
+    };
+    let Some(output_path) = output_path else {
+        eprintln!("Error: --output <out.img> が必須です。\n{usage}");
+        return 2;
+    };
+
+    let mut payload = Map::new();
+    payload.insert("source_path".to_string(), Value::String(source_path));
+    payload.insert("output_path".to_string(), Value::String(output_path));
+    if let Some(v) = reference_path {
+        payload.insert("reference_path".to_string(), Value::String(v));
+    }
+    if let Some(v) = apply_cube_lut_path {
+        payload.insert("apply_cube_lut_path".to_string(), Value::String(v));
+    }
+    if let Some(v) = method {
+        payload.insert("method".to_string(), Value::String(v));
+    }
+    if let Some(v) = strength {
+        payload.insert("strength".to_string(), json!(v));
+    }
+    if preserve_luminance {
+        payload.insert("preserve_luminance".to_string(), Value::Bool(true));
+    }
+    if let Some(v) = max_gain {
+        payload.insert("max_gain".to_string(), json!(v));
+    }
+    if let Some(v) = covariance_eps {
+        payload.insert("covariance_eps".to_string(), json!(v));
+    }
+    if let Some(v) = lut_grid_size {
+        payload.insert("lut_grid_size".to_string(), json!(v));
+    }
+    if let Some(v) = output_cube_lut_path {
+        payload.insert("output_cube_lut_path".to_string(), Value::String(v));
+    }
+    if let Some(v) = lut_title {
+        payload.insert("lut_title".to_string(), Value::String(v));
+    }
+    if let Some(v) = output_format {
+        payload.insert("output_format".to_string(), Value::String(v));
+    }
+    if let Some(v) = quality {
+        payload.insert("quality".to_string(), json!(v));
+    }
+    if let Some(v) = speed {
+        payload.insert("speed".to_string(), json!(v));
+    }
+    if overwrite {
+        payload.insert("overwrite".to_string(), Value::Bool(true));
+    }
+
+    match executor.execute_tool("shitateya_color_transfer_lut", &Value::Object(payload)) {
+        Ok(result) => {
+            if as_json {
+                print_pretty_json(&result)
+            } else {
+                let op = result["operation"].as_str().unwrap_or("transfer");
+                let de_before = result["delta_e_before"].as_f64();
+                let de_after = result["delta_e_after"].as_f64();
+                let de_pct = result["delta_e_reduction_pct"].as_f64();
+                if let (Some(b), Some(a), Some(p)) = (de_before, de_after, de_pct) {
+                    println!(
+                        "Color transfer complete ({op}): {} ({}x{}, {}->{}, dE={b:.2}->{a:.2} [{p:+.1}%], lut_gen={}, transparent={} px, {} ms)",
+                        result["output_path"].as_str().unwrap_or(""),
+                        result["width"].as_u64().unwrap_or(0),
+                        result["height"].as_u64().unwrap_or(0),
+                        result["source_format"].as_str().unwrap_or(""),
+                        result["output_format"].as_str().unwrap_or(""),
+                        result["lut_generated"].as_bool().unwrap_or(false),
+                        result["transparent_pixels"].as_u64().unwrap_or(0),
+                        result["elapsed_ms"].as_u64().unwrap_or(0),
+                    );
+                } else {
+                    println!(
+                        "LUT apply complete ({op}): {} ({}x{}, {}->{}, grid={}, mean_delta_rgb={:.2}, transparent={} px, {} ms)",
+                        result["output_path"].as_str().unwrap_or(""),
+                        result["width"].as_u64().unwrap_or(0),
+                        result["height"].as_u64().unwrap_or(0),
+                        result["source_format"].as_str().unwrap_or(""),
+                        result["output_format"].as_str().unwrap_or(""),
+                        result["lut_grid_size"].as_u64().unwrap_or(0),
+                        result["mean_abs_delta_rgb"].as_f64().unwrap_or(0.0),
+                        result["transparent_pixels"].as_u64().unwrap_or(0),
+                        result["elapsed_ms"].as_u64().unwrap_or(0),
+                    );
+                }
                 0
             }
         }

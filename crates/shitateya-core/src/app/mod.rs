@@ -6,6 +6,7 @@
 
 mod asset_library_bridge;
 mod audio_stems_bridge;
+mod color_transfer_lut_bridge;
 mod content_aware_fill_bridge;
 mod edit_history;
 mod photo_restoration_bridge;
@@ -21,6 +22,10 @@ pub use audio_stems_bridge::{
     parse_checksheet_format_strict, parse_individual_stem_role_strict,
     parse_stem_ducking_mode_strict, parse_stem_preset_strict, parse_stem_role_strict,
     parse_stem_solo_policy_strict, ProjectStemExportOptions,
+};
+pub use color_transfer_lut_bridge::{
+    execute_color_transfer_lut_file, ColorTransferImageFormat, ColorTransferLutFileReport,
+    ColorTransferLutFileRequest, MAX_ENCODED_COLOR_TRANSFER_IMAGE_BYTES,
 };
 pub use content_aware_fill_bridge::{
     execute_content_aware_fill_image, ContentAwareFillImageReport, ContentAwareFillImageRequest,
