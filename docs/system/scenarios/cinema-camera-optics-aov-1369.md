@@ -121,12 +121,12 @@
 ### 5. 6 種プロ撮影見本の具体パラメータ（全確定値）
 | `id` | `sensorId` | `f` (mm) | `N` | `s` (m) | `d_bg` (m) | `dolly` (`f0`, `d0`) | `diff` / `spec` / `emit` / `ao` | `fog` (`near`, `far`, `dens`) | 期待判定 |
 |---|---|---|---|---|---|---|---|---|---|
-| `s35_cinema_50mm` | `super35` | 50 | 2.8 | 4.0 | 18.0 | off (50, 4.0) | 1.0 / 1.0 / 0.1 / 0.3 | 12 / 80 / 0.25 | `pass` |
-| `ff_portrait_85mm_f14` | `full_frame` | 85 | 1.4 | 2.5 | 12.0 | off (85, 2.5) | 1.0 / 0.9 / 0.05 / 0.25 | 10 / 60 / 0.2 | `pass` |
-| `vertigo_dolly_zoom` | `super35` | 85 | 4.0 | 5.0 | 25.0 | **on (35, 5.0)** | 1.0 / 0.8 / 0.0 / 0.3 | 20 / 90 / 0.25 | `pass` (`d_eff=12.14m`, `bgScaleRatio>1.0`) |
-| `imax_epic_wide` | `imax_70mm` | 28 | 11.0 | 15.0 | 120.0 | off (28, 15.0) | 1.0 / 0.8 / 0.05 / 0.2 | 40 / 220 / 0.35 | `pass` (`farFocusInfinite: true`) |
-| `aov_overdrive_warn` | `super35` | 35 | 2.8 | 5.0 | 20.0 | off (35, 5.0) | 1.3 / 0.8 / 0.75 / 0.1 | 15 / 70 / 0.3 | `warn` (`rawWeightSum=2.1>1.8`, `emit=0.75>0.6`, `total=1.70`) |
-| `optics_clip_fail` | `full_frame` | 50 | 2.0 | 3.5 | 16.0 | off (50, 3.5) | 1.8 / 1.6 / 1.9 / 0.0 | 10 / 60 / 0.4 | `fail` (`rawWeightSum=3.4>2.8`, `emit=1.9>1.5`, `total=3.38>2.2`) |
+| `s35_cinema_50mm` | `super35` | 50 | 2.8 | 4.0 | 18.0 | off (50, 4.0) | 1.0 / 0.7 / 0.1 / 0.3 | 12 / 80 / 0.25 | `pass` (`rawWeightSum=1.70`, `total=0.785`) |
+| `ff_portrait_85mm_f14` | `full_frame` | 85 | 1.4 | 2.5 | 12.0 | off (85, 2.5) | 1.0 / 0.75 / 0.05 / 0.25 | 10 / 60 / 0.2 | `pass` (`rawWeightSum=1.75`, `total=0.7625`) |
+| `vertigo_dolly_zoom` | `super35` | 85 | 4.0 | 5.0 | 25.0 | **on (35, 5.0)** | 1.0 / 0.6 / 0.0 / 0.3 | 20 / 90 / 0.25 | `pass` (`rawWeightSum=1.60`, `d_eff=12.14m`, `bgScaleRatio=1.889>1.0`) |
+| `imax_epic_wide` | `imax_70mm` | 28 | 11.0 | 15.0 | 120.0 | off (28, 15.0) | 1.0 / 0.6 / 0.05 / 0.2 | 40 / 220 / 0.35 | `pass` (`rawWeightSum=1.60`, `farFocusInfinite: true`) |
+| `aov_overdrive_warn` | `super35` | 35 | 2.8 | 5.0 | 20.0 | off (35, 5.0) | 1.3 / 0.8 / 0.75 / 0.1 | 15 / 70 / 0.3 | `warn` (`rawWeightSum=2.10>1.8`, `emit=0.75>0.6`, `total=1.691`) |
+| `optics_clip_fail` | `full_frame` | 50 | 2.0 | 3.5 | 16.0 | off (50, 3.5) | 1.8 / 1.6 / 1.9 / 0.0 | 10 / 60 / 0.4 | `fail` (`rawWeightSum=3.40>2.8`, `emit=1.9>1.5`, `total=3.38>2.2`) |
 
 ※ 全 6 見本が単一項目範囲および相互検証を通過する有効入力であり、`optics_clip_fail` も入力拒否に頼らず到達可能なエネルギー破綻で確実に `fail` となる。
 
@@ -154,7 +154,7 @@
   - `Map` + `Object.create(null)` + `Object.hasOwn` で汚染キー 6 種安全。
 - **パネル UI（`CinemaCameraOpticsAovStudioPanel.tsx`）**:
   - 初期折りたたみ。マウント時は**読取専用** `hydrateFromStorage`（`getItem` のみ）を実行し、`localStorage.setItem` / `removeItem` を **0 回** に保ちつつ、**展開前から隔離/破損バナーを常時可視**にする。
-  - 親 `disabled={true}` 時も隔離/破損バナーと確認モーダルの表示を維持し、操作ボタン（展開トグルは閲覧可能にするか？→ 隔離バナー自体は常に外側で可視、展開トグル・編集・確定・解除ボタンは `disabled` 属性＋ハンドラ早期 return の両側ガードで無効化）。
+  - 親 `disabled={true}` 時も隔離/破損バナーと確認モーダルの表示を維持し、操作ボタン（展開トグル・編集・確定・解除ボタン）は `disabled` 属性＋ハンドラ早期 return の両側ガードで無効化する。
   - 単一 `role="alert"` 排他（優先順位: ストレージ破損/隔離エラー ＞ 操作/読込エラー ＞ 入力検証エラー）＋非エラー時 `role="status"`。
   - 確認モーダル: 同一バッチ 2 連打防止（`WeakSet` / 閉鎖までロック保持）、`registerModalEscapeHandler` による LIFO Escape 積層（IME 変換中の Escape 非閉鎖、`window.addEventListener("keydown")` ゼロ）。
   - `FileReader` 世代管理: `abortActiveReader()` 前の `selectedFile` 先行退避、リーダー単位 `WeakSet<FileReader>` 自己中断管理、古い中断リーダーの `onerror`/`onabort` による状態上書き抑止、保護遷移（作品切替/disabled/unmount）時中断、`onload` 最新保護状態/`isOpenRef`/`typeof result === "string"` 再検査、同一ファイル再選択対応（`input.value = ""`）。
