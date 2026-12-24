@@ -584,21 +584,47 @@ fn scenario_preflight_project_detects_issues_and_clears_after_fix() {
             }),
         );
     };
-    let invisible =
-        || {
-            let report = call_ok(
-                &session,
-                21,
-                "preflight_project",
-                json!({"project_path":project_path}),
-            );
-            report["issues"].as_array().unwrap().iter().any(|item| {
-                item["code"] == "invisible_clip" && item["target_id"] == "clip_video_ok"
-            })
-        };
+    call_ok(
+        &session,
+        23,
+        "add_timeline_clip",
+        json!({
+            "project_path":project_path,"track_id":"v2","id":"short","name":"Short",
+            "source_path":valid_png_str,"start_ms":2000,"duration_ms":100,
+            "transform":{"opacity":0.0}
+        }),
+    );
+    for (id, ms, value) in [("start", 0, 0.0), ("end", 99, 1.0)] {
+        call_ok(
+            &session,
+            24,
+            "upsert_clip_keyframe",
+            json!({
+                "project_path":project_path,"track_id":"v2","clip_id":"short",
+                "id":id,"property":"opacity","time_ms":ms,"value":value,"easing":"hold"
+            }),
+        );
+    }
+    let invisible = || {
+        let report = call_ok(
+            &session,
+            21,
+            "preflight_project",
+            json!({"project_path":project_path}),
+        );
+        let mut targets: Vec<_> = report["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["code"] == "invisible_clip")
+            .map(|item| item["target_id"].as_str().unwrap().to_owned())
+            .collect();
+        targets.sort();
+        targets
+    };
     point("off", 0, 0.0, "hold");
     point("late", 2999, 1.0, "linear");
-    assert!(invisible(), "the first opaque frame lies beyond the clip");
+    assert_eq!(invisible(), ["clip_video_ok", "short"]);
     call_ok(
         &session,
         22,
@@ -609,12 +635,20 @@ fn scenario_preflight_project_detects_issues_and_clears_after_fix() {
     );
     point("one_frame", 400, 1.0, "hold");
     point("off_again", 432, 0.0, "hold");
-    assert!(!invisible(), "one visible frame at 2.4s is sufficient");
+    assert_eq!(
+        invisible(),
+        ["short"],
+        "one visible frame at 2.4s is sufficient"
+    );
     point("one_frame", 400, 0.0, "hold");
-    assert!(invisible(), "fully transparent again");
+    assert_eq!(
+        invisible(),
+        ["clip_video_ok", "short"],
+        "fully transparent again"
+    );
     point("off", 0, 0.0, "linear");
     point("on", 150, 1.0, "linear");
-    assert!(!invisible(), "visible after the fade in");
+    assert_eq!(invisible(), ["short"], "visible after the fade in");
 }
 
 /// シナリオ 3:
