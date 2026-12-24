@@ -65,6 +65,7 @@ import {
   type RgbaImageData,
   rgbToHex,
 } from "./keyerMath";
+import { RotoMatteStudioPanel } from "./RotoMatteStudioPanel";
 
 export type PreviewBackdropId = "checkerboard" | "studio_plate" | "navy" | "amber";
 
@@ -84,6 +85,8 @@ export interface ChromaKeyPanelProps {
   value?: KeyerConfig;
   /** Initial configuration for uncontrolled usage */
   defaultValue?: Partial<KeyerConfig>;
+  /** Optional project identifier to isolate Roto Matte storage across projects */
+  projectId?: string;
   /** Optional clip identifier to isolate Undo/Redo history across clips */
   clipScopeKey?: string;
   /** Initial expanded state for the JSON share/exchange drawer */
@@ -436,6 +439,7 @@ function formatErrorMessage(err: unknown, fallback: string): string {
 export function ChromaKeyPanel({
   value,
   defaultValue,
+  projectId,
   clipScopeKey,
   defaultExchangeOpen = false,
   onChange,
@@ -2650,6 +2654,9 @@ export function ChromaKeyPanel({
           </div>
         )}
       </div>
+
+      {/* Collapsible Rotoscope Garbage & Holdout Matte Studio */}
+      <RotoMatteStudioPanel projectId={projectId} clipId={clipScopeKey} disabled={disabled} />
     </section>
   );
 }
