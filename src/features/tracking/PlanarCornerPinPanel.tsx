@@ -204,6 +204,7 @@ export function PlanarCornerPinPanel(props: PlanarCornerPinPanelProps) {
   // Dragging corner handle state (draft only; commits on pointerup)
   const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
   const [dragDraftQuad, setDragDraftQuad] = useState<CornerPinQuad | null>(null);
+  const dragDraftQuadRef = useRef<CornerPinQuad | null>(null);
   const dragOriginQuadRef = useRef<CornerPinQuad | null>(null);
   const dragCornerRef = useRef<CornerKey | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -284,9 +285,16 @@ export function PlanarCornerPinPanel(props: PlanarCornerPinPanelProps) {
   }, []);
 
   const cancelDrag = useCallback(() => {
-    if (dragCornerRef.current === null && dragOriginQuadRef.current === null) return;
+    if (
+      dragCornerRef.current === null &&
+      dragOriginQuadRef.current === null &&
+      dragDraftQuadRef.current === null
+    ) {
+      return;
+    }
     dragCornerRef.current = null;
     dragOriginQuadRef.current = null;
+    dragDraftQuadRef.current = null;
     setDraggingCorner(null);
     setDragDraftQuad(null);
     setCoordEditing(false);
@@ -515,10 +523,12 @@ export function PlanarCornerPinPanel(props: PlanarCornerPinPanelProps) {
     if (disabled) return;
     e.stopPropagation();
     stopPlayback();
+    const origin = cloneQuad(evaluated.quad);
     dragCornerRef.current = corner;
-    dragOriginQuadRef.current = cloneQuad(evaluated.quad);
+    dragOriginQuadRef.current = origin;
+    dragDraftQuadRef.current = origin;
     setDraggingCorner(corner);
-    setDragDraftQuad(cloneQuad(evaluated.quad));
+    setDragDraftQuad(origin);
     setPanelError(null);
     if (typeof e.currentTarget.setPointerCapture === "function") {
       try {
@@ -534,18 +544,19 @@ export function PlanarCornerPinPanel(props: PlanarCornerPinPanelProps) {
     if (!corner || disabled) return;
     const norm = clientPointToNormalized(e.clientX, e.clientY);
     if (!norm) return;
-    setDragDraftQuad((prev) => {
-      const base = prev ?? dragOriginQuadRef.current ?? evaluated.quad;
-      return { ...base, [corner]: norm };
-    });
+    const base = dragDraftQuadRef.current ?? dragOriginQuadRef.current ?? evaluated.quad;
+    const next = { ...base, [corner]: norm };
+    dragDraftQuadRef.current = next;
+    setDragDraftQuad(next);
   };
 
   const handleSvgPointerUp = () => {
     const corner = dragCornerRef.current;
     if (!corner) return;
-    const finalDraft = dragDraftQuad;
+    const finalDraft = dragDraftQuadRef.current ?? dragDraftQuad;
     dragCornerRef.current = null;
     dragOriginQuadRef.current = null;
+    dragDraftQuadRef.current = null;
     setDraggingCorner(null);
     setDragDraftQuad(null);
     if (finalDraft) {
@@ -587,6 +598,7 @@ export function PlanarCornerPinPanel(props: PlanarCornerPinPanelProps) {
 
   const handleCoordKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
+      if (isImeOrModifiedButtonKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       setCoordEditing(false);
@@ -1256,6 +1268,21 @@ export function PlanarCornerPinPanel(props: PlanarCornerPinPanelProps) {
                   setCurrentTimeMs(Math.max(0, Math.min(state.durationMs, Math.round(parsed))));
                 }
               }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !isImeOrModifiedButtonKey(e)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setTimeEditing(false);
+                  setTimeDraft(String(Math.round(currentTimeMs)));
+                } else if (e.key === "Enter" && !isImeOrModifiedButtonKey(e)) {
+                  e.preventDefault();
+                  setTimeEditing(false);
+                  const parsed = Number(timeDraft.trim());
+                  if (Number.isFinite(parsed)) {
+                    setCurrentTimeMs(Math.max(0, Math.min(state.durationMs, Math.round(parsed))));
+                  }
+                }
+              }}
               className="w-[46px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             />
             <span>/ {state.durationMs}ms</span>
@@ -1505,6 +1532,7 @@ export function PlanarCornerPinPanel(props: PlanarCornerPinPanelProps) {
               onBlur={handleLabelCommit}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
+                  if (isImeOrModifiedButtonKey(e)) return;
                   e.preventDefault();
                   e.stopPropagation();
                   setLabelEditing(false);
@@ -1684,6 +1712,7 @@ export function PlanarCornerPinPanel(props: PlanarCornerPinPanelProps) {
             <span>{exportPreviewLabel} 出力プレビュー</span>
             <button
               type="button"
+              onKeyDown={guardButtonKeyDown}
               onClick={() => setExportPreviewText(null)}
               className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
@@ -1726,6 +1755,7 @@ export function PlanarCornerPinDisclosure({
         type="button"
         data-testid="planar-corner-pin-toggle"
         aria-expanded={open}
+        onKeyDown={guardButtonKeyDown}
         onClick={() => setOpen((prev) => !prev)}
         className="flex w-full min-w-0 items-center justify-between gap-1 px-2 py-1.5 text-left text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
       >

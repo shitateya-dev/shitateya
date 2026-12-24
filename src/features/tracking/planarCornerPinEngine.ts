@@ -1544,6 +1544,7 @@ export function scanStorageEnvelopeSafety(
     return fail("保存データに必須フィールドがありません。");
   }
 
+  let topClosed = false;
   while (s.pos < s.raw.length) {
     skipWs(s);
     const keyRes = scanJsonString(s);
@@ -1580,6 +1581,7 @@ export function scanStorageEnvelopeSafety(
       if (s.raw[s.pos] === "}") {
         s.pos += 1;
       } else {
+        let scopesClosed = false;
         while (s.pos < s.raw.length) {
           skipWs(s);
           const skRes = scanJsonString(s);
@@ -1639,10 +1641,12 @@ export function scanStorageEnvelopeSafety(
           }
           if (s.raw[s.pos] === "}") {
             s.pos += 1;
+            scopesClosed = true;
             break;
           }
           return fail("scopes 構文が不正です。");
         }
+        if (!scopesClosed) return fail("閉じられていない scopes オブジェクトがあります。");
       }
     } else {
       return fail(`保存データトップレベルに未知のキー "${key}" があります。`);
@@ -1657,11 +1661,13 @@ export function scanStorageEnvelopeSafety(
     }
     if (s.raw[s.pos] === "}") {
       s.pos += 1;
+      topClosed = true;
       break;
     }
     return fail("保存データトップレベル構文が不正です。");
   }
 
+  if (!topClosed) return fail("閉じられていない保存データオブジェクトがあります。");
   skipWs(s);
   if (s.pos !== s.raw.length) return fail("保存データ末尾に余分な文字があります。");
   if (!hasVersion || !versionOk || !hasScopes) {
@@ -1958,6 +1964,8 @@ function stripLeadingFormulaNoise(text: string): string {
   while (idx < text.length) {
     const code = text.charCodeAt(idx);
     const ch = text[idx];
+    // Preserve \t (0x09) and \r (0x0D) so formula-prefix detection neutralizes them too (B2).
+    if (ch === "\t" || ch === "\r") break;
     const isNoise =
       code <= 0x20 ||
       code === 0x7f ||
@@ -1990,10 +1998,11 @@ export function sanitizeCsvCell(raw: string | number): string {
 }
 
 export function escapeMarkdownCell(raw: string): string {
-  const flattened = stripXmlInvalidChars(raw)
+  // Scrub local paths BEFORE escaping Markdown so replacement text never leaks unescaped brackets or backslashes (N1).
+  const scrubbed = scrubLocalPathsForExport(stripXmlInvalidChars(raw));
+  return scrubbed
     .replace(/[\r\n\t]+/g, " ")
     .replace(/\\|\||\*|_|`|<|>|\[|\]|!|\(|\)/g, (ch) => `\\${ch}`);
-  return scrubLocalPathsForExport(flattened);
 }
 
 export function formatMarkdownNumber(value: number, digits = 4): string {
@@ -2122,10 +2131,32 @@ export function exportPlanarSvg(state: PlanarCornerPinState, currentTimeMs = 0):
   const color = resolveSurfaceColorOption(state.settings.surfaceColorToken);
   const titleText = escapeXml(state.settings.surfaceLabel || "Planar Corner Pin");
 
-  const pt = (p: CornerPinPoint): string =>
-    `${normalizeZero(p.x * width).toFixed(2)},${normalizeZero(p.y * height).toFixed(2)}`;
+  // Guard against non-finite coordinates leaking NaN into exported SVG XML (B3).
+  const safeQuad: CornerPinQuad = evaluated.validation.valid
+    ? evaluated.quad
+    : {
+        tl: {
+          x: clampFinite(evaluated.quad.tl.x, 0, 1, 0.25),
+          y: clampFinite(evaluated.quad.tl.y, 0, 1, 0.25),
+        },
+        tr: {
+          x: clampFinite(evaluated.quad.tr.x, 0, 1, 0.75),
+          y: clampFinite(evaluated.quad.tr.y, 0, 1, 0.25),
+        },
+        br: {
+          x: clampFinite(evaluated.quad.br.x, 0, 1, 0.75),
+          y: clampFinite(evaluated.quad.br.y, 0, 1, 0.75),
+        },
+        bl: {
+          x: clampFinite(evaluated.quad.bl.x, 0, 1, 0.25),
+          y: clampFinite(evaluated.quad.bl.y, 0, 1, 0.75),
+        },
+      };
 
-  const quadPoints = `${pt(evaluated.quad.tl)} ${pt(evaluated.quad.tr)} ${pt(evaluated.quad.br)} ${pt(evaluated.quad.bl)}`;
+  const pt = (p: CornerPinPoint): string =>
+    `${normalizeZero(clampFinite(p.x, 0, 1, 0) * width).toFixed(2)},${normalizeZero(clampFinite(p.y, 0, 1, 0) * height).toFixed(2)}`;
+
+  const quadPoints = `${pt(safeQuad.tl)} ${pt(safeQuad.tr)} ${pt(safeQuad.br)} ${pt(safeQuad.bl)}`;
   const opacity = clampFinite(state.settings.opacity, 0, 1, 0.95).toFixed(3);
   const feather = clampFinite(state.settings.featherPx, 0, 32, 0);
 
@@ -2134,25 +2165,25 @@ export function exportPlanarSvg(state: PlanarCornerPinState, currentTimeMs = 0):
     const gridLines = buildPerspectiveGridLines(evaluated.homography.h, 4);
     for (const line of gridLines) {
       gridLinesSvg.push(
-        `    <line x1="${(line.x1 * width).toFixed(2)}" y1="${(line.y1 * height).toFixed(2)}" x2="${(line.x2 * width).toFixed(2)}" y2="${(line.y2 * height).toFixed(2)}" stroke="${color.exportHexFg}" stroke-opacity="0.45" stroke-width="1.5" />`,
+        `    <line x1="${(clampFinite(line.x1, 0, 1, 0) * width).toFixed(2)}" y1="${(clampFinite(line.y1, 0, 1, 0) * height).toFixed(2)}" x2="${(clampFinite(line.x2, 0, 1, 0) * width).toFixed(2)}" y2="${(clampFinite(line.y2, 0, 1, 0) * height).toFixed(2)}" stroke="${color.exportHexFg}" stroke-opacity="0.45" stroke-width="1.5" />`,
       );
     }
   }
 
-  const centerPt = evaluated.homography
+  const rawCenter = evaluated.homography
     ? (projectPoint(evaluated.homography.h, 0.5, 0.5) ?? { x: 0.5, y: 0.5 })
     : {
-        x:
-          (evaluated.quad.tl.x + evaluated.quad.tr.x + evaluated.quad.br.x + evaluated.quad.bl.x) /
-          4,
-        y:
-          (evaluated.quad.tl.y + evaluated.quad.tr.y + evaluated.quad.br.y + evaluated.quad.bl.y) /
-          4,
+        x: (safeQuad.tl.x + safeQuad.tr.x + safeQuad.br.x + safeQuad.bl.x) / 4,
+        y: (safeQuad.tl.y + safeQuad.tr.y + safeQuad.br.y + safeQuad.bl.y) / 4,
       };
+  const centerPt = {
+    x: clampFinite(rawCenter.x, 0, 1, 0.5),
+    y: clampFinite(rawCenter.y, 0, 1, 0.5),
+  };
 
   const markerSvg = CORNER_KEYS.map((key) => {
-    const p = evaluated.quad[key];
-    return `    <circle cx="${(p.x * width).toFixed(2)}" cy="${(p.y * height).toFixed(2)}" r="8" fill="${color.exportHexBorder}" stroke="#ffffff" stroke-width="2" />`;
+    const p = safeQuad[key];
+    return `    <circle cx="${(clampFinite(p.x, 0, 1, 0) * width).toFixed(2)}" cy="${(clampFinite(p.y, 0, 1, 0) * height).toFixed(2)}" r="8" fill="${color.exportHexBorder}" stroke="#ffffff" stroke-width="2" />`;
   });
 
   const filterDef =

@@ -411,7 +411,12 @@ function commitMutation(
   const curUndo = current ? current.undoStack : [];
   const curRedo = current ? current.redoStack : [];
 
-  if (recordHistory && planarStatesEqual(curState, nextState)) {
+  if (
+    recordHistory &&
+    !current?.quarantined &&
+    !current?.loadCorrupted &&
+    planarStatesEqual(curState, nextState)
+  ) {
     return { ok: true };
   }
 

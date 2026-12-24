@@ -19,6 +19,7 @@ import {
   type CornerPinQuad,
   computeUnitSquareToQuadHomography,
   createDefaultPlanarState,
+  escapeMarkdownCell,
   evaluatePlanarStateAtTime,
   exportAfterEffectsCornerPinText,
   exportPlanarCsv,
@@ -27,9 +28,12 @@ import {
   exportPlanarSvg,
   formatMarkdownNumber,
   homographyToCssMatrix3d,
+  MAX_PACK_NODES,
   MAX_PACK_UTF8_BYTES,
   MAX_PLANAR_HISTORY_STEPS,
   MAX_PLANAR_KEYFRAMES,
+  MAX_STORAGE_NODES,
+  MAX_STORAGE_UTF8_BYTES,
   PACK_JSON_LIMITS,
   PLANAR_BUILTIN_PRESETS,
   PLANAR_PACK_FORMAT,
@@ -744,12 +748,45 @@ describe("Issue #1281: プラナー 4 点コーナートラッキング＆スク
     expect(scanRawJsonSafety(`${exactJson} `, PACK_JSON_LIMITS).ok).toBe(false);
 
     // Depth 16 allowed, depth 17 rejected (no off-by-one!)
-    const makeNested = (depth: number) => `${"{".repeat(depth)}${"}".repeat(depth)}`;
-    // Depth 16 with valid object syntax: {"a":{"a":...{}}}
     const nestObj = (d: number): string => (d <= 1 ? "{}" : `{"a":${nestObj(d - 1)}}`);
     expect(scanRawJsonSafety(nestObj(16), PACK_JSON_LIMITS).ok).toBe(true);
     expect(scanRawJsonSafety(nestObj(17), PACK_JSON_LIMITS).ok).toBe(false);
-    expect(makeNested(1).length).toBeGreaterThan(0);
+
+    // Pack node count 10,000 allowed / 10,001 rejected (root obj + array + N-2 items)
+    const packExactNodes = `{"a":[${Array.from({ length: MAX_PACK_NODES - 2 }, () => "0").join(",")}]}`;
+    const packOverNodes = `{"a":[${Array.from({ length: MAX_PACK_NODES - 1 }, () => "0").join(",")}]}`;
+    expect(scanRawJsonSafety(packExactNodes, PACK_JSON_LIMITS).ok).toBe(true);
+    expect(scanRawJsonSafety(packOverNodes, PACK_JSON_LIMITS).ok).toBe(false);
+
+    // B1 regression: truncated envelope with trailing comma or unclosed scopes must fail
+    expect(scanStorageEnvelopeSafety('{"version":1,"scopes":{},', STORAGE_JSON_LIMITS).ok).toBe(
+      false,
+    );
+    expect(scanStorageEnvelopeSafety('{"version":1,"scopes":{"a":{}', STORAGE_JSON_LIMITS).ok).toBe(
+      false,
+    );
+    expect(
+      scanStorageEnvelopeSafety('{"version":1,"scopes":{"a":{},', STORAGE_JSON_LIMITS).ok,
+    ).toBe(false);
+
+    // Storage envelope depth 16 allowed / 17 rejected
+    const envDepth = (d: number): string => `{"version":1,"scopes":{"a":${nestObj(d - 2)}}}`;
+    expect(scanStorageEnvelopeSafety(envDepth(16), STORAGE_JSON_LIMITS).ok).toBe(true);
+    expect(scanStorageEnvelopeSafety(envDepth(17), STORAGE_JSON_LIMITS).ok).toBe(false);
+
+    // Storage envelope exact 4 MiB boundary vs 4 MiB + 1
+    const envBase = JSON.stringify({ version: 1, scopes: { a: { pad: "" } } });
+    const envPad = MAX_STORAGE_UTF8_BYTES - envBase.length;
+    const envExact = JSON.stringify({ version: 1, scopes: { a: { pad: "x".repeat(envPad) } } });
+    expect(scanStorageEnvelopeSafety(envExact, STORAGE_JSON_LIMITS).ok).toBe(true);
+    expect(scanStorageEnvelopeSafety(`${envExact} `, STORAGE_JSON_LIMITS).ok).toBe(false);
+
+    // Storage envelope node count 100,000 allowed / 100,001 rejected
+    // Nodes: root(1) + version(1) + scopes(1) + arr(1) + items
+    const stExactNodes = `{"version":1,"scopes":{"a":[${Array.from({ length: MAX_STORAGE_NODES - 4 }, () => "0").join(",")}]}}`;
+    const stOverNodes = `{"version":1,"scopes":{"a":[${Array.from({ length: MAX_STORAGE_NODES - 3 }, () => "0").join(",")}]}}`;
+    expect(scanStorageEnvelopeSafety(stExactNodes, STORAGE_JSON_LIMITS).ok).toBe(true);
+    expect(scanStorageEnvelopeSafety(stOverNodes, STORAGE_JSON_LIMITS).ok).toBe(false);
 
     // Trailing garbage, prototype pollution, external __quarantined, duplicate decoded key, control char, surrogates, overflow
     expect(scanRawJsonSafety('{"a":1} junk', PACK_JSON_LIMITS).ok).toBe(false);
@@ -799,7 +836,13 @@ describe("Issue #1281: プラナー 4 点コーナートラッキング＆スク
     expect(sanitizeCsvCell("\u00A0\u3000\u200B\uFEFF=CMD()")).toBe(
       `"'\u00A0\u3000\u200B\uFEFF=CMD()"`,
     );
+    // B2 regression: leading \t and \r (with or without leading NBSP) must be neutralized
+    expect(sanitizeCsvCell("\tfoo")).toBe(`"'\tfoo"`);
+    expect(sanitizeCsvCell("\rfoo")).toBe(`"'\rfoo"`);
+    expect(sanitizeCsvCell("\u00A0\tfoo")).toBe(`"'\u00A0\tfoo"`);
     expect(sanitizeCsvCell("-12.5")).toBe('"-12.5"');
+    // N1 regression: local paths scrubbed BEFORE Markdown escaping
+    expect(escapeMarkdownCell("\\\\srv\\share\\a.png")).toBe("\\[local-path\\]");
     expect(scrubLocalPathsForExport("file:///Users/alice/secret.png v1.0 1/2")).toBe(
       "[local-path] v1.0 1/2",
     );
@@ -821,6 +864,25 @@ describe("Issue #1281: プラナー 4 点コーナートラッキング＆スク
     expect(svg).toContain("&lt;script&gt;");
     expect(svg).toContain("&amp;");
     expect(svg).toContain("&quot;x&quot;");
+
+    // B3 regression: exportPlanarSvg with non-finite coordinates never emits NaN
+    const nanState = {
+      ...state,
+      keyframes: [
+        {
+          ...state.keyframes[0],
+          quad: {
+            tl: { x: Number.NaN, y: 0.1 },
+            tr: { x: Number.POSITIVE_INFINITY, y: 0.1 },
+            br: { x: 0.8, y: Number.NaN },
+            bl: { x: 0.2, y: 0.8 },
+          },
+        },
+      ],
+    };
+    const nanSvg = exportPlanarSvg(nanState, 0);
+    expect(nanSvg).not.toContain("NaN");
+    expect(nanSvg).not.toContain("Infinity");
   });
 
   it("シナリオ 5: スコープ分離（::衝突ゼロ）・未ハイドレート保護・__quarantined隔離保持・globalCorrupted保護・4状態ロールバック・50段Undo", () => {
@@ -856,6 +918,14 @@ describe("Issue #1281: プラナー 4 点コーナートラッキング＆スク
     };
     expect(saved.scopes[k2]).toEqual({ __quarantined: true });
     expect(getPlanarCornerPinSnapshot(k2, store.storage).loadCorrupted).toBe(true);
+
+    // N2 regression: saving default-equivalent "smartphone" preset onto quarantined k2 MUST clear quarantine
+    expect(actions.applyPreset(k2, "smartphone").ok).toBe(true);
+    expect(getPlanarCornerPinSnapshot(k2, store.storage).loadCorrupted).toBe(false);
+    const savedAfterHeal = JSON.parse(store.storage.getItem(PLANAR_STORAGE_KEY) ?? "{}") as {
+      scopes: Record<string, unknown>;
+    };
+    expect(savedAfterHeal.scopes[k2]).not.toEqual({ __quarantined: true });
 
     // Unhydrated SSR safety (null storage)
     __resetPlanarCornerPinStoreForTests();
@@ -913,6 +983,11 @@ describe("Issue #1281: プラナー 4 点コーナートラッキング＆スク
     expect(panelSrc).not.toMatch(/text-\[[0-9](\.[0-9]+)?px\]/);
     expect(panelSrc).not.toContain("text-white");
     expect(panelSrc).not.toContain("rgba(");
+    expect(panelSrc).not.toContain("#111317");
+    expect(panelSrc).not.toContain("#14161a");
+    expect(panelSrc).not.toContain("#1b1e24");
+    expect(panelSrc).not.toContain("#f08c5a");
+    expect(panelSrc).not.toContain("#5eb3f6");
     expect(panelSrc).not.toContain("meter-well-bg");
     expect(panelSrc).not.toContain("text-[var(--text-muted)]");
     expect(panelSrc).not.toContain("opacity-50");
@@ -1193,5 +1268,301 @@ describe("Issue #1281: プラナー 4 点コーナートラッキング＆スク
       (globalThis as Record<string, unknown>).FileReader = prevFileReader;
     }
     expect(CORNER_KEYS).toHaveLength(4);
+  });
+
+  it("シナリオ 7: B4 深掘り DOM 検証（ドラッグ確定/中断・親ドロワーEscape非二重閉鎖・rAF実フレーム・FileReader/Blob全異常・IME）", async () => {
+    const harness = createFakeDomHarness();
+    const store = createMockStorage();
+
+    // Stub rAF / cAF
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id: number) => {
+      rafQueue.delete(id);
+    };
+
+    const runNextRaf = async (ts: number) => {
+      const entry = rafQueue.entries().next();
+      if (entry.done) return;
+      const [id, cb] = entry.value;
+      rafQueue.delete(id);
+      await act(async () => {
+        cb(ts);
+      });
+    };
+
+    const prevCreateUrl = URL.createObjectURL;
+    const prevRevokeUrl = URL.revokeObjectURL;
+
+    const activeReaders: FakeReader[] = [];
+    class FakeReader {
+      result: string | ArrayBuffer | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      readAsText(_file: Blob) {
+        activeReaders.push(this);
+      }
+      abort() {}
+    }
+    const prevFileReader = (globalThis as Record<string, unknown>).FileReader;
+    (globalThis as Record<string, unknown>).FileReader = FakeReader;
+
+    try {
+      // B4(a): MotionTrackingPanel with share + recipes open + PlanarCornerPinDisclosure expanded
+      await harness.render(
+        createElement(MotionTrackingPanel, {
+          tab: "tracking",
+          projectId: "nest-p",
+          clipId: "nest-c",
+        }),
+        true,
+      );
+      await act(async () => {
+        harness.container.findByTestId("tracking-recipes-toggle")?.click();
+        harness.container.findByTestId("tracking-share-toggle")?.click();
+        harness.container.findByTestId("planar-corner-pin-toggle")?.click();
+      });
+      expect(harness.container.findByTestId("tracking-share-section")).not.toBeNull();
+      expect(harness.container.findByTestId("tracking-recipes-section")).not.toBeNull();
+      expect(harness.container.findByTestId("planar-corner-pin-panel")).not.toBeNull();
+
+      // Numeric input Escape stops propagation so parent share/recipes drawers stay open!
+      const tlx = harness.container.findByTestId("planar-coord-tl-x");
+      expect(tlx).not.toBeNull();
+      if (tlx) {
+        await harness.setInputValue(tlx, "");
+        await harness.dispatchReactEvent(tlx, "onKeyDown", { key: "Escape" });
+        expect(harness.container.findByTestId("tracking-share-section")).not.toBeNull();
+        expect(harness.container.findByTestId("tracking-recipes-section")).not.toBeNull();
+      }
+
+      // Dedicated panel tests for drag, rAF, FileReader, Blob createObjectURL throw, and IME
+      await harness.render(
+        createElement(PlanarCornerPinPanel, {
+          projectId: "b4-p",
+          clipId: "b4-c",
+          storageOverride: store.storage,
+        }),
+        true,
+      );
+      const scope = buildScopeKey("b4-p", "b4-c");
+      const getProps = (el: unknown) => {
+        const k = Object.keys(el as object).find((key) => key.startsWith("__reactProps$"));
+        return k ? (el as Record<string, Record<string, (e: unknown) => void>>)[k] : undefined;
+      };
+
+      // B4(b): Handle drag commit (pointerdown -> pointermove -> pointerup in same tick via ref!)
+      const handleTl = harness.container.findByTestId("planar-handle-tl");
+      const svg = harness.container.findByTestId("planar-preview-svg");
+      expect(handleTl).not.toBeNull();
+      expect(svg).not.toBeNull();
+      if (handleTl && svg) {
+        const beforeX = getPlanarCornerPinSnapshot(scope, store.storage).state.keyframes[0].quad.tl
+          .x;
+        await act(async () => {
+          getProps(handleTl)?.onPointerDown?.({
+            pointerId: 1,
+            currentTarget: handleTl,
+            stopPropagation: () => {},
+          });
+          getProps(svg)?.onPointerMove?.({ clientX: 60, clientY: 20 }); // x=0.25, y=0.1481
+          getProps(svg)?.onPointerUp?.({});
+        });
+        const afterDragX = getPlanarCornerPinSnapshot(scope, store.storage).state.keyframes[0].quad
+          .tl.x;
+        expect(afterDragX).toBeCloseTo(0.25, 2);
+        expect(afterDragX).not.toBe(beforeX);
+        const undoBeforeCancel = getPlanarCornerPinSnapshot(scope, store.storage).undoStack.length;
+
+        // Drag cancel via Escape, pointercancel, lostpointercapture, blur leaves quad & undo unchanged
+        for (const cancelKind of [
+          "escape",
+          "pointercancel",
+          "lostpointercapture",
+          "blur",
+        ] as const) {
+          await act(async () => {
+            getProps(handleTl)?.onPointerDown?.({
+              pointerId: 2,
+              currentTarget: handleTl,
+              stopPropagation: () => {},
+            });
+            getProps(svg)?.onPointerMove?.({ clientX: 10, clientY: 10 });
+          });
+          await act(async () => {
+            if (cancelKind === "escape") invokeTopModalEscapeHandler();
+            else if (cancelKind === "pointercancel") getProps(svg)?.onPointerCancel?.({});
+            else if (cancelKind === "lostpointercapture") getProps(svg)?.onLostPointerCapture?.({});
+            else harness.win.dispatchEvent({ type: "blur" });
+          });
+          expect(getPlanarCornerPinSnapshot(scope, store.storage).undoStack.length).toBe(
+            undoBeforeCancel,
+          );
+          expect(hasActiveModalEscapeHandler()).toBe(false);
+        }
+      }
+
+      // B4(d): rAF playback dt clamp (<= 100ms), document.hidden block, end stop, restart from 0ms
+      const playBtn = harness.container.findByTestId("planar-play-toggle");
+      expect(playBtn).not.toBeNull();
+      harness.doc.hidden = true;
+      await act(async () => {
+        playBtn?.click();
+      });
+      expect(rafQueue.size).toBe(0);
+      expect(harness.container.findAllByRole("alert").length).toBe(1);
+      harness.doc.hidden = false;
+
+      await act(async () => {
+        playBtn?.click();
+      });
+      await runNextRaf(1000); // first frame initializes lastFrameTs
+      expect(harness.container.findByTestId("planar-time-input")?.value).toBe("0");
+      await runNextRaf(5000); // huge delta 4000ms must clamp to 100ms!
+      expect(harness.container.findByTestId("planar-time-input")?.value).toBe("100");
+      // Advance to end (5000ms) -> auto stop
+      for (let i = 0; i < 60 && rafQueue.size > 0; i += 1) {
+        await runNextRaf(5000 + (i + 1) * 100);
+      }
+      expect(rafQueue.size).toBe(0);
+      expect(harness.container.findByTestId("planar-time-input")?.value).toBe("5000");
+      // Restart from end resets to 0ms
+      await act(async () => {
+        playBtn?.click();
+      });
+      expect(harness.container.findByTestId("planar-time-input")?.value).toBe("0");
+      await act(async () => {
+        playBtn?.click();
+      });
+
+      // B4(e): FileReader onabort, non-string result, whitespace-only result, input.value reset, disabled auto-close, Undo after confirm
+      const fileInput = harness.container.findByTestId("planar-import-file-input");
+      expect(fileInput).not.toBeNull();
+      if (fileInput) {
+        fileInput.value = "C:\\fake\\a.json";
+        fileInput.files = [{ name: "abort.json", size: 50 } as File];
+        await harness.dispatchReactEvent(fileInput, "onChange", {});
+        expect(fileInput.value).toBe("");
+        await act(async () => {
+          activeReaders[0].onabort?.();
+        });
+        expect(harness.container.findAllByRole("alert").length).toBe(1);
+
+        fileInput.files = [{ name: "bin.json", size: 50 } as File];
+        await harness.dispatchReactEvent(fileInput, "onChange", {});
+        activeReaders[1].result = new ArrayBuffer(8);
+        await act(async () => {
+          activeReaders[1].onload?.();
+        });
+        expect(harness.container.findAllByRole("alert").length).toBe(1);
+
+        fileInput.files = [{ name: "ws.json", size: 50 } as File];
+        await harness.dispatchReactEvent(fileInput, "onChange", {});
+        activeReaders[2].result = "   \n  ";
+        await act(async () => {
+          activeReaders[2].onload?.();
+        });
+        expect(harness.container.findAllByRole("alert").length).toBe(1);
+
+        // Disabled auto-closes pending confirm modal
+        const packJson = exportPlanarPackJson({
+          ...createDefaultPlanarState(),
+          activePresetId: "book_cover",
+        });
+        fileInput.files = [{ name: "ok.json", size: 120 } as File];
+        await harness.dispatchReactEvent(fileInput, "onChange", {});
+        activeReaders[3].result = packJson;
+        await act(async () => {
+          activeReaders[3].onload?.();
+        });
+        expect(harness.container.findByTestId("planar-import-confirm-modal")).not.toBeNull();
+        await harness.render(
+          createElement(PlanarCornerPinPanel, {
+            projectId: "b4-p",
+            clipId: "b4-c",
+            disabled: true,
+            storageOverride: store.storage,
+          }),
+          true,
+        );
+        expect(harness.container.findByTestId("planar-import-confirm-modal")).toBeNull();
+        expect(hasActiveModalEscapeHandler()).toBe(false);
+
+        // Re-enable, confirm import, then verify Undo restores prior state
+        await harness.render(
+          createElement(PlanarCornerPinPanel, {
+            projectId: "b4-p",
+            clipId: "b4-c",
+            disabled: false,
+            storageOverride: store.storage,
+          }),
+          true,
+        );
+        const beforeImportPreset = getPlanarCornerPinSnapshot(scope, store.storage).state
+          .activePresetId;
+        fileInput.files = [{ name: "ok2.json", size: 120 } as File];
+        await harness.dispatchReactEvent(fileInput, "onChange", {});
+        activeReaders[4].result = packJson;
+        await act(async () => {
+          activeReaders[4].onload?.();
+        });
+        await act(async () => {
+          harness.container.findByTestId("planar-import-confirm")?.click();
+        });
+        expect(getPlanarCornerPinSnapshot(scope, store.storage).state.activePresetId).toBe(
+          "book_cover",
+        );
+        await act(async () => {
+          harness.container.findByTestId("planar-undo-btn")?.click();
+        });
+        expect(getPlanarCornerPinSnapshot(scope, store.storage).state.activePresetId).toBe(
+          beforeImportPreset,
+        );
+      }
+
+      // URL.createObjectURL exception handling
+      URL.createObjectURL = () => {
+        throw new Error("blob allocation failed");
+      };
+      await act(async () => {
+        harness.container.findByTestId("planar-export-svg")?.click();
+      });
+      expect(harness.container.findAllByRole("alert").length).toBe(1);
+
+      // IME / repeat / alt / ctrl guard on Enter / Space for buttons
+      const presetBtn = harness.container.findByTestId("planar-preset-laptop");
+      if (presetBtn) {
+        const imeEv: Record<string, unknown> = {
+          key: "Enter",
+          nativeEvent: { isComposing: true },
+        };
+        await harness.dispatchReactEvent(presetBtn, "onKeyDown", imeEv);
+        expect(imeEv.defaultPrevented).toBe(true);
+        const ime229Ev: Record<string, unknown> = {
+          key: " ",
+          nativeEvent: { keyCode: 229 },
+        };
+        await harness.dispatchReactEvent(presetBtn, "onKeyDown", ime229Ev);
+        expect(ime229Ev.defaultPrevented).toBe(true);
+        const repEv: Record<string, unknown> = { key: "Enter", repeat: true };
+        await harness.dispatchReactEvent(presetBtn, "onKeyDown", repEv);
+        expect(repEv.defaultPrevented).toBe(true);
+      }
+    } finally {
+      await harness.unmount();
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCaf;
+      URL.createObjectURL = prevCreateUrl;
+      URL.revokeObjectURL = prevRevokeUrl;
+      (globalThis as Record<string, unknown>).FileReader = prevFileReader;
+    }
   });
 });
