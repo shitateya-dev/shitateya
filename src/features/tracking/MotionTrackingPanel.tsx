@@ -100,6 +100,7 @@ import {
   toggleFavoriteMotionTrackingRecipe,
   upsertCustomMotionTrackingRecipe,
 } from "./motionTrackingPresetStore";
+import { PlanarCornerPinDisclosure } from "./PlanarCornerPinPanel";
 
 export type MotionTrackingPanelTab = "tracking" | "stabilization";
 
@@ -160,6 +161,10 @@ export interface MotionTrackingPanelProps {
   analyzing?: boolean;
   /** Optional clip/scope key used to isolate Undo/Redo and A/B slots on clip switch */
   scopeKey?: string;
+  /** Optional explicit project identifier used for planar corner pin namespace isolation */
+  projectId?: string | null;
+  /** Optional explicit clip identifier used for planar corner pin namespace isolation */
+  clipId?: string | null;
   disabled?: boolean;
   className?: string;
 }
@@ -633,6 +638,8 @@ export function MotionTrackingPanel({
   onAnalyzeRealStabilization,
   analyzing = false,
   scopeKey,
+  projectId,
+  clipId,
   disabled = false,
   className = "",
 }: MotionTrackingPanelProps) {
@@ -3403,6 +3410,14 @@ export function MotionTrackingPanel({
               </span>
             ) : null}
           </button>
+
+          {/* Collapsible Planar 4-Point Corner Pin & Screen Replacement Studio */}
+          <PlanarCornerPinDisclosure
+            projectId={projectId}
+            clipId={clipId}
+            scopeKey={scopeKey}
+            disabled={disabled}
+          />
         </div>
       ) : (
         <div data-testid="stabilization-tab-content" className="flex flex-col gap-2.5">
