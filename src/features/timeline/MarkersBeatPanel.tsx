@@ -27,6 +27,7 @@ import {
 import { isTextEntryFocusTarget } from "../../app/modalFocusGuards";
 import { normalizeNumericDraftText } from "../../app/pointerImeGuards";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
+import { TempoBeatGridStudioPanel } from "./TempoBeatGridStudioPanel";
 import {
   addMarker,
   type BeatGridConfig,
@@ -1669,6 +1670,8 @@ export function MarkersBeatPanel({
           {youtubeChapters.text || "チャプター対象のマーカーを設定すると目次が生成されます。"}
         </pre>
       </div>
+
+      <TempoBeatGridStudioPanel disabled={disabled} />
     </section>
   );
 }
