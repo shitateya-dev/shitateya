@@ -757,7 +757,7 @@ fn apply_boundary_refinements(
     if feather_radius > 0 {
         let rad = feather_radius as usize;
         let mut tmp = vec![0.0_f64; alpha.len()];
-        // Two separable box passes produce smooth near-Gaussian feathering.
+        // Two 2D SAT box passes produce smooth tent-kernel feathering.
         box_mean_into(width, height, alpha, rad, &mut tmp);
         box_mean_into(width, height, &tmp, rad, alpha);
     }

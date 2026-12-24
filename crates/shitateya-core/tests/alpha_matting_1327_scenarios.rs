@@ -836,10 +836,19 @@ fn s4_clean_background_composite_accuracy_and_hidden_rgb_invariance() {
     assert_eq!(out_a, out_b);
 
     // All transparent fg x bg -> strictly [0, 0, 0, 0].
-    let trans_a = vec![255, 0, 255, 0, 12, 34, 56, 0];
-    let trans_b = vec![0, 255, 255, 0, 99, 88, 77, 0];
+    let trans_a = [255_u8, 0, 255, 0, 12, 34, 56, 0];
+    let trans_b = [0_u8, 255, 255, 0, 99, 88, 77, 0];
     let trans_out = composite_matted_foreground_rgba8(2, 1, &trans_a, &trans_b).expect("trans");
-    assert_eq!(trans_out, vec![0; 8]);
+    assert_eq!(trans_out, [0_u8; 8]);
+
+    // Hidden bg RGB invariance when fg is semi-transparent (fg_a > 0 && bg_a == 0).
+    let semi_fg = [200_u8, 80, 40, 128];
+    let hidden_bg_1 = [255_u8, 0, 255, 0];
+    let hidden_bg_2 = [0_u8, 255, 0, 0];
+    assert_eq!(
+        composite_matted_foreground_rgba8(1, 1, &semi_fg, &hidden_bg_1).expect("semi bg1"),
+        composite_matted_foreground_rgba8(1, 1, &semi_fg, &hidden_bg_2).expect("semi bg2")
+    );
 
     // 4. Hidden RGB invariance in extract_guided_alpha_matte across ALL 3 trimap zones.
     let mut img_p1 = scene.image_rgba8.clone();
@@ -900,10 +909,10 @@ fn s4_clean_background_composite_accuracy_and_hidden_rgb_invariance() {
 #[test]
 fn s5_boundaries_degenerates_pre_rejection_and_determinism() {
     // 1. All-foreground with mixed alpha==0 input pixels.
-    let mut fg_img = vec![
-        180, 90, 60, 255, 255, 0, 255, 0, 30, 120, 200, 128, 10, 20, 30, 255,
+    let mut fg_img = [
+        180_u8, 90, 60, 255, 255, 0, 255, 0, 30, 120, 200, 128, 10, 20, 30, 255,
     ];
-    let all_fg = vec![TRIMAP_FOREGROUND; 4];
+    let all_fg = [TRIMAP_FOREGROUND; 4];
     let res_fg = extract_guided_alpha_matte(2, 2, &fg_img, &all_fg, &AlphaMattingConfig::default())
         .expect("all fg");
     assert_eq!(res_fg.foreground_rgba8[0..4], [180, 90, 60, 255]);
@@ -922,11 +931,11 @@ fn s5_boundaries_degenerates_pre_rejection_and_determinism() {
 
     // 2. All-background.
     fg_img[7] = 255;
-    let all_bg = vec![TRIMAP_BACKGROUND; 4];
+    let all_bg = [TRIMAP_BACKGROUND; 4];
     let res_bg = extract_guided_alpha_matte(2, 2, &fg_img, &all_bg, &AlphaMattingConfig::default())
         .expect("all bg");
-    assert_eq!(res_bg.foreground_rgba8, vec![0; 16]);
-    assert_eq!(res_bg.alpha_matte, vec![0; 4]);
+    assert_eq!(res_bg.foreground_rgba8, [0_u8; 16]);
+    assert_eq!(res_bg.alpha_matte, [0_u8; 4]);
     assert_eq!(res_bg.report.foreground_pixels, 0);
     assert_eq!(res_bg.report.background_pixels, 4);
     assert_eq!(res_bg.report.unknown_pixels, 0);
@@ -939,9 +948,9 @@ fn s5_boundaries_degenerates_pre_rejection_and_determinism() {
 
     // 3. Degenerate trimaps: fg=0+unk, bg=0+unk, all-unk.
     for tri in [
-        vec![0, 128, 128, 0],
-        vec![255, 128, 128, 255],
-        vec![128, 128, 128, 128],
+        [0_u8, 128, 128, 0],
+        [255_u8, 128, 128, 255],
+        [128_u8, 128, 128, 128],
     ] {
         let r = extract_guided_alpha_matte(2, 2, &fg_img, &tri, &AlphaMattingConfig::default())
             .expect("degenerate trimap");
@@ -1008,8 +1017,8 @@ fn s5_boundaries_degenerates_pre_rejection_and_determinism() {
         &AlphaMattingConfig::default()
     )
     .is_ok());
-    let img_3x5 = vec![120_u8; 3 * 5 * 4];
-    let tri_3x5 = vec![128_u8; 3 * 5];
+    let img_3x5 = [120_u8; 3 * 5 * 4];
+    let tri_3x5 = [128_u8; 3 * 5];
     assert!(
         extract_guided_alpha_matte(3, 5, &img_3x5, &tri_3x5, &AlphaMattingConfig::default())
             .is_ok()
