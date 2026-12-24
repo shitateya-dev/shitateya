@@ -22,6 +22,7 @@ pub mod particle;
 pub mod planar_homography;
 pub mod preview_cache;
 pub mod pro_edits;
+pub mod pse_broadcast_qc;
 pub mod rational_time;
 pub mod render_plan;
 pub mod smooth_zoom;
@@ -99,6 +100,11 @@ pub use planar_homography::{
     SupersampleMode, WarpFilterMode, DEFAULT_RANSAC_SEED, MAX_EDGE_FEATHER_PX,
     MAX_PLANAR_KEYFRAMES, MAX_PLANAR_WARP_PIXELS, MAX_RANSAC_CORRESPONDENCES,
     MAX_RANSAC_ITERATIONS, MAX_REFINE_ITERATIONS, MIN_QUAD_AREA_PX2,
+};
+pub use pse_broadcast_qc::{
+    analyze_sequence, mitigate_sequence, PseAnalysisReport, PseMitigationResult,
+    PseStandardProfile, PseThresholds, PseViolation, PseViolationKind, StripeOrientation,
+    MAX_PSE_FPS, MAX_PSE_FRAMES, MAX_PSE_HEIGHT, MAX_PSE_TOTAL_PIXELS, MAX_PSE_WIDTH, MIN_PSE_FPS,
 };
 pub use track_matte::{
     hidden_track_matte_source_ids, matte_factor_from_channel, raw_matte_channel_value,
