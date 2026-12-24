@@ -33,11 +33,14 @@ import {
 } from "../features/photo/printCmykPreflightEngine";
 import {
   buildPrintScopeKey,
+  clearPrintTransientError,
   clearTopLevelCorruption,
   commitPrintConfig,
   getPrintPreflightSnapshot,
+  importPrintConfig,
   PRINT_PREFLIGHT_HISTORY_LIMIT,
   PRINT_PREFLIGHT_STORAGE_KEY,
+  recordPrintTransientError,
   redoPrintConfig,
   resetPrintConfig,
   resetPrintPreflightStoreForTest,
@@ -1118,6 +1121,279 @@ describe("Issue #1351 印刷CMYKプルーフ・入稿プリフライトスタジ
         invokeTopModalEscapeHandler();
       });
       expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // 2) Single BOM-prefixed valid JSON accepted; BOM-only / double BOM / \b / \f rejected
+      const validWithBom = `\uFEFF${exportPrintPreflightJson(createDefaultPrintConfig(), "bom-ok")}`;
+      expect(importPrintPackJson(validWithBom).ok).toBe(true);
+      expect(importPrintPackJson("\uFEFF").ok).toBe(false);
+      expect(importPrintPackJson(`\uFEFF\uFEFF{}`).ok).toBe(false);
+      expect(importPrintPackJson('{"a":"x\\by"}').ok).toBe(false);
+      expect(importPrintPackJson('{"a":"x\\fy"}').ok).toBe(false);
+
+      // 3) applyProfileSwitchTacRule preserves manual 240..320 across newsprint_gray -> color
+      expect(applyProfileSwitchTacRule("newsprint_gray", "fogra39", 260)).toBe(260);
+      expect(applyProfileSwitchTacRule("newsprint_gray", "fogra39", 100)).toBe(320);
+
+      // 4) Node boundary: 10,000 accepted vs 10,001 rejected
+      const nodes10k = `[${Array(9999).fill("1").join(",")}]`;
+      const nodes10k1 = `[${Array(10000).fill("1").join(",")}]`;
+      expect(
+        scanAndParseStrictJson(nodes10k, {
+          maxUtf8Bytes: PRINT_SINGLE_MAX_UTF8_BYTES,
+          maxNodes: PRINT_SINGLE_MAX_NODES,
+          maxDepth: PRINT_MAX_DEPTH,
+        }).ok,
+      ).toBe(true);
+      expect(
+        scanAndParseStrictJson(nodes10k1, {
+          maxUtf8Bytes: PRINT_SINGLE_MAX_UTF8_BYTES,
+          maxNodes: PRINT_SINGLE_MAX_NODES,
+          maxDepth: PRINT_MAX_DEPTH,
+        }).ok,
+      ).toBe(false);
+
+      // 5) CSV standalone \t/\r/\n, pure negative; MD &amp;colon;, &#0;, 9x unconverged; SVG NaN & XML 5 chars
+      const csvSpecial = exportPrintPreflightCsv(
+        { ...createDefaultPrintConfig(), jobLabel: "\t=1", customWidthMm: -12.5 },
+        "ok",
+      );
+      expect(csvSpecial).toContain("'\t=1");
+      expect(
+        exportPrintPreflightMarkdown(
+          { ...createDefaultPrintConfig(), jobLabel: "javascript&amp;colon;1" },
+          "s",
+        ),
+      ).toContain("[危険スキーム遮断]");
+      expect(
+        exportPrintPreflightMarkdown(
+          { ...createDefaultPrintConfig(), jobLabel: "javascript&amp;#58;1" },
+          "s",
+        ),
+      ).toContain("[危険スキーム遮断]");
+      expect(
+        exportPrintPreflightMarkdown(
+          { ...createDefaultPrintConfig(), jobLabel: "java&#0;script:1" },
+          "s",
+        ),
+      ).toContain("[危険スキーム遮断]");
+      expect(
+        exportPrintPreflightMarkdown(
+          {
+            ...createDefaultPrintConfig(),
+            jobLabel: "&#38;#38;#38;#38;#38;#38;#38;#38;#38;#38;x",
+          },
+          "s",
+        ),
+      ).toContain("[危険スキーム遮断]");
+      const svgNan = exportPrintPreflightSvg(
+        { ...createDefaultPrintConfig(), tacLimitPct: Number.NaN },
+        "a<b&c>\"'",
+      );
+      expect(svgNan).not.toContain("NaN");
+      expect(svgNan).toContain("&lt;b&amp;c&gt;&quot;&apos;");
+
+      // 6) Store importPrintConfig / single-scope quarantine clear rollback & lastError non-leakage
+      const rbMock = createMockStorage();
+      resetPrintPreflightStoreForTest(rbMock.storage);
+      recordPrintTransientError("scope-a", "transient-err", rbMock.storage);
+      expect(getPrintPreflightSnapshot("scope-a", rbMock.storage).lastError).toBe("transient-err");
+      expect(getPrintPreflightSnapshot("scope-b", rbMock.storage).lastError).toBeNull();
+      rbMock.setFailSetItem(true);
+      expect(
+        importPrintConfig(
+          "scope-a",
+          { ...createDefaultPrintConfig(), gcrStrengthPct: 88 },
+          rbMock.storage,
+        ).ok,
+      ).toBe(false);
+      // lastError restored unconditionally on write failure rollback!
+      expect(getPrintPreflightSnapshot("scope-a", rbMock.storage).lastError).toBe("transient-err");
+      clearPrintTransientError("scope-a", rbMock.storage);
+      expect(getPrintPreflightSnapshot("scope-a", rbMock.storage).lastError).toBeNull();
+      rbMock.setFailSetItem(false);
+
+      // Single-scope quarantine clear rollback
+      const qsMock = createMockStorage();
+      qsMock.data.set(
+        PRINT_PREFLIGHT_STORAGE_KEY,
+        JSON.stringify({
+          format: PRINT_PREFLIGHT_FORMAT,
+          schemaVersion: PRINT_PREFLIGHT_SCHEMA_VERSION,
+          entries: [["q1", { config: { bad: true }, undoStack: [], redoStack: [] }]],
+        }),
+      );
+      resetPrintPreflightStoreForTest(qsMock.storage);
+      qsMock.setFailSetItem(true);
+      expect(clearTopLevelCorruption("q1", qsMock.storage).ok).toBe(false);
+      expect(getPrintPreflightSnapshot("q1", qsMock.storage).quarantined).toBe(true);
+      qsMock.setFailSetItem(false);
+      expect(clearTopLevelCorruption("q1", qsMock.storage).ok).toBe(true);
+      expect(getPrintPreflightSnapshot("q1", qsMock.storage).quarantined).toBe(false);
+
+      // 7) Button IME/keyCode:229/repeat/alt/ctrl/meta click suppression & defaultPrevented === false
+      const uiMock = createMockStorage();
+      resetPrintPreflightStoreForTest(uiMock.storage);
+      act(() => {
+        env.root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(PrintCmykPreflightStudioPanel, {
+              key: "proj-kbd",
+              projectId: "proj-kbd",
+              storage: uiMock.storage,
+              defaultOpen: true,
+            }),
+          ),
+        );
+      });
+      const stressBtn = env.container.querySelector(
+        '[data-testid="print-cmyk-sample-vivid_gamut_stress"]',
+      );
+      expect(stressBtn).not.toBeNull();
+      const imeEv = makeEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true });
+      act(() => {
+        stressBtn?.dispatchEvent(imeEv);
+        stressBtn?.click();
+      });
+      expect(imeEv.defaultPrevented).toBe(false);
+      expect(uiMock.getSetItemCalls()).toBe(0);
+
+      // External onabort & onerror + BOM-only + non-string + oversized abort active reader
+      const fi = env.container.querySelector('[data-testid="print-cmyk-file-input"]');
+      act(() => {
+        if (fi) {
+          fi.files = [{ size: 100, name: "ext.json" } as File];
+          fi.dispatchEvent(makeEvent("change"));
+        }
+      });
+      const extReader = MockFileReader.instances[MockFileReader.instances.length - 1];
+      act(() => {
+        extReader.triggerExternalAbort();
+      });
+      expect(
+        env.container.querySelector('[data-testid="print-cmyk-notice"]')?.textContent,
+      ).toContain("中断");
+      // Oversized file aborts active reader BEFORE size check
+      act(() => {
+        if (fi) {
+          fi.files = [{ size: 100, name: "ok.json" } as File];
+          fi.dispatchEvent(makeEvent("change"));
+        }
+      });
+      const preOverReader = MockFileReader.instances[MockFileReader.instances.length - 1];
+      act(() => {
+        if (fi) {
+          fi.files = [{ size: PRINT_SINGLE_MAX_UTF8_BYTES + 1, name: "big.json" } as File];
+          fi.dispatchEvent(makeEvent("change"));
+        }
+      });
+      expect(preOverReader.aborted).toBe(true);
+
+      // 8) Quarantine banner & 隔離中 pill stay visible even when parent disabled={true}
+      const dqMock = createMockStorage();
+      dqMock.data.set(PRINT_PREFLIGHT_STORAGE_KEY, "{BAD");
+      resetPrintPreflightStoreForTest(dqMock.storage);
+      act(() => {
+        env.root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(ScreentonePanel, {
+              projectId: "proj-disabled-q",
+              canvasWidth: 1920,
+              canvasHeight: 1080,
+              disabled: true,
+              storage: dqMock.storage,
+            }),
+          ),
+        );
+      });
+      expect(
+        env.container.querySelector('[data-testid="print-cmyk-quarantine-banner"]'),
+      ).not.toBeNull();
+      expect(
+        env.container.querySelector('[data-testid="print-cmyk-status-pill"]')?.textContent,
+      ).toBe("隔離中");
+      expect(
+        env.container.querySelector('[data-testid="print-cmyk-clear-quarantine-btn"]')?.disabled,
+      ).toBe(true);
+
+      // 9) blob: invalid URL not passed to revokeObjectURL; anchor.click() error suppresses success notice
+      const okMock = createMockStorage();
+      resetPrintPreflightStoreForTest(okMock.storage);
+      const revokeSpy = vi.fn();
+      globalThis.URL.revokeObjectURL = revokeSpy;
+      globalThis.URL.createObjectURL = vi.fn(() => "javascript:alert(1)");
+      act(() => {
+        env.root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(PrintCmykPreflightStudioPanel, {
+              key: "proj-blob-err",
+              projectId: "proj-blob-err",
+              storage: okMock.storage,
+              defaultOpen: true,
+            }),
+          ),
+        );
+      });
+      act(() => {
+        env.container.querySelector('[data-testid="print-cmyk-export-json-btn"]')?.click();
+      });
+      expect(revokeSpy).not.toHaveBeenCalled();
+      globalThis.URL.createObjectURL = vi.fn(() => "blob:https://app.local/click-throw");
+      env.doc.onAnchorClick = () => {
+        throw new Error("download blocked");
+      };
+      act(() => {
+        env.container.querySelector('[data-testid="print-cmyk-export-json-btn"]')?.click();
+      });
+      env.doc.onAnchorClick = null;
+      expect(revokeSpy).toHaveBeenCalledWith("blob:https://app.local/click-throw");
+      expect(
+        env.container.querySelector('[data-testid="print-cmyk-notice"]')?.textContent,
+      ).toContain("失敗");
+
+      // 10) Failed confirm modal rollback retries cleanly with re-issued action token
+      const fmMock = createMockStorage();
+      resetPrintPreflightStoreForTest(fmMock.storage);
+      commitPrintConfig(
+        "proj-retry",
+        { ...createDefaultPrintConfig(), gcrStrengthPct: 33 },
+        fmMock.storage,
+      );
+      act(() => {
+        env.root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(PrintCmykPreflightStudioPanel, {
+              key: "proj-retry",
+              projectId: "proj-retry",
+              storage: fmMock.storage,
+              defaultOpen: true,
+            }),
+          ),
+        );
+      });
+      fmMock.setFailSetItem(true);
+      act(() => {
+        env.container.querySelector('[data-testid="print-cmyk-reset-btn"]')?.click();
+      });
+      act(() => {
+        env.container.querySelector('[data-testid="print-cmyk-confirm-ok-btn"]')?.click();
+      });
+      // Modal stays open with re-issued token!
+      expect(
+        env.container.querySelector('[data-testid="print-cmyk-confirm-modal"]'),
+      ).not.toBeNull();
+      fmMock.setFailSetItem(false);
+      act(() => {
+        env.container.querySelector('[data-testid="print-cmyk-confirm-ok-btn"]')?.click();
+      });
+      expect(env.container.querySelector('[data-testid="print-cmyk-confirm-modal"]')).toBeNull();
 
       // Static theme & forbidden pattern checks
       const repoRoot = path.resolve(import.meta.dirname, "../..");

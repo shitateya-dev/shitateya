@@ -840,14 +840,14 @@ export function arePrintConfigsEqual(a: PrintPreflightConfig, b: PrintPreflightC
 }
 
 export function applyProfileSwitchTacRule(
-  prevProfileId: PrintProfileId,
+  _prevProfileId: PrintProfileId,
   nextProfileId: PrintProfileId,
   currentTacLimitPct: number,
 ): number {
   if (nextProfileId === "newsprint_gray") {
     return 100;
   }
-  if (prevProfileId === "newsprint_gray" || currentTacLimitPct < 240) {
+  if (!Number.isFinite(currentTacLimitPct) || currentTacLimitPct < 240) {
     return getPrintProfileSpec(nextProfileId).defaultTacLimitPct;
   }
   return normalizeFinite(currentTacLimitPct, 300, PRINT_TAC_MIN, PRINT_TAC_MAX);
@@ -1573,7 +1573,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
   if (raw.length === 0) {
     return { ok: false, error: "JSONデータが空です。" };
   }
-  // Check UTF-8 byte size BEFORE any BOM stripping
+  // Check UTF-8 byte size BEFORE any BOM stripping (BOM 3B counts toward limit)
   const utf8Bytes = measureUtf8Bytes(raw);
   if (utf8Bytes > limits.maxUtf8Bytes) {
     return {
@@ -1581,18 +1581,26 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
       error: `JSONサイズが上限（${limits.maxUtf8Bytes.toLocaleString("en-US")} B）を超えています。`,
     };
   }
-  if (raw.charCodeAt(0) === 0xfeff) {
-    return { ok: false, error: "JSON先頭のBOMまたは制御文字は許可されていません。" };
+  // Strip a SINGLE leading UTF-8 BOM only; reject BOM-only or any second/embedded BOM
+  let scanSrc = raw;
+  if (scanSrc.charCodeAt(0) === 0xfeff) {
+    scanSrc = scanSrc.slice(1);
+    if (scanSrc.length === 0) {
+      return { ok: false, error: "JSONデータが空（BOMのみ）です。" };
+    }
+    if (scanSrc.charCodeAt(0) === 0xfeff) {
+      return { ok: false, error: "二重BOMは許可されていません。" };
+    }
   }
 
   const allowQuarantinedKey = limits.allowQuarantinedKey === true;
   let pos = 0;
   let nodes = 0;
-  const len = raw.length;
+  const len = scanSrc.length;
 
   function skipWs(): void {
     while (pos < len) {
-      const ch = raw.charCodeAt(pos);
+      const ch = scanSrc.charCodeAt(pos);
       if (ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d) {
         pos += 1;
       } else {
@@ -1610,13 +1618,13 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
   }
 
   function scanString(isKey: boolean): { ok: true; value: string } | { ok: false; error: string } {
-    if (raw.charCodeAt(pos) !== 0x22) {
+    if (scanSrc.charCodeAt(pos) !== 0x22) {
       return { ok: false, error: "文字列の開始引用符が不足しています。" };
     }
     pos += 1;
     const out: string[] = [];
     while (pos < len) {
-      const ch = raw.charCodeAt(pos);
+      const ch = scanSrc.charCodeAt(pos);
       if (ch === 0x22) {
         pos += 1;
         const decoded = out.join("");
@@ -1634,9 +1642,9 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
         return { ok: false, error: "文字列内に禁止された制御文字が含まれています。" };
       }
       if (ch >= 0xd800 && ch <= 0xdbff) {
-        const next = pos + 1 < len ? raw.charCodeAt(pos + 1) : 0;
+        const next = pos + 1 < len ? scanSrc.charCodeAt(pos + 1) : 0;
         if (next >= 0xdc00 && next <= 0xdfff) {
-          out.push(raw.slice(pos, pos + 2));
+          out.push(scanSrc.slice(pos, pos + 2));
           pos += 2;
           continue;
         }
@@ -1650,7 +1658,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
         if (pos >= len) {
           return { ok: false, error: "エスケープシーケンスが途中で終了しています。" };
         }
-        const esc = raw.charCodeAt(pos);
+        const esc = scanSrc.charCodeAt(pos);
         pos += 1;
         switch (esc) {
           case 0x22:
@@ -1664,15 +1672,14 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
             break;
           case 0x62:
           case 0x66:
+            return { ok: false, error: "制御文字短縮エスケープ（\\b/\\f）は禁止されています。" };
           case 0x6e:
           case 0x72:
           case 0x74:
             if (isKey) {
               return { ok: false, error: "オブジェクトキー内の短縮エスケープは禁止されています。" };
             }
-            if (esc === 0x62) out.push("\b");
-            else if (esc === 0x66) out.push("\f");
-            else if (esc === 0x6e) out.push("\n");
+            if (esc === 0x6e) out.push("\n");
             else if (esc === 0x72) out.push("\r");
             else out.push("\t");
             break;
@@ -1680,7 +1687,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
             if (pos + 4 > len) {
               return { ok: false, error: "\\u エスケープが4桁未満です。" };
             }
-            const hex = raw.slice(pos, pos + 4);
+            const hex = scanSrc.slice(pos, pos + 4);
             if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
               return { ok: false, error: "\\u エスケープに不正な16進文字があります。" };
             }
@@ -1692,10 +1699,10 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
             if (code >= 0xd800 && code <= 0xdbff) {
               if (
                 pos + 6 <= len &&
-                raw.charCodeAt(pos) === 0x5c &&
-                raw.charCodeAt(pos + 1) === 0x75
+                scanSrc.charCodeAt(pos) === 0x5c &&
+                scanSrc.charCodeAt(pos + 1) === 0x75
               ) {
-                const hex2 = raw.slice(pos + 2, pos + 6);
+                const hex2 = scanSrc.slice(pos + 2, pos + 6);
                 if (/^[0-9a-fA-F]{4}$/.test(hex2)) {
                   const low = Number.parseInt(hex2, 16);
                   if (low >= 0xdc00 && low <= 0xdfff) {
@@ -1717,7 +1724,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
             return { ok: false, error: "不正なエスケープ文字が含まれています。" };
         }
       } else {
-        out.push(raw[pos]);
+        out.push(scanSrc[pos]);
         pos += 1;
       }
     }
@@ -1726,31 +1733,35 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
 
   function scanNumber(): { ok: true; value: number } | { ok: false; error: string } {
     const start = pos;
-    if (raw.charCodeAt(pos) === 0x2d) pos += 1;
+    if (scanSrc.charCodeAt(pos) === 0x2d) pos += 1;
     if (pos >= len) return { ok: false, error: "数値が途中で終了しています。" };
-    if (raw.charCodeAt(pos) === 0x30) {
+    if (scanSrc.charCodeAt(pos) === 0x30) {
       pos += 1;
-    } else if (raw.charCodeAt(pos) >= 0x31 && raw.charCodeAt(pos) <= 0x39) {
-      while (pos < len && raw.charCodeAt(pos) >= 0x30 && raw.charCodeAt(pos) <= 0x39) pos += 1;
+    } else if (scanSrc.charCodeAt(pos) >= 0x31 && scanSrc.charCodeAt(pos) <= 0x39) {
+      while (pos < len && scanSrc.charCodeAt(pos) >= 0x30 && scanSrc.charCodeAt(pos) <= 0x39)
+        pos += 1;
     } else {
       return { ok: false, error: "数値の書式が不正です。" };
     }
-    if (pos < len && raw.charCodeAt(pos) === 0x2e) {
+    if (pos < len && scanSrc.charCodeAt(pos) === 0x2e) {
       pos += 1;
-      if (pos >= len || raw.charCodeAt(pos) < 0x30 || raw.charCodeAt(pos) > 0x39) {
+      if (pos >= len || scanSrc.charCodeAt(pos) < 0x30 || scanSrc.charCodeAt(pos) > 0x39) {
         return { ok: false, error: "小数部の数字が不足しています。" };
       }
-      while (pos < len && raw.charCodeAt(pos) >= 0x30 && raw.charCodeAt(pos) <= 0x39) pos += 1;
+      while (pos < len && scanSrc.charCodeAt(pos) >= 0x30 && scanSrc.charCodeAt(pos) <= 0x39)
+        pos += 1;
     }
-    if (pos < len && (raw.charCodeAt(pos) === 0x65 || raw.charCodeAt(pos) === 0x45)) {
+    if (pos < len && (scanSrc.charCodeAt(pos) === 0x65 || scanSrc.charCodeAt(pos) === 0x45)) {
       pos += 1;
-      if (pos < len && (raw.charCodeAt(pos) === 0x2b || raw.charCodeAt(pos) === 0x2d)) pos += 1;
-      if (pos >= len || raw.charCodeAt(pos) < 0x30 || raw.charCodeAt(pos) > 0x39) {
+      if (pos < len && (scanSrc.charCodeAt(pos) === 0x2b || scanSrc.charCodeAt(pos) === 0x2d))
+        pos += 1;
+      if (pos >= len || scanSrc.charCodeAt(pos) < 0x30 || scanSrc.charCodeAt(pos) > 0x39) {
         return { ok: false, error: "指数部の数字が不足しています。" };
       }
-      while (pos < len && raw.charCodeAt(pos) >= 0x30 && raw.charCodeAt(pos) <= 0x39) pos += 1;
+      while (pos < len && scanSrc.charCodeAt(pos) >= 0x30 && scanSrc.charCodeAt(pos) <= 0x39)
+        pos += 1;
     }
-    const token = raw.slice(start, pos);
+    const token = scanSrc.slice(start, pos);
     const num = Number(token);
     if (!Number.isFinite(num)) {
       return { ok: false, error: "非有限の数値は許可されていません。" };
@@ -1803,7 +1814,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
   function parseSingleValue(): { ok: true; pushed: boolean } | { ok: false; error: string } {
     skipWs();
     if (pos >= len) return { ok: false, error: "JSON値が途中で終了しています。" };
-    const ch = raw.charCodeAt(pos);
+    const ch = scanSrc.charCodeAt(pos);
 
     if (ch === 0x7b) {
       if (stack.length + 1 > limits.maxDepth) {
@@ -1859,21 +1870,21 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
       return { ok: true, pushed: false };
     }
 
-    if (raw.startsWith("true", pos)) {
+    if (scanSrc.startsWith("true", pos)) {
       const err = bumpNode();
       if (err) return { ok: false, error: err };
       pos += 4;
       attachValue(true);
       return { ok: true, pushed: false };
     }
-    if (raw.startsWith("false", pos)) {
+    if (scanSrc.startsWith("false", pos)) {
       const err = bumpNode();
       if (err) return { ok: false, error: err };
       pos += 5;
       attachValue(false);
       return { ok: true, pushed: false };
     }
-    if (raw.startsWith("null", pos)) {
+    if (scanSrc.startsWith("null", pos)) {
       const err = bumpNode();
       if (err) return { ok: false, error: err };
       pos += 4;
@@ -1901,7 +1912,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
 
     if (top.kind === "object") {
       if (top.expectCommaOrEnd) {
-        const sep = raw.charCodeAt(pos);
+        const sep = scanSrc.charCodeAt(pos);
         if (sep === 0x7d) {
           pos += 1;
           stack.pop();
@@ -1913,7 +1924,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
         }
         pos += 1;
         skipWs();
-        if (pos < len && raw.charCodeAt(pos) === 0x7d) {
+        if (pos < len && scanSrc.charCodeAt(pos) === 0x7d) {
           return { ok: false, error: "末尾カンマは許可されていません。" };
         }
         top.expectCommaOrEnd = false;
@@ -1921,7 +1932,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
       }
 
       if (!top.expectValue) {
-        if (top.first && raw.charCodeAt(pos) === 0x7d) {
+        if (top.first && scanSrc.charCodeAt(pos) === 0x7d) {
           pos += 1;
           stack.pop();
           attachValue(top.obj);
@@ -1934,7 +1945,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
         }
         top.seenKeys.add(keyRes.value);
         skipWs();
-        if (pos >= len || raw.charCodeAt(pos) !== 0x3a) {
+        if (pos >= len || scanSrc.charCodeAt(pos) !== 0x3a) {
           return { ok: false, error: "オブジェクトキー後のコロンが不足しています。" };
         }
         pos += 1;
@@ -1947,7 +1958,7 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
       if (!vRes.ok) return vRes;
     } else {
       if (top.expectCommaOrEnd) {
-        const sep = raw.charCodeAt(pos);
+        const sep = scanSrc.charCodeAt(pos);
         if (sep === 0x5d) {
           pos += 1;
           stack.pop();
@@ -1959,14 +1970,14 @@ export function scanAndParseStrictJson(raw: string, limits: JsonScanLimits): Str
         }
         pos += 1;
         skipWs();
-        if (pos < len && raw.charCodeAt(pos) === 0x5d) {
+        if (pos < len && scanSrc.charCodeAt(pos) === 0x5d) {
           return { ok: false, error: "末尾カンマは許可されていません。" };
         }
         top.expectCommaOrEnd = false;
         top.first = false;
       }
 
-      if (top.first && raw.charCodeAt(pos) === 0x5d) {
+      if (top.first && scanSrc.charCodeAt(pos) === 0x5d) {
         pos += 1;
         stack.pop();
         attachValue(top.arr);
@@ -2344,9 +2355,10 @@ function stripMdInvisiblesAndLoneSurrogates(input: string): string {
   return out;
 }
 
-const MD_ENTITY_RE = /&(tab|newline|nbsp|colon);|&#x([0-9a-f]+);?|&#([0-9]+);?/gi;
+const MD_ENTITY_RE = /&(amp|tab|newline|nbsp|colon);|&#x([0-9a-f]+);?|&#([0-9]+);?/gi;
 const DANGEROUS_SCHEME_NON_G_RE = /(?:javascript|vbscript|data|file):/i;
 const MD_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  amp: "&",
   tab: "\t",
   newline: "\n",
   nbsp: "\u00a0",
@@ -2567,7 +2579,7 @@ export function exportPrintPreflightMarkdown(
     `- 仕上寸法: ${formatMetricOrDash(m.trimWidthMm, " mm", 1)} × ${formatMetricOrDash(m.trimHeightMm, " mm", 1)}（塗り足し ${formatMetricOrDash(config.bleedMm, " mm", 1)}／安全余白 ${formatMetricOrDash(config.safeMarginMm, " mm", 1)}）`,
     `- 必要総画素数: ${Number.isFinite(m.requiredWidthPx) ? m.requiredWidthPx : "—"} × ${Number.isFinite(m.requiredHeightPx) ? m.requiredHeightPx : "—"} px`,
     `- 原稿画素数: ${Number.isFinite(config.sourceWidthPx) ? config.sourceWidthPx : "—"} × ${Number.isFinite(config.sourceHeightPx) ? config.sourceHeightPx : "—"} px`,
-    `- 実効解像度: ${formatMetricOrDash(m.effectiveDpi, " dpi", 1)}（目標 ${config.targetDpi} dpi）`,
+    `- 実効解像度: ${formatMetricOrDash(m.effectiveDpi, " dpi", 1)}（目標 ${formatMetricOrDash(config.targetDpi, " dpi", 0)}）`,
     `- 総インキ量上限 (TAC): ${formatMetricOrDash(config.tacLimitPct, "%", 0)} / GCR強度: ${formatMetricOrDash(config.gcrStrengthPct, "%", 0)} / TAC制限: ${config.applyTacLimit ? "有効" : "無効"}`,
     `- 潜在最大総インキ量: ${formatMetricOrDash(m.rawMaxTotalInkPct, "%", 1)}（超過面積 ${formatMetricOrDash(m.rawTacExceededAreaPct, "%", 1)}）`,
     `- 実効最大総インキ量: ${formatMetricOrDash(m.maxTotalInkPct, "%", 1)}（超過面積 ${formatMetricOrDash(m.effectiveTacExceededAreaPct, "%", 1)}）`,
@@ -2688,7 +2700,7 @@ export function exportPrintPreflightSvg(config: PrintPreflightConfig, scopeLabel
   }
 
   parts.push(
-    `<text x="${vw / 2}" y="${vh - 6}" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#CBD5E1">${escapeXml(`${ev.profile.shortLabel} / ${viewModeLabel(config.viewMode)} / TAC上限 ${config.tacLimitPct}% / ${statusLabel(ev.metrics.status)}`)}</text>`,
+    `<text x="${vw / 2}" y="${vh - 6}" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#CBD5E1">${escapeXml(`${ev.profile.shortLabel} / ${viewModeLabel(config.viewMode)} / TAC上限 ${formatMetricOrDash(config.tacLimitPct, "%", 0)} / ${statusLabel(ev.metrics.status)}`)}</text>`,
     `</svg>`,
   );
   return parts.join("\n");

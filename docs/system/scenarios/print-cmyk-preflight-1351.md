@@ -37,12 +37,12 @@ Rust / Cargo / `crates/` / `src-tauri/` / `src/generated/bindings.ts` / `Cargo.t
 ## シナリオ 2: 6種印刷規格見本と本物のRGB↔CMYKソフトプルーフ・GCR/UCR・TAC制限
 
 - **見本一覧（6種）と初期合否期待値**:
-  1. `japan_color_magazine`: 商業誌カラー Japan Color 2001（A4・350dpi・塗り足し3mm・`tacLimitPct: 300`・`gcrStrengthPct: 60`・`applyTacLimit: true`・十分画素 `2976×4175`）→ 初期合否 `"pass"` または高彩度/4色黒なし構成で **`"pass"`**
-  2. `doujin_b5_cover`: 同人誌 B5 表紙（B5・350dpi・塗り足し3mm・`tacLimitPct: 280`・`gcrStrengthPct: 65`・`applyTacLimit: true`・十分画素 `2591×3624`）→ 初期合否 **`"pass"`**（色域外率 `<= 15%` かつ4色黒パッチなし）
-  3. `poster_b2_coated`: 商業ポスター大判 B2（B2・300dpi・塗り足し5mm・`tacLimitPct: 300`・`gcrStrengthPct: 55`・`applyTacLimit: true`・十分画素 `6201×8717`）→ 初期合否 **`"pass"`**
+  1. `japan_color_magazine`: 商業誌カラー Japan Color 2001（A4・350dpi・塗り足し3mm・`tacLimitPct: 300`・`gcrStrengthPct: 75`・`applyTacLimit: true`・十分画素 `2976×4175`）→ 初期合否 **`"pass"`**
+  2. `doujin_b5_cover`: 同人誌 B5 表紙（B5・350dpi・塗り足し3mm・`tacLimitPct: 280`・`gcrStrengthPct: 75`・`applyTacLimit: true`・十分画素 `2591×3624`）→ 初期合否 **`"pass"`**（色域外率 `<= 15%` かつ4色黒パッチなし）
+  3. `poster_b2_coated`: 商業ポスター大判 B2（B2・300dpi・塗り足し5mm・`tacLimitPct: 300`・`gcrStrengthPct: 75`・`applyTacLimit: true`・十分画素 `6201×8717`）→ 初期合否 **`"pass"`**
   4. `manga_mono_600`: モノクロ漫画原稿（B5・600dpi・塗り足し3mm・`newsprint_gray`・K版単色・`tacLimitPct: 100`・`gcrStrengthPct: 100`・`applyTacLimit: true`・十分画素 `4441×6213`・無彩色パッチのみ）→ 初期合否 **`"pass"`**
-  5. `fogra39_offset`: 欧米オフセット FOGRA39（A3・300dpi・塗り足し3mm・`tacLimitPct: 320`・`gcrStrengthPct: 50`・`applyTacLimit: true`・十分画素 `3579×5031`）→ 初期合否 **`"pass"`**
-  6. `vivid_gamut_stress`: 高彩度色域外チェック見本（はがき・350dpi・塗り足し3mm・`swop_v2`・`tacLimitPct: 260`・`gcrStrengthPct: 20`・`applyTacLimit: false`・不足画素 `1200×1700`・蛍光青 `#0022FF`／蛍光緑 `#00FF44`／高彩度マゼンタ `#FF00AA`／リッチブラック `#000000`／4色黒文字 `#1A1816` 含む）→ 初期合否 **`"fail"`**（`outOfGamutPct > 15`・`rawTacExceededAreaPct > 0`・`fourColorBlackCount > 0`・DPI不足すべて検出）
+  5. `fogra39_offset`: 欧米オフセット FOGRA39（A3・300dpi・塗り足し3mm・`tacLimitPct: 320`・`gcrStrengthPct: 75`・`applyTacLimit: true`・十分画素 `3579×5031`）→ 初期合否 **`"pass"`**
+  6. `vivid_gamut_stress`: 高彩度色域外チェック見本（はがき・350dpi・塗り足し3mm・`swop_v2`・`tacLimitPct: 260`・`gcrStrengthPct: 20`・`applyTacLimit: false`・不足画素 `1050×1525`・蛍光青 `#0022FF`／蛍光緑 `#00FF44`／高彩度マゼンタ `#FF00AA`／リッチブラック `#000000`／4色黒文字 `#1A1816` 含む）→ 初期合否 **`"fail"`**（`outOfGamutPct > 15`・`rawTacExceededAreaPct > 0`・`fourColorBlackCount > 0`・DPI不足すべて検出）
 - **4種印刷プロファイルと `tacLimitPct` 範囲整合**:
   - `japan_color_2001`（用紙白色点 `[249,248,244]`・TVIドットゲイン `16%`・色域外しきい値 ΔE76 `> 6.0`）
   - `fogra39`（用紙白色点 `[248,249,246]`・TVIドットゲイン `14%`・色域外しきい値 ΔE76 `> 6.0`）

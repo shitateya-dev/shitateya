@@ -67,6 +67,7 @@ import {
 } from "./printCmykPreflightEngine";
 import {
   buildPrintScopeKey,
+  clearPrintTransientError,
   clearTopLevelCorruption,
   commitPrintConfig,
   importPrintConfig,
@@ -181,6 +182,7 @@ export function PrintCmykPreflightStudioPanel({
   const activeReaderRef = useRef<ActiveReaderState | null>(null);
   const readerGenRef = useRef(0);
   const pendingBlobsRef = useRef<PendingBlobRevoke[]>([]);
+  const blockedKeyTargetRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const isParentLockedRef = useRef(isParentLocked);
   const isEditLockedRef = useRef(isEditLocked);
@@ -294,23 +296,49 @@ export function PrintCmykPreflightStudioPanel({
     setNotice({ tone: "info", text, source });
   }, []);
 
+  const consumeBlockedKeyClick = useCallback((ev: React.MouseEvent<HTMLButtonElement>) => {
+    if (blockedKeyTargetRef.current === ev.currentTarget) {
+      blockedKeyTargetRef.current = null;
+      return true;
+    }
+    return false;
+  }, []);
+
+  const clearBlockedKeyTarget = useCallback((target: HTMLButtonElement | null) => {
+    if (target && blockedKeyTargetRef.current === target) {
+      blockedKeyTargetRef.current = null;
+    }
+  }, []);
+
   const handleToggleOpen = useCallback(
     (ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       if (isParentLocked || ev.currentTarget.disabled) return;
       setOpen((prev) => !prev);
     },
-    [isParentLocked],
+    [consumeBlockedKeyClick, isParentLocked],
   );
 
   const handleToggleKeyDown = useCallback((ev: KeyboardEvent<HTMLButtonElement>) => {
     if (shouldIgnoreActionKeyDown(ev)) {
+      // Never call ev.preventDefault() (defaultPrevented === false; Ctrl+S / Alt+1 / Cmd+S preserved)
+      blockedKeyTargetRef.current = ev.currentTarget;
       return;
+    }
+    if (blockedKeyTargetRef.current === ev.currentTarget) {
+      blockedKeyTargetRef.current = null;
     }
   }, []);
 
   const handleEditButtonKeyDown = useCallback(
     (ev: KeyboardEvent<HTMLButtonElement>) => {
-      if (shouldIgnoreActionKeyDown(ev)) return;
+      if (shouldIgnoreActionKeyDown(ev)) {
+        blockedKeyTargetRef.current = ev.currentTarget;
+        return;
+      }
+      if (blockedKeyTargetRef.current === ev.currentTarget) {
+        blockedKeyTargetRef.current = null;
+      }
       if (isEditLocked || ev.currentTarget.disabled) return;
     },
     [isEditLocked],
@@ -336,11 +364,12 @@ export function PrintCmykPreflightStudioPanel({
 
   const handleSelectSample = useCallback(
     (sampleId: PrintSampleId, ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       if (isEditLocked || ev.currentTarget.disabled) return;
       const spec = getPrintSampleSpec(sampleId);
       commitPatch(clonePrintConfig(spec.config), `見本「${spec.label}」を適用しました。`);
     },
-    [commitPatch, isEditLocked],
+    [commitPatch, consumeBlockedKeyClick, isEditLocked],
   );
 
   const handleProfileChange = useCallback(
@@ -485,6 +514,7 @@ export function PrintCmykPreflightStudioPanel({
 
   const handleUndo = useCallback(
     (ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       if (isEditLocked || ev.currentTarget.disabled) return;
       const res = undoPrintConfig(scopeKey, storage);
       if (!res.ok) {
@@ -493,11 +523,12 @@ export function PrintCmykPreflightStudioPanel({
         setNotice(null);
       }
     },
-    [isEditLocked, scopeKey, showError, storage],
+    [consumeBlockedKeyClick, isEditLocked, scopeKey, showError, storage],
   );
 
   const handleRedo = useCallback(
     (ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       if (isEditLocked || ev.currentTarget.disabled) return;
       const res = redoPrintConfig(scopeKey, storage);
       if (!res.ok) {
@@ -506,12 +537,13 @@ export function PrintCmykPreflightStudioPanel({
         setNotice(null);
       }
     },
-    [isEditLocked, scopeKey, showError, storage],
+    [consumeBlockedKeyClick, isEditLocked, scopeKey, showError, storage],
   );
 
   // Confirm modal openers (fresh ConfirmAction object every time so failed rollback retries cleanly)
   const openReinitializeConfirm = useCallback(
     (ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       if (isEditLocked || ev.currentTarget.disabled) return;
       setConfirmAction({
         kind: "reinitialize",
@@ -521,11 +553,12 @@ export function PrintCmykPreflightStudioPanel({
         confirmLabel: "初期化する",
       });
     },
-    [isEditLocked],
+    [consumeBlockedKeyClick, isEditLocked],
   );
 
   const openClearQuarantineConfirm = useCallback(
     (ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       if (isParentLocked || ev.currentTarget.disabled) return;
       setConfirmAction({
         kind: "clear_quarantine",
@@ -536,11 +569,12 @@ export function PrintCmykPreflightStudioPanel({
         confirmLabel: "解除して初期化",
       });
     },
-    [isParentLocked, snap.envelopeQuarantined],
+    [consumeBlockedKeyClick, isParentLocked, snap.envelopeQuarantined],
   );
 
   const handlePrepareJsonImport = useCallback(
     (ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       if (isEditLocked || ev.currentTarget.disabled) return;
       const res = importPrintPackJson(importText);
       if (!res.ok) {
@@ -555,11 +589,12 @@ export function PrintCmykPreflightStudioPanel({
         pendingConfig: res.config,
       });
     },
-    [importText, isEditLocked, showError],
+    [consumeBlockedKeyClick, importText, isEditLocked, showError],
   );
 
   const handleConfirmExecute = useCallback(
     (ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       const action = confirmAction;
       if (!action) return;
       if (ev.currentTarget.disabled) return;
@@ -602,7 +637,7 @@ export function PrintCmykPreflightStudioPanel({
         showInfo("設定を初期状態へ戻しました。", "general");
       }
     },
-    [confirmAction, scopeKey, showError, showInfo, storage],
+    [confirmAction, consumeBlockedKeyClick, scopeKey, showError, showInfo, storage],
   );
 
   const handleFileChange = useCallback(
@@ -677,6 +712,7 @@ export function PrintCmykPreflightStudioPanel({
 
   const triggerExport = useCallback(
     (kind: "json" | "csv" | "md" | "svg", ev: React.MouseEvent<HTMLButtonElement>) => {
+      if (consumeBlockedKeyClick(ev)) return;
       if (isEditLocked || ev.currentTarget.disabled) return;
       if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
         showError("この環境ではファイル書き出しに対応していません。", "io");
@@ -705,6 +741,7 @@ export function PrintCmykPreflightStudioPanel({
       }
 
       let url = "";
+      let urlValid = false;
       let anchor: HTMLAnchorElement | null = null;
       let succeeded = false;
       try {
@@ -714,6 +751,7 @@ export function PrintCmykPreflightStudioPanel({
           showError("安全な書き出しURLを生成できませんでした。", "io");
           return;
         }
+        urlValid = true;
         anchor = document.createElement("a");
         anchor.href = url;
         anchor.download = filename;
@@ -732,7 +770,7 @@ export function PrintCmykPreflightStudioPanel({
             // ignore
           }
         }
-        if (url && !succeeded) {
+        if (urlValid && url && !succeeded) {
           try {
             URL.revokeObjectURL(url);
           } catch {
@@ -751,10 +789,20 @@ export function PrintCmykPreflightStudioPanel({
           }
         }, blobRevokeGraceMs);
         pendingBlobsRef.current.push({ url, timerId });
+        clearPrintTransientError(scopeKey, storage);
         showInfo(`「${filename}」を書き出しました。`, "io");
       }
     },
-    [blobRevokeGraceMs, config, isEditLocked, scopeKey, showError, showInfo],
+    [
+      blobRevokeGraceMs,
+      config,
+      consumeBlockedKeyClick,
+      isEditLocked,
+      scopeKey,
+      showError,
+      showInfo,
+      storage,
+    ],
   );
 
   const tacPresets = evaluation.profile.isMonochrome
@@ -762,12 +810,16 @@ export function PrintCmykPreflightStudioPanel({
     : PRINT_COLOR_TAC_PRESETS;
 
   // Single role="alert" exclusivity inside the studio:
-  // - If quarantined, the quarantine banner owns the sole role="alert"; any secondary notice uses role="status".
-  // - If not quarantined, an error notice uses role="alert" and an info notice uses role="status".
-  const showQuarantineBanner = quarantined && !isParentLocked && Boolean(alertMessage);
-  const showNotice = !isParentLocked && notice !== null && notice.text.length > 0;
+  // - If quarantined (and projectId present), the quarantine banner owns the sole role="alert"
+  //   even while parent disabled={true} (only the clear button disables).
+  // - Any secondary notice or store lastError uses role="status" when quarantined.
+  const showQuarantineBanner = Boolean(projectId) && quarantined && Boolean(alertMessage);
+  const effectiveNotice: NoticeState | null =
+    notice ?? (snap.lastError ? { tone: "error", text: snap.lastError, source: "general" } : null);
+  const showNotice =
+    Boolean(projectId) && effectiveNotice !== null && effectiveNotice.text.length > 0;
   const noticeRole: "alert" | "status" =
-    !showQuarantineBanner && notice?.tone === "error" ? "alert" : "status";
+    !showQuarantineBanner && effectiveNotice?.tone === "error" ? "alert" : "status";
 
   const statusBadgeClass = showQuarantineBanner
     ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
@@ -808,6 +860,8 @@ export function PrintCmykPreflightStudioPanel({
           aria-controls={`${idPrefix}-body`}
           disabled={isParentLocked}
           onKeyDown={handleToggleKeyDown}
+          onPointerDown={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+          onBlur={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
           onClick={handleToggleOpen}
           className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-left text-[10px] font-semibold text-[var(--text-primary)] break-words hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
@@ -836,6 +890,8 @@ export function PrintCmykPreflightStudioPanel({
               data-testid="print-cmyk-clear-quarantine-btn"
               disabled={isParentLocked}
               onKeyDown={handleToggleKeyDown}
+              onPointerDown={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+              onBlur={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
               onClick={openClearQuarantineConfirm}
               className={BTN_DANGER}
             >
@@ -846,17 +902,17 @@ export function PrintCmykPreflightStudioPanel({
       )}
 
       {/* Single secondary / transient notice region (max 1 role="alert" total inside studio) */}
-      {showNotice && (
+      {showNotice && effectiveNotice && (
         <div
           role={noticeRole}
           data-testid="print-cmyk-notice"
           className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug break-words ${
-            notice.tone === "error"
+            effectiveNotice.tone === "error"
               ? "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] text-[var(--btn-danger-fg)]"
               : "border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] text-[var(--tone-emerald-fg)]"
           }`}
         >
-          {notice.text}
+          {effectiveNotice.text}
         </div>
       )}
 
@@ -875,8 +931,15 @@ export function PrintCmykPreflightStudioPanel({
             <button
               type="button"
               data-testid="print-cmyk-confirm-cancel-btn"
+              disabled={isParentLocked}
               onKeyDown={handleToggleKeyDown}
-              onClick={() => setConfirmAction(null)}
+              onPointerDown={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+              onBlur={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+              onClick={(ev) => {
+                if (consumeBlockedKeyClick(ev)) return;
+                if (isParentLocked || ev.currentTarget.disabled) return;
+                setConfirmAction(null);
+              }}
               className={BTN_NEUTRAL}
             >
               キャンセル
@@ -1347,7 +1410,10 @@ export function PrintCmykPreflightStudioPanel({
                 data-testid={`print-cmyk-tac-preset-${pct}`}
                 disabled={isEditLocked}
                 onKeyDown={handleEditButtonKeyDown}
+                onPointerDown={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+                onBlur={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
                 onClick={(ev) => {
+                  if (consumeBlockedKeyClick(ev)) return;
                   if (isEditLocked || ev.currentTarget.disabled) return;
                   commitPatch({ ...config, tacLimitPct: pct });
                 }}
@@ -1740,7 +1806,10 @@ export function PrintCmykPreflightStudioPanel({
                 data-testid="print-cmyk-file-pick-btn"
                 disabled={isEditLocked}
                 onKeyDown={handleEditButtonKeyDown}
+                onPointerDown={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
+                onBlur={(ev) => clearBlockedKeyTarget(ev.currentTarget)}
                 onClick={(ev) => {
+                  if (consumeBlockedKeyClick(ev)) return;
                   if (isEditLocked || ev.currentTarget.disabled) return;
                   fileInputRef.current?.click();
                 }}

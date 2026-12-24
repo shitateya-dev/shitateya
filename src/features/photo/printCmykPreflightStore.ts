@@ -260,11 +260,12 @@ function serializeEnvelope(
 function writeStorageRaw(
   serialized: string,
   storage?: Storage | null,
-): { ok: true } | { ok: false; error: string } {
+): { ok: true } | { ok: false; error: string; didAttemptWrite: boolean } {
   if (measureUtf8Bytes(serialized) > PRINT_STORAGE_MAX_UTF8_BYTES) {
     return {
       ok: false,
       error: `合算保存サイズが上限（${PRINT_STORAGE_MAX_UTF8_BYTES.toLocaleString("en-US")} B）を超えています。`,
+      didAttemptWrite: false,
     };
   }
   const resolved = resolveStorage(storage);
@@ -276,6 +277,7 @@ function writeStorageRaw(
     return {
       ok: false,
       error: "設定の保存に失敗しました（ストレージ容量または権限を確認してください）。",
+      didAttemptWrite: true,
     };
   }
 }
@@ -442,6 +444,19 @@ export function resetPrintPreflightStoreForTest(storage?: Storage | null): void 
   notifyListeners();
 }
 
+export function recordPrintTransientError(
+  scopeKey: string,
+  error: string,
+  storage?: Storage | null,
+): void {
+  hydratePrintPreflightStore(storage);
+  const rt = getRuntime(storage);
+  rt.lastError = error;
+  rt.lastErrorScopeKey = scopeKey;
+  clearSnapshotCache(rt);
+  notifyListeners();
+}
+
 export function clearPrintTransientError(scopeKey: string, storage?: Storage | null): void {
   const rt = getRuntime(storage);
   if (rt.lastError !== null && rt.lastErrorScopeKey === scopeKey) {
@@ -562,7 +577,9 @@ function commitWithRollback(
     rt.lastKnownGoodSerialized = prevRaw;
     rt.lastError = prevLastError;
     rt.lastErrorScopeKey = prevLastErrorScopeKey;
-    restoreStorageBestEffort(prevRaw, storage);
+    if (writeRes.didAttemptWrite) {
+      restoreStorageBestEffort(prevRaw, storage);
+    }
     clearSnapshotCache(rt);
     notifyListeners();
     return { ok: false, changed: false, error: writeRes.error };
@@ -585,10 +602,15 @@ function guardWritable(
     return { ok: false, changed: false, error: "不正なスコープキーです。" };
   }
   if (rt.envelopeQuarantined || rt.quarantinedScopes.has(scopeKey)) {
+    const error = `隔離中のため${actionLabel}できません。明示的に隔離を解除してください。`;
+    rt.lastError = error;
+    rt.lastErrorScopeKey = scopeKey;
+    clearSnapshotCache(rt);
+    notifyListeners();
     return {
       ok: false,
       changed: false,
-      error: `隔離中のため${actionLabel}できません。明示的に隔離を解除してください。`,
+      error,
     };
   }
   return null;
@@ -771,7 +793,9 @@ export function clearTopLevelCorruption(
     rt.lastKnownGoodSerialized = prevRawCache;
     rt.lastError = prevLastError;
     rt.lastErrorScopeKey = prevLastErrorScopeKey;
-    restoreStorageBestEffort(prevRawCache, storage);
+    if (writeRes.didAttemptWrite) {
+      restoreStorageBestEffort(prevRawCache, storage);
+    }
     clearSnapshotCache(rt);
     notifyListeners();
     return { ok: false, changed: false, error: writeRes.error };
