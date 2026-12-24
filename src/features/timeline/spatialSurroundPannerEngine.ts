@@ -1352,7 +1352,7 @@ export function importSpatialPackJson(
 
 // Single-pass regex protecting leading https?://... while scrubbing local paths
 const SINGLE_PASS_PATH_SCRUB_RE =
-  /(https?:\/\/[^\s"'<>]+)|(?:file:\/\/(?:localhost)?\/[^\s"'<>]*|\/Users\/[^\s"'<>]*|\/home\/[^\s"'<>]*|[A-Za-z]:[\\/][^\s"'<>]*)/gi;
+  /(https?:\/\/[^\s"'<>]+)|(?:file:\/\/[^\s"'<>]*|\/Users\/[^\s"'<>]*|\/home\/[^\s"'<>]*|[A-Za-z]:[\\/][^\s"'<>]*)/gi;
 
 export function scrubLocalPaths(text: string): string {
   return text.replace(SINGLE_PASS_PATH_SCRUB_RE, (_full, urlGroup: string | undefined) =>

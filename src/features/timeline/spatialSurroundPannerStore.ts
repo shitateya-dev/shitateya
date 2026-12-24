@@ -296,6 +296,12 @@ function hydrateFromStorage(): void {
       lastError = "保存領域の更新日時が不正なため保護ロック中です。";
       return;
     }
+    if (!Object.hasOwn(entry, "config")) {
+      storageCorrupted = true;
+      corruptedRawCache = read.raw;
+      lastError = "保存領域のスコープ設定本体が欠落しているため保護ロック中です。";
+      return;
+    }
     seenKeys.add(scopeKey);
 
     const validated = validateSpatialConfig(entry.config);
@@ -343,7 +349,8 @@ function hydrateFromStorage(): void {
       scopeKey.length === 0 ||
       scopeKey.length > 256 ||
       typeof reason !== "string" ||
-      reason.length === 0
+      reason.length === 0 ||
+      !Object.hasOwn(qEntry, "raw")
     ) {
       storageCorrupted = true;
       corruptedRawCache = read.raw;

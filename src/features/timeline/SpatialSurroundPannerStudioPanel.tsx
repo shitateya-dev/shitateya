@@ -60,6 +60,7 @@ import {
   utf8ByteLength,
 } from "./spatialSurroundPannerEngine";
 import {
+  getSpatialSnapshot,
   normalizeSpatialScopeKey,
   spatialSurroundPannerActions,
   useSpatialSurroundPanner,
@@ -478,6 +479,8 @@ export function SpatialSurroundPannerStudioPanel({
   const tempLinksRef = useRef<Set<HTMLAnchorElement>>(new Set());
 
   const isProtected = store.storageCorrupted || store.quarantined;
+  const isProtectedRef = useRef(isProtected);
+  isProtectedRef.current = isProtected;
   const isClearModal =
     confirmModal?.action.type === "clearQuarantine" ||
     confirmModal?.action.type === "clearCorruption";
@@ -601,10 +604,9 @@ export function SpatialSurroundPannerStudioPanel({
   }, []);
 
   const openConfirm = useCallback((action: ConfirmKind) => {
-    if (hasActiveModalEscapeHandler()) return;
     const id = confirmSeqRef.current;
     confirmSeqRef.current += 1;
-    setConfirmModal({ id, action });
+    setConfirmModal((prev) => prev ?? { id, action });
   }, []);
 
   const consumeBlockedKeyClick = useCallback((ev: ReactMouseEvent<HTMLButtonElement>): boolean => {
@@ -853,7 +855,15 @@ export function SpatialSurroundPannerStudioPanel({
       reader.onload = () => {
         if (activeReaderRef.current === reader) activeReaderRef.current = null;
         if (!mountedRef.current || gen !== readerGenRef.current) return;
-        if (!openRef.current || disabledRef.current || scopeKeyRef.current !== expectedScope) {
+        const latestSnap = getSpatialSnapshot(expectedScope);
+        if (
+          !openRef.current ||
+          disabledRef.current ||
+          scopeKeyRef.current !== expectedScope ||
+          isProtectedRef.current ||
+          latestSnap.storageCorrupted ||
+          latestSnap.quarantined
+        ) {
           return;
         }
         if (typeof reader.result !== "string") {
