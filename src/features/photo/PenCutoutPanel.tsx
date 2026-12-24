@@ -69,6 +69,7 @@ import {
   stepUndoPenCutoutHistory,
   togglePenCutoutRecipeFavorite,
 } from "./penCutoutPresetStore";
+import { VectorBooleanOffsetStudioPanel } from "./VectorBooleanOffsetStudioPanel";
 
 export interface PenCutoutPanelProps {
   config: PenCutoutConfig;
@@ -1285,6 +1286,7 @@ export function PenCutoutPanel({
           )}
         </div>
       )}
+      <VectorBooleanOffsetStudioPanel layerName={layerName} disabled={disabled} />
     </section>
   );
 }
