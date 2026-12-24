@@ -19,6 +19,7 @@ pub mod model3d;
 pub mod motion_tracking;
 pub mod optical_flow;
 pub mod particle;
+pub mod planar_homography;
 pub mod preview_cache;
 pub mod pro_edits;
 pub mod rational_time;
@@ -89,6 +90,15 @@ pub use optical_flow::{
     InterpolatedFrameResult, OpticalFlowConfig, OpticalFlowField, RetimeFrameSample,
     DEFAULT_OCCLUSION_THRESHOLD_PX, DEFAULT_SCENE_CUT_THRESHOLD, MAX_OPTICAL_FLOW_PIXELS,
     MAX_PYRAMID_LEVELS, MAX_RETIME_OUTPUT_FRAMES,
+};
+pub use planar_homography::{
+    composite_corner_pin_rgba8, compute_reprojection_rmse, estimate_homography_dlt,
+    estimate_homography_from_quad, estimate_homography_ransac, interpolate_planar_quad_keyframes,
+    validate_planar_quad, warp_corner_pin_rgba8, CornerPinWarpConfig, Homography3x3,
+    PlanarQuadEasing, PlanarQuadKeyframe, RansacHomographyConfig, RansacHomographyReport,
+    SupersampleMode, WarpFilterMode, DEFAULT_RANSAC_SEED, MAX_EDGE_FEATHER_PX,
+    MAX_PLANAR_KEYFRAMES, MAX_PLANAR_WARP_PIXELS, MAX_RANSAC_CORRESPONDENCES,
+    MAX_RANSAC_ITERATIONS, MAX_REFINE_ITERATIONS, MIN_QUAD_AREA_PX2,
 };
 pub use track_matte::{
     hidden_track_matte_source_ids, matte_factor_from_channel, raw_matte_channel_value,
