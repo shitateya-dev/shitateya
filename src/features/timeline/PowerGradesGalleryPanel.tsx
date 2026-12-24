@@ -13,8 +13,9 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
+import { readLutTextFileSafely } from "../color/LutBrowserPanel";
 import {
   DEFAULT_GRADE_PASTE_MASK,
   type GradePasteMask,
@@ -62,6 +63,8 @@ export interface PowerGradesGalleryPanelProps {
   initialCategory?: PowerGradeFilterCategory;
   statusMessage?: string | null;
   importError?: string | null;
+  /** Optional clip/track/project scope identifier to reset clip-local drafts, notifications, and apply history. */
+  clipScopeKey?: string;
   onGrabStill: (name: string, category: PowerGradeCategory) => void;
   onBatchApplyCurrentToTrack: () => void;
   onApplyStill: (still: PowerGradeStill) => void;
@@ -124,6 +127,7 @@ export function PowerGradesGalleryPanel({
   initialCategory = "all",
   statusMessage,
   importError,
+  clipScopeKey,
   onGrabStill,
   onBatchApplyCurrentToTrack,
   onApplyStill,
@@ -151,6 +155,45 @@ export function PowerGradesGalleryPanel({
   const [localFeedback, setLocalFeedback] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const prevScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  const renderPrevScopeKeyRef = useRef<string | undefined>(clipScopeKey);
+  const scopeEpochRef = useRef(0);
+  if (renderPrevScopeKeyRef.current !== clipScopeKey) {
+    renderPrevScopeKeyRef.current = clipScopeKey;
+    scopeEpochRef.current += 1;
+  }
+  const fileAbortRef = useRef<AbortController | null>(null);
+  const fileTokenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      fileTokenRef.current += 1;
+      fileAbortRef.current?.abort();
+      fileAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevScopeKeyRef.current === clipScopeKey) return;
+    prevScopeKeyRef.current = clipScopeKey;
+    fileTokenRef.current += 1;
+    fileAbortRef.current?.abort();
+    fileAbortRef.current = null;
+    setStillName("");
+    setStillCategory("custom");
+    setActiveFilter(initialCategory);
+    setSearchQuery("");
+    setShareOpen(false);
+    setExportFormat("markdown");
+    setImportPolicy("skip");
+    setImportJsonText("");
+    setLocalFeedback(null);
+    setLocalError(null);
+    setHistoryState(createPowerGradeHistory(null));
+  }, [clipScopeKey, initialCategory]);
 
   const maskHasAny = hasAnyGradePasteMaskSelected(pasteMask);
   const maskSummary = formatMaskSummary(pasteMask);
@@ -266,15 +309,22 @@ export function PowerGradesGalleryPanel({
       setLocalError(sharePreview.guardReason ?? "書き出す内容がありません。");
       return;
     }
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+      setLocalFeedback(null);
+      setLocalError("この環境ではクリップボードへのコピーに対応していません。");
+      return;
+    }
+    const startEpoch = scopeEpochRef.current;
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(sharePreview.text);
-      }
+      await navigator.clipboard.writeText(sharePreview.text);
+      if (!mountedRef.current || scopeEpochRef.current !== startEpoch) return;
       setLocalError(null);
       setLocalFeedback(
         `${exportFormat === "markdown" ? "Markdown" : exportFormat.toUpperCase()} をコピーしました`,
       );
     } catch {
+      if (!mountedRef.current || scopeEpochRef.current !== startEpoch) return;
+      setLocalFeedback(null);
       setLocalError("クリップボードへのコピーに失敗しました。");
     }
   };
@@ -362,19 +412,53 @@ export function PowerGradesGalleryPanel({
     );
   };
 
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    void file.text().then((rawText) => {
-      const outcome = onImportJsonText(rawText);
+    fileAbortRef.current?.abort();
+    const controller = new AbortController();
+    fileAbortRef.current = controller;
+    const token = ++fileTokenRef.current;
+    const startEpoch = scopeEpochRef.current;
+    try {
+      const read = await readLutTextFileSafely(file, { signal: controller.signal });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        fileTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch
+      ) {
+        return;
+      }
+      if (!read.ok) {
+        if (!read.aborted) {
+          setLocalError(read.message);
+        }
+        return;
+      }
+      const outcome = onImportJsonText(read.text);
       if (outcome.ok) {
         setLocalError(null);
         setLocalFeedback(`「${file.name}」から PowerGrades を読み込みました`);
       } else {
         setLocalError(outcome.error ?? "PowerGrades JSON の読み込みに失敗しました。");
       }
-    });
+    } catch {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        fileTokenRef.current !== token ||
+        scopeEpochRef.current !== startEpoch
+      ) {
+        return;
+      }
+      setLocalError("PowerGrades JSON の読み込みに失敗しました。");
+    } finally {
+      if (fileAbortRef.current === controller) {
+        fileAbortRef.current = null;
+      }
+    }
   };
 
   return (

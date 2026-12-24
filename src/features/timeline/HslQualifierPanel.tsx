@@ -213,7 +213,21 @@ export function HslQualifierPanel({
 
   const lastEmittedRef = useRef<HslQualifierConfig | null>(null);
   const prevClipScopeRef = useRef<string | undefined>(clipScopeKey);
+  const renderPrevScopeRef = useRef<string | undefined>(clipScopeKey);
+  const scopeEpochRef = useRef(0);
+  if (renderPrevScopeRef.current !== clipScopeKey) {
+    renderPrevScopeRef.current = clipScopeKey;
+    scopeEpochRef.current += 1;
+  }
+  const mountedRef = useRef(true);
   const lastCoalesceRef = useRef<{ readonly key: string; readonly atMs: number } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Reset Undo/Redo & A/B ONLY on external clip changes (never on self-edits or showMatteOverlay toggle)
   useEffect(() => {
@@ -226,6 +240,17 @@ export function HslQualifierPanel({
       setSlotA(null);
       setSlotB(null);
       setActiveSlot(null);
+      setNameDraft("");
+      setNoteDraft("");
+      setFavDraft(false);
+      setSearchQuery("");
+      setFavoritesOnly(false);
+      setFeedback(null);
+      setExchangeOpen(defaultExchangeOpen);
+      setExportJsonText("");
+      setImportJsonText("");
+      setImportPolicy("skip");
+      setExchangeFeedback(null);
       lastCoalesceRef.current = null;
       lastEmittedRef.current = stripMatteForHistory(config);
       return;
@@ -243,7 +268,7 @@ export function HslQualifierPanel({
       lastCoalesceRef.current = null;
     }
     lastEmittedRef.current = stripMatteForHistory(config);
-  }, [config, clipScopeKey]);
+  }, [config, clipScopeKey, defaultExchangeOpen]);
 
   const commitConfig = (nextRaw: HslQualifierConfig, coalesceKey?: string) => {
     if (disabled) return;
@@ -437,10 +462,20 @@ export function HslQualifierPanel({
 
   const handleCopyExportJson = async () => {
     if (!exportJsonText) return;
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+      setExchangeFeedback({
+        kind: "error",
+        text: "この環境ではクリップボードへ複製できません。下の欄から選択してコピーしてください。",
+      });
+      return;
+    }
+    const startEpoch = scopeEpochRef.current;
     try {
-      await navigator.clipboard?.writeText(exportJsonText);
+      await navigator.clipboard.writeText(exportJsonText);
+      if (!mountedRef.current || scopeEpochRef.current !== startEpoch) return;
       setExchangeFeedback({ kind: "ok", text: "共有データをクリップボードへ複製しました。" });
     } catch {
+      if (!mountedRef.current || scopeEpochRef.current !== startEpoch) return;
       setExchangeFeedback({
         kind: "error",
         text: "クリップボードへ複製できませんでした。下の欄から選択してコピーしてください。",
