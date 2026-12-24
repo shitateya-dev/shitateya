@@ -23,6 +23,7 @@ import {
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { readLutTextFileSafely } from "../color/LutBrowserPanel";
+import { ColorSpaceTransformStudioPanel } from "./ColorSpaceTransformStudioPanel";
 import {
   COLOR_NODE_TEMPLATES,
   type ColorNodeGraphSpec,
@@ -1505,6 +1506,7 @@ export function ColorNodeGraphPanel({
           )}
         </div>
       </div>
+      <ColorSpaceTransformStudioPanel clipScopeKey={clipScopeKey} disabled={disabled} />
     </div>
   );
 }
