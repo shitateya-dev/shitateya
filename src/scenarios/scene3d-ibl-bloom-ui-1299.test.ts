@@ -432,6 +432,38 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
     });
     expect(aoHaloFree[1]).toBe(1.0); // step edge > rangeCheckDepth -> exact 0 occlusion
 
+    // Concave crease within rangeCheckDepth verifying ao(power=2) ≈ ao(power=1)^2
+    const creaseDepth = new Float32Array(w * h).fill(5.0);
+    const creaseNormals = new Float32Array(w * h * 3);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const i = y * w + x;
+        creaseNormals[i * 3 + 2] = 1;
+        if (x >= 4) creaseDepth[i] = 4.2; // closer wall within rangeCheckDepth=2.0
+      }
+    }
+    const aoP1 = computeDeterministicSsao(creaseDepth, creaseNormals, w, h, {
+      enabled: true,
+      radiusPx: 4,
+      bias: 0.0,
+      intensity: 1.0,
+      sampleCount: 24,
+      bilateralBlurRadius: 0,
+      rangeCheckDepth: 2.0,
+    });
+    const aoP2 = computeDeterministicSsao(creaseDepth, creaseNormals, w, h, {
+      enabled: true,
+      radiusPx: 4,
+      bias: 0.0,
+      intensity: 2.0,
+      sampleCount: 24,
+      bilateralBlurRadius: 0,
+      rangeCheckDepth: 2.0,
+    });
+    const creaseIdx = 4 * w + 3;
+    expect(aoP1[creaseIdx]).toBeLessThan(0.99);
+    expect(Math.abs(aoP2[creaseIdx] - aoP1[creaseIdx] ** 2)).toBeLessThan(1e-5);
+
     // 6. Straight Alpha isolation: alpha === 0 excluded from bloom & luminance metrics
     const hdr = new Float32Array(4 * 4 * 4);
     for (let i = 0; i < 16; i += 1) {
@@ -704,10 +736,38 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
     expect(qStore.getSnapshot("healthy").loadCorrupted).toBe(false);
     // Blocked while quarantined
     expect(qStore.commitMutation("broken", (p) => ({ ...p, exposureEv: 2 })).ok).toBe(false);
+    // Healthy update must preserve quarantined sibling marker in storage
+    expect(qStore.commitMutation("healthy", (p) => ({ ...p, exposureEv: 1.5 })).ok).toBe(true);
+    const persistedAfterHealthy = JSON.parse(qStorage.getItem(LOOKDEV_POST_STORAGE_KEY) ?? "{}");
+    expect(persistedAfterHealthy.projects.broken.__quarantined).toBe(true);
+    expect(persistedAfterHealthy.projects.broken.rawPayload).toBe('{"bad":1}');
+
     // Release ONLY broken
     expect(qStore.releaseQuarantine("broken").ok).toBe(true);
     expect(qStore.getSnapshot("broken").loadCorrupted).toBe(false);
     expect(qStore.getSnapshot("healthy").loadCorrupted).toBe(false);
+    expect(qStore.getSnapshot("healthy").state.exposureEv).toBe(1.5);
+
+    // Readback mismatch rollback restores state, history, and exact raw storage
+    const mmStorage = createMemoryStorage();
+    const origMmGet = mmStorage.getItem.bind(mmStorage);
+    const origMmSet = mmStorage.setItem.bind(mmStorage);
+    let corruptReadback = false;
+    let mmWriteCount = 0;
+    mmStorage.setItem = (k, v) => {
+      mmWriteCount += 1;
+      origMmSet(k, corruptReadback && mmWriteCount === 1 ? `${v}!bad` : v);
+    };
+    mmStorage.getItem = (k) => origMmGet(k);
+    const mmStore = createLookDevPostStore(mmStorage);
+    expect(mmStore.commitMutation("p", (p) => ({ ...p, label: "正常状態" })).ok).toBe(true);
+    const goodRaw = origMmGet(LOOKDEV_POST_STORAGE_KEY);
+    corruptReadback = true;
+    mmWriteCount = 0;
+    expect(mmStore.commitMutation("p", (p) => ({ ...p, label: "失敗更新" })).ok).toBe(false);
+    expect(mmStore.getSnapshot("p").state.label).toBe("正常状態");
+    expect(mmStore.getSnapshot("p").undoCount).toBe(1);
+    expect(origMmGet(LOOKDEV_POST_STORAGE_KEY)).toBe(goodRaw);
 
     // 3-point rollback: getItem throws (prevReadOk=false) must NOT overwrite unknown raw data
     const brokenRaw = "{not-valid-json";
@@ -733,9 +793,10 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
     expect(rStore.getSnapshot("p").loadCorrupted).toBe(true);
     // Write failure after root corrupted is blocked
     expect(rStore.commitMutation("p", (p) => ({ ...p, exposureEv: 1 })).ok).toBe(false);
-    // Release rollback failure keeps memory clean & doesn't throw secondary exception
+    // Release rollback failure keeps memory quarantined & doesn't throw secondary exception
     throwGet = true;
     expect(rStore.releaseQuarantine("p").ok).toBe(false);
+    expect(rStore.getSnapshot("p").loadCorrupted).toBe(true);
   });
 
   it("S4: 本物の React 19 createRoot + <StrictMode> DOM検証（ARIA・LIFO Escape・単一alert・FileReader・確認モーダル・Blob・IME）", async () => {
@@ -826,12 +887,8 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
 
       // Normally no modal Escape handler registered
       expect(hasActiveModalEscapeHandler()).toBe(false);
-      // No window.addEventListener("keydown")
-      expect(fakeWin.addEventListener).not.toHaveBeenCalledWith(
-        "keydown",
-        expect.anything(),
-        expect.anything(),
-      );
+      // No window.addEventListener("keydown") regardless of 2-arg or 3-arg call
+      expect(fakeWin.addEventListener.mock.calls.some((c) => c[0] === "keydown")).toBe(false);
 
       const mustById = (id: string): MiniElement => {
         const el = container.byTestId(id);
@@ -859,10 +916,20 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
       expect(evInput.getAttribute("aria-describedby")).toBeTruthy();
       expect(defaultLookDevPostStore.getSnapshot("proj-a", storage).state.exposureEv).toBe(0);
 
-      // Switch IBL preset & verify Undo keyboard guards (IME / repeat / Ctrl / Alt / Meta vs plain Enter)
+      // In-progress decimal draft "0." must NOT snap back to "0"
+      await act(async () => {
+        setInputValue(evInput, "0.");
+      });
+      expect(evInput.value).toBe("0.");
+
+      // Switch IBL preset & verify aria-pressed + Undo keyboard guards
       await act(async () => {
         mustById("scene3d-lookdev-ibl-golden_hour").click();
       });
+      expect(mustById("scene3d-lookdev-ibl-golden_hour").getAttribute("aria-pressed")).toBe("true");
+      expect(mustById("scene3d-lookdev-ibl-studio_softbox").getAttribute("aria-pressed")).toBe(
+        "false",
+      );
       expect(defaultLookDevPostStore.getSnapshot("proj-a", storage).state.envPreset).toBe(
         "golden_hour",
       );
@@ -875,6 +942,10 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
       expect(fireKeyDown(undoBtn, { key: "Enter", ctrlKey: true })).toBe(false);
       expect(fireKeyDown(undoBtn, { key: "Enter", altKey: true })).toBe(false);
       expect(fireKeyDown(undoBtn, { key: "Enter", metaKey: true })).toBe(false);
+      // App shortcuts (Ctrl+S / Alt+1 / Cmd+S) are never blocked
+      expect(fireKeyDown(undoBtn, { key: "s", ctrlKey: true })).toBe(false);
+      expect(fireKeyDown(undoBtn, { key: "1", altKey: true })).toBe(false);
+      expect(fireKeyDown(undoBtn, { key: "s", metaKey: true })).toBe(false);
       expect(defaultLookDevPostStore.getSnapshot("proj-a", storage).state.envPreset).toBe(
         "golden_hour",
       );
@@ -965,20 +1036,38 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
       expect(container.byTestId("scene3d-lookdev-confirm-modal")).toBeNull();
       expect(hasActiveModalEscapeHandler()).toBe(false);
 
-      // Rapid double-click same nativeEvent executes confirm once & resets validation errors
+      // Set temporary invalid input before import confirm to verify error reset on confirm
+      const evInputB = mustById("scene3d-lookdev-input-exposureEv");
+      await act(async () => {
+        setInputValue(evInputB, "999");
+      });
+      expect(evInputB.getAttribute("aria-invalid")).toBe("true");
+
+      // Rapid double-click with DISTINCT nativeEvents executes commitMutation EXACTLY once
       await act(async () => {
         mustById("scene3d-lookdev-import-btn").click();
       });
-      const sharedEvent = { nativeEvent: {} };
+      const commitSpy = vi.spyOn(defaultLookDevPostStore, "commitMutation");
       const okBtn = mustById("scene3d-lookdev-confirm-ok");
       await act(async () => {
-        okBtn.click(sharedEvent);
-        okBtn.click(sharedEvent);
+        okBtn.click({ nativeEvent: {} });
+        okBtn.click({ nativeEvent: {} });
       });
+      expect(commitSpy).toHaveBeenCalledTimes(1);
+      commitSpy.mockRestore();
       expect(defaultLookDevPostStore.getSnapshot("proj-b", storage).state.envPreset).toBe(
         "cyberpunk_neon",
       );
       expect(defaultLookDevPostStore.getSnapshot("proj-b", storage).undoCount).toBe(1);
+      expect(mustById("scene3d-lookdev-input-exposureEv").getAttribute("aria-invalid")).toBeNull();
+
+      // 1-step Undo reverts imported state back to default
+      await act(async () => {
+        mustById("scene3d-lookdev-undo").click();
+      });
+      expect(defaultLookDevPostStore.getSnapshot("proj-b", storage).state.envPreset).toBe(
+        "studio_softbox",
+      );
 
       // Blob download success + unmount revoke cleanup + failure suppresses status
       await act(async () => {
@@ -986,6 +1075,40 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
       });
       expect(createdUrls.length).toBe(1);
       expect(container.byTestId("scene3d-lookdev-status")).not.toBeNull();
+
+      // Non-blob: URL must NOT be passed to revokeObjectURL
+      URL.createObjectURL = vi.fn(() => "https://evil.example/not-blob");
+      await act(async () => {
+        mustById("scene3d-lookdev-export-csv").click();
+      });
+      expect(revokedUrls).not.toContain("https://evil.example/not-blob");
+      expect(container.byRole("alert").length).toBe(1);
+      expect(container.byTestId("scene3d-lookdev-status")).toBeNull();
+
+      // anchor.click() throwing must remove <a>, revoke once, and suppress success status
+      const anchorUrl = "blob:test/click-fail";
+      createdUrls.push(anchorUrl);
+      URL.createObjectURL = vi.fn(() => anchorUrl);
+      const origCreateEl = doc.createElement.bind(doc);
+      const createdAnchors: MiniElement[] = [];
+      doc.createElement = ((tag: string) => {
+        const el = origCreateEl(tag);
+        if (tag === "a") {
+          createdAnchors.push(el);
+          el.clickSpy = () => {
+            throw new Error("click failed");
+          };
+        }
+        return el;
+      }) as typeof doc.createElement;
+      await act(async () => {
+        mustById("scene3d-lookdev-export-md").click();
+      });
+      doc.createElement = origCreateEl;
+      expect(createdAnchors.length).toBe(1);
+      expect(createdAnchors[0].parentNode).toBeNull();
+      expect(revokedUrls.filter((u) => u === anchorUrl).length).toBe(1);
+      expect(container.byTestId("scene3d-lookdev-status")).toBeNull();
 
       // Failing createObjectURL must NOT show success status
       URL.createObjectURL = vi.fn(() => {
@@ -1019,7 +1142,8 @@ describe("Issue #1299: 3D 環境照明（IBL）・SSAO・HDR ブルーム／映�
       });
       // After unmount, blob URLs revoked & no modal escape handler left
       expect(hasActiveModalEscapeHandler()).toBe(false);
-      expect(revokedUrls).toEqual(createdUrls);
+      expect([...revokedUrls].sort()).toEqual([...createdUrls].sort());
+      expect(new Set(revokedUrls).size).toBe(revokedUrls.length);
       (globalThis as Record<string, unknown>).document = prevDoc;
       (globalThis as Record<string, unknown>).window = prevWin;
       (globalThis as Record<string, unknown>).FileReader = prevFR;

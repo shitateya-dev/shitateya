@@ -44,7 +44,11 @@ import {
   TONE_MAP_MODES,
   validateLookDevLabel,
 } from "./scene3dLookDevPostEngine";
-import { defaultLookDevPostStore, useScene3DLookDevPostSnapshot } from "./scene3dLookDevPostStore";
+import {
+  defaultLookDevPostStore,
+  resolveLookDevProjectKey,
+  useScene3DLookDevPostSnapshot,
+} from "./scene3dLookDevPostStore";
 
 export interface Scene3DLookDevPostPanelProps {
   readonly projectId?: string | null;
@@ -222,6 +226,7 @@ export function Scene3DLookDevPostPanel({
   const fileReadGenRef = useRef<number>(0);
   const selfAbortedReadersRef = useRef<WeakSet<FileReader>>(new WeakSet());
   const handledConfirmEventsRef = useRef<WeakSet<object>>(new WeakSet());
+  const handledConfirmActionsRef = useRef<WeakSet<ConfirmAction>>(new WeakSet());
   const confirmInFlightRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
   const blobUrlsRef = useRef<Set<string>>(new Set());
@@ -299,21 +304,32 @@ export function Scene3DLookDevPostPanel({
     };
   }, [revokeBlobUrlOnce]);
 
-  // ストア状態同期（エラー中の編集欄は利用者の入力値を消さない）
+  // ストア状態同期（エラー中の編集欄や小数点・"-0" 入力途中の欄を上書きしない）
   useEffect(() => {
     setLabelDraft((prev) => (labelError ? prev : state.label));
     setNumDrafts((prev) => {
       const fresh = buildAllDrafts(state);
-      const next: Record<NumericFieldKey, string> = { ...fresh };
-      for (const k of Object.keys(numErrors) as NumericFieldKey[]) {
-        if (numErrors[k]) next[k] = prev[k];
+      let changed = false;
+      const next: Record<NumericFieldKey, string> = { ...prev };
+      for (const k of Object.keys(fresh) as NumericFieldKey[]) {
+        if (numErrors[k]) continue;
+        const curParsed = Number(prev[k].trim());
+        const storeVal = readNumericValue(state, k);
+        const keepInProgressDraft =
+          prev[k].trim().length > 0 &&
+          Number.isFinite(curParsed) &&
+          Math.abs(curParsed - storeVal) < 1e-9;
+        if (!keepInProgressDraft && prev[k] !== fresh[k]) {
+          next[k] = fresh[k];
+          changed = true;
+        }
       }
-      return next;
+      return changed ? next : prev;
     });
   }, [state, labelError, numErrors]);
 
   // projectId 切替時・無効化時・折りたたみ閉鎖時は一時操作を安全にキャンセル
-  const projectKey = projectId ?? "__default__";
+  const projectKey = resolveLookDevProjectKey(projectId);
   const prevProjectKeyRef = useRef<string>(projectKey);
   useEffect(() => {
     if (prevProjectKeyRef.current !== projectKey) {
@@ -465,6 +481,7 @@ export function Scene3DLookDevPostPanel({
       return;
     }
     setNumErrors((prev) => {
+      if (!(key in prev)) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
@@ -492,10 +509,11 @@ export function Scene3DLookDevPostPanel({
       let anchor: HTMLAnchorElement | null = null;
       try {
         const blob = new Blob([content], { type: mimeType });
-        url = URL.createObjectURL(blob);
-        if (typeof url !== "string" || !url.startsWith("blob:")) {
+        const created = URL.createObjectURL(blob);
+        if (typeof created !== "string" || !created.startsWith("blob:")) {
           throw new Error("invalid blob url");
         }
+        url = created;
         blobUrlsRef.current.add(url);
         anchor = document.createElement("a");
         anchor.href = url;
@@ -651,7 +669,9 @@ export function Scene3DLookDevPostPanel({
         : null;
     if (token && handledConfirmEventsRef.current.has(token)) return;
     if (confirmInFlightRef.current || !confirmAction || disabled) return;
+    if (handledConfirmActionsRef.current.has(confirmAction)) return;
     if (token) handledConfirmEventsRef.current.add(token);
+    handledConfirmActionsRef.current.add(confirmAction);
     confirmInFlightRef.current = true;
     try {
       if (confirmAction.kind === "import-json") {
@@ -1253,7 +1273,7 @@ export function Scene3DLookDevPostPanel({
                   <path
                     d={toneCurve.activeExposedPathD}
                     fill="none"
-                    stroke="var(--canvas-hud-fg)"
+                    stroke="var(--text-primary)"
                     strokeWidth={2}
                   />
                 </svg>

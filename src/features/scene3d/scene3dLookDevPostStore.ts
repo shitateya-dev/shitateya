@@ -54,10 +54,12 @@ interface InternalProjectBucket {
   snapshot: LookDevPostProjectSnapshot;
 }
 
-function resolveProjectKey(projectId: string | null | undefined): string {
+export function resolveLookDevProjectKey(projectId: string | null | undefined): string {
   const trimmed = typeof projectId === "string" ? projectId.trim() : "";
   return trimmed.length > 0 ? trimmed : DEFAULT_PROJECT_KEY;
 }
+
+const resolveProjectKey = resolveLookDevProjectKey;
 
 function getDefaultStorage(): Storage | null {
   try {
