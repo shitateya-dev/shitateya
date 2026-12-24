@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
+import { ParticleForceBudgetStudioPanel } from "./ParticleForceBudgetStudioPanel";
 import {
   effectiveDensityAtMs,
   MAX_PARTICLE_DENSITY,
@@ -1262,6 +1263,9 @@ export function ParticleLayerPanel({
           </div>
         </div>
       )}
+      <ParticleForceBudgetStudioPanel
+        projectId={studio.timeline?.projectId ?? studio.project?.id ?? null}
+      />
     </section>
   );
 }
