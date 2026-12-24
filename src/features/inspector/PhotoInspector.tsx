@@ -121,6 +121,7 @@ import { PenCutoutPanel } from "../photo/PenCutoutPanel";
 import { PerspectiveRulerPanel } from "../photo/PerspectiveRulerPanel";
 import { PerspectiveWarpPanel } from "../photo/PerspectiveWarpPanel";
 import { PhotoDetailDehazePanel } from "../photo/PhotoDetailDehazePanel";
+import { PhotoRestorationStudioPanel } from "../photo/PhotoRestorationStudioPanel";
 import {
   createDefaultPenCutoutConfig,
   hasActivePenCutout,
@@ -558,6 +559,7 @@ export function PhotoInspector({
   const [contentAwareFillOpen, setContentAwareFillOpen] = useState(
     initialContentAwareFillOpen ?? false,
   );
+  const [photoRestorationOpen, setPhotoRestorationOpen] = useState(false);
   const [dodgeBurnOpen, setDodgeBurnOpen] = useState(initialDodgeBurnOpen ?? false);
   const [detailDehazeOpen, setDetailDehazeOpen] = useState(initialDetailDehazeOpen ?? false);
   const [semanticPaintOpen, setSemanticPaintOpen] = useState(initialSemanticPaintOpen ?? false);
@@ -1509,6 +1511,7 @@ export function PhotoInspector({
   const screentoneActive =
     screentoneSnapshot.data.enabled && screentoneSnapshot.data.layers.length > 0;
   const contentAwareFillVisible = activeCategory === "effects" || allSectionsMode;
+  const photoRestorationVisible = activeCategory === "effects" || allSectionsMode;
   const contentAwareFillLayerId = selectedLayer?.id ?? null;
   const contentAwareFillSnapshot = useContentAwareFillLayerState(
     project?.id ?? null,
@@ -2954,6 +2957,38 @@ export function PhotoInspector({
               layerName={selectedLayer?.name}
               isOpen={contentAwareFillOpen}
               sourceFilePath={selectedLayer?.sourcePath ?? null}
+            />
+          )}
+        </details>
+
+        {/* ノイズ除去・明瞭度・輪郭強調スタジオ（効果・変形カテゴリ内、厳格表示ゲート・初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-photo-restoration-section"
+          hidden={!photoRestorationVisible}
+          open={photoRestorationOpen}
+          onToggle={(e) => setPhotoRestorationOpen(e.currentTarget.open)}
+          className={photoRestorationVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <summary
+            data-testid="photo-inspector-photo-restoration-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {photoRestorationOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">ノイズ除去・明瞭度・輪郭強調スタジオ</span>
+            </span>
+          </summary>
+          {photoRestorationVisible && (
+            <PhotoRestorationStudioPanel
+              projectId={project?.id ?? null}
+              layerId={selectedLayer?.id ?? null}
+              layerName={selectedLayer?.name}
+              isOpen={photoRestorationOpen}
+              disabled={!project || !photoRestorationOpen}
             />
           )}
         </details>
