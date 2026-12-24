@@ -1842,6 +1842,34 @@ function buildPlanarBoolean(
   };
 }
 
+function hasContourSelfIntersection(pts: readonly Point2D[]): boolean {
+  const n = pts.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i += 1) {
+    const a1 = pts[i];
+    const a2 = pts[(i + 1) % n];
+    const dx1 = a2.x - a1.x;
+    const dy1 = a2.y - a1.y;
+    for (let j = i + 2; j < n; j += 1) {
+      if (i === 0 && j === n - 1) continue;
+      const b1 = pts[j];
+      const b2 = pts[(j + 1) % n];
+      const dx2 = b2.x - b1.x;
+      const dy2 = b2.y - b1.y;
+      const denom = dx1 * dy2 - dy1 * dx2;
+      if (Math.abs(denom) <= PARALLEL_EPS) continue;
+      const rx = b1.x - a1.x;
+      const ry = b1.y - a1.y;
+      const t = (rx * dy2 - ry * dx2) / denom;
+      const u = (rx * dy1 - ry * dx1) / denom;
+      if (t > 1e-6 && t < 1 - 1e-6 && u > 1e-6 && u < 1 - 1e-6) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Miter-limited normal offset for a closed contour (right normal expands CCW outer & shrinks CW hole when d > 0). */
 function offsetSingleContour(
   contour: readonly Point2D[],
@@ -1850,8 +1878,27 @@ function offsetSingleContour(
 ): Point2D[] {
   const n = contour.length;
   if (n < 3 || Math.abs(offsetDist) < 1e-6) return contour.map((p) => ({ x: p.x, y: p.y }));
-  const origSign = Math.sign(polygonSignedArea(contour));
+  const origArea = polygonSignedArea(contour);
+  const origSign = Math.sign(origArea);
   if (origSign === 0) return [];
+
+  const isShrinking = (origSign > 0 && offsetDist < 0) || (origSign < 0 && offsetDist > 0);
+  if (isShrinking) {
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const p of contour) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const minSpan = Math.min(maxX - minX, maxY - minY);
+    if (minSpan <= 2 * Math.abs(offsetDist) + SNAP_EPS) {
+      return [];
+    }
+  }
 
   const normals: Point2D[] = [];
   for (let i = 0; i < n; i += 1) {
@@ -1896,15 +1943,34 @@ function offsetSingleContour(
     });
   }
 
-  // Compute centroid check and bounding collapse check for shrinking contours
+  // Reject over-shrunk inverted contours (even when both X and Y cross the center so signed area stays same sign)
+  if (isShrinking) {
+    let forwardEdges = 0;
+    let flippedEdges = 0;
+    for (let i = 0; i < n; i += 1) {
+      const a0 = contour[i];
+      const b0 = contour[(i + 1) % n];
+      const a1 = out[i];
+      const b1 = out[(i + 1) % n];
+      const dotEdge = (b0.x - a0.x) * (b1.x - a1.x) + (b0.y - a0.y) * (b1.y - a1.y);
+      if (dotEdge > SNAP_EPS) forwardEdges += 1;
+      else if (dotEdge < -SNAP_EPS) flippedEdges += 1;
+    }
+    if (forwardEdges === 0 || flippedEdges > forwardEdges) {
+      return [];
+    }
+  }
+
   const cleaned = cleanPolygonVertices(out);
   if (cleaned.length < 3) return [];
   const newArea = polygonSignedArea(cleaned);
   if (Math.sign(newArea) !== origSign || Math.abs(newArea) <= FACE_AREA_EPS) {
     return [];
   }
-  // Guard against inverted star/self-crossing over-shrink where winding flipped locally
-  if (offsetDist < 0 && origSign > 0 && newArea > Math.abs(polygonSignedArea(contour)) * 1.01) {
+  if (isShrinking && Math.abs(newArea) >= Math.abs(origArea) - FACE_AREA_EPS) {
+    return [];
+  }
+  if (isShrinking && hasContourSelfIntersection(cleaned)) {
     return [];
   }
   return cleaned;
@@ -2132,15 +2198,32 @@ const NAMED_ENTITY_MAP: Readonly<Record<string, string>> = {
   nbsp: "\u00a0",
 };
 
-/** Decode HTML named/numeric entities and map each decoded char back to its source [start, end) span to neutralize arbitrary-length obfuscated schemes. */
-function neutralizeMarkdownSchemes(raw: string): string {
+function isMarkdownInvisibleCode(code: number): boolean {
+  return (
+    code <= 0x20 ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00a0 ||
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x1680 ||
+    code === 0x180e ||
+    (code >= 0x2000 && code <= 0x200f) ||
+    (code >= 0x2028 && code <= 0x202f) ||
+    code === 0x205f ||
+    (code >= 0x2060 && code <= 0x2064) ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+/** Decode HTML named/numeric entities and map each decoded char back to its source [start, end) span to neutralize arbitrary-length obfuscated schemes with bounded re-verification. */
+function neutralizeMarkdownSchemesOnce(raw: string): { text: string; matched: boolean } {
   const chars: string[] = [];
   const starts: number[] = [];
   const ends: number[] = [];
   const entityRe = /&(?:#(\d+)|#x([0-9a-fA-F]+)|(colon|tab|newline|nbsp));?/gi;
   let cursor = 0;
   for (let m = entityRe.exec(raw); m !== null; m = entityRe.exec(raw)) {
-    // Copy literal slice before entity
     for (let k = cursor; k < m.index; k += 1) {
       chars.push(raw[k]);
       starts.push(k);
@@ -2169,24 +2252,13 @@ function neutralizeMarkdownSchemes(raw: string): string {
     ends.push(k + 1);
   }
 
-  // Strip invisible/whitespace chars while keeping source span mapping
   let normStr = "";
   const nStarts: number[] = [];
   const nEnds: number[] = [];
   for (let k = 0; k < chars.length; k += 1) {
     const ch = chars[k];
     const code = ch.charCodeAt(0);
-    if (
-      code <= 0x20 ||
-      (code >= 0x7f && code <= 0x9f) ||
-      code === 0x00a0 ||
-      code === 0x3000 ||
-      (code >= 0x2000 && code <= 0x200f) ||
-      code === 0x2028 ||
-      code === 0x2029 ||
-      code === 0x2060 ||
-      code === 0xfeff
-    ) {
+    if (isMarkdownInvisibleCode(code)) {
       continue;
     }
     normStr += ch;
@@ -2201,15 +2273,24 @@ function neutralizeMarkdownSchemes(raw: string): string {
     const e = nEnds[m.index + m[0].length - 1];
     spans.push([s, e]);
   }
-  if (spans.length === 0) return raw;
+  if (spans.length === 0) return { text: raw, matched: false };
 
-  // Replace matched source spans from right to left
   let out = raw;
   for (let sIdx = spans.length - 1; sIdx >= 0; sIdx -= 1) {
     const [s, e] = spans[sIdx];
     out = `${out.slice(0, s)}${MARKER_SCHEME_BLOCKED}:${out.slice(e)}`;
   }
-  return out;
+  return { text: out, matched: true };
+}
+
+function neutralizeMarkdownSchemes(raw: string): string {
+  let cur = raw;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const res = neutralizeMarkdownSchemesOnce(cur);
+    cur = res.text;
+    if (!res.matched) break;
+  }
+  return cur;
 }
 
 const MD_ESCAPE_WITH_MARKERS_RE = /\[ローカルパス除去\]|\[危険スキーム遮断\]:|[\\|<>[\]()`*_]/g;

@@ -730,6 +730,65 @@ describe("Issue #1317: 2Dベクターパス・ブーリアン演算＆オフセ�
     expect(rCollapse.offsetPathD).toBe("");
     expect(exportVboSvg({ ...base, offsetPx: -24 })).not.toContain("NaN");
 
+    // Regression: over-shrinking 40x40 square / circle, sns_badge_cutout, sticker_double_offset, and CW hole inversion
+    const sq40 = {
+      ...base,
+      op: "union" as const,
+      baseShape: {
+        kind: "rounded_rect" as const,
+        cx: 50,
+        cy: 50,
+        width: 40,
+        height: 40,
+        rotationDeg: 0,
+        cornerRadiusPct: 0,
+        sides: 4,
+        innerRadiusPct: 50,
+      },
+      opShape: {
+        kind: "rounded_rect" as const,
+        cx: 50,
+        cy: 50,
+        width: 40,
+        height: 40,
+        rotationDeg: 0,
+        cornerRadiusPct: 0,
+        sides: 4,
+        innerRadiusPct: 50,
+      },
+    };
+    expect(evaluateVectorBoolean({ ...sq40, offsetPx: -20 }).metrics.offsetArea).toBe(0);
+    expect(evaluateVectorBoolean({ ...sq40, offsetPx: -21 }).metrics.offsetArea).toBe(0);
+    expect(evaluateVectorBoolean({ ...sq40, offsetPx: -24 }).metrics.offsetArea).toBe(0);
+    const circle40 = {
+      ...sq40,
+      baseShape: { ...sq40.baseShape, kind: "ellipse" as const },
+      opShape: { ...sq40.opShape, kind: "ellipse" as const },
+    };
+    expect(evaluateVectorBoolean({ ...circle40, offsetPx: -24 }).metrics.offsetArea).toBe(0);
+    expect(
+      evaluateVectorBoolean({ ...applyVboPreset("sns_badge_cutout"), offsetPx: -24 }).metrics
+        .offsetArea,
+    ).toBe(0);
+    const stickerNeg12 = evaluateVectorBoolean({
+      ...applyVboPreset("sticker_double_offset"),
+      offsetPx: -12,
+    }).metrics.offsetArea;
+    const stickerNeg18 = evaluateVectorBoolean({
+      ...applyVboPreset("sticker_double_offset"),
+      offsetPx: -18,
+    }).metrics.offsetArea;
+    expect(stickerNeg18).toBeLessThanOrEqual(stickerNeg12);
+    // 60x60 with 20x20 CW hole: at offset=+24 hole vanishes cleanly => (60 + 48)^2 = 11664
+    const ringCfg = {
+      ...base,
+      op: "subtract" as const,
+      baseShape: { ...sq40.baseShape, width: 60, height: 60 },
+      opShape: { ...sq40.opShape, width: 20, height: 20 },
+      offsetPx: 24,
+    };
+    expect(evaluateVectorBoolean(ringCfg).metrics.offsetArea).toBeCloseTo(11664, 1);
+
     // Dash 0 => solid (no stroke-dasharray on result path; also verify guides off removes guide paths)
     const solidSvg = exportVboSvg({ ...base, dashLengthPx: 5, dashGapPx: 0 });
     const solidResultPath = solidSvg.match(/<path data-role="result"[^>]*>/)?.[0] ?? "";
@@ -943,6 +1002,11 @@ describe("Issue #1317: 2Dベクターパス・ブーリアン演算＆オフセ�
       "d&#x61;ta:text/html,foo",
       "j&newline;&newline;&newline;avascript:alert(1)",
       "java&tab;&nbsp;script&colon;alert(1)",
+      "j\u00ADavascript:alert(1)",
+      "j&#173;avascript:alert(1)",
+      "j\u202Favascript:alert(1)",
+      "j&#x202f;avascript:alert(1)",
+      "java&#x73;javascript:cript:alert(1)",
       "/Users/secret/file.png",
     ];
     for (const p of mdPayloads) {
@@ -1054,6 +1118,15 @@ describe("Issue #1317: 2Dベクターパス・ブーリアン演算＆オフセ�
     expect(getVectorBooleanScopeSnapshot("projX", "layerX").config.presetId).toBe(
       "logo_exclude_mark",
     );
+    act(() => fireReactClick(mustByTestId(mounted.container, "vbo-reset-btn")));
+    expect(mounted.container.getByTestId("vbo-confirm-modal")).not.toBeNull();
+    expect(hasActiveModalEscapeHandler()).toBe(true);
+    // Regression: collapsing panel closes body-scoped reset modal & clears Escape handler
+    act(() => fireReactClick(mustByTestId(mounted.container, "vector-boolean-offset-toggle")));
+    expect(mounted.container.getByTestId("vbo-confirm-modal")).toBeNull();
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    // Re-expand and verify reset modal cancel + confirm
+    act(() => fireReactClick(mustByTestId(mounted.container, "vector-boolean-offset-toggle")));
     act(() => fireReactClick(mustByTestId(mounted.container, "vbo-reset-btn")));
     act(() => fireReactClick(mustByTestId(mounted.container, "vbo-confirm-cancel-btn")));
     expect(getVectorBooleanScopeSnapshot("projX", "layerX").config.presetId).toBe(

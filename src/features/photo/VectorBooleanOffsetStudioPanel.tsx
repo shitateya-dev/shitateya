@@ -31,6 +31,7 @@ import {
   exportVboSvg,
   importVboPackJson,
   resolveVboPalette,
+  roundTo,
   VBO_LINE_CAP_LABELS,
   VBO_LINE_JOIN_LABELS,
   VBO_MAX_IMPORT_BYTES,
@@ -212,10 +213,13 @@ export function VectorBooleanOffsetStudioPanel({
     setLabelDraft(config.label);
   }, [snapshot.scopeKey, config.label, abortActiveReader]);
 
-  // Cancel reader when collapsed or disabled; close modal only when disabled
+  // Cancel reader when collapsed or disabled; close body-scoped modals on collapse while keeping quarantine/corruption clear modal visible
   useEffect(() => {
     if (!open) {
       abortActiveReader();
+      setConfirmState((cur) =>
+        cur && (cur.kind === "clear_quarantine" || cur.kind === "clear_corruption") ? cur : null,
+      );
     }
     if (disabled) {
       abortActiveReader();
@@ -860,7 +864,9 @@ export function VectorBooleanOffsetStudioPanel({
                   fill="none"
                   fillRule={config.fillRule}
                   stroke={offsetStrokeHex}
-                  strokeWidth={activeStrokeW > 0 ? Math.max(0.8, activeStrokeW * 0.7) : 0}
+                  strokeWidth={
+                    activeStrokeW > 0 ? roundTo(Math.max(0.8, activeStrokeW * 0.7), 2) : 0
+                  }
                   strokeDasharray={evalResult.strokeDasharray ?? undefined}
                   strokeDashoffset={config.dashOffsetPx}
                   strokeLinecap={config.lineCap}

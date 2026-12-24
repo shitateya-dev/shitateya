@@ -38,7 +38,7 @@
 ### S3: 範囲外・非有限値バリデーションとキーボード防御
 1. すべての数値入力において `NaN` / `±Infinity` / 空文字 / 範囲外値を入力しても、演算結果に非有限値や `-0` が混入せず、エラー通知（単一 `role="alert"`）または安全な範囲クランプで保護される。
 2. ラベル入力では `trim()` 前の制御文字・孤立サロゲートを拒否する。
-3. スタジオ内ボタン上の `Enter` / `" "` キーは、IME 変換中・`keyCode === 229`・`repeat`・`altKey`・`ctrlKey`・`metaKey` のいずれかでは `preventDefault()` せず、`Ctrl+S` / `Alt+1` / `Cmd+S` を遮断しない。また `disabled`・`ev.currentTarget.disabled`・隔離中ロック時は操作を実行しない。
+3. スタジオ内ボタン上の `Enter` / `" "` キーは、IME 変換中・`keyCode === 229`・`repeat`・`altKey`・`ctrlKey`・`metaKey` のいずれかでは `preventDefault()` でボタン発動を抑止し、`Ctrl+S` / `Alt+1` / `Cmd+S` は遮断しない。また `disabled`・`ev.currentTarget.disabled`・隔離中ロック時は操作を実行しない。
 
 ### S4: Undo/Redo・スコープ分離・破損隔離・確認モーダル・LIFO Escape
 1. 編集操作ごとに 50 段上限の Undo/Redo スタックが `scopeKey`（`projectId` + `layerName`）単位で動作し、`("a:b", "c")` と `("a", "b:c")` を含め別プロジェクト・別レイヤーへ切り替えても状態が混ざらない。
