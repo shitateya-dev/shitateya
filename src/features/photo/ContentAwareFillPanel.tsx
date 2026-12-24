@@ -42,6 +42,7 @@ import {
   type ContentAwareFillToolMode,
   countMaskPixels,
   detectTauriRuntime,
+  extractRectsFromMask,
   runBrowserFallbackContentAwareFill,
   toIpcColorAdaptation,
 } from "./contentAwareFillEngine";
@@ -345,18 +346,36 @@ export function ContentAwareFillPanel({
         }
 
         if (canInvokeTauriIpc && applyToLayer) {
-          const x = Math.max(0, Math.round(Number(rectX) || 0));
-          const y = Math.max(0, Math.round(Number(rectY) || 0));
-          const w = Math.max(1, Math.round(Number(rectW) || 1));
-          const h = Math.max(1, Math.round(Number(rectH) || 1));
+          const previewOutcome = runBrowserFallbackContentAwareFill(
+            state.sourceRgba,
+            state.width,
+            state.height,
+            state.fillMask,
+            state.exclusionMask,
+            state.params,
+          );
+          if (!previewOutcome.ok) {
+            contentAwareFillActions.setError(projectId, layerId, previewOutcome.error);
+            return;
+          }
+          const fillRectsRes = extractRectsFromMask(state.fillMask, state.width, state.height);
+          if (!fillRectsRes.ok) {
+            contentAwareFillActions.setError(projectId, layerId, fillRectsRes.error);
+            return;
+          }
+          const exRectsRes = extractRectsFromMask(state.exclusionMask, state.width, state.height);
+          if (!exRectsRes.ok) {
+            contentAwareFillActions.setError(projectId, layerId, exRectsRes.error);
+            return;
+          }
           const colorAdaptation = toIpcColorAdaptation(state.params.colorAdaptationPct);
           const res = await commands.contentAwareFillImage({
             inputPath: normalizedSourcePath,
             outputPath: derivedOutputPath,
             fillMaskPath: null,
             exclusionMaskPath: null,
-            fillRects: [{ x, y, width: w, height: h }],
-            exclusionRects: [],
+            fillRects: fillRectsRes.rects,
+            exclusionRects: exRectsRes.rects,
             patchRadius: state.params.patchRadius,
             searchRadius: state.params.searchRadius,
             colorAdaptation,
@@ -378,7 +397,7 @@ export function ContentAwareFillPanel({
           contentAwareFillActions.commitResult(
             projectId,
             layerId,
-            state.sourceRgba,
+            previewOutcome.result.rgba,
             nativeStats,
             true,
           );
@@ -427,10 +446,6 @@ export function ContentAwareFillPanel({
       onNativeOutputWritten,
       onRunNativeFill,
       projectId,
-      rectH,
-      rectW,
-      rectX,
-      rectY,
       state,
     ],
   );

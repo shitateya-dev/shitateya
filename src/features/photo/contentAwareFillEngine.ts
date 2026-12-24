@@ -315,6 +315,71 @@ export function countMaskPixels(mask: Uint8Array): number {
 }
 
 /**
+ * Compresses a binary mask into exact non-overlapping rectangles using horizontal
+ * run extraction followed by vertical run merging. Fails explicitly when the exact
+ * representation exceeds `maxRects` (never drops or silently approximates pixels).
+ */
+export function extractRectsFromMask(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  maxRects = CFILL_MAX_RECTS,
+): { ok: true; rects: ContentAwareFillRect[] } | { ok: false; error: string } {
+  if (width <= 0 || height <= 0 || mask.length !== width * height) {
+    return { ok: false, error: "マスク長が画像寸法と一致しません。" };
+  }
+  const finished: ContentAwareFillRect[] = [];
+  let active = new Map<string, { x: number; y: number; width: number; height: number }>();
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const nextActive = new Map<string, { x: number; y: number; width: number; height: number }>();
+    let x = 0;
+    while (x < width) {
+      if (mask[row + x] === 0) {
+        x++;
+        continue;
+      }
+      const start = x;
+      while (x < width && mask[row + x] > 0) {
+        x++;
+      }
+      const w = x - start;
+      const key = `${start}:${w}`;
+      const prev = active.get(key);
+      if (prev) {
+        prev.height += 1;
+        nextActive.set(key, prev);
+        active.delete(key);
+      } else {
+        nextActive.set(key, { x: start, y, width: w, height: 1 });
+      }
+    }
+    for (const rect of active.values()) {
+      finished.push(rect);
+      if (finished.length + nextActive.size > maxRects) {
+        return {
+          ok: false,
+          error: `マスク形状が複雑すぎるため矩形数上限（${maxRects} 件）を超えました。マスク領域を単純化してください。`,
+        };
+      }
+    }
+    active = nextActive;
+  }
+
+  for (const rect of active.values()) {
+    finished.push(rect);
+  }
+  if (finished.length > maxRects) {
+    return {
+      ok: false,
+      error: `マスク形状が複雑すぎるため矩形数上限（${maxRects} 件）を超えました。マスク領域を単純化してください。`,
+    };
+  }
+  return { ok: true, rects: finished };
+}
+
+/**
  * Generates a deterministic studio sample canvas image with a structured background,
  * an unwanted red obstacle block, and a vivid magenta protected logo badge so users
  * can immediately try red/green mask removal and before/after comparison.

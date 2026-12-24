@@ -19,6 +19,7 @@ import {
   buildCfillIpcPayload,
   computeMaskedPsnrDb,
   DEFAULT_CFILL_PARAMS,
+  extractRectsFromMask,
   paintRectOnMask,
   runBrowserFallbackContentAwareFill,
   toIpcColorAdaptation,
@@ -28,6 +29,7 @@ import {
   getContentAwareFillLayerState,
 } from "../features/photo/contentAwareFillStore";
 import type { ProjectSnapshotDto_Serialize } from "../generated/bindings";
+import { commands } from "../generated/bindings";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -761,6 +763,97 @@ describe("Issue #1277: コンテンツに応じた塗りつぶし・不要物除
         dom.container.querySelector('[data-testid="cfill-apply-btn"]')?.click();
       });
       expect(onRunNativeFill).toHaveBeenCalledTimes(1);
+      expect(dom.container.querySelectorAll('[role="alert"]').length).toBe(0);
+
+      // 9. Real Tauri IPC path (commands.contentAwareFillImage): empty mask rejected & red/green masks forwarded accurately
+      const prevTauri = (globalThis.window as unknown as Record<string, unknown>)
+        .__TAURI_INTERNALS__;
+      const ipcSpy = vi.spyOn(commands, "contentAwareFillImage").mockResolvedValue({
+        outputPath: "/work/sign-cfill.png",
+        width: 96,
+        height: 64,
+        filledPixels: 440,
+        excludedPixels: 144,
+        iterations: 10,
+        candidatePatches: 1200,
+      });
+      try {
+        (globalThis.window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+        await act(async () => {
+          root?.render(
+            createElement(
+              StrictMode,
+              null,
+              createElement(ContentAwareFillPanel, {
+                projectId: "proj-ipc",
+                layerId: "layer-ipc",
+                layerName: "看板.png",
+                isOpen: true,
+                sourceFilePath: "/work/sign.png",
+              }),
+            ),
+          );
+        });
+        expect(
+          dom.container.querySelector('[data-testid="cfill-backend-badge"]')?.textContent,
+        ).toBe("デスクトップ高精度補完");
+
+        // 9a. Empty mask must fail with single alert and NOT invoke IPC
+        await act(async () => {
+          dom.container.querySelector('[data-testid="cfill-apply-btn"]')?.click();
+        });
+        expect(dom.container.querySelectorAll('[role="alert"]').length).toBe(1);
+        expect(ipcSpy).not.toHaveBeenCalled();
+
+        // 9b. Red fill + green exclusion rects are forwarded verbatim to IPC, and preview snapshot is updated (not sourceRgba)
+        await act(async () => {
+          contentAwareFillActions.addRect("proj-ipc", "layer-ipc", "fill", {
+            x: 38,
+            y: 26,
+            width: 20,
+            height: 22,
+          });
+          contentAwareFillActions.addRect("proj-ipc", "layer-ipc", "exclude", {
+            x: 8,
+            y: 8,
+            width: 12,
+            height: 12,
+          });
+        });
+        await act(async () => {
+          dom.container.querySelector('[data-testid="cfill-apply-btn"]')?.click();
+        });
+        expect(ipcSpy).toHaveBeenCalledTimes(1);
+        const sentInput = ipcSpy.mock.calls[0][0];
+        expect(sentInput.inputPath).toBe("/work/sign.png");
+        expect(sentInput.outputPath).toBe("/work/sign-cfill.png");
+        expect(sentInput.fillRects).toEqual([{ x: 38, y: 26, width: 20, height: 22 }]);
+        expect(sentInput.exclusionRects).toEqual([{ x: 8, y: 8, width: 12, height: 12 }]);
+        expect(sentInput.colorAdaptation).toBeCloseTo(0.35, 6);
+        const ipcState = getContentAwareFillLayerState("proj-ipc", "layer-ipc");
+        expect(ipcState.applied).toBe(true);
+        expect(ipcState.resultRgba).not.toBeNull();
+        expect(Array.from(ipcState.resultRgba ?? [])).not.toEqual(Array.from(ipcState.sourceRgba));
+
+        // 9c. extractRectsFromMask explicitly rejects > maxRects complexity
+        const checker = new Uint8Array(64 * 4);
+        for (let y = 0; y < 4; y++) {
+          for (let x = 0; x < 64; x++) {
+            if ((x + y) % 2 === 0) checker[y * 64 + x] = 255;
+          }
+        }
+        expect(extractRectsFromMask(checker, 64, 4, 16).ok).toBe(false);
+      } finally {
+        ipcSpy.mockRestore();
+        if (typeof prevTauri === "undefined") {
+          Reflect.deleteProperty(
+            globalThis.window as unknown as Record<string, unknown>,
+            "__TAURI_INTERNALS__",
+          );
+        } else {
+          (globalThis.window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = prevTauri;
+        }
+      }
     } finally {
       await act(async () => {
         root?.unmount();
