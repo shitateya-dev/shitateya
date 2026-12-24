@@ -308,11 +308,15 @@ fn wrap_pi(angle: f64) -> f64 {
 #[inline]
 fn clamp_local_angle(angle: f64, min: f64, max: f64) -> (f64, bool) {
     let span = max - min;
-    let mid = 0.5 * (min + max);
-    let wrapped = mid + wrap_pi(angle - mid);
     if span >= TWO_PI {
-        return (normalize_zero(wrapped), false);
+        if (min..=max).contains(&angle) {
+            return (normalize_zero(angle), false);
+        }
+        let mid = min + 0.5 * span;
+        return (normalize_zero(mid + wrap_pi(angle - mid)), false);
     }
+    let mid = min + 0.5 * span;
+    let wrapped = mid + wrap_pi(angle - mid);
     if wrapped < min {
         (normalize_zero(min), true)
     } else if wrapped > max {
@@ -328,7 +332,7 @@ fn is_angle_within_limits(angle: f64, min: f64, max: f64, eps: f64) -> bool {
     if span >= TWO_PI {
         return true;
     }
-    let mid = 0.5 * (min + max);
+    let mid = min + 0.5 * span;
     let wrapped = mid + wrap_pi(angle - mid);
     wrapped >= min - eps && wrapped <= max + eps
 }
@@ -563,11 +567,12 @@ pub fn solve_two_bone_ik(
 
     let (raw_prox_world, raw_dist_local, geom_reachable) = if d == 0.0 {
         let theta_dir = parent_world_angle + out_angles[proximal_index];
+        let prox_world = if l1 >= l2 { theta_dir } else { theta_dir + PI };
         let fold_angle = match bend {
             BendDirection::Clockwise => PI,
             BendDirection::CounterClockwise => -PI,
         };
-        (theta_dir, fold_angle, min_reach == 0.0)
+        (prox_world, fold_angle, min_reach == 0.0)
     } else if d >= max_reach {
         let theta_target = dy.atan2(dx);
         (theta_target, 0.0, (d - max_reach).abs() <= 1e-12)
@@ -751,33 +756,37 @@ pub fn solve_fabrik_ik(
                     }
                 });
                 if is_collinear && n >= 2 {
-                    let mid_idx = n - 1;
-                    let bone_idx = chain_bone_indices[mid_idx];
-                    let nudge = 0.25_f64;
-                    let (pos_n, _) = clamp_local_angle(
-                        chain_local[mid_idx] + nudge,
-                        bones[bone_idx].min_local_angle,
-                        bones[bone_idx].max_local_angle,
-                    );
-                    let (neg_n, _) = clamp_local_angle(
-                        chain_local[mid_idx] - nudge,
-                        bones[bone_idx].min_local_angle,
-                        bones[bone_idx].max_local_angle,
-                    );
-                    chain_local[mid_idx] = if (pos_n - chain_local[mid_idx]).abs()
-                        >= (neg_n - chain_local[mid_idx]).abs()
-                    {
-                        pos_n
-                    } else {
-                        neg_n
-                    };
-                    reconstruct_chain_points(
-                        root,
-                        parent_world_angle,
-                        &lengths,
-                        &chain_local,
-                        &mut pts,
-                    );
+                    if let Some(mid_idx) = (1..n).rev().find(|&k| {
+                        let b = &bones[chain_bone_indices[k]];
+                        b.max_local_angle > b.min_local_angle
+                    }) {
+                        let bone_idx = chain_bone_indices[mid_idx];
+                        let nudge = 0.25_f64;
+                        let (pos_n, _) = clamp_local_angle(
+                            chain_local[mid_idx] + nudge,
+                            bones[bone_idx].min_local_angle,
+                            bones[bone_idx].max_local_angle,
+                        );
+                        let (neg_n, _) = clamp_local_angle(
+                            chain_local[mid_idx] - nudge,
+                            bones[bone_idx].min_local_angle,
+                            bones[bone_idx].max_local_angle,
+                        );
+                        chain_local[mid_idx] = if (pos_n - chain_local[mid_idx]).abs()
+                            >= (neg_n - chain_local[mid_idx]).abs()
+                        {
+                            pos_n
+                        } else {
+                            neg_n
+                        };
+                        reconstruct_chain_points(
+                            root,
+                            parent_world_angle,
+                            &lengths,
+                            &chain_local,
+                            &mut pts,
+                        );
+                    }
                 }
             }
 
@@ -833,7 +842,7 @@ pub fn solve_fabrik_ik(
 
             // 3. Monotonic constrained CCD refinement: only keep per-joint updates that
             //    strictly reduce tip error, preventing over-curling deadlocks on angle limits.
-            if fabrik_err > tolerance_px && iter % 2 == 0 {
+            if fabrik_err > tolerance_px && iter.is_multiple_of(2) {
                 let mut cur_err = fabrik_err;
                 for k in (0..n).rev() {
                     let bone_idx = chain_bone_indices[k];
@@ -855,7 +864,6 @@ pub fn solve_fabrik_ik(
                         bones[bone_idx].max_local_angle,
                     );
                     if (clamped - chain_local[k]).abs() > 0.0 {
-                        let old_angle = chain_local[k];
                         let mut trial_pts = pts.clone();
                         let mut trial_world = world_angles.clone();
                         let mut pw = if k == 0 {
@@ -880,8 +888,6 @@ pub fn solve_fabrik_ik(
                             pts = trial_pts;
                             world_angles = trial_world;
                             cur_err = trial_err;
-                        } else {
-                            chain_local[k] = old_angle;
                         }
                     }
                 }
@@ -1318,9 +1324,9 @@ fn build_normalized_weights(
                         Some(r) if d >= r => 0.0,
                         Some(r) => {
                             let falloff = (1.0 - d / r).max(0.0);
-                            falloff / d.powf(power)
+                            falloff * (nearest_dist / d).powf(power)
                         }
-                        None => 1.0 / d.powf(power),
+                        None => (nearest_dist / d).powf(power),
                     };
                     if w.is_finite() && w > 0.0 {
                         *slot = w;

@@ -167,7 +167,7 @@ fn is_angle_in_range(angle: f64, min: f64, max: f64, eps: f64) -> bool {
 #[test]
 fn s1_skeleton_hierarchy_validation_and_fk_rigor() {
     // 5-bone branched skeleton with 2 roots.
-    let bones = vec![
+    let bones = [
         make_bone(None, 40.0, 0.0, -PI, PI, Point2D::new(10.0, 20.0)),
         make_bone(Some(0), 30.0, FRAC_PI_2, -PI, PI, Point2D::new(0.0, 0.0)),
         make_bone(Some(1), 25.0, -FRAC_PI_4, -PI, PI, Point2D::new(0.0, 0.0)),
@@ -204,6 +204,17 @@ fn s1_skeleton_hierarchy_validation_and_fk_rigor() {
         assert_no_neg_zero(xf.transform.tx, "tx");
         assert_no_neg_zero(xf.transform.ty, "ty");
     }
+
+    // Child-before-parent topological sort order check.
+    let child_first = [
+        make_bone(Some(1), 20.0, FRAC_PI_2, -PI, PI, Point2D::new(0.0, 0.0)),
+        make_bone(None, 30.0, 0.0, -PI, PI, Point2D::new(5.0, 10.0)),
+    ];
+    let cf_fk = evaluate_fk(&child_first, &[FRAC_PI_2, 0.0]).expect("child-first FK");
+    assert!((cf_fk[1].tail.x - 35.0).abs() < 1e-12);
+    assert!((cf_fk[1].tail.y - 10.0).abs() < 1e-12);
+    assert!((cf_fk[0].tail.x - 35.0).abs() < 1e-12);
+    assert!((cf_fk[0].tail.y - 30.0).abs() < 1e-12);
 
     // Exact upper bound: 32 bones accepted.
     let bones32: Vec<BoneDef> = (0..MAX_SKELETON_BONES)
@@ -312,11 +323,11 @@ fn s1_skeleton_hierarchy_validation_and_fk_rigor() {
 
 #[test]
 fn s2_two_bone_analytic_ik_bend_limits_unreachable_and_singularity() {
-    let bones = vec![
+    let bones = [
         make_bone(None, 60.0, 0.0, -PI, PI, Point2D::new(40.0, 100.0)),
         make_bone(Some(0), 50.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
     ];
-    let base = vec![0.0, 0.0];
+    let base = [0.0, 0.0];
 
     let targets = [
         Point2D::new(110.0, 100.0),
@@ -360,7 +371,7 @@ fn s2_two_bone_analytic_ik_bend_limits_unreachable_and_singularity() {
     }
 
     // Angle-limit clamping (including ±PI crossing interval [2.5, 4.0]).
-    let limited_bones = vec![
+    let limited_bones = [
         make_bone(None, 50.0, 0.0, -0.3, 0.3, Point2D::new(0.0, 0.0)),
         make_bone(Some(0), 50.0, 0.0, 0.0, 0.5, Point2D::new(0.0, 0.0)),
     ];
@@ -379,7 +390,7 @@ fn s2_two_bone_analytic_ik_bend_limits_unreachable_and_singularity() {
     assert!(is_angle_in_range(lim_res.local_angles[1], 0.0, 0.5, 1e-12));
     assert!(lim_res.max_bone_length_error < 1e-9);
 
-    let wrap_bones = vec![
+    let wrap_bones = [
         make_bone(None, 50.0, PI, 2.5, 4.0, Point2D::new(0.0, 0.0)),
         make_bone(Some(0), 50.0, 0.0, -0.8, 0.8, Point2D::new(0.0, 0.0)),
     ];
@@ -417,7 +428,7 @@ fn s2_two_bone_analytic_ik_bend_limits_unreachable_and_singularity() {
     assert!(dist2(near_fk[1].tail, Point2D::new(50.0, 100.0)) < 1e-6);
     assert!(near_res.max_bone_length_error < 1e-9);
 
-    let short_first = vec![
+    let short_first = [
         make_bone(None, 30.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
         make_bone(Some(0), 50.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
     ];
@@ -432,9 +443,10 @@ fn s2_two_bone_analytic_ik_bend_limits_unreachable_and_singularity() {
     .unwrap();
     let sf_fk = evaluate_fk(&short_first, &sf_res.local_angles).unwrap();
     assert!(dist2(sf_fk[1].tail, Point2D::new(20.0, 0.0)) < 1e-6);
+    assert!((sf_res.local_angles[1] - PI).abs() < 1e-12);
     assert!(sf_res.max_bone_length_error < 1e-9);
 
-    let eq_bones = vec![
+    let eq_bones = [
         make_bone(None, 50.0, 0.0, -PI, PI, Point2D::new(10.0, 20.0)),
         make_bone(Some(0), 50.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
     ];
@@ -447,7 +459,19 @@ fn s2_two_bone_analytic_ik_bend_limits_unreachable_and_singularity() {
         BendDirection::Clockwise,
     )
     .unwrap();
+    let sing_eq_ccw = solve_two_bone_ik(
+        &eq_bones,
+        &[0.5, 0.0],
+        0,
+        1,
+        Point2D::new(10.0, 20.0),
+        BendDirection::CounterClockwise,
+    )
+    .unwrap();
     assert!(sing_eq.end_effector_error < 1e-6);
+    assert!(sing_eq_ccw.end_effector_error < 1e-6);
+    assert!((sing_eq.local_angles[1] - PI).abs() < 1e-12);
+    assert!((sing_eq_ccw.local_angles[1] + PI).abs() < 1e-12);
     assert!(sing_eq.max_bone_length_error < 1e-9);
 
     let sing_ne = solve_two_bone_ik(
@@ -462,10 +486,41 @@ fn s2_two_bone_analytic_ik_bend_limits_unreachable_and_singularity() {
     let sing_ne_fk = evaluate_fk(&bones, &sing_ne.local_angles).unwrap();
     let expected_sing = Point2D::new(40.0 + 10.0 * 0.5_f64.cos(), 100.0 + 10.0 * 0.5_f64.sin());
     assert!(dist2(sing_ne_fk[1].tail, expected_sing) < 1e-6);
+    assert!(sing_ne.local_angles[1] >= 0.0);
+    assert!((sing_ne.local_angles[1] - PI).abs() < 1e-12);
     assert!(sing_ne.max_bone_length_error < 1e-9);
 
+    // Singularity d == 0.0 with L1 < L2 (30 < 50): must project along theta_dir=0.5 to distance 20.
+    let sing_sf_cw = solve_two_bone_ik(
+        &short_first,
+        &[0.5, 0.0],
+        0,
+        1,
+        Point2D::new(0.0, 0.0),
+        BendDirection::Clockwise,
+    )
+    .unwrap();
+    let sing_sf_ccw = solve_two_bone_ik(
+        &short_first,
+        &[0.5, 0.0],
+        0,
+        1,
+        Point2D::new(0.0, 0.0),
+        BendDirection::CounterClockwise,
+    )
+    .unwrap();
+    let expected_sf = Point2D::new(20.0 * 0.5_f64.cos(), 20.0 * 0.5_f64.sin());
+    let sing_sf_cw_fk = evaluate_fk(&short_first, &sing_sf_cw.local_angles).unwrap();
+    let sing_sf_ccw_fk = evaluate_fk(&short_first, &sing_sf_ccw.local_angles).unwrap();
+    assert!(dist2(sing_sf_cw_fk[1].tail, expected_sf) < 1e-6);
+    assert!(dist2(sing_sf_ccw_fk[1].tail, expected_sf) < 1e-6);
+    assert!((sing_sf_cw.local_angles[1] - PI).abs() < 1e-12);
+    assert!((sing_sf_ccw.local_angles[1] + PI).abs() < 1e-12);
+    assert!(sing_sf_cw.max_bone_length_error < 1e-9);
+    assert!(sing_sf_ccw.max_bone_length_error < 1e-9);
+
     // Rotated parent torso bone.
-    let torso_arm = vec![
+    let torso_arm = [
         make_bone(None, 40.0, 0.7, -PI, PI, Point2D::new(10.0, 10.0)),
         make_bone(Some(0), 55.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
         make_bone(Some(1), 45.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
@@ -638,7 +693,7 @@ fn s3_fabrik_multi_joint_angle_limits_and_fk_recheck() {
     );
 
     // (a) Reachable target where joints hit limits.
-    let tight_reach = vec![
+    let tight_reach = [
         make_bone(None, 40.0, 0.0, -0.2, 0.2, Point2D::new(0.0, 0.0)),
         make_bone(Some(0), 40.0, 0.0, 0.0, 1.2, Point2D::new(0.0, 0.0)),
         make_bone(Some(1), 40.0, 0.0, 0.0, 1.2, Point2D::new(0.0, 0.0)),
@@ -689,7 +744,7 @@ fn s3_fabrik_multi_joint_angle_limits_and_fk_recheck() {
     assert!(tight_res.end_effector_error + 10.0 < init_dist);
 
     // Rotated parent + ±PI crossing limits.
-    let parent_wrap = vec![
+    let parent_wrap = [
         make_bone(None, 25.0, 0.6, -PI, PI, Point2D::new(10.0, 10.0)),
         make_bone(Some(0), 30.0, PI, 2.3, 4.0, Point2D::new(0.0, 0.0)),
         make_bone(Some(1), 30.0, 0.0, -0.9, 0.9, Point2D::new(0.0, 0.0)),
@@ -710,13 +765,12 @@ fn s3_fabrik_multi_joint_angle_limits_and_fk_recheck() {
         solve_fabrik_ik(&arm4, &[0.0; 4], &[0], Point2D::new(50.0, 100.0), 50, 1e-3),
         Err(RenderError::InvalidRequest(_))
     ));
-    let mut b17 = make_chain(17, 10.0, -PI, PI);
+    let b17 = make_chain(17, 10.0, -PI, PI);
     let c17: Vec<usize> = (0..17).collect();
     assert!(matches!(
         solve_fabrik_ik(&b17, &[0.0; 17], &c17, Point2D::new(50.0, 100.0), 50, 1e-3),
         Err(RenderError::InvalidRequest(_))
     ));
-    b17.truncate(4);
     assert!(matches!(
         solve_fabrik_ik(
             &arm4,
@@ -816,7 +870,7 @@ fn s4_lbs_skinning_identity_bend_weights_fold_priority_and_straight_alpha() {
     let clean_src = build_arm_rgba8(w, h, [0, 0, 0, 0], true);
     let dirty_src = build_arm_rgba8(w, h, [255, 0, 255, 0], true);
 
-    let bones = vec![
+    let bones = [
         make_bone(None, 50.0, 0.0, -PI, PI, Point2D::new(32.0, 80.0)),
         make_bone(Some(0), 50.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
     ];
@@ -873,10 +927,9 @@ fn s4_lbs_skinning_identity_bend_weights_fold_priority_and_straight_alpha() {
     let tiny_fk = evaluate_fk(&bones, &tiny_pose).unwrap();
     assert!(tiny_mae < 2.0, "0.1 deg tiny_mae too high: {tiny_mae}");
     assert!(
-        dist2(tiny_c, tiny_fk[1].tail) < 0.8,
-        "0.1 deg centroid drift: {} vs {}",
-        dist2(tiny_c, tiny_fk[1].tail),
-        0.8
+        dist2(tiny_c, tiny_fk[1].tail) < 0.5,
+        "0.1 deg centroid drift: {} vs 0.5",
+        dist2(tiny_c, tiny_fk[1].tail)
     );
 
     // 2. 45 deg and 90 deg bends under both Bilinear & BicubicCatmullRom + dirty vs clean byte-exact.
@@ -934,7 +987,7 @@ fn s4_lbs_skinning_identity_bend_weights_fold_priority_and_straight_alpha() {
 
     // 3. AutoDistance edge cases (vertex on bone d==0.0, all outside radius -> nearest 1.0) & Explicit normalization.
     let eq_src = vec![255_u8; 4 * 4 * 4]; // 4x4 opaque white
-    let on_seg_bones = vec![
+    let on_seg_bones = [
         make_bone(None, 3.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
         make_bone(Some(0), 2.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
     ];
@@ -1210,7 +1263,7 @@ fn s4_lbs_skinning_identity_bend_weights_fold_priority_and_straight_alpha() {
 #[test]
 fn s5_oom_precheck_order_boundaries_neg_zero_nan_and_determinism() {
     let tiny = [0_u8; 4]; // intentionally tiny dummy buffer
-    let bones = vec![
+    let bones = [
         make_bone(None, 20.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
         make_bone(Some(0), 20.0, 0.0, -PI, PI, Point2D::new(0.0, 0.0)),
     ];
@@ -1290,7 +1343,7 @@ fn s5_oom_precheck_order_boundaries_neg_zero_nan_and_determinism() {
     assert_eq!(boundary_res.report.vertex_count, MAX_SKINNING_VERTICES);
 
     // 2. -0.0 vs +0.0 bit-exact equality & signed -NaN / ±Inf rejection.
-    let neg_bones = vec![
+    let neg_bones = [
         make_bone(None, 20.0, -0.0, -PI, PI, Point2D::new(-0.0, -0.0)),
         make_bone(Some(0), 20.0, -0.0, -PI, PI, Point2D::new(-0.0, -0.0)),
     ];
@@ -1326,6 +1379,42 @@ fn s5_oom_precheck_order_boundaries_neg_zero_nan_and_determinism() {
     }
 
     let neg_nan = f64::from_bits(f64::NAN.to_bits() | (1_u64 << 63));
+    let fab_pos = solve_fabrik_ik(
+        &bones,
+        &[0.0, 0.0],
+        &[0, 1],
+        Point2D::new(25.0, 18.0),
+        60,
+        1e-4,
+    )
+    .unwrap();
+    let fab_neg0 = solve_fabrik_ik(
+        &neg_bones,
+        &[-0.0, -0.0],
+        &[0, 1],
+        Point2D::new(25.0, 18.0),
+        60,
+        1e-4,
+    )
+    .unwrap();
+    assert_eq!(fab_pos.iterations_used, fab_neg0.iterations_used);
+    assert_eq!(
+        fab_pos.end_effector_error.to_bits(),
+        fab_neg0.end_effector_error.to_bits()
+    );
+    assert_eq!(
+        fab_pos.max_bone_length_error.to_bits(),
+        fab_neg0.max_bone_length_error.to_bits()
+    );
+    for (&pa, &na) in fab_pos
+        .local_angles
+        .iter()
+        .zip(fab_neg0.local_angles.iter())
+    {
+        assert_eq!(pa.to_bits(), na.to_bits());
+        assert_no_neg_zero(na, "fabrik angle");
+    }
+
     assert!(matches!(
         solve_fabrik_ik(
             &bones,
@@ -1348,6 +1437,40 @@ fn s5_oom_precheck_order_boundaries_neg_zero_nan_and_determinism() {
         ),
         Err(RenderError::InvalidRequest(_))
     ));
+    let verts2 = (2 + 1) * (2 + 1);
+    for bad_w in [
+        SkinningWeightSource::AutoDistance {
+            falloff_power: neg_nan,
+            influence_radius: None,
+        },
+        SkinningWeightSource::AutoDistance {
+            falloff_power: 2.0,
+            influence_radius: Some(neg_nan),
+        },
+        SkinningWeightSource::AutoDistance {
+            falloff_power: f64::NEG_INFINITY,
+            influence_radius: None,
+        },
+        SkinningWeightSource::Explicit(vec![vec![neg_nan, 1.0]; verts2]),
+        SkinningWeightSource::Explicit(vec![vec![f64::INFINITY, 1.0]; verts2]),
+    ] {
+        assert!(matches!(
+            deform_rgba8_with_skeleton(
+                &img2x2,
+                2,
+                2,
+                &bones,
+                &[0.2, 0.0],
+                &SkinningConfig {
+                    mesh_cols: 2,
+                    mesh_rows: 2,
+                    filter: SkinningFilter::Bilinear,
+                    weights: bad_w,
+                },
+            ),
+            Err(RenderError::InvalidRequest(_))
+        ));
+    }
 
     // 3. Bit-exact determinism across 2 runs (2-bone IK, FABRIK, LBS including fold-over).
     let pos_ik_2 = solve_two_bone_ik(
