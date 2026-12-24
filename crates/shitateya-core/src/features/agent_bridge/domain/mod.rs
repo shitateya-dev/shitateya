@@ -1448,6 +1448,40 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "shitateya_restore_photo",
+            "Restore a PNG/JPEG/WebP/AVIF image file with pure-Rust NLM luma/chroma denoising, DCP dehazing, midtone clarity, and halo-suppressed sharpening using 6 presets or manual overrides, returning before/after metrics and writing atomically",
+            json!({
+                "type": "object",
+                "required": ["input_path", "output_path"],
+                "additionalProperties": false,
+                "properties": {
+                    "input_path": { "type": "string" },
+                    "output_path": { "type": "string" },
+                    "preset": {
+                        "type": "string",
+                        "enum": ["night_iso", "portrait_skin", "haze_backlight", "arch_sharp", "product_macro", "film_clean"]
+                    },
+                    "luma_denoise": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "chroma_denoise": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "patch_radius": { "type": "integer", "minimum": 1, "maximum": 3 },
+                    "search_radius": { "type": "integer", "minimum": 2, "maximum": 10 },
+                    "dehaze": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "clarity": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+                    "sharpen_amount": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+                    "sharpen_radius": { "type": "number", "minimum": 0.5, "maximum": 5.0 },
+                    "sharpen_threshold": { "type": "number", "minimum": 0.0, "maximum": 0.25 },
+                    "strength": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "output_format": {
+                        "type": "string",
+                        "enum": ["png", "jpeg", "webp", "avif"]
+                    },
+                    "quality": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "speed": { "type": "integer", "minimum": 1, "maximum": 10 },
+                    "overwrite": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool(
             "set_track_audio_mix",
             "Set track-level audio mixer gain_db ([-60.0, 24.0]) and stereo pan ([-1.0, 1.0]) on a timeline track",
             json!({

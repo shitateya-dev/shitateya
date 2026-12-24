@@ -61,6 +61,7 @@ export const commands = {
 	appendLayerBrushStroke: (input: AppendLayerBrushStrokeInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("append_layer_brush_stroke", { input }, options),
 	clearLayerBrushStrokes: (input: ClearLayerBrushStrokesInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("clear_layer_brush_strokes", { input }, options),
 	contentAwareFillImage: (input: ContentAwareFillImageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ContentAwareFillImageResultDto>("content_aware_fill_image", { input }, options),
+	shitateyaRestorePhoto: (input: RestorePhotoImageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RestorePhotoImageResultDto_Serialize>("shitateya_restore_photo", { input }, options),
 	samplePhotoPixel: (input: SamplePhotoPixelInput, options?: InvokeOptions) => __TAURI_INVOKE<SampledPixelDto>("sample_photo_pixel", { input }, options),
 	undoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("undo_project", { projectId }, options),
 	redoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("redo_project", { projectId }, options),
@@ -3966,6 +3967,96 @@ export type ResolveNewProjectSavePathInput_Deserialize = {
 export type ResolveNewProjectSavePathInput_Serialize = {
 	requestedPath: string | null,
 	projectName: string,
+};
+
+export type RestorePhotoImageInput = RestorePhotoImageInput_Serialize | RestorePhotoImageInput_Deserialize;
+
+export type RestorePhotoImageInput_Deserialize = {
+	inputPath: string,
+	outputPath: string,
+	preset?: string | null,
+	lumaDenoise?: number | null,
+	chromaDenoise?: number | null,
+	patchRadius?: number | null,
+	searchRadius?: number | null,
+	dehaze?: number | null,
+	clarity?: number | null,
+	sharpenAmount?: number | null,
+	sharpenRadius?: number | null,
+	sharpenThreshold?: number | null,
+	strength?: number | null,
+	outputFormat?: string | null,
+	quality?: number | null,
+	speed?: number | null,
+	overwrite?: boolean | null,
+};
+
+export type RestorePhotoImageInput_Serialize = {
+	inputPath: string,
+	outputPath: string,
+	preset: string | null,
+	lumaDenoise: number | null,
+	chromaDenoise: number | null,
+	patchRadius: number | null,
+	searchRadius: number | null,
+	dehaze: number | null,
+	clarity: number | null,
+	sharpenAmount: number | null,
+	sharpenRadius: number | null,
+	sharpenThreshold: number | null,
+	strength: number | null,
+	outputFormat: string | null,
+	quality: number | null,
+	speed: number | null,
+	overwrite: boolean | null,
+};
+
+export type RestorePhotoImageResultDto = RestorePhotoImageResultDto_Serialize | RestorePhotoImageResultDto_Deserialize;
+
+export type RestorePhotoImageResultDto_Deserialize = {
+	outputPath: string,
+	width: number,
+	height: number,
+	inputFormat: string,
+	outputFormat: string,
+	appliedPreset?: string | null,
+	strength: number | null,
+	activePixels: number,
+	transparentPixels: number,
+	alphaPreserved: boolean,
+	lumaNoiseReductionScore: number | null,
+	chromaNoiseReductionScore: number | null,
+	noiseReductionDb: number | null,
+	sharpnessDelta: number | null,
+	dehazeContrastGain: number | null,
+	estimatedAtmosphericLight: (number | null)[],
+	meanTransmission: number | null,
+	meanAbsDeltaRgb: number | null,
+	outputBytes: number,
+	elapsedMs: number,
+};
+
+export type RestorePhotoImageResultDto_Serialize = {
+	outputPath: string,
+	width: number,
+	height: number,
+	inputFormat: string,
+	outputFormat: string,
+	appliedPreset: string | null,
+	strength: number | null,
+	activePixels: number,
+	transparentPixels: number,
+	alphaPreserved: boolean,
+	lumaNoiseReductionScore: number | null,
+	chromaNoiseReductionScore: number | null,
+	noiseReductionDb: number | null,
+	sharpnessDelta: number | null,
+	dehazeContrastGain: number | null,
+	estimatedAtmosphericLight: (number | null)[],
+	meanTransmission: number | null,
+	meanAbsDeltaRgb: number | null,
+	outputBytes: number,
+	elapsedMs: number,
 };
 
 export type RestoreVoiceAudioInput = RestoreVoiceAudioInput_Serialize | RestoreVoiceAudioInput_Deserialize;

@@ -33,7 +33,7 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "list-ops",
-        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 146 catalog operations without consuming MCP tokens",
+        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 147 catalog operations without consuming MCP tokens",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -99,6 +99,11 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     CliSubcommandSpec {
         name: "content-aware-fill",
         usage: "Usage: shitateya [cli] content-aware-fill --input <in.png> --output <out.png> [--fill-mask <mask.png>] [--exclusion-mask <ex.png>] [--fill-rect x,y,w,h]... [--exclude-rect x,y,w,h]... [--patch-radius <2-15>] [--search-radius <8-256>] [--color-adaptation <0-1>] [--feather <0-8>] [--seed <u64>] [--max-iterations <n>] [--overwrite] [--json]",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "photo-restore",
+        usage: "Usage: shitateya [cli] photo-restore --input <in.img> --output <out.img> [--preset night_iso|portrait_skin|haze_backlight|arch_sharp|product_macro|film_clean] [--luma-denoise <0..1>] [--chroma-denoise <0..1>] [--patch-radius <1..3>] [--search-radius <2..10>] [--dehaze <0..1>] [--clarity <-1..1>] [--sharpen-amount <0..2>] [--sharpen-radius <0.5..5>] [--sharpen-threshold <0..0.25>] [--strength <0..1>] [--format png|jpeg|webp|avif] [--quality <1..100>] [--speed <1..10>] [--overwrite] [--json]",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -197,7 +202,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "content-aware-fill", "bundle-projects", "extract-bundle-project"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "compare-export-candidates", "export-psd", "export-video", "export-audio-stems", "restore-voice", "content-aware-fill", "photo-restore", "bundle-projects", "extract-bundle-project"],
             });
             println!("{payload}");
             0
@@ -222,6 +227,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         "export-audio-stems" => run_cli_export_audio_stems(&executor, sub_args, spec.usage),
         "restore-voice" => run_cli_restore_voice(&executor, sub_args, spec.usage),
         "content-aware-fill" => run_cli_content_aware_fill(&executor, sub_args, spec.usage),
+        "photo-restore" => run_cli_photo_restore(&executor, sub_args, spec.usage),
         "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
         "extract-bundle-project" => run_cli_extract_bundle_project(&executor, sub_args, spec.usage),
         _ => unreachable!("subcommand validated against CLI_SUBCOMMANDS"),
@@ -1908,6 +1914,192 @@ fn run_cli_content_aware_fill(
                     result["filled_pixels"].as_u64().unwrap_or(0),
                     result["excluded_pixels"].as_u64().unwrap_or(0),
                     result["iterations"].as_u64().unwrap_or(0),
+                );
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            1
+        }
+    }
+}
+
+fn run_cli_photo_restore(executor: &ShitateyaMcpExecutor<'_>, args: &[String], usage: &str) -> i32 {
+    let mut input_path: Option<String> = None;
+    let mut output_path: Option<String> = None;
+    let mut preset: Option<String> = None;
+    let mut luma_denoise: Option<f64> = None;
+    let mut chroma_denoise: Option<f64> = None;
+    let mut patch_radius: Option<u32> = None;
+    let mut search_radius: Option<u32> = None;
+    let mut dehaze: Option<f64> = None;
+    let mut clarity: Option<f64> = None;
+    let mut sharpen_amount: Option<f64> = None;
+    let mut sharpen_radius: Option<f64> = None;
+    let mut sharpen_threshold: Option<f64> = None;
+    let mut strength: Option<f64> = None;
+    let mut output_format: Option<String> = None;
+    let mut quality: Option<u32> = None;
+    let mut speed: Option<u32> = None;
+    let mut overwrite = false;
+    let mut as_json = false;
+
+    let parse_finite = |v: &str, flag: &str| -> Result<f64, String> {
+        v.parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("{flag} は有限の数値で指定してください（指定値: '{v}'）。"))
+    };
+    let parse_u32 = |v: &str, flag: &str| -> Result<u32, String> {
+        v.parse::<u32>()
+            .map_err(|_| format!("{flag} は非負整数で指定してください（指定値: '{v}'）。"))
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let take_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{flag} の値が不足しています。\n{usage}"))
+        };
+        let parsed = match args[i].as_str() {
+            "--input" => take_val(&mut i, "--input").map(|v| input_path = Some(v)),
+            "--output" => take_val(&mut i, "--output").map(|v| output_path = Some(v)),
+            "--preset" => take_val(&mut i, "--preset").map(|v| preset = Some(v)),
+            "--luma-denoise" => take_val(&mut i, "--luma-denoise")
+                .and_then(|v| parse_finite(&v, "--luma-denoise"))
+                .map(|n| luma_denoise = Some(n)),
+            "--chroma-denoise" => take_val(&mut i, "--chroma-denoise")
+                .and_then(|v| parse_finite(&v, "--chroma-denoise"))
+                .map(|n| chroma_denoise = Some(n)),
+            "--patch-radius" => take_val(&mut i, "--patch-radius")
+                .and_then(|v| parse_u32(&v, "--patch-radius"))
+                .map(|n| patch_radius = Some(n)),
+            "--search-radius" => take_val(&mut i, "--search-radius")
+                .and_then(|v| parse_u32(&v, "--search-radius"))
+                .map(|n| search_radius = Some(n)),
+            "--dehaze" => take_val(&mut i, "--dehaze")
+                .and_then(|v| parse_finite(&v, "--dehaze"))
+                .map(|n| dehaze = Some(n)),
+            "--clarity" => take_val(&mut i, "--clarity")
+                .and_then(|v| parse_finite(&v, "--clarity"))
+                .map(|n| clarity = Some(n)),
+            "--sharpen-amount" => take_val(&mut i, "--sharpen-amount")
+                .and_then(|v| parse_finite(&v, "--sharpen-amount"))
+                .map(|n| sharpen_amount = Some(n)),
+            "--sharpen-radius" => take_val(&mut i, "--sharpen-radius")
+                .and_then(|v| parse_finite(&v, "--sharpen-radius"))
+                .map(|n| sharpen_radius = Some(n)),
+            "--sharpen-threshold" => take_val(&mut i, "--sharpen-threshold")
+                .and_then(|v| parse_finite(&v, "--sharpen-threshold"))
+                .map(|n| sharpen_threshold = Some(n)),
+            "--strength" => take_val(&mut i, "--strength")
+                .and_then(|v| parse_finite(&v, "--strength"))
+                .map(|n| strength = Some(n)),
+            "--format" => take_val(&mut i, "--format").map(|v| output_format = Some(v)),
+            "--quality" => take_val(&mut i, "--quality")
+                .and_then(|v| parse_u32(&v, "--quality"))
+                .map(|n| quality = Some(n)),
+            "--speed" => take_val(&mut i, "--speed")
+                .and_then(|v| parse_u32(&v, "--speed"))
+                .map(|n| speed = Some(n)),
+            "--overwrite" => {
+                overwrite = true;
+                Ok(())
+            }
+            "--json" => {
+                as_json = true;
+                Ok(())
+            }
+            other if other.starts_with('-') => {
+                Err(format!("不明なオプション '{other}' です。\n{usage}"))
+            }
+            extra => Err(format!("想定外の位置引数 '{extra}' です。\n{usage}")),
+        };
+        if let Err(err) = parsed {
+            eprintln!("Error: {err}");
+            return 2;
+        }
+        i += 1;
+    }
+
+    let Some(input_path) = input_path else {
+        eprintln!("Error: --input <in.img> が必須です。\n{usage}");
+        return 2;
+    };
+    let Some(output_path) = output_path else {
+        eprintln!("Error: --output <out.img> が必須です。\n{usage}");
+        return 2;
+    };
+
+    let mut payload = Map::new();
+    payload.insert("input_path".to_string(), Value::String(input_path));
+    payload.insert("output_path".to_string(), Value::String(output_path));
+    if let Some(v) = preset {
+        payload.insert("preset".to_string(), Value::String(v));
+    }
+    if let Some(v) = luma_denoise {
+        payload.insert("luma_denoise".to_string(), json!(v));
+    }
+    if let Some(v) = chroma_denoise {
+        payload.insert("chroma_denoise".to_string(), json!(v));
+    }
+    if let Some(v) = patch_radius {
+        payload.insert("patch_radius".to_string(), json!(v));
+    }
+    if let Some(v) = search_radius {
+        payload.insert("search_radius".to_string(), json!(v));
+    }
+    if let Some(v) = dehaze {
+        payload.insert("dehaze".to_string(), json!(v));
+    }
+    if let Some(v) = clarity {
+        payload.insert("clarity".to_string(), json!(v));
+    }
+    if let Some(v) = sharpen_amount {
+        payload.insert("sharpen_amount".to_string(), json!(v));
+    }
+    if let Some(v) = sharpen_radius {
+        payload.insert("sharpen_radius".to_string(), json!(v));
+    }
+    if let Some(v) = sharpen_threshold {
+        payload.insert("sharpen_threshold".to_string(), json!(v));
+    }
+    if let Some(v) = strength {
+        payload.insert("strength".to_string(), json!(v));
+    }
+    if let Some(v) = output_format {
+        payload.insert("output_format".to_string(), Value::String(v));
+    }
+    if let Some(v) = quality {
+        payload.insert("quality".to_string(), json!(v));
+    }
+    if let Some(v) = speed {
+        payload.insert("speed".to_string(), json!(v));
+    }
+    if overwrite {
+        payload.insert("overwrite".to_string(), Value::Bool(true));
+    }
+
+    match executor.execute_tool("shitateya_restore_photo", &Value::Object(payload)) {
+        Ok(result) => {
+            if as_json {
+                print_pretty_json(&result)
+            } else {
+                println!(
+                    "Photo restoration complete: {} ({}x{}, {}->{}, nr={:.2} dB, sharpness_delta={:+.4}, dehaze_gain={:+.4}, transparent={} px, {} ms)",
+                    result["output_path"].as_str().unwrap_or(""),
+                    result["width"].as_u64().unwrap_or(0),
+                    result["height"].as_u64().unwrap_or(0),
+                    result["input_format"].as_str().unwrap_or(""),
+                    result["output_format"].as_str().unwrap_or(""),
+                    result["noise_reduction_db"].as_f64().unwrap_or(0.0),
+                    result["sharpness_delta"].as_f64().unwrap_or(0.0),
+                    result["dehaze_contrast_gain"].as_f64().unwrap_or(0.0),
+                    result["transparent_pixels"].as_u64().unwrap_or(0),
+                    result["elapsed_ms"].as_u64().unwrap_or(0),
                 );
                 0
             }

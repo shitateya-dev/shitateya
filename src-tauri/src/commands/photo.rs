@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use shitateya_core::app::{
-    execute_content_aware_fill_image, ContentAwareFillImageRequest, ContentAwareFillRect,
+    execute_content_aware_fill_image, execute_photo_restoration_file, ContentAwareFillImageRequest,
+    ContentAwareFillRect, PhotoRestorationFileRequest,
 };
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
@@ -39,11 +40,12 @@ use crate::contracts::{
     MediaAssetDto, MediaAssetKindDto, Model3dLayerSpecDto, MultiProjectBundleReportDto,
     OpenProjectInput, PhotoHistogramDto, PreviewMetaDto, ProjectSnapshotDto, ProjectToneCurveDto,
     RemoveLayerEffectInput, RemoveLayerInput, RemoveMediaAssetInput, RenameLayerInput,
-    ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
-    SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
-    SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
-    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput,
-    UpdateProjectSettingsResultDto, UpdateShapeLayerInput, UpdateTextLayerInput, WorkspaceModeDto,
+    ReorderLayersInput, RestorePhotoImageInput, RestorePhotoImageResultDto, SamplePhotoPixelInput,
+    SampledPixelDto, SaveProjectInput, SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput,
+    SetLayerTransformInput, SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto,
+    ShapeLayerSpecDto, TextAlignDto, TextLayerSpecDto, UpdateLayerInput,
+    UpdateProjectSettingsInput, UpdateProjectSettingsResultDto, UpdateShapeLayerInput,
+    UpdateTextLayerInput, WorkspaceModeDto,
 };
 use shitateya_core::features::project::domain::asset_links::{
     AssetMove, AssetReference, AssetUser, AssetUserKind, BundleMissingAsset, BundledProjectEntry,
@@ -692,6 +694,58 @@ pub async fn content_aware_fill_image(
             excluded_pixels,
             iterations: report.iterations,
             candidate_patches,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn shitateya_restore_photo(
+    input: RestorePhotoImageInput,
+) -> Result<RestorePhotoImageResultDto, AppError> {
+    run_blocking(move || {
+        let req = PhotoRestorationFileRequest {
+            input_path: std::path::PathBuf::from(input.input_path),
+            output_path: std::path::PathBuf::from(input.output_path),
+            preset: input.preset,
+            luma_denoise: input.luma_denoise,
+            chroma_denoise: input.chroma_denoise,
+            patch_radius: input.patch_radius,
+            search_radius: input.search_radius,
+            dehaze: input.dehaze,
+            clarity: input.clarity,
+            sharpen_amount: input.sharpen_amount,
+            sharpen_radius: input.sharpen_radius,
+            sharpen_threshold: input.sharpen_threshold,
+            strength: input.strength,
+            output_format: input.output_format,
+            quality: input.quality,
+            speed: input.speed,
+            overwrite: input.overwrite.unwrap_or(false),
+        };
+        let report = execute_photo_restoration_file(&req)?;
+        Ok(RestorePhotoImageResultDto {
+            output_path: report.output_path,
+            width: report.width,
+            height: report.height,
+            input_format: report.input_format,
+            output_format: report.output_format,
+            applied_preset: report.applied_preset,
+            strength: report.strength,
+            active_pixels: u32::try_from(report.active_pixels).unwrap_or(u32::MAX),
+            transparent_pixels: u32::try_from(report.transparent_pixels).unwrap_or(u32::MAX),
+            alpha_preserved: report.alpha_preserved,
+            luma_noise_reduction_score: report.luma_noise_reduction_score,
+            chroma_noise_reduction_score: report.chroma_noise_reduction_score,
+            noise_reduction_db: report.noise_reduction_db,
+            sharpness_delta: report.sharpness_delta,
+            dehaze_contrast_gain: report.dehaze_contrast_gain,
+            estimated_atmospheric_light: report.estimated_atmospheric_light.to_vec(),
+            mean_transmission: report.mean_transmission,
+            mean_abs_delta_rgb: report.mean_abs_delta_rgb,
+            output_bytes: u32::try_from(report.output_bytes).unwrap_or(u32::MAX),
+            elapsed_ms: u32::try_from(report.elapsed_ms).unwrap_or(u32::MAX),
         })
     })
     .await
