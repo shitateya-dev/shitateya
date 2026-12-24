@@ -866,8 +866,11 @@ export function computeOutputDurationSec(
     return normalizeZero(safeDur / safeRatio);
   }
   const last = markers[markers.length - 1];
+  if (!Number.isFinite(last.sourceTimeSec) || !Number.isFinite(last.targetTimeSec)) {
+    return normalizeZero(safeDur / safeRatio);
+  }
   if (last.sourceTimeSec >= safeDur - ENDPOINT_SNAP_EPS) {
-    return normalizeZero(last.targetTimeSec);
+    return normalizeZero(Math.max(MIN_WARP_GAP_SEC, last.targetTimeSec));
   }
   const tailTarget = Math.max(MIN_WARP_GAP_SEC, (safeDur - last.sourceTimeSec) / safeRatio);
   return normalizeZero(last.targetTimeSec + tailTarget);
@@ -1205,10 +1208,11 @@ export function stripLocalAbsolutePaths(text: string): string {
 
 function isInvisibleLeadingChar(ch: string): boolean {
   const c = ch.charCodeAt(0);
+  // IMPORTANT: Do NOT skip '\t' (0x09) or '\r' (0x0d) so leading invisible chars
+  // followed by '\t'/'\r' are caught as formula-injection risk.
+  if (ch === "\t" || ch === "\r") return false;
   return (
     ch === " " ||
-    ch === "\t" ||
-    ch === "\r" ||
     ch === "\n" ||
     ch === "\u00a0" ||
     ch === "\u3000" ||
@@ -1244,6 +1248,8 @@ export function sanitizeCsvCell(value: unknown): string {
     firstVisible === "-" ||
     firstVisible === "@" ||
     firstVisible === "|" ||
+    firstVisible === "\t" ||
+    firstVisible === "\r" ||
     firstRaw === "\t" ||
     firstRaw === "\r" ||
     firstRaw === "=" ||
@@ -1428,12 +1434,16 @@ export function scanStrictJson(raw: string, limits?: StrictJsonScanLimits): Stri
         if (esc === 0x22) out += '"';
         else if (esc === 0x5c) out += "\\";
         else if (esc === 0x2f) out += "/";
-        else if (esc === 0x62) out += "\b";
-        else if (esc === 0x66) out += "\f";
-        else if (esc === 0x6e) out += "\n";
-        else if (esc === 0x72) out += "\r";
-        else if (esc === 0x74) out += "\t";
-        else if (esc === 0x75) {
+        else if (esc === 0x62 || esc === 0x66 || esc === 0x6e || esc === 0x72 || esc === 0x74) {
+          if (isKey) {
+            return { ok: false, value: "", error: "キー内に制御文字エスケープが含まれています。" };
+          }
+          if (esc === 0x62) out += "\b";
+          else if (esc === 0x66) out += "\f";
+          else if (esc === 0x6e) out += "\n";
+          else if (esc === 0x72) out += "\r";
+          else out += "\t";
+        } else if (esc === 0x75) {
           const codeUnit = parseHex4();
           if (codeUnit === null)
             return { ok: false, value: "", error: "不正な \\u エスケープです。" };
@@ -1450,7 +1460,10 @@ export function scanStrictJson(raw: string, limits?: StrictJsonScanLimits): Stri
           } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
             return { ok: false, value: "", error: "孤立下位サロゲートエスケープです。" };
           } else {
-            if (isKey && (codeUnit <= 0x1f || codeUnit === 0x7f)) {
+            if (
+              isKey &&
+              (codeUnit <= 0x1f || (codeUnit >= 0x7f && codeUnit <= 0x9f) || codeUnit === 0xfeff)
+            ) {
               return { ok: false, value: "", error: "キー内に制御文字が含まれています。" };
             }
             out += String.fromCharCode(codeUnit);
@@ -1460,7 +1473,7 @@ export function scanStrictJson(raw: string, limits?: StrictJsonScanLimits): Stri
         }
         continue;
       }
-      if (isKey && c === 0x7f) {
+      if (isKey && (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0xfeff)) {
         return { ok: false, value: "", error: "キー内に制御文字が含まれています。" };
       }
       out += raw[pos];
@@ -1901,7 +1914,7 @@ export function exportElasticReportSvg(
     .join("");
 
   const title = sanitizeXmlText(
-    `波形伸縮・音程比較 (${scopeKey}) / ${params.timeStretchRatio.toFixed(2)}x / ${formatFiniteOrDash(result.metrics.totalCents, 0)} cents`,
+    `波形伸縮・音程比較 (${scopeKey}) / ${formatFiniteOrDash(params.timeStretchRatio, 2)}x / ${formatFiniteOrDash(result.metrics.totalCents, 0)} cents`,
   );
   const notice = sanitizeXmlText(ELASTIC_SIMULATION_LABEL);
   const summary = sanitizeXmlText(

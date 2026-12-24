@@ -710,7 +710,7 @@ export function useElasticWavePitchState(
 ): ElasticScopeSnapshot {
   const normalized = normalizeElasticScopeKey(scopeKey);
   return useSyncExternalStore(
-    (onStoreChange) => elasticWavePitchActions.subscribe(onStoreChange),
+    elasticWavePitchActions.subscribe,
     () => buildSnapshot(normalized),
     () => buildSnapshot(normalized),
   );

@@ -1130,8 +1130,110 @@ describe("Issue #1310: Elastic Wave & Pitch Shift Studio", () => {
     );
     storage.setCorruptReadback(false);
 
-    // Combined storage limit enforcement (> 4 MiB rejected pre-write)
+    // Polluted keys roundtrip across resetForTesting() -> hydrate()
+    elasticWavePitchActions.resetForTesting();
+    storage.clear();
+    const pollutedKeys = [
+      "__proto__",
+      "constructor",
+      "prototype",
+      "toString",
+      "hasOwnProperty",
+      "valueOf",
+    ];
+    for (const k of pollutedKeys) {
+      const ok = elasticWavePitchActions.commitParams(k, { ...base, fineCents: 12 });
+      expect(ok.ok).toBe(true);
+    }
+    expect(({} as Record<string, unknown>).fineCents).toBeUndefined();
+    elasticWavePitchActions.resetForTesting();
+    elasticWavePitchActions.hydrate("__proto__");
+    for (const k of pollutedKeys) {
+      expect(elasticWavePitchActions.getSnapshot(k).params.fineCents).toBe(12);
+    }
+
+    // Rollback when prevRaw === null removes the key completely
+    elasticWavePitchActions.resetForTesting();
+    storage.clear();
+    storage.setFailSet(true);
+    const nullRb = elasticWavePitchActions.commitParams("newScope", { ...base, fineCents: 7 });
+    expect(nullRb.ok).toBe(false);
+    expect(storage.getItem(ELASTIC_STORAGE_KEY)).toBeNull();
+    expect(elasticWavePitchActions.getSnapshot("newScope").params.fineCents).toBe(0);
+    storage.setFailSet(false);
+
+    // undo / redo / clearScopeQuarantine failure 3-point rollback
+    elasticWavePitchActions.resetForTesting();
+    storage.clear();
+    expect(elasticWavePitchActions.commitParams("ur", { ...base, fineCents: 5 }).ok).toBe(true);
+    const beforeUndoRaw = storage.getItem(ELASTIC_STORAGE_KEY);
+    storage.setFailSet(true);
+    expect(elasticWavePitchActions.undo("ur").ok).toBe(false);
+    expect(elasticWavePitchActions.getSnapshot("ur").params.fineCents).toBe(5);
+    expect(storage.getItem(ELASTIC_STORAGE_KEY)).toBe(beforeUndoRaw);
+    storage.setFailSet(false);
+    expect(elasticWavePitchActions.undo("ur").ok).toBe(true);
+    const beforeRedoRaw = storage.getItem(ELASTIC_STORAGE_KEY);
+    storage.setFailSet(true);
+    expect(elasticWavePitchActions.redo("ur").ok).toBe(false);
+    expect(elasticWavePitchActions.getSnapshot("ur").params.fineCents).toBe(0);
+    expect(storage.getItem(ELASTIC_STORAGE_KEY)).toBe(beforeRedoRaw);
+    storage.setFailSet(false);
+
+    // clearScopeQuarantine failure rollback keeps __quarantined intact
+    elasticWavePitchActions.resetForTesting();
+    storage.clear();
+    const qSeed = JSON.stringify({
+      version: 1,
+      scopes: { badQ: { pitchShiftSemitones: "bad" }, goodQ: base },
+      __quarantined: {},
+    });
+    storage.setItem(ELASTIC_STORAGE_KEY, qSeed);
+    elasticWavePitchActions.hydrate("badQ");
+    storage.setFailSet(true);
+    expect(elasticWavePitchActions.clearScopeQuarantine("badQ").ok).toBe(false);
+    expect(elasticWavePitchActions.getSnapshot("badQ").quarantined).toBe(true);
+    expect(storage.getItem(ELASTIC_STORAGE_KEY)).toBe(qSeed);
+    storage.setFailSet(false);
+
+    // Combined storage limit enforcement (> 4 MiB rejected on BOTH load AND pre-write including __quarantined)
     expect(MAX_ELASTIC_STORAGE_BYTES).toBe(4_194_304);
+    elasticWavePitchActions.resetForTesting();
+    storage.clear();
+    const overCombined = JSON.stringify({
+      version: 1,
+      scopes: {},
+      __quarantined: { pad: "x".repeat(MAX_ELASTIC_STORAGE_BYTES) },
+    });
+    storage.setItem(ELASTIC_STORAGE_KEY, overCombined);
+    elasticWavePitchActions.hydrate("s1");
+    expect(elasticWavePitchActions.getSnapshot("s1").readOnlyCacheCorrupted).toBe(true);
+
+    // Pre-write combined limit rollback when __quarantined pushes serialized payload over 4 MiB
+    elasticWavePitchActions.resetForTesting();
+    storage.clear();
+    const nearLimitPayload = JSON.stringify({
+      version: 1,
+      scopes: { okScope: base },
+      __quarantined: { pad: "y".repeat(MAX_ELASTIC_STORAGE_BYTES - 420) },
+    });
+    storage.setItem(ELASTIC_STORAGE_KEY, nearLimitPayload);
+    elasticWavePitchActions.hydrate("okScope");
+    expect(elasticWavePitchActions.getSnapshot("okScope").readOnlyCacheCorrupted).toBe(false);
+    const overWriteRes = elasticWavePitchActions.commitParams("extraScopeWithLongName", {
+      ...base,
+      warpMarkers: [
+        {
+          id: "m1",
+          sourceTimeSec: 1,
+          targetTimeSec: 1,
+          label: "あいうえおかきくけこさしすせそ",
+          locked: false,
+        },
+      ],
+    });
+    expect(overWriteRes.ok).toBe(false);
+    expect(storage.getItem(ELASTIC_STORAGE_KEY)).toBe(nearLimitPayload);
   });
 
   // -------------------------------------------------------------------------
@@ -1153,6 +1255,11 @@ describe("Issue #1310: Elastic Wave & Pitch Shift Studio", () => {
     expect(scanStrictJson('{"__pr\\u006fto__":{}}').ok).toBe(false);
     expect(scanStrictJson('{"a":"\\uD800"}').ok).toBe(false);
     expect(scanStrictJson('{"a":01}').ok).toBe(false);
+    expect(scanStrictJson('{"a\\nb":1}').ok).toBe(false);
+    expect(scanStrictJson('{"a\\tb":1}').ok).toBe(false);
+    expect(scanStrictJson('{"a\\rb":1}').ok).toBe(false);
+    expect(scanStrictJson('{"a\\u0085b":1}').ok).toBe(false);
+    expect(scanStrictJson('{"a\\uFEFFb":1}').ok).toBe(false);
     expect(scanStrictJson('{"a":1e999}').ok).toBe(false);
 
     // Exact depth 16 accept / 17 reject
@@ -1180,6 +1287,8 @@ describe("Issue #1310: Elastic Wave & Pitch Shift Studio", () => {
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv.slice(1).includes("\uFEFF")).toBe(false);
     expect(sanitizeCsvCell("\u3000\u200B=SUM(A1)")).toMatch(/^"'/);
+    expect(sanitizeCsvCell("\u200B\tfoo")).toMatch(/^"'/);
+    expect(sanitizeCsvCell("\u00A0\rfoo")).toMatch(/^"'/);
     expect(sanitizeCsvCell("-12.5")).toBe("-12.5");
     expect(sanitizeCsvCell("-12+SUM(A1)")).toMatch(/^"'/);
     expect(stripLocalAbsolutePaths("https://example.com/a /Users/alice/test.wav v1.0 1/2")).toBe(
@@ -1232,8 +1341,16 @@ describe("Issue #1310: Elastic Wave & Pitch Shift Studio", () => {
     const ewDetails = doc.querySelector('[data-testid="elastic-wave-pitch-panel"]');
     expect(ewDetails).not.toBeNull();
     expect(ewDetails?.getAttribute("data-panel-open")).toBe("false");
-    // Recovery notice visible even when collapsed, single role="alert"
+    // Recovery notice visible even when collapsed, single role="alert", NOT hidden inside closed elastic <details>
+    const alertEl = must(doc.querySelector('[data-testid="elastic-feedback-alert"]'));
     expect(doc.querySelectorAll('[role="alert"]').length).toBe(1);
+    expect(ewDetails?.tagName).toBe("DIV");
+    expect(alertEl.parentNode).toBe(ewDetails);
+    // Clear corruption confirm modal stays open & reachable even while studio is collapsed
+    clickButtonReact(must(doc.querySelector('[data-testid="elastic-clear-corruption-btn"]')));
+    expect(doc.querySelector('[data-testid="elastic-confirm-modal"]')).not.toBeNull();
+    clickButtonReact(must(doc.querySelector('[data-testid="elastic-confirm-cancel-btn"]')));
+    expect(doc.querySelector('[data-testid="elastic-confirm-modal"]')).toBeNull();
     expect(hasActiveModalEscapeHandler()).toBe(false);
     act(() => {
       root?.unmount();
@@ -1279,6 +1396,15 @@ describe("Issue #1310: Elastic Wave & Pitch Shift Studio", () => {
     ).toBe("true");
     blurInputReact(stretchInput);
     expect(stretchInput.getAttribute("aria-invalid")).toBeNull();
+    expect(doc.querySelectorAll('[role="alert"]').length).toBe(0);
+
+    // Same-preset re-click clears stale invalid draft & aria-invalid even on no-op commit
+    setInputValueReact(stretchInput, "NaN");
+    expect(stretchInput.getAttribute("aria-invalid")).toBe("true");
+    expect(doc.querySelectorAll('[role="alert"]').length).toBe(1);
+    clickButtonReact(must(doc.querySelector('[data-testid="elastic-preset-narration_fit"]')));
+    expect(stretchInput.getAttribute("aria-invalid")).toBeNull();
+    expect(doc.querySelectorAll('[role="alert"]').length).toBe(0);
 
     // 4. Info feedback switches exclusively to role="status" (zero role="alert")
     const jsonExportBtn = must(doc.querySelector('[data-testid="elastic-export-json-btn"]'));
@@ -1373,6 +1499,63 @@ describe("Issue #1310: Elastic Wave & Pitch Shift Studio", () => {
     clickButtonReact(must(doc.querySelector('[data-testid="elastic-export-svg-btn"]')));
     expect(doc.querySelectorAll('[role="status"]').length).toBe(1);
     expect(doc.createdAnchors.every((a) => a.parentNode === null)).toBe(true);
+
+    // 0B file MUST also abort an in-flight reader BEFORE rejecting!
+    triggerFile({ name: "in-flight.json", size: 100 });
+    const r0 = FakeFileReader.instances[FakeFileReader.instances.length - 1];
+    triggerFile({ name: "empty.json", size: 0 });
+    expect(r0.aborted).toBe(true);
+    expect(doc.querySelectorAll('[role="alert"]').length).toBe(1);
+
+    // Confirm modal auto-close on collapse, scope change, and disabled
+    clickButtonReact(importBtn);
+    expect(doc.querySelector('[data-testid="elastic-confirm-modal"]')).not.toBeNull();
+    const summaryToggle = must(doc.querySelector('[data-testid="elastic-wave-pitch-summary"]'));
+    clickButtonReact(summaryToggle);
+    expect(doc.querySelector('[data-testid="elastic-confirm-modal"]')).toBeNull();
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    clickButtonReact(summaryToggle);
+    setInputValueReact(
+      must(doc.querySelector('[data-testid="elastic-import-json-textarea"]')),
+      validJson,
+    );
+    clickButtonReact(must(doc.querySelector('[data-testid="elastic-import-json-btn"]')));
+    expect(doc.querySelector('[data-testid="elastic-confirm-modal"]')).not.toBeNull();
+    act(() => {
+      root?.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(ElasticWavePitchStudioPanel, {
+            defaultOpen: true,
+            scopeKey: "dom-scope-2",
+          }),
+        ),
+      );
+    });
+    expect(doc.querySelector('[data-testid="elastic-confirm-modal"]')).toBeNull();
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+    setInputValueReact(
+      must(doc.querySelector('[data-testid="elastic-import-json-textarea"]')),
+      validJson,
+    );
+    clickButtonReact(must(doc.querySelector('[data-testid="elastic-import-json-btn"]')));
+    expect(doc.querySelector('[data-testid="elastic-confirm-modal"]')).not.toBeNull();
+    act(() => {
+      root?.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(ElasticWavePitchStudioPanel, {
+            defaultOpen: true,
+            scopeKey: "dom-scope-2",
+            disabled: true,
+          }),
+        ),
+      );
+    });
+    expect(doc.querySelector('[data-testid="elastic-confirm-modal"]')).toBeNull();
+    expect(hasActiveModalEscapeHandler()).toBe(false);
 
     // Unmount cleans up any active URL timers / handlers
     act(() => {
