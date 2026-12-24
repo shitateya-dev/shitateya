@@ -9,6 +9,7 @@ pub mod curves;
 pub mod effects;
 pub mod export_compare;
 pub mod histogram;
+pub mod lens_optical_correction;
 pub mod levels_hsl;
 pub mod photo_restoration;
 pub mod presets;
@@ -70,6 +71,15 @@ pub use export_compare::{
     DEFAULT_JPEG_QUALITY, MAX_FINITE_PSNR_DB,
 };
 pub use histogram::{compute_rgb_histogram, compute_rgb_histogram_from_rgba8, RgbHistogram};
+pub use lens_optical_correction::{
+    apply_lens_optical_correction_rgba8, compute_auto_crop_zoom, distort_normalized_point,
+    undistort_normalized_point, LensCorrectionReport, LensCorrectionResult, LensOpticalProfile,
+    LensWarpFilter, DEFAULT_NEWTON_MAX_ITERS, DEFAULT_NEWTON_TOL, DEFAULT_VIGNETTE_MIDPOINT,
+    MAX_ANAMORPHIC_DESQUEEZE, MAX_AUTO_CROP_ZOOM, MAX_CA_SCALE_OFFSET, MAX_LENS_CORRECTION_PIXELS,
+    MAX_PRINCIPAL_OFFSET, MAX_RADIAL_K1, MAX_RADIAL_K2, MAX_RADIAL_K3, MAX_TANGENTIAL_P,
+    MAX_VIGNETTE_AMOUNT, MAX_VIGNETTE_MIDPOINT, MAX_VIGNETTE_ROUNDNESS, MIN_ANAMORPHIC_DESQUEEZE,
+    MIN_VIGNETTE_MIDPOINT,
+};
 pub use levels_hsl::{
     apply_hsl_srgb, apply_hsl_to_canvas, apply_levels_srgb, apply_levels_to_canvas,
     evaluate_levels_channel, hsl_to_rgb, rgb_to_hsl, RenderHslAdjustment, RenderHslBandAdjustment,
