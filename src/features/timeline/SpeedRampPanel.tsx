@@ -36,6 +36,7 @@ import {
   isPrimaryPointerEvent,
   type StudioDragSessionController,
 } from "../../app/studioCanvasPointerGuards";
+import { OpticalFlowRetimePanel } from "./OpticalFlowRetimePanel";
 import {
   addSpeedPointAtTime,
   applySpeedRampPreset,
@@ -96,6 +97,7 @@ import {
 } from "./speedRampPresetStore";
 
 export interface SpeedRampPanelProps {
+  readonly projectId?: string;
   readonly clipId: string;
   readonly sourceDurationMs: number;
   readonly playheadOffsetMs: number;
@@ -641,6 +643,7 @@ function DraftNumericInput({
 }
 
 export function SpeedRampPanel({
+  projectId,
   clipId,
   sourceDurationMs,
   playheadOffsetMs,
@@ -2330,6 +2333,15 @@ export function SpeedRampPanel({
           })}
         </fieldset>
       </div>
+
+      {/* Collapsible Optical Flow Retime & Cadence Studio */}
+      <OpticalFlowRetimePanel
+        projectId={projectId}
+        clipId={clipId}
+        baseInterpolation={liveConfig.interpolation}
+        onSyncBaseInterpolation={(mode) => actions.setInterpolation(mode)}
+        disabled={disabled}
+      />
 
       {/* Per-Point Speed / Easing Editor & List */}
       {liveConfig.points.length > 0 && (
