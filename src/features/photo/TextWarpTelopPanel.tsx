@@ -26,6 +26,7 @@ import {
 } from "react";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import { JapaneseTypographyStudioPanel } from "./JapaneseTypographyStudioPanel";
 import {
   applyTelopStylePreset,
   buildTextGradientCss,
@@ -2564,6 +2565,7 @@ export function TextWarpTelopPanel({
           </div>
         )}
       </div>
+      <JapaneseTypographyStudioPanel projectId={scopeKey} disabled={disabled} />
     </section>
   );
 }
