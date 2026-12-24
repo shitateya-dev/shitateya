@@ -30,6 +30,7 @@ import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel } from "../../app/timecode";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
+import { SubtitleTimingQcStudioPanel } from "./SubtitleTimingQcStudioPanel";
 import {
   analyzeLocalizedTrackQc,
   applyGlossaryTermToTranslation,
@@ -1584,6 +1585,7 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
           </div>
         )}
       </div>
+      <SubtitleTimingQcStudioPanel projectId={projectId} storage={storage} />
     </section>
   );
 }
