@@ -619,8 +619,18 @@ fn s4_stereo_coherence_unity_dry_wet_and_limiter() {
         let cl = deinterleave_channel(&c_res.samples, 2, 0);
         let cr = deinterleave_channel(&c_res.samples, 2, 1);
         let c_corr = pearson_corr(interior_slice(&cl), interior_slice(&cr));
-        println!("[S4-1 center {algo:?}] corr={c_corr:.6}");
+        let c_diff_rms = {
+            let il = interior_slice(&cl);
+            let ir = interior_slice(&cr);
+            let diff: Vec<f64> = il.iter().zip(ir.iter()).map(|(&l, &r)| l - r).collect();
+            rms(&diff)
+        };
+        println!("[S4-1 center {algo:?}] corr={c_corr:.6}, diff_rms={c_diff_rms:.2e}");
         assert!(c_corr >= 0.999, "center correlation too low: {c_corr}");
+        assert!(
+            c_diff_rms <= 1e-5,
+            "center L/R diff RMS too high: {c_diff_rms}"
+        );
 
         // Anti-phase (L == -R) non-unity non-cancellation
         let anti = to_stereo(&mono, 0.8, -0.8);
@@ -735,8 +745,28 @@ fn s4_stereo_coherence_unity_dry_wet_and_limiter() {
     );
     assert!(lim.report.limiter_engaged);
     assert!(lim_peak <= 0.5);
+    assert!(lim.report.peak_linear <= 0.5);
     assert!(lim_peak >= 0.40);
     assert!(lim_rms_diff >= -12.0);
+
+    // Non-dyadic ceiling Some(0.3): verify strict f64 ceiling (no f32 round-up past 0.3)
+    let lim_03 = process_pitch_time_stretch(
+        &hot,
+        SR,
+        1,
+        &PitchTimeStretchConfig {
+            time_stretch_ratio: 1.0,
+            pitch_shift_semitones: 3.0,
+            limiter_ceiling_linear: Some(0.3),
+            ..Default::default()
+        },
+    )
+    .expect("lim 0.3");
+    assert_finite_no_neg_zero(&lim_03.samples, "S4-3 limiter 0.3");
+    assert!(lim_03.report.limiter_engaged);
+    assert!(max_abs(&lim_03.samples) <= 0.3);
+    assert!(lim_03.report.peak_linear <= 0.3);
+    assert!(max_abs(&lim_03.samples) >= 0.25);
 }
 
 #[test]
@@ -753,7 +783,17 @@ fn s5_boundaries_invalid_inputs_budget_and_determinism() {
     }
     for ok_sr in [8_000_u32, 44_100, 48_000, 192_000] {
         let short = synth_tones(512, ok_sr, &[(440.0, 0.3)]);
-        let res = process_pitch_time_stretch(&short, ok_sr, 1, &valid_cfg).expect("ok sr");
+        let res = process_pitch_time_stretch(
+            &short,
+            ok_sr,
+            1,
+            &PitchTimeStretchConfig {
+                time_stretch_ratio: 1.25,
+                pitch_shift_semitones: 2.0,
+                ..Default::default()
+            },
+        )
+        .expect("ok sr non-unity");
         assert_finite_no_neg_zero(&res.samples, "ok_sr");
     }
 
@@ -932,20 +972,32 @@ fn s5_boundaries_invalid_inputs_budget_and_determinism() {
         .expect("fft size valid");
         assert_finite_no_neg_zero(&res.samples, "fft_size");
     }
-    for (ratio, st) in [(0.25, -24.0), (4.0, 24.0), (1.0, -0.0)] {
-        let res = process_pitch_time_stretch(
-            &base,
-            SR,
-            1,
-            &PitchTimeStretchConfig {
-                time_stretch_ratio: ratio,
-                pitch_shift_semitones: st,
-                dry_wet_mix: if ratio == 1.0 { -0.0 } else { 1.0 },
-                ..Default::default()
-            },
-        )
-        .expect("extreme valid");
-        assert_finite_no_neg_zero(&res.samples, "extreme");
+    for algo in [
+        PitchTimeAlgorithm::PhaseVocoderLocked,
+        PitchTimeAlgorithm::Wsola,
+    ] {
+        for (ratio, st) in [
+            (0.25, -24.0),
+            (0.25, 24.0),
+            (4.0, -24.0),
+            (4.0, 24.0),
+            (1.0, -0.0),
+        ] {
+            let res = process_pitch_time_stretch(
+                &base,
+                SR,
+                1,
+                &PitchTimeStretchConfig {
+                    algorithm: algo,
+                    time_stretch_ratio: ratio,
+                    pitch_shift_semitones: st,
+                    dry_wet_mix: if ratio == 1.0 { -0.0 } else { 1.0 },
+                    ..Default::default()
+                },
+            )
+            .expect("extreme valid");
+            assert_finite_no_neg_zero(&res.samples, "extreme");
+        }
     }
 
     // Silence with -0.0 -> all +0.0 (to_bits() == 0)
@@ -993,22 +1045,24 @@ fn s5_boundaries_invalid_inputs_budget_and_determinism() {
             assert_eq!(r_eq.samples.len(), short_len);
             assert_finite_no_neg_zero(&r_eq.samples, "short eq");
 
-            let r_st = process_pitch_time_stretch(
-                &short,
-                SR,
-                1,
-                &PitchTimeStretchConfig {
-                    algorithm: algo,
-                    time_stretch_ratio: 1.5,
-                    pitch_shift_semitones: 0.0,
-                    ..Default::default()
-                },
-            )
-            .expect("short stretch");
-            let expected = ((short_len as f64 * 1.5).round() as usize).max(1);
-            let diff = r_st.samples.len().abs_diff(expected);
-            assert!(diff <= 1 || (diff as f64 / expected as f64) <= 0.01);
-            assert_finite_no_neg_zero(&r_st.samples, "short stretch");
+            for ratio in [0.25_f64, 1.5_f64] {
+                let r_st = process_pitch_time_stretch(
+                    &short,
+                    SR,
+                    1,
+                    &PitchTimeStretchConfig {
+                        algorithm: algo,
+                        time_stretch_ratio: ratio,
+                        pitch_shift_semitones: 0.0,
+                        ..Default::default()
+                    },
+                )
+                .expect("short stretch");
+                let expected = ((short_len as f64 * ratio).round() as usize).max(1);
+                let diff = r_st.samples.len().abs_diff(expected);
+                assert!(diff <= 1 || (diff as f64 / expected as f64) <= 0.01);
+                assert_finite_no_neg_zero(&r_st.samples, "short stretch");
+            }
         }
     }
 

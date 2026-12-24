@@ -201,12 +201,12 @@ pub fn validate_pitch_time_budget(
         input_frames
     } else {
         let raw = (input_frames as f64 * time_stretch_ratio).round();
-        if !raw.is_finite() || raw < 1.0 || raw > MAX_PITCH_TIME_OUTPUT_SAMPLES as f64 {
+        if !raw.is_finite() || raw > MAX_PITCH_TIME_OUTPUT_SAMPLES as f64 {
             return Err(AudioDspError::InvalidConfig(format!(
                 "computed output frame count ({raw}) exceeds maximum budget ({MAX_PITCH_TIME_OUTPUT_SAMPLES} samples)"
             )));
         }
-        raw as usize
+        raw.max(1.0) as usize
     };
 
     let output_samples = target_frames.checked_mul(channels).ok_or_else(|| {
@@ -443,7 +443,14 @@ fn interleave_to_f32(
     ceiling_linear: Option<f64>,
 ) -> Result<Vec<f32>, AudioDspError> {
     let mut out = vec![0.0_f32; frames * channels];
-    let ceiling_f32 = ceiling_linear.map(|c| c as f32);
+    let ceiling_f32 = ceiling_linear.map(|c| {
+        let mut lim = c as f32;
+        // Round downward so `f64::from(sample).abs() <= ceiling` holds strictly for non-dyadic values (e.g. 0.3).
+        if f64::from(lim) > c && lim > 0.0 {
+            lim = f32::from_bits(lim.to_bits() - 1);
+        }
+        lim
+    });
     for frame in 0..frames {
         let base = frame * channels;
         for (ch, ch_buf) in planar.iter().enumerate() {
