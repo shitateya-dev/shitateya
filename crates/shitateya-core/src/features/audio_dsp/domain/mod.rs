@@ -1,5 +1,6 @@
 mod filter_chain;
 mod frequency_response;
+mod pitch_time_stretch;
 mod presets;
 mod spectral_denoise;
 mod stem_export;
@@ -11,6 +12,15 @@ pub use filter_chain::{build_ffmpeg_audio_filter_chain, AudioFilterPlan};
 pub use frequency_response::{
     analyze_pcm_signal, compute_eq_frequency_response, standard_log_frequency_grid,
     FrequencyResponsePoint, PcmSignalAnalysis, SpectrumBandMeasurement,
+};
+pub use pitch_time_stretch::{
+    process_pitch_time_stretch, validate_pitch_time_budget, PitchTimeAlgorithm,
+    PitchTimeStretchConfig, PitchTimeStretchReport, PitchTimeStretchResult,
+    ALLOWED_PITCH_TIME_FFT_SIZES, DEFAULT_PITCH_TIME_FFT_SIZE, MAX_PITCH_TIME_CHANNELS,
+    MAX_PITCH_TIME_INPUT_SAMPLES, MAX_PITCH_TIME_OUTPUT_SAMPLES, MAX_PITCH_TIME_SHIFT_SEMITONES,
+    MAX_PITCH_TIME_STRETCH_RATIO, MAX_PITCH_TIME_TRANSIENT_SENSITIVITY,
+    MIN_PITCH_TIME_SHIFT_SEMITONES, MIN_PITCH_TIME_STRETCH_RATIO,
+    MIN_PITCH_TIME_TRANSIENT_SENSITIVITY,
 };
 pub use presets::{
     builtin_audio_dsp_presets, find_audio_dsp_preset_by_slug, find_builtin_audio_dsp_preset,
