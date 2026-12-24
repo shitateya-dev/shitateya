@@ -422,6 +422,14 @@ export function createRotoMatteStore(
     }
 
     const current = cloneBucket(ensureBucket(scopeKey));
+    // Protect single-scope quarantined raw data from silent overwrite until explicit releaseQuarantine
+    if (current.quarantined && !options?.skipPersistIfVolatile) {
+      return {
+        ok: false,
+        message:
+          "このクリップの保存データは隔離中です。編集を再開するには隔離解除を実行してください。",
+      };
+    }
     const outcome = mutator(current);
     if (outcome.error) {
       return { ok: false, message: outcome.error };
@@ -746,7 +754,14 @@ export function createRotoMatteStore(
             return { changed: false, error: polyCheck.error ?? "頂点形状が不正です。" };
           }
           const safeTime = Math.round(timeMs);
-          const existing = cur.keyframes.find((kf) => kf.timeMs === safeTime);
+          // Match tail keyframe for right-continuous duplicate-timestamp consistency
+          let existing: (typeof cur.keyframes)[number] | undefined;
+          for (let k = cur.keyframes.length - 1; k >= 0; k -= 1) {
+            if (cur.keyframes[k].timeMs === safeTime) {
+              existing = cur.keyframes[k];
+              break;
+            }
+          }
           const res = upsertKeyframeAtTime(cur.keyframes, {
             id: existing?.id ?? generateId("kf", idCounter++),
             timeMs: safeTime,

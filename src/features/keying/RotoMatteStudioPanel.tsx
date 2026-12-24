@@ -232,7 +232,10 @@ export function RotoMatteStudioPanel({
     [effectiveBaseAlpha, state.layers, state.playheadMs],
   );
 
-  const activeAlertMessage = localError ?? snapshot.errorMessage;
+  const activeAlertMessage =
+    localError && snapshot.errorMessage && localError !== snapshot.errorMessage
+      ? `${snapshot.errorMessage} / ${localError}`
+      : (localError ?? snapshot.errorMessage);
 
   const cancelActiveRead = useCallback(() => {
     readTokenRef.current += 1;
@@ -524,17 +527,23 @@ export function RotoMatteStudioPanel({
       reportMutationResult(store.deleteLayer(projectId, clipId, action.layerId));
     } else if (action.kind === "apply_preset") {
       stopPlayback();
+      setVertexDrafts({});
+      setInvalidVertexKeys({});
       reportMutationResult(store.applyPreset(projectId, clipId, action.presetId));
     } else if (action.kind === "import_pack") {
       stopPlayback();
       const res = store.replaceState(projectId, clipId, action.state);
       reportMutationResult(res);
       if (res.ok) {
+        setVertexDrafts({});
+        setInvalidVertexKeys({});
         setImportInvalid(false);
         setImportText("");
       }
     } else if (action.kind === "release_quarantine") {
       stopPlayback();
+      setVertexDrafts({});
+      setInvalidVertexKeys({});
       reportMutationResult(store.releaseQuarantine(projectId, clipId, action.resetGlobal));
     }
   }, [pendingConfirm, store, projectId, clipId, reportMutationResult, stopPlayback]);
@@ -616,6 +625,13 @@ export function RotoMatteStudioPanel({
       if (text.trim().length === 0) {
         setImportInvalid(true);
         setLocalError("ファイル内容が空です。");
+        return;
+      }
+      if (getUtf8ByteLength(text) > ROTO_SINGLE_PACK_JSON_LIMITS.maxUtf8Bytes) {
+        setImportInvalid(true);
+        setLocalError(
+          `JSON サイズが上限（${ROTO_SINGLE_PACK_JSON_LIMITS.maxUtf8Bytes.toLocaleString("en-US")} B）を超えています。`,
+        );
         return;
       }
       setImportText(text);
@@ -713,15 +729,18 @@ export function RotoMatteStudioPanel({
       setLocalError(validation.error ?? "頂点形状が不正なため変更を取り消しました。");
       return;
     }
-    reportMutationResult(
-      store.updateLayerPointsAtTime(
-        projectId,
-        clipId,
-        active.layerId,
-        active.timeMs,
-        active.latestPoints,
-      ),
+    const res = store.updateLayerPointsAtTime(
+      projectId,
+      clipId,
+      active.layerId,
+      active.timeMs,
+      active.latestPoints,
     );
+    if (res.ok) {
+      setVertexDrafts({});
+      setInvalidVertexKeys({});
+    }
+    reportMutationResult(res);
   };
 
   const handleVertexDraftChange = (
@@ -779,11 +798,14 @@ export function RotoMatteStudioPanel({
 
   const currentKeyframe = useMemo(() => {
     if (!selectedLayer) return null;
-    return (
-      selectedLayer.keyframes.find((kf) => kf.timeMs === Math.round(state.playheadMs)) ??
-      selectedLayer.keyframes[0] ??
-      null
-    );
+    const targetMs = Math.round(state.playheadMs);
+    // Match tail keyframe for right-continuous duplicate-timestamp consistency
+    for (let i = selectedLayer.keyframes.length - 1; i >= 0; i -= 1) {
+      if (selectedLayer.keyframes[i].timeMs === targetMs) {
+        return selectedLayer.keyframes[i];
+      }
+    }
+    return selectedLayer.keyframes[0] ?? null;
   }, [selectedLayer, state.playheadMs]);
 
   const handleExportFormat = (format: "json" | "csv" | "md" | "svg") => {
@@ -861,8 +883,11 @@ export function RotoMatteStudioPanel({
           data-testid="roto-matte-toggle"
           aria-expanded={open}
           onKeyDown={guardButtonKeyDown}
-          onClick={() => setOpen((prev) => !prev)}
-          className={`flex min-w-0 items-center gap-1 rounded-[2px] border-0 bg-transparent px-0.5 py-0.5 text-left text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+          onClick={() => {
+            if (open) stopPlayback();
+            setOpen((prev) => !prev);
+          }}
+          className={`flex min-w-0 items-center gap-1 rounded-[2px] border border-transparent bg-transparent px-0.5 py-0.5 text-left text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
         >
           {open ? (
             <ChevronDown className="h-3 w-3 shrink-0" strokeWidth={1.75} />
@@ -920,7 +945,14 @@ export function RotoMatteStudioPanel({
                 data-testid="roto-undo-button"
                 aria-label="ロトマットを元に戻す"
                 onKeyDown={guardButtonKeyDown}
-                onClick={() => reportMutationResult(store.undo(projectId, clipId))}
+                onClick={() => {
+                  const res = store.undo(projectId, clipId);
+                  if (res.ok) {
+                    setVertexDrafts({});
+                    setInvalidVertexKeys({});
+                  }
+                  reportMutationResult(res);
+                }}
                 className={`flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
               >
                 <Undo2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
@@ -932,7 +964,14 @@ export function RotoMatteStudioPanel({
                 data-testid="roto-redo-button"
                 aria-label="ロトマットをやり直す"
                 onKeyDown={guardButtonKeyDown}
-                onClick={() => reportMutationResult(store.redo(projectId, clipId))}
+                onClick={() => {
+                  const res = store.redo(projectId, clipId);
+                  if (res.ok) {
+                    setVertexDrafts({});
+                    setInvalidVertexKeys({});
+                  }
+                  reportMutationResult(res);
+                }}
                 className={`flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
               >
                 <Redo2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
@@ -979,6 +1018,7 @@ export function RotoMatteStudioPanel({
               onLostPointerCapture={() => cancelActiveDrag()}
               onBlur={() => cancelActiveDrag()}
               onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e) || e.ctrlKey || e.metaKey || e.altKey) return;
                 if (e.key === "Escape" && dragRef.current) {
                   e.preventDefault();
                   e.stopPropagation();
@@ -1119,7 +1159,7 @@ export function RotoMatteStudioPanel({
                 <span className="text-[var(--text-muted)]">除外率</span>
                 <span
                   data-testid="roto-stat-excluded"
-                  className="font-semibold text-[var(--status-danger)]"
+                  className="font-semibold text-[var(--btn-danger-fg)]"
                 >
                   {formatPct(evalResult.stats.excludedRatio)}
                 </span>
@@ -1219,7 +1259,7 @@ export function RotoMatteStudioPanel({
                         disabled={disabled}
                         onKeyDown={guardButtonKeyDown}
                         onClick={() => store.selectLayer(projectId, clipId, layer.id)}
-                        className={`flex min-w-0 flex-1 items-center gap-1 border-0 bg-transparent p-0 text-left text-[10px] text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+                        className={`flex min-w-0 flex-1 items-center gap-1 border border-transparent bg-transparent p-0 text-left text-[10px] text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
                       >
                         <span
                           className={`inline-block shrink-0 rounded-[2px] px-1 py-0.5 text-[10px] font-medium ${
@@ -1491,8 +1531,8 @@ export function RotoMatteStudioPanel({
                 <span className="text-[10px] font-medium text-[var(--text-secondary)]">
                   頂点座標（{selectedPoints.length} 点・0〜1）
                 </span>
-                <div className="grid grid-cols-1 gap-1">
-                  {selectedPoints.slice(0, 6).map((pt, idx) => {
+                <div className="grid max-h-[168px] grid-cols-1 gap-1 overflow-y-auto pr-0.5">
+                  {selectedPoints.map((pt, idx) => {
                     const xKey = `${idx}:x`;
                     const yKey = `${idx}:y`;
                     const rowId = `vertex_row_${selectedLayer.id}_p${idx + 1}`;
@@ -1512,6 +1552,16 @@ export function RotoMatteStudioPanel({
                           onChange={(e) =>
                             handleVertexDraftChange(selectedLayer, idx, "x", e.target.value)
                           }
+                          onBlur={() => {
+                            if (!invalidVertexKeys[xKey]) {
+                              setVertexDrafts((prev) => {
+                                if (!(xKey in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[xKey];
+                                return next;
+                              });
+                            }
+                          }}
                           className={`font-timecode min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS} ${
                             invalidVertexKeys[xKey]
                               ? "border-[var(--status-danger)]"
@@ -1529,6 +1579,16 @@ export function RotoMatteStudioPanel({
                           onChange={(e) =>
                             handleVertexDraftChange(selectedLayer, idx, "y", e.target.value)
                           }
+                          onBlur={() => {
+                            if (!invalidVertexKeys[yKey]) {
+                              setVertexDrafts((prev) => {
+                                if (!(yKey in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[yKey];
+                                return next;
+                              });
+                            }
+                          }}
                           className={`font-timecode min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS} ${
                             invalidVertexKeys[yKey]
                               ? "border-[var(--status-danger)]"
@@ -1613,7 +1673,7 @@ export function RotoMatteStudioPanel({
                         disabled={disabled}
                         onKeyDown={guardButtonKeyDown}
                         onClick={() => store.setPlayheadMs(projectId, clipId, kf.timeMs)}
-                        className={`font-timecode border-0 bg-transparent p-0 text-[10px] text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+                        className={`font-timecode border border-transparent bg-transparent p-0 text-[10px] text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
                       >
                         {kf.timeMs}ms
                       </button>
@@ -1652,7 +1712,7 @@ export function RotoMatteStudioPanel({
                               store.deleteLayerKeyframe(projectId, clipId, selectedLayer.id, kf.id),
                             )
                           }
-                          className={`border-0 bg-transparent px-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--status-danger)] ${DISABLED_CONTROL_CLS}`}
+                          className={`border border-transparent bg-transparent px-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)] ${DISABLED_CONTROL_CLS}`}
                         >
                           ×
                         </button>
@@ -1818,7 +1878,7 @@ export function RotoMatteStudioPanel({
                 data-testid="roto-confirm-ok"
                 onKeyDown={guardButtonKeyDown}
                 onClick={handleConfirmAction}
-                className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 py-1 text-[10px] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--tone-blue-bg-hover)]"
+                className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 py-1 text-[10px] font-medium text-[var(--accent-on-solid)] enabled:hover:brightness-110"
               >
                 確定
               </button>

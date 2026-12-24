@@ -422,15 +422,24 @@ export function upsertKeyframeAtTime(
   if (!polyCheck.ok) {
     return { ok: false, error: polyCheck.error ?? "多角形が不正です。" };
   }
-  const existingIndex = keyframes.findIndex((kf) => kf.timeMs === nextKf.timeMs);
+  // Find LAST matching timestamp entry (right-continuous group(T) semantics)
+  let existingIndex = -1;
+  for (let i = keyframes.length - 1; i >= 0; i -= 1) {
+    if (keyframes[i].timeMs === nextKf.timeMs) {
+      existingIndex = i;
+      break;
+    }
+  }
   if (existingIndex >= 0) {
-    const updated = keyframes.slice();
-    updated[existingIndex] = {
+    const tailId = keyframes[existingIndex].id;
+    // Consolidate any duplicate same-timestamp entries into the updated tail keyframe
+    const filtered = keyframes.filter((kf) => kf.timeMs !== nextKf.timeMs);
+    filtered.push({
       ...nextKf,
-      id: keyframes[existingIndex].id,
+      id: tailId,
       points: clonePoints(nextKf.points),
-    };
-    return { ok: true, keyframes: sortKeyframesStable(updated) };
+    });
+    return { ok: true, keyframes: sortKeyframesStable(filtered) };
   }
   if (keyframes.length >= ROTO_MATTE_LIMITS.maxKeyframesPerLayer) {
     return {
@@ -1494,11 +1503,15 @@ export function validateRotoLayerObject(raw: unknown): RotoMatteLayer | null {
   }
 
   const keyframes: RotoMatteKeyframe[] = [];
+  const seenKeyframeIds = new Set<string>();
   for (const rawKf of rec.keyframes) {
     if (!rawKf || typeof rawKf !== "object" || Array.isArray(rawKf)) return null;
     const kf = rawKf as Record<string, unknown>;
     if ("__quarantined" in kf) return null;
     if (typeof kf.id !== "string" || kf.id.trim().length === 0) return null;
+    const safeKfId = sanitizeIdentifierToken(kf.id, `kf_${keyframes.length}`);
+    if (seenKeyframeIds.has(safeKfId)) return null;
+    seenKeyframeIds.add(safeKfId);
     if (
       typeof kf.timeMs !== "number" ||
       !Number.isInteger(kf.timeMs) ||
@@ -1515,6 +1528,7 @@ export function validateRotoLayerObject(raw: unknown): RotoMatteLayer | null {
     for (const rawPt of kf.points) {
       if (!rawPt || typeof rawPt !== "object" || Array.isArray(rawPt)) return null;
       const p = rawPt as Record<string, unknown>;
+      if ("__quarantined" in p) return null;
       if (
         typeof p.x !== "number" ||
         typeof p.y !== "number" ||
@@ -1527,7 +1541,7 @@ export function validateRotoLayerObject(raw: unknown): RotoMatteLayer | null {
     }
     if (!validateRotoPolygon(pts).ok) return null;
     keyframes.push({
-      id: sanitizeIdentifierToken(kf.id, `kf_${keyframes.length}`),
+      id: safeKfId,
       timeMs: kf.timeMs,
       easing: kf.easing as RotoMatteEasing,
       points: pts,
@@ -1670,7 +1684,13 @@ function isDangerousLeadingCharForCsv(text: string): boolean {
       i += 1;
       continue;
     }
-    if (code === 0x20 || code === 0x0a || code === 0xa0 || code === 0x3000) {
+    if (
+      code === 0x20 ||
+      code === 0x0a ||
+      code === 0xa0 ||
+      code === 0x3000 ||
+      (code >= 0x200b && code <= 0x200d)
+    ) {
       i += 1;
       continue;
     }

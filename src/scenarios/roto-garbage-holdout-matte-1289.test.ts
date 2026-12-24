@@ -758,6 +758,28 @@ describe("Issue #1289: ロトスコープ・ガベージマット＆ホールド
         );
       }
 
+      // Invalid/out-of-bounds drag pointerup rejects without changing points or Undo history
+      const beforeInvalidPast = store.getState("p1", "c1").past.length;
+      const hInvalid = mustFind(harness.container, "roto-vertex-handle-0");
+      hInvalid.dispatchEvent(
+        makeMiniEvent("pointerdown", { pointerId: 3, clientX: 48, clientY: 27, bubbles: true }),
+      );
+      await flushReact();
+      svg.dispatchEvent(
+        makeMiniEvent("pointermove", { pointerId: 3, clientX: 500, clientY: 300, bubbles: true }),
+      );
+      await flushReact();
+      svg.dispatchEvent(
+        makeMiniEvent("pointerup", { pointerId: 3, clientX: 500, clientY: 300, bubbles: true }),
+      );
+      await flushReact();
+      expect(store.getState("p1", "c1").past.length).toBe(beforeInvalidPast);
+      expect(store.getState("p1", "c1").state.layers[0].keyframes[0].points[0].x).toBeCloseTo(
+        committedPt0.x,
+        4,
+      );
+      expect(harness.container.findAllByRole("alert").length).toBe(1);
+
       // Empty vertex draft sets aria-invalid without corrupting store
       const xInput = mustFind(harness.container, "roto-vertex-x-0");
       setReactInputValue(xInput, "");
@@ -956,6 +978,61 @@ describe("Issue #1289: ロトスコープ・ガベージマット＆ホールド
     expect(scopedStore.getState("p1", "bad").quarantined).toBe(true);
     expect(scopedStore.getState("p1", "bad").quarantined).toBe(true); // double read
 
+    // Must 1: quarantined scope blocks normal mutations until explicit releaseQuarantine
+    expect(scopedStore.addLayer("p1", "bad", "garbage").ok).toBe(false);
+    expect(scopedStore.applyPreset("p1", "bad", "boom_mic_cut").ok).toBe(false);
+    expect(scopedStore.getState("p1", "bad").quarantined).toBe(true);
+
+    // Sibling save preserves quarantined marker across reload into a fresh store
+    expect(scopedStore.addLayer("p1", "good", "holdout").ok).toBe(true);
+    const reloadedStore = createRotoMatteStore(scopedStorage);
+    expect(reloadedStore.getState("p1", "good").state.layers.length).toBe(1);
+    expect(reloadedStore.getState("p1", "bad").quarantined).toBe(true);
+
+    // Must 2: right-continuous duplicate-timestamp editing updates tail entry
+    const dupStore = createRotoMatteStore(createMemoryStorage());
+    const dupState: RotoMatteState = {
+      viewMode: "overlay",
+      playheadMs: 1000,
+      selectedLayerId: "dup_l",
+      activePresetId: null,
+      layers: [
+        makeLayer({
+          id: "dup_l",
+          keyframes: [
+            { id: "kf_a", timeMs: 1000, easing: "hold", points: makeRect(0.1, 0.1, 0.3, 0.3) },
+            { id: "kf_b", timeMs: 1000, easing: "linear", points: makeRect(0.5, 0.5, 0.7, 0.7) },
+          ],
+        }),
+      ],
+    };
+    expect(dupStore.replaceState("p_dup", "c_dup", dupState).ok).toBe(true);
+    const editedPts = makeRect(0.2, 0.2, 0.4, 0.4);
+    expect(dupStore.updateLayerPointsAtTime("p_dup", "c_dup", "dup_l", 1000, editedPts).ok).toBe(
+      true,
+    );
+    const evalAfterEdit = evaluateLayerPointsAtTime(
+      dupStore.getState("p_dup", "c_dup").state.layers[0],
+      1000,
+    );
+    expect(evalAfterEdit[0].x).toBeCloseTo(0.2, 4);
+
+    // Should 1: 8-vertex polygon renders P8 coordinate input (no slice(0,6) truncation)
+    const octPts = Array.from({ length: 8 }, (_, i) => {
+      const a = (i / 8) * Math.PI * 2;
+      return { x: 0.5 + Math.cos(a) * 0.3, y: 0.5 + Math.sin(a) * 0.3 };
+    });
+    expect(dupStore.updateLayerPointsAtTime("p_dup", "c_dup", "dup_l", 1000, octPts).ok).toBe(true);
+    const octHarness = await mountPanelHarness(
+      { projectId: "p_dup", clipId: "c_dup", defaultOpen: true, store: dupStore },
+      { strictMode: false },
+    );
+    try {
+      expect(octHarness.container.findByTestId("roto-vertex-x-7")).not.toBeNull();
+    } finally {
+      await octHarness.unmount();
+    }
+
     // StrictMode + quarantined + local error => EXACTLY 1 role="alert" inside panel
     const qHarness = await mountPanelHarness(
       { projectId: "p1", clipId: "bad", defaultOpen: true, store: scopedStore },
@@ -1011,12 +1088,16 @@ describe("Issue #1289: ロトスコープ・ガベージマット＆ホールド
     s.updateLayerProps("p", "c", lId, { opacity: 80 });
     expect(s.getState("p", "c").future.length).toBe(0);
 
-    // 3-point rollback when storage write throws
+    // 3-point rollback when storage write throws (state + past + future)
     const beforeSnap = s.getState("p", "c").state;
+    const beforePastLen = s.getState("p", "c").past.length;
+    const beforeFutureLen = s.getState("p", "c").future.length;
     mem.throwOnSet = true;
     const failed = s.updateLayerProps("p", "c", lId, { opacity: 25 });
     expect(failed.ok).toBe(false);
     expect(s.getState("p", "c").state.layers[0].opacity).toBe(beforeSnap.layers[0].opacity);
+    expect(s.getState("p", "c").past.length).toBe(beforePastLen);
+    expect(s.getState("p", "c").future.length).toBe(beforeFutureLen);
     mem.throwOnSet = false;
 
     // Delete confirm modal double-click guard
@@ -1111,9 +1192,20 @@ describe("Issue #1289: ロトスコープ・ガベージマット＆ホールド
       parseStrictRotoJson(`${"[".repeat(17)}1${"]".repeat(17)}`, ROTO_SINGLE_PACK_JSON_LIMITS).ok,
     ).toBe(false);
 
-    // Storage limit strictly larger than single-pack limit
-    expect(ROTO_STORAGE_JSON_LIMITS.maxUtf8Bytes).toBe(4 * 1_048_576);
-    expect(ROTO_STORAGE_JSON_LIMITS.maxNodes).toBe(100_000);
+    // Real executed node & storage byte limits + overflow float
+    const singleOkNodes = `[${"0,".repeat(9_998)}0]`; // 1 array + 9,999 elements = 10,000 nodes
+    const singleBadNodes = `[${"0,".repeat(9_999)}0]`; // 10,001 nodes
+    expect(parseStrictRotoJson(singleOkNodes, ROTO_SINGLE_PACK_JSON_LIMITS).ok).toBe(true);
+    expect(parseStrictRotoJson(singleBadNodes, ROTO_SINGLE_PACK_JSON_LIMITS).ok).toBe(false);
+    const storageOkNodes = `[${"0,".repeat(99_998)}0]`; // 100,000 nodes
+    const storageBadNodes = `[${"0,".repeat(99_999)}0]`; // 100,001 nodes
+    expect(parseStrictRotoJson(storageOkNodes, ROTO_STORAGE_JSON_LIMITS).ok).toBe(true);
+    expect(parseStrictRotoJson(storageBadNodes, ROTO_STORAGE_JSON_LIMITS).ok).toBe(false);
+    const storage4MOk = `{"a":"${"x".repeat(ROTO_STORAGE_JSON_LIMITS.maxUtf8Bytes - 8)}"}`;
+    const storage4MBad = `{"a":"${"x".repeat(ROTO_STORAGE_JSON_LIMITS.maxUtf8Bytes - 7)}"}`;
+    expect(parseStrictRotoJson(storage4MOk, ROTO_STORAGE_JSON_LIMITS).ok).toBe(true);
+    expect(parseStrictRotoJson(storage4MBad, ROTO_STORAGE_JSON_LIMITS).ok).toBe(false);
+    expect(parseStrictRotoJson("1e309", ROTO_SINGLE_PACK_JSON_LIMITS).ok).toBe(false);
 
     // Trailing comma, unclosed, extra trailing token, poisoned keys, dup decoded keys, ctrl/0x7F, lone surrogates, __quarantined
     expect(parseStrictRotoJson("[1,]", ROTO_SINGLE_PACK_JSON_LIMITS).ok).toBe(false);
@@ -1168,6 +1260,7 @@ describe("Issue #1289: ロトスコープ・ガベージマット＆ホールド
       { projectId: "p1", clipId: "c1", defaultOpen: true, store },
       { strictMode: false },
     );
+    let unmountReader: FakeFileReader | undefined;
     try {
       const fileInput = mustFind(harness.container, "roto-import-file-input");
 
@@ -1240,15 +1333,65 @@ describe("Issue #1289: ロトスコープ・ガベージマット＆ホールド
       const alt1 = makeMiniEvent("keydown", { key: "1", altKey: true, bubbles: true });
       toggle.dispatchEvent(alt1);
       expect(alt1.defaultPrevented).toBe(false);
+
+      // FileReader boundary: exact 1_048_576 B accepted, scope switch & disabled abort active read
+      toggle.click();
+      await flushReact();
+      const liveFileInput1 = mustFind(harness.container, "roto-import-file-input");
+      const beforeCount = readers.length;
+      liveFileInput1.files = [{ size: 1_048_576, name: "exact.json" } as unknown as File];
+      liveFileInput1.dispatchEvent(
+        makeMiniEvent("change", { bubbles: true, target: liveFileInput1 }),
+      );
+      await flushReact();
+      expect(readers.length).toBe(beforeCount + 1);
+      const exactReader = readers[readers.length - 1];
+      await harness.rerender({ projectId: "p2", clipId: "c2", defaultOpen: true, store });
+      expect(exactReader.aborted).toBe(true);
+
+      const liveFileInput2 = mustFind(harness.container, "roto-import-file-input");
+      const beforeDisabledCount = readers.length;
+      liveFileInput2.files = [{ size: 120, name: "dis.json" } as unknown as File];
+      liveFileInput2.dispatchEvent(
+        makeMiniEvent("change", { bubbles: true, target: liveFileInput2 }),
+      );
+      await flushReact();
+      const disReader = readers[readers.length - 1];
+      expect(readers.length).toBe(beforeDisabledCount + 1);
+      await harness.rerender({
+        projectId: "p2",
+        clipId: "c2",
+        defaultOpen: true,
+        disabled: true,
+        store,
+      });
+      expect(disReader.aborted).toBe(true);
+
+      // Re-enable and start a read, then unmount must abort
+      await harness.rerender({
+        projectId: "p2",
+        clipId: "c2",
+        defaultOpen: true,
+        disabled: false,
+        store,
+      });
+      const liveFileInput3 = mustFind(harness.container, "roto-import-file-input");
+      liveFileInput3.files = [{ size: 120, name: "um.json" } as unknown as File];
+      liveFileInput3.dispatchEvent(
+        makeMiniEvent("change", { bubbles: true, target: liveFileInput3 }),
+      );
+      await flushReact();
+      unmountReader = readers[readers.length - 1];
     } finally {
       unregisterParent();
       await harness.unmount();
       Object.defineProperty(globalThis, "FileReader", { value: prevFR, configurable: true });
     }
+    expect(unmountReader?.aborted).toBe(true);
     expect(hasActiveModalEscapeHandler()).toBe(false);
   });
 
-  it("シナリオ 6: RotoMatteStudioPanel 静的テーマ規約（ハードコード色・10px 未満・disabled 減衰・truncate 禁止）", () => {
+  it("シナリオ 6: RotoMatteStudioPanel 静的テーマ規約（ハードコード色・10px 未満・disabled 減衰・truncate・ux-v24 契約禁止）", () => {
     const src = readFileSync(
       resolve(process.cwd(), "src/features/keying/RotoMatteStudioPanel.tsx"),
       "utf-8",
@@ -1260,5 +1403,12 @@ describe("Issue #1289: ロトスコープ・ガベージマット＆ホールド
     expect(src).not.toMatch(/\b(?:bg|border|text)-(?:white|black)\b/);
     expect(src).not.toContain("truncate");
     expect(src).not.toMatch(/\bmaxLength=/);
+    // ux-v24-polish-645 rules:
+    expect(src).not.toMatch(/text-\[var\(--status-danger\)\]/);
+    expect(src).not.toMatch(/hover:text-\[var\(--status-danger\)\]/);
+    expect(src).not.toMatch(
+      /text-\[var\(--accent-on-solid\)\][^"\n]*hover:bg-\[var\(--tone-blue-bg-hover\)\]/,
+    );
+    expect(src).not.toMatch(/\bborder-0\b[^`]*DISABLED_CONTROL_CLS/);
   });
 });
