@@ -30,6 +30,7 @@ import type {
   TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
 } from "../../generated/bindings";
+import { DeliveryBitrateBudgetStudioPanel } from "./DeliveryBitrateBudgetStudioPanel";
 import {
   BUILTIN_DELIVERY_QC_PROFILES,
   clampThresholdsForDraft,
@@ -1909,6 +1910,11 @@ export function DeliveryQcPanel({
         </ul>
       )}
       <PseFlashQcStudioPanel projectId={projectId} disabled={isLocked} defaultOpen={false} />
+      <DeliveryBitrateBudgetStudioPanel
+        projectId={projectId}
+        disabled={isLocked}
+        defaultOpen={false}
+      />
     </div>
   );
 }
