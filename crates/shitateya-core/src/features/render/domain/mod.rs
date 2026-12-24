@@ -1,3 +1,4 @@
+pub mod alpha_matting;
 pub mod blend_modes;
 pub mod brush;
 pub mod color_space;
@@ -20,6 +21,14 @@ pub mod vector_layer;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use alpha_matting::{
+    composite_matted_foreground_rgba8, extract_guided_alpha_matte, AlphaMattingConfig,
+    AlphaMattingReport, AlphaMattingResult, DEFAULT_DECONTAMINATE_ALPHA_MIN, DEFAULT_GUIDED_EPS,
+    DEFAULT_GUIDED_RADIUS, DEFAULT_MATTING_ITERATIONS, MAX_ALPHA_MATTING_PIXELS,
+    MAX_FEATHER_RADIUS, MAX_GUIDED_EPS, MAX_GUIDED_RADIUS, MAX_MATTING_ITERATIONS, MIN_GUIDED_EPS,
+    MIN_GUIDED_RADIUS, MIN_MATTING_ITERATIONS, TRIMAP_BACKGROUND, TRIMAP_FOREGROUND,
+    TRIMAP_UNKNOWN,
+};
 pub use blend_modes::{blend_linear_rgb, blend_non_separable_srgb, blend_separable_channel};
 pub use brush::{
     apply_brush_stroke, apply_brush_strokes, apply_brush_strokes_in_selection, BrushPoint,
