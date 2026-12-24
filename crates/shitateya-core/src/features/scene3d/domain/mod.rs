@@ -3,6 +3,7 @@ pub mod dof;
 pub mod math;
 pub mod mesh;
 pub mod parsers;
+pub mod postprocess_ibl;
 pub mod rasterizer;
 pub mod scene;
 pub mod shadow_map;
@@ -33,6 +34,12 @@ pub use parsers::{
     parse_obj_bytes, parse_obj_bytes_with_materials, parse_obj_str, parse_obj_str_with_materials,
     parse_obj_str_with_materials_and_textures, parse_obj_str_with_materials_textures_and_normals,
     parse_stl_bytes,
+};
+pub use postprocess_ibl::{
+    apply_hdr_postprocess, compute_ssao_buffer, evaluate_ibl_pbr,
+    evaluate_ibl_pbr_uniform_radiance, sample_ibl_environment, CustomDirectionalLobe,
+    HdrPostprocessConfig, HdrPostprocessOutput, IblConfig, IblSurfaceParams, PostprocessReport,
+    SsaoConfig, StudioIblPreset, ToneMapMode, MAX_IBL_CUSTOM_LOBES, MAX_POSTPROCESS_PIXELS,
 };
 pub use rasterizer::{
     composite_rgba_over, render_scene_frame, render_scene_frame_with_scratch,
