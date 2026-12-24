@@ -74,6 +74,7 @@ import {
   undoQcHistory,
   updateCustomQcProfile,
 } from "./deliveryQcStore";
+import { PseFlashQcStudioPanel } from "./PseFlashQcStudioPanel";
 
 const BLOB_REVOKE_DELAY_MS = 1_500;
 const DISABLED_BTN_CLASS =
@@ -1907,6 +1908,7 @@ export function DeliveryQcPanel({
           ))}
         </ul>
       )}
+      <PseFlashQcStudioPanel projectId={projectId} disabled={isLocked} defaultOpen={false} />
     </div>
   );
 }
