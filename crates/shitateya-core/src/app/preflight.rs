@@ -6,14 +6,13 @@ use std::collections::{HashMap, HashSet};
 use super::{CoreError, ShitateyaApp};
 use crate::features::agent_bridge::adapters::LocalAssetExistenceAdapter;
 use crate::features::agent_bridge::application::flows::run_preflight_check;
+use crate::features::agent_bridge::domain::preflight::MIN_VISIBLE_OPACITY;
 use crate::features::agent_bridge::domain::{
     PreflightClip, PreflightFontCheck, PreflightLayer, PreflightMediaAsset, PreflightProject,
     PreflightReport, PreflightSubtitleCue, PreflightTrack, PreflightTrackKind,
 };
 use crate::features::project::domain::{LayerKind, MediaAssetKind, ProjectDocument};
 use crate::features::timeline::domain::{TimelineSequence, TrackKind};
-
-const MIN_VISIBLE_OPACITY: f64 = 0.001;
 
 impl ShitateyaApp {
     /// Runs pre-export preflight inspection against a loaded project and its timeline.
@@ -160,7 +159,15 @@ fn build_preflight_project(
                             pan_x: clip.transform.pan_x,
                             pan_y: clip.transform.pan_y,
                             zoom: clip.transform.zoom,
-                            opacity: clip.transform.opacity,
+                            opacity: if kind == PreflightTrackKind::Video {
+                                crate::features::timeline::domain::visibility::preflight_opacity(
+                                    clip,
+                                    timeline,
+                                    MIN_VISIBLE_OPACITY,
+                                )
+                            } else {
+                                clip.transform.opacity
+                            },
                             speed: clip.effective_speed(),
                             muted: clip.muted,
                             volume_db: clip.effective_audio_gain_db(),
