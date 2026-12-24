@@ -579,18 +579,18 @@ export function evaluateHdrBracketMerge(cfg: HdrBracketMergeConfig): HdrEvaluati
   const brightOutputAt12 = roundTo(evalAt(12.0), 4);
 
   // Motion deghosting: strictly 0 when sceneMotionLevelPct === 0,
-  // strictly decreasing in deghostStrengthPct when sceneMotionLevelPct > 0.
+  // normalized so worst-case (motion=100, 5 brackets, 3.0EV, deghost=0) stays <= 100%,
+  // ensuring strictly decreasing residualGhostPct for ALL deghostStrengthPct in 0..100.
   const bracketFactor = cfg.bracketCount === 5 ? 1.12 : 1.0;
   const stepFactor = 1 + Math.max(0, cfg.evStep - 1.5) * 0.08;
+  const maxRawFactor = 1.12 * (1 + (HDR_EV_STEP_MAX - 1.5) * 0.08);
+  const normalizedMotionFactor = (bracketFactor * stepFactor) / maxRawFactor;
   const residualGhostPct =
     cfg.sceneMotionLevelPct <= 0
       ? 0
       : roundTo(
           clamp(
-            cfg.sceneMotionLevelPct *
-              (1 - cfg.deghostStrengthPct / 100) *
-              bracketFactor *
-              stepFactor,
+            cfg.sceneMotionLevelPct * (1 - cfg.deghostStrengthPct / 100) * normalizedMotionFactor,
             0,
             100,
           ),

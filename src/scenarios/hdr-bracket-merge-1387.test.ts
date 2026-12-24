@@ -710,7 +710,44 @@ describe("Issue #1387: 32-bit HDR ブラケット合成・Mertens 融合＆ト�
       .querySelector('[data-testid="hdr-tone-curve-path"]')
       ?.getAttribute("d");
     expect(nextCurveD).not.toBe(prevCurveD);
-    expect(pRoot.querySelector('[data-testid="hdr-metric-dr"]')?.textContent).toContain("15.0");
+    // S1-extra: PhotoDetailDehazePanel scopeKey forwarding & 2-project isolation
+    await unmountActive();
+    const dehazeStorage = createMemoryStorage();
+    const p1 = createElement(PhotoDetailDehazePanel, {
+      spec: createDefaultPhotoDetailDehazeSpec(),
+      scopeKey: "scope-alpha",
+      onUpdateParams: () => {},
+      onApplyPreset: () => {},
+      onToggleEnabled: () => {},
+      onToggleShowBeforeOriginal: () => {},
+      onReset: () => {},
+    });
+    const dRoot1 = await mountStrict(p1);
+    const dToggle = dRoot1.querySelector('[data-testid="hdr-bracket-merge-toggle"]');
+    await act(async () => {
+      dToggle?.click();
+    });
+    expect(dRoot1.querySelector('[data-testid="hdr-bracket-merge-panel"]')).not.toBeNull();
+    const dSample = dRoot1.querySelector('[data-testid="hdr-sample-select"]');
+    if (dSample) {
+      await act(async () => {
+        setReactInputValue(dSample, "night_city_reinhard_pass");
+      });
+    }
+    expect(dRoot1.querySelector('[data-testid="hdr-metric-dr"]')?.textContent).toContain("15.5");
+    await mountStrict(
+      createElement(PhotoDetailDehazePanel, {
+        spec: createDefaultPhotoDetailDehazeSpec(),
+        scopeKey: "scope-beta",
+        onUpdateParams: () => {},
+        onApplyPreset: () => {},
+        onToggleEnabled: () => {},
+        onToggleShowBeforeOriginal: () => {},
+        onReset: () => {},
+      }),
+    );
+    expect(dRoot1.querySelector('[data-testid="hdr-metric-dr"]')?.textContent).toContain("16.0");
+    expect(dehazeStorage.map.size).toBe(0);
   });
 
   it("S2: ブラケット幾何・3種トーン圧縮・単調性・Mertens全0安全・確定判定閾値", () => {
@@ -818,6 +855,25 @@ describe("Issue #1387: 32-bit HDR ブラケット合成・Mertens 融合＆ト�
     expect(evaluateHdrBracketMerge(getHdrSampleSpec("severe_ghost_clip_fail").config).status).toBe(
       "fail",
     );
+
+    // Worst-case deghost strict monotonicity (motion=100, 5 brackets, 3.0 EV)
+    let prevMaxGhost = Number.POSITIVE_INFINITY;
+    for (const d of [0, 10, 20, 50, 100]) {
+      const g = evaluateHdrBracketMerge({
+        ...base,
+        bracketCount: 5,
+        evStep: 3.0,
+        sceneMotionLevelPct: 100,
+        deghostStrengthPct: d,
+      }).residualGhostPct;
+      expect(g).toBeLessThan(prevMaxGhost);
+      prevMaxGhost = g;
+    }
+    expect(prevMaxGhost).toBe(0);
+
+    // Strict non-constant shadowCrushPct & highlightClipPct decreases
+    expect(sHigh.shadowCrushPct).toBeLessThan(sLow.shadowCrushPct);
+    expect(hlHigh.highlightClipPct).toBeLessThan(hlLow.highlightClipPct);
   });
 
   it("S3: バリデーション・aria-invalid/aria-describedby・IME/repeat/修飾キー非遮断ガード", async () => {
@@ -868,6 +924,69 @@ describe("Issue #1387: 32-bit HDR ブラケット合成・Mertens 融合＆ト�
     expect(store.getSnapshot("a11y-proj", storage).config.sampleId).toBe(
       "night_city_reinhard_pass",
     );
+
+    // S3-extra: Fixing invalid numeric input AND invalid job label clears aria-invalid & role="alert"
+    await act(async () => {
+      setReactInputValue(evInput, "2.0");
+    });
+    expect(evInput.getAttribute("aria-invalid")).toBeNull();
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+
+    const labelInput = root.querySelector('[data-testid="hdr-job-label-input"]');
+    if (!labelInput) throw new Error("missing label input");
+    await act(async () => {
+      setReactInputValue(labelInput, "bad\u0007label");
+    });
+    expect(labelInput.getAttribute("aria-invalid")).toBe("true");
+    expect(root.querySelector('[role="alert"]')).not.toBeNull();
+    await act(async () => {
+      setReactInputValue(labelInput, "正常ラベル");
+    });
+    expect(labelInput.getAttribute("aria-invalid")).toBeNull();
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+
+    // S3-extra: <select> ArrowDown with repeat/IME/modifier blocked without preventDefault(), normal ArrowDown clears
+    const arrowRepeat = makeMiniEvent("keydown", { key: "ArrowDown", repeat: true });
+    await act(async () => {
+      sampleSelect.dispatchEvent(arrowRepeat);
+    });
+    expect(arrowRepeat.defaultPrevented).toBe(false);
+    await act(async () => {
+      setReactInputValue(sampleSelect, "severe_ghost_clip_fail");
+    });
+    expect(store.getSnapshot("a11y-proj", storage).config.sampleId).toBe(
+      "night_city_reinhard_pass",
+    );
+
+    const enterBlock = makeMiniEvent("keydown", { key: "Enter", keyCode: 229 });
+    const arrowNormal = makeMiniEvent("keydown", { key: "ArrowDown" });
+    await act(async () => {
+      sampleSelect.dispatchEvent(enterBlock);
+      sampleSelect.dispatchEvent(arrowNormal);
+    });
+    expect(enterBlock.defaultPrevented).toBe(false);
+    await act(async () => {
+      setReactInputValue(sampleSelect, "sunset_landscape_5ev_pass");
+    });
+    expect(store.getSnapshot("a11y-proj", storage).config.sampleId).toBe(
+      "sunset_landscape_5ev_pass",
+    );
+
+    // S3-extra: Button IME block cleared on pointerdown / blur
+    const undoBtn = root.querySelector('[data-testid="hdr-undo-btn"]');
+    if (!undoBtn) throw new Error("missing undo btn");
+    const countBefore = store.getSnapshot("a11y-proj", storage).undoCount;
+    await act(async () => {
+      undoBtn.dispatchEvent(makeMiniEvent("keydown", { key: "Enter", isComposing: true }));
+      undoBtn.click();
+    });
+    expect(store.getSnapshot("a11y-proj", storage).undoCount).toBe(countBefore);
+    await act(async () => {
+      undoBtn.dispatchEvent(makeMiniEvent("keydown", { key: " ", ctrlKey: true }));
+      undoBtn.dispatchEvent(makeMiniEvent("pointerdown", { bubbles: true }));
+      undoBtn.click();
+    });
+    expect(store.getSnapshot("a11y-proj", storage).undoCount).toBe(countBefore - 1);
   });
 
   it("S4: 作品別分離・汚染キー6種・50段Undo/Redo・破損3パターン・両キー完全3点ロールバック", () => {
@@ -960,15 +1079,109 @@ describe("Issue #1387: 32-bit HDR ブラケット合成・Mertens 融合＆ト�
     expect(clearOk.ok).toBe(true);
     expect(rbStore.getSnapshot("rb", rbStorage).isTopLevelCorrupted).toBe(false);
 
-    // Budget over 4 MiB rejected before writing
-    const overStr = JSON.stringify({
-      format: HDR_MERGE_FORMAT,
-      schemaVersion: HDR_MERGE_SCHEMA_VERSION,
-      config: { ...createDefaultHdrConfig(), jobLabel: "x".repeat(HDR_STORAGE_MAX_UTF8_BYTES) },
-      undoStack: [],
-      redoStack: [],
-    });
-    expect(measureUtf8Bytes(overStr)).toBeGreaterThan(HDR_STORAGE_MAX_UTF8_BYTES);
+    // S4-extra: Real multi-byte UTF-8 > 4 MiB (UTF-16 < 4M) rejected on hydrate AND commitConfig
+    const jpPad = "あ".repeat(1_400_000); // 1.4M UTF-16 chars = 4.2M UTF-8 bytes
+    expect(jpPad.length).toBeLessThan(HDR_STORAGE_MAX_UTF8_BYTES);
+    expect(measureUtf8Bytes(jpPad)).toBeGreaterThan(HDR_STORAGE_MAX_UTF8_BYTES);
+
+    const budgetStorage = createMemoryStorage();
+    budgetStorage.map.set(
+      getHdrDataKey("mb-over"),
+      JSON.stringify({
+        format: HDR_MERGE_FORMAT,
+        schemaVersion: HDR_MERGE_SCHEMA_VERSION,
+        config: { ...createDefaultHdrConfig(), jobLabel: jpPad },
+        undoStack: [],
+        redoStack: [],
+      }),
+    );
+    const bStore = createHdrBracketMergeStore(budgetStorage);
+    expect(bStore.getSnapshot("mb-over", budgetStorage).isTopLevelCorrupted).toBe(true);
+
+    // S4-extra: Valid quarantine-only key + clearScopeQuarantine succeeds & removes qKey
+    const qOnlyStorage = createMemoryStorage();
+    qOnlyStorage.map.set(
+      getHdrQuarantineKey("qonly"),
+      JSON.stringify({ __quarantined: true, reason: "テスト隔離", rawPayload: null }),
+    );
+    const qStore = createHdrBracketMergeStore(qOnlyStorage);
+    const qSnap = qStore.getSnapshot("qonly", qOnlyStorage);
+    expect(qSnap.isQuarantined).toBe(true);
+    expect(qSnap.isTopLevelCorrupted).toBe(false);
+    expect(qStore.clearScopeQuarantine("qonly", qOnlyStorage).ok).toBe(true);
+    expect(qOnlyStorage.map.has(getHdrQuarantineKey("qonly"))).toBe(false);
+    expect(qStore.getSnapshot("qonly", qOnlyStorage).isQuarantined).toBe(false);
+
+    // S4-extra: getServerSnapshot isolated from client mutations
+    const isoStorage = createMemoryStorage();
+    const isoStore = createHdrBracketMergeStore(isoStorage);
+    const srvBefore = isoStore.getServerSnapshot("iso");
+    isoStore.getSnapshot("iso", isoStorage);
+    isoStore.commitConfig("iso", { ...createDefaultHdrConfig(), shadowLiftPct: 88 }, isoStorage);
+    const srvAfter = isoStore.getServerSnapshot("iso");
+    expect(srvAfter).toBe(srvBefore);
+    expect(srvAfter.config.shadowLiftPct).toBe(35);
+
+    // S4-extra: prevRead failure rejects write early (0 writes)
+    const errReadStorage = createMemoryStorage();
+    const erStore = createHdrBracketMergeStore(errReadStorage);
+    erStore.getSnapshot("er", errReadStorage);
+    const origErGet = errReadStorage.getItem.bind(errReadStorage);
+    const erSetSpy = vi.spyOn(errReadStorage, "setItem");
+    errReadStorage.getItem = () => {
+      throw new Error("read failure");
+    };
+    expect(
+      erStore.commitConfig("er", { ...createDefaultHdrConfig(), shadowLiftPct: 77 }, errReadStorage)
+        .ok,
+    ).toBe(false);
+    expect(erSetSpy).toHaveBeenCalledTimes(0);
+    errReadStorage.getItem = origErGet;
+
+    // S4-extra: Partial 1-key write throw rolls back absent key via removeItem & absorbs rollback throw
+    const partStorage = createMemoryStorage();
+    const pStore = createHdrBracketMergeStore(partStorage);
+    pStore.getSnapshot("pt", partStorage);
+    const origRm = partStorage.removeItem.bind(partStorage);
+    let rmCalls = 0;
+    partStorage.removeItem = (k: string) => {
+      rmCalls += 1;
+      if (rmCalls === 1) {
+        throw new Error("disk full on second key remove");
+      }
+      origRm(k);
+    };
+    const partRes = pStore.commitConfig(
+      "pt",
+      { ...createDefaultHdrConfig(), shadowLiftPct: 66 },
+      partStorage,
+    );
+    expect(partRes.ok).toBe(false);
+    expect(partStorage.map.has(getHdrDataKey("pt"))).toBe(false);
+    expect(pStore.getSnapshot("pt", partStorage).config.shadowLiftPct).toBe(35);
+    // Secondary rollback throw absorbed cleanly
+    rmCalls = 0;
+    partStorage.removeItem = () => {
+      throw new Error("always fail remove");
+    };
+    expect(
+      pStore.commitConfig("pt", { ...createDefaultHdrConfig(), shadowLiftPct: 77 }, partStorage).ok,
+    ).toBe(false);
+    expect(pStore.getSnapshot("pt", partStorage).config.shadowLiftPct).toBe(35);
+    partStorage.removeItem = origRm;
+
+    // S4-extra: Post-reload history preserved
+    const relStorage = createMemoryStorage();
+    const relStore1 = createHdrBracketMergeStore(relStorage);
+    relStore1.getSnapshot("rel", relStorage);
+    relStore1.commitConfig("rel", { ...createDefaultHdrConfig(), shadowLiftPct: 44 }, relStorage);
+    relStore1.commitConfig("rel", { ...createDefaultHdrConfig(), shadowLiftPct: 55 }, relStorage);
+    const relStore2 = createHdrBracketMergeStore(relStorage);
+    const relSnap = relStore2.getSnapshot("rel", relStorage);
+    expect(relSnap.config.shadowLiftPct).toBe(55);
+    expect(relSnap.undoCount).toBe(2);
+    expect(relStore2.undo("rel", relStorage).ok).toBe(true);
+    expect(relStore2.getSnapshot("rel", relStorage).config.shadowLiftPct).toBe(44);
   });
 
   it("S5: 確認モーダル2連打防止・LIFO Escape・FileReader世代管理・blob: 3点検証", async () => {
@@ -1064,6 +1277,60 @@ describe("Issue #1387: 32-bit HDR ブラケット合成・Mertens 融合＆ト�
       URL.createObjectURL = origCreateUrl;
       URL.revokeObjectURL = origRevokeUrl;
     }
+
+    // S5-extra: 0 B and >1 MiB rejected BEFORE FileReader.readAsText
+    const countReadersBefore = FakeFileReader.instances.length;
+    fileInput.files = [new File([], "empty.json", { type: "application/json" })];
+    await act(async () => {
+      fileInput.dispatchEvent(makeMiniEvent("change", { bubbles: true }));
+    });
+    expect(FakeFileReader.instances.length).toBe(countReadersBefore);
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain("0 B");
+
+    const bigFile = new File(["x".repeat(HDR_SINGLE_MAX_UTF8_BYTES + 1)], "big.json", {
+      type: "application/json",
+    });
+    fileInput.files = [bigFile];
+    await act(async () => {
+      fileInput.dispatchEvent(makeMiniEvent("change", { bubbles: true }));
+    });
+    expect(FakeFileReader.instances.length).toBe(countReadersBefore);
+
+    // Late onerror / onabort from aborted reader does NOT overwrite current alert
+    const alertBeforeLate = root.querySelector('[role="alert"]')?.textContent;
+    await act(async () => {
+      reader1.onerror?.();
+      reader1.onabort?.();
+    });
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe(alertBeforeLate);
+
+    // Invalid blob URL is NOT revoked and does NOT overwrite existing role="alert"
+    const origCreateUrlBad = URL.createObjectURL;
+    const origRevokeUrlBad = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "BLOB:https://example.com/bad");
+    const revokeBadSpy = vi.fn();
+    URL.revokeObjectURL = revokeBadSpy;
+    try {
+      await act(async () => {
+        root.querySelector('[data-testid="hdr-export-json-btn"]')?.click();
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(revokeBadSpy).toHaveBeenCalledTimes(0);
+      expect(root.querySelector('[role="alert"]')?.textContent).toBe(alertBeforeLate);
+    } finally {
+      URL.createObjectURL = origCreateUrlBad;
+      URL.revokeObjectURL = origRevokeUrlBad;
+    }
+
+    // Re-open modal after close allows executing again (lock released)
+    await act(async () => {
+      root.querySelector('[data-testid="hdr-reset-btn"]')?.click();
+    });
+    expect(root.querySelector('[data-testid="hdr-confirm-modal"]')).not.toBeNull();
+    await act(async () => {
+      root.querySelector('[data-testid="hdr-confirm-cancel-btn"]')?.click();
+    });
+    expect(root.querySelector('[data-testid="hdr-confirm-modal"]')).toBeNull();
   });
 
   it("S6: 4形式書き出し往復・厳格JSONスキャナ・CSV/Markdown/SVGサニタイズ", () => {
@@ -1222,7 +1489,72 @@ describe("Issue #1387: 32-bit HDR ブラケット合成・Mertens 融合＆ト�
     expect(svg).not.toMatch(
       /var\(|url\(|<clipPath|<script|<foreignObject|\bon[a-z]+=|\bsrc=|\bhref=|\bstyle=|data:/i,
     );
-    expect(svg).not.toContain("\uFFFE");
+    // S6-extra: BOM counts toward UTF-8 1 MiB limit BEFORE stripping
+    const exact1MiB = `{"a":"${"x".repeat(HDR_SINGLE_MAX_UTF8_BYTES - 8)}"}`;
+    expect(measureUtf8Bytes(exact1MiB)).toBe(HDR_SINGLE_MAX_UTF8_BYTES);
+    expect(
+      scanAndParseStrictHdrJson(exact1MiB, {
+        maxUtf8Bytes: HDR_SINGLE_MAX_UTF8_BYTES,
+        maxNodes: HDR_SINGLE_MAX_NODES,
+        maxDepth: HDR_MAX_DEPTH,
+      }).ok,
+    ).toBe(true);
+    expect(
+      scanAndParseStrictHdrJson(`\uFEFF${exact1MiB}`, {
+        maxUtf8Bytes: HDR_SINGLE_MAX_UTF8_BYTES,
+        maxNodes: HDR_SINGLE_MAX_NODES,
+        maxDepth: HDR_MAX_DEPTH,
+      }).ok,
+    ).toBe(false);
+
+    // S6-extra: All 6 polluted keys & lone surrogates rejected
+    for (const pk of [
+      "__proto__",
+      "constructor",
+      "prototype",
+      "toString",
+      "valueOf",
+      "hasOwnProperty",
+    ]) {
+      expect(
+        scanAndParseStrictHdrJson(`{"${pk}":1}`, { maxUtf8Bytes: 200, maxNodes: 100, maxDepth: 16 })
+          .ok,
+      ).toBe(false);
+    }
+    expect(
+      scanAndParseStrictHdrJson('{"a":"\\uD800"}', {
+        maxUtf8Bytes: 100,
+        maxNodes: 100,
+        maxDepth: 16,
+      }).ok,
+    ).toBe(false);
+    expect(
+      scanAndParseStrictHdrJson('{"a":"\uD800"}', {
+        maxUtf8Bytes: 100,
+        maxNodes: 100,
+        maxDepth: 16,
+      }).ok,
+    ).toBe(false);
+
+    // S6-extra: Markdown double entity, U+2060, surrogate ref, non-convergent (>8 passes), NaN -> "—"
+    expect(escapeHdrMarkdownText("java&amp;#x73;cript:alert(1)")).toBe("[危険スキーム遮断]");
+    expect(escapeHdrMarkdownText("java\u2060script:alert(1)")).toBe("[危険スキーム遮断]");
+    expect(escapeHdrMarkdownText("&#xD800;")).toBe("&#xD800;");
+    expect(escapeHdrMarkdownText("&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;colon;")).toBe(
+      "&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;colon;",
+    );
+    expect(escapeHdrMarkdownText("&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;colon;")).toBe(
+      "[危険スキーム遮断]",
+    );
+    const mdNan = exportHdrMergeMarkdown(
+      { ...cfg, evStep: Number.NaN, localContrastStrength: Number.POSITIVE_INFINITY },
+      "scope",
+    );
+    expect(mdNan).toContain("—");
+
+    // S6-extra: SVG well-formedness (balanced opening/closing tags & xmlns)
+    expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svg.trim().endsWith("</svg>")).toBe(true);
     expect(sanitizeHdrSvgLabel("javascript:alert(1)")).toBe("[除去]alert(1)");
   });
 

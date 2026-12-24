@@ -286,6 +286,7 @@ function validateHistoryStack(raw: unknown): HdrBracketMergeConfig[] | null {
 export function createHdrBracketMergeStore(defaultStorageOverride?: Storage | null) {
   const buckets = new Map<string, ProjectBucket>();
   let snapshotCache = new Map<string, HdrProjectSnapshot>();
+  const serverSnapshotCache = new Map<string, HdrProjectSnapshot>();
   const listeners = new Set<() => void>();
 
   function notify(): void {
@@ -399,7 +400,7 @@ export function createHdrBracketMergeStore(defaultStorageOverride?: Storage | nu
       bucket.lastError = bucket.quarantineRecord.reason;
     }
 
-    // 2. Non-destructively restore data key with combined UTF-8 budget check
+    // 2. Non-destructively restore data key with combined UTF-8 byte & node budget check
     if (dRead.value !== null) {
       const dBytes = measureUtf8Bytes(dRead.value);
       const qBytes = qRead.value !== null ? measureUtf8Bytes(qRead.value) : 0;
@@ -419,7 +420,28 @@ export function createHdrBracketMergeStore(defaultStorageOverride?: Storage | nu
           maxDepth: HDR_MAX_DEPTH,
           allowQuarantinedKey: false,
         });
-        if (!checkedD.ok || !isPlainRecord(checkedD.value)) {
+        const checkedQForNodes =
+          qRead.value !== null
+            ? scanAndParseStrictHdrJson(qRead.value, {
+                maxUtf8Bytes: HDR_STORAGE_MAX_UTF8_BYTES,
+                maxNodes: HDR_STORAGE_MAX_NODES,
+                maxDepth: HDR_MAX_DEPTH,
+                allowQuarantinedKey: true,
+              })
+            : null;
+        const combinedNodes =
+          (checkedD.ok ? countJsonNodesIterative(checkedD.value) : 0) +
+          (checkedQForNodes?.ok ? countJsonNodesIterative(checkedQForNodes.value) : 0);
+        if (combinedNodes > HDR_STORAGE_MAX_NODES) {
+          bucket.isTopLevelCorrupted = true;
+          bucket.quarantineRecord =
+            bucket.quarantineRecord ??
+            makeQuarantineRecord(
+              "保存データ合算ノード数が上限を超過しているため保護しています。",
+              null,
+            );
+          bucket.lastError = bucket.quarantineRecord.reason;
+        } else if (!checkedD.ok || !isPlainRecord(checkedD.value)) {
           bucket.isTopLevelCorrupted = true;
           bucket.quarantineRecord =
             bucket.quarantineRecord ?? makeQuarantineRecord(TOP_LEVEL_CORRUPT_REASON, dRead.value);
@@ -480,11 +502,11 @@ export function createHdrBracketMergeStore(defaultStorageOverride?: Storage | nu
 
   function getServerSnapshot(projectId: string | null | undefined): HdrProjectSnapshot {
     const tag = encodeHdrProjectTag(projectId);
-    const cached = snapshotCache.get(tag);
+    const cached = serverSnapshotCache.get(tag);
     if (cached) return cached;
     const empty = createEmptyBucket();
     const snap = buildSnapshot(tag, empty);
-    snapshotCache.set(tag, snap);
+    serverSnapshotCache.set(tag, snap);
     return snap;
   }
 
@@ -494,7 +516,9 @@ export function createHdrBracketMergeStore(defaultStorageOverride?: Storage | nu
       undoStack: bucket.undoStack.map(cloneHdrConfig),
       redoStack: bucket.redoStack.map(cloneHdrConfig),
       isQuarantined: bucket.isQuarantined,
-      quarantineRecord: bucket.quarantineRecord ? { ...bucket.quarantineRecord } : null,
+      quarantineRecord: bucket.quarantineRecord
+        ? makeQuarantineRecord(bucket.quarantineRecord.reason, bucket.quarantineRecord.rawPayload)
+        : null,
       isTopLevelCorrupted: bucket.isTopLevelCorrupted,
       lastError: bucket.lastError,
     };

@@ -135,8 +135,30 @@ export function isValidHdrBlobUrl(candidate: unknown): candidate is string {
   }
 }
 
+const SELECT_NAV_KEYS = new Set([
+  "Enter",
+  " ",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+
+function isNavKeyForTarget(target: EventTarget | null, key: string): boolean {
+  const tag =
+    target && typeof target === "object" && "tagName" in target
+      ? String((target as { tagName?: unknown }).tagName).toUpperCase()
+      : "";
+  if (tag === "SELECT") return SELECT_NAV_KEYS.has(key);
+  return key === "Enter" || key === " ";
+}
+
 function isBlockedNavKeyEvent(ev: KeyboardEvent<HTMLButtonElement | HTMLSelectElement>): boolean {
-  if (ev.key !== "Enter" && ev.key !== " ") return false;
+  if (!isNavKeyForTarget(ev.currentTarget, ev.key)) return false;
   return Boolean(isImeComposingKeyEvent(ev) || ev.repeat || ev.altKey || ev.ctrlKey || ev.metaKey);
 }
 
@@ -292,7 +314,10 @@ export function HdrBracketMergeStudioPanel({
 
   // LIFO modal Escape stack registration (never window.addEventListener("keydown"))
   useEffect(() => {
-    if (!confirmAction) return;
+    if (!confirmAction) {
+      confirmLockRef.current = false;
+      return;
+    }
     const unregister = registerModalEscapeHandler(() => {
       confirmLockRef.current = false;
       setConfirmAction(null);
@@ -303,13 +328,13 @@ export function HdrBracketMergeStudioPanel({
     };
   }, [confirmAction]);
 
-  // Keyboard guards WITHOUT preventDefault() — blocked on click/change until blur/pointerdown
+  // Keyboard guards WITHOUT preventDefault() — blocked on click/change until normal nav key/blur/pointerdown
   const handleGuardKeyDown = (ev: KeyboardEvent<HTMLButtonElement | HTMLSelectElement>) => {
     if (isBlockedNavKeyEvent(ev)) {
       blockedKeyTargetRef.current = ev.currentTarget;
       return;
     }
-    if (ev.key === "Enter" || ev.key === " ") {
+    if (isNavKeyForTarget(ev.currentTarget, ev.key)) {
       blockedKeyTargetRef.current = null;
     }
   };
@@ -351,7 +376,12 @@ export function HdrBracketMergeStudioPanel({
         setErrorNotice(res.error ?? "設定の保存に失敗しました。");
         return;
       }
-      if (successText) setInfoNotice(successText);
+      setInvalidField(null);
+      if (successText) {
+        setInfoNotice(successText);
+      } else {
+        setNotice((prev) => (prev?.tone === "error" ? null : prev));
+      }
     },
     [config, setErrorNotice, setInfoNotice, storage, store],
   );
@@ -392,6 +422,7 @@ export function HdrBracketMergeStudioPanel({
       setErrorNotice(res.error, "jobLabel");
       return;
     }
+    if (invalidField === "jobLabel") setInvalidField(null);
     commitPatch({ jobLabel: res.value });
   };
 
@@ -452,20 +483,18 @@ export function HdrBracketMergeStudioPanel({
     if (consumeBlockedKeyClick(ev.currentTarget)) return;
     if (isParentLocked || !confirmAction) return;
     if (confirmLockRef.current || consumedConfirmActions.has(confirmAction)) return;
+    // Keep confirmLockRef held until modal closes (released in closeConfirmModal / openConfirmModal / Escape handler)
     confirmLockRef.current = true;
     consumedConfirmActions.add(confirmAction);
 
     const action = confirmAction;
     if (action.kind === "clear_top_level") {
       const res = store.clearTopLevelCorruption(projectId, storage);
+      setConfirmAction(null);
       if (!res.ok) {
-        confirmLockRef.current = false;
-        setConfirmAction(null);
         setErrorNotice(res.error ?? "破損データの初期化に失敗しました。");
         return;
       }
-      setConfirmAction(null);
-      confirmLockRef.current = false;
       setInfoNotice("破損データを初期化して復旧しました。");
       return;
     }
@@ -474,27 +503,22 @@ export function HdrBracketMergeStudioPanel({
       const res = isTopLevelCorrupted
         ? store.clearTopLevelCorruption(projectId, storage)
         : store.clearScopeQuarantine(projectId, storage);
+      setConfirmAction(null);
       if (!res.ok) {
-        confirmLockRef.current = false;
-        setConfirmAction(null);
         setErrorNotice(res.error ?? "隔離解除に失敗しました。");
         return;
       }
-      setConfirmAction(null);
-      confirmLockRef.current = false;
       setInfoNotice("隔離を解除して初期状態へ復旧しました。");
       return;
     }
 
     if (action.kind === "reset") {
       if (isProtected) {
-        confirmLockRef.current = false;
         setConfirmAction(null);
         setErrorNotice("隔離・破損保護中のためリセットできません。");
         return;
       }
       const res = store.reset(projectId, storage);
-      confirmLockRef.current = false;
       setConfirmAction(null);
       if (!res.ok) {
         setErrorNotice(res.error ?? "初期化に失敗しました。");
@@ -506,13 +530,11 @@ export function HdrBracketMergeStudioPanel({
 
     if (action.kind === "import_json" && action.pendingConfig) {
       if (isProtected) {
-        confirmLockRef.current = false;
         setConfirmAction(null);
         setErrorNotice("隔離・破損保護中のため取り込めません。");
         return;
       }
       const res = store.importConfig(projectId, action.pendingConfig, storage);
-      confirmLockRef.current = false;
       setConfirmAction(null);
       if (!res.ok) {
         setErrorNotice(res.error ?? "JSON 取り込みの保存に失敗しました。");
