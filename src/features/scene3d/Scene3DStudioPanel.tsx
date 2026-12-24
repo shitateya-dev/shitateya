@@ -92,6 +92,7 @@ import {
   type Scene3DAssetLibraryHandoff,
 } from "./lookDevEngine";
 import { Scene3DCameraAovPanel } from "./Scene3DCameraAovPanel";
+import { Scene3DLookDevPostPanel } from "./Scene3DLookDevPostPanel";
 import {
   getScene3DDofPreset,
   resolveScene3DDofFocusDistance,
@@ -685,6 +686,8 @@ export interface Scene3DStudioPanelProps {
   projectId?: string | null;
   /** 多点カメラ軌道・AOV 検品設定の永続化ストレージ上書き（テスト分離用） */
   cameraAovStorage?: Storage | null;
+  /** 環境照明・SSAO・HDR ブルーム／トーン仕上げ設定の永続化ストレージ上書き（テスト分離用） */
+  lookDevPostStorage?: Storage | null;
 }
 
 export type Scene3DInspectorTabId = "object" | "camera" | "lighting" | "inspect";
@@ -1170,6 +1173,7 @@ export function Scene3DStudioPanel({
   rigStorage,
   projectId,
   cameraAovStorage,
+  lookDevPostStorage,
 }: Scene3DStudioPanelProps) {
   const instanceId = useId();
   const exportDrawerId = `${instanceId}-export-drawer`;
@@ -5796,6 +5800,8 @@ export function Scene3DStudioPanel({
                     }
                   />
                 </div>
+
+                <Scene3DLookDevPostPanel projectId={projectId} storage={lookDevPostStorage} />
 
                 {/* 透過背景対応ソフト接地影（シャドウキャッチャー）・床映り込み */}
                 <div
