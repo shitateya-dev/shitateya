@@ -226,6 +226,7 @@ export function AlphaMattingRefineStudioPanel({
       setConfirmState(null);
       setLocalError(null);
       setStatusMessage(null);
+      alphaMattingActions.clearError();
     }
   }, [scopeKey, config, abortActiveReader]);
 
@@ -287,6 +288,7 @@ export function AlphaMattingRefineStudioPanel({
   const activeStatus = activeAlert ? null : statusMessage;
 
   const setTransientStatus = useCallback((msg: string) => {
+    alphaMattingActions.clearError();
     setLocalError(null);
     setStatusMessage(msg);
   }, []);

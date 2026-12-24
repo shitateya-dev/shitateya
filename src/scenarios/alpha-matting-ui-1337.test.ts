@@ -844,15 +844,33 @@ describe("Issue #1337 ガイド付きマット抽出＆境界色かぶり除去�
     expect(mdDoc).toContain("ガイド付きマット抽出");
     expect(mdDoc).toContain("色かぶり低減率");
 
-    // SVG: zero var(--, zero rgba(, zero external refs, XML escaped & control/surrogate stripped
-    const svg = exportAlphaMattingSvg({ ...cfg, label: `<script>alert("x")</script>` });
+    // SVG: zero var(--, zero rgba(, zero url(, zero external refs, XML escaped & control/surrogate stripped & local path redacted
+    const svg = exportAlphaMattingSvg({
+      ...cfg,
+      label: `<script>alert("x")</script> /Users/alice/secret.png`,
+    });
     expect(svg).not.toContain("var(--");
     expect(svg).not.toContain("rgba(");
+    expect(svg).not.toContain("url(");
+    expect(svg).not.toContain("<clipPath");
     expect(svg).not.toContain("<script>");
     expect(svg).not.toContain("href=");
+    expect(svg).not.toContain("/Users/alice");
+    expect(svg).toContain("[ローカルパス除去]");
     expect(svg).toContain("&lt;script&gt;");
     expect(stripAmXmlControls("a\u0000\u007f\uD800b")).toBe("ab");
     expect(escapeAmXml(`a&b<c>d"e'f`)).toBe("a&amp;b&lt;c&gt;d&quot;e&#39;f");
+
+    // Live image Markdown outputs "—" (not "— dB") when estimatedPsnrDb is null
+    const liveMd = exportAlphaMattingMarkdown(
+      cfg,
+      evaluateAlphaMattingPreview(
+        { ...cfg, useSourceImage: true },
+        { rgba: new Uint8ClampedArray(8 * 8 * 4).fill(180), width: 8, height: 8 },
+      ),
+    );
+    expect(liveMd).toContain("| 推定PSNR | — |");
+    expect(liveMd).not.toContain("— dB");
   });
 
   it("3. 完全単射スコープ・汚染キー6種同時復元・重複キー隔離・4 MiB事前上限・3点ロールバック・top-level破損解除ロールバック", () => {
@@ -947,7 +965,7 @@ describe("Issue #1337 ガイド付きマット抽出＆境界色かぶり除去�
       }).ok,
     ).toBe(true);
 
-    // Top-level corruption clear failure rolls back memory + flag + error
+    // Top-level corruption clear failure rolls back memory + flag + error + storage raw (throw AND readback mismatch)
     resetAlphaMattingStoreForTest();
     storage.map.set(ALPHA_MATTING_STORAGE_KEY, "{BROKEN_JSON");
     expect(getAlphaMattingScopeSnapshot("p1", "l1").storageCorrupted).toBe(true);
@@ -956,8 +974,24 @@ describe("Issue #1337 ガイド付きマット抽出＆境界色かぶり除去�
     expect(getAlphaMattingScopeSnapshot("p1", "l1").storageCorrupted).toBe(true);
     expect(storage.map.get(ALPHA_MATTING_STORAGE_KEY)).toBe("{BROKEN_JSON");
     storage.throwOnSet = false;
+    storage.corruptReadback = true;
+    expect(alphaMattingActions.clearTopLevelCorruption().ok).toBe(false);
+    expect(getAlphaMattingScopeSnapshot("p1", "l1").storageCorrupted).toBe(true);
+    expect(storage.map.get(ALPHA_MATTING_STORAGE_KEY)).toBe("{BROKEN_JSON");
+    storage.corruptReadback = false;
     expect(alphaMattingActions.clearTopLevelCorruption().ok).toBe(true);
     expect(getAlphaMattingScopeSnapshot("p1", "l1").storageCorrupted).toBe(false);
+
+    // Total storage 4 MiB limit blocks oversized write BEFORE setItem
+    resetAlphaMattingStoreForTest();
+    const hugeKey = "x".repeat(ALPHA_MATTING_MAX_STORAGE_BYTES + 16);
+    const setBeforeHuge = storage.setItemCalls;
+    const hugeRes = alphaMattingActions.updateConfig(hugeKey, "l1", {
+      ...createDefaultAlphaMattingConfig(),
+      radiusPx: 9,
+    });
+    expect(hugeRes.ok).toBe(false);
+    expect(storage.setItemCalls).toBe(setBeforeHuge);
 
     // Prototype-inherited localStorage absent check (delete localStorage)
     resetAlphaMattingStoreForTest();
@@ -1051,6 +1085,37 @@ describe("Issue #1337 ガイド付きマット抽出＆境界色かぶり除去�
     expect((env.container.findByTestId("alpha-matting-input-radiusPx") as MiniElement).value).toBe(
       "4",
     );
+
+    // Transient store lastError does not leak across scope switch and does not suppress export status
+    act(() => {
+      alphaMattingActions.importPackJson("proj-b", "l1", "{bad");
+    });
+    env.mount(
+      createElement(AlphaMattingRefineStudioPanel, {
+        key: "proj-a-open",
+        projectId: "proj-b",
+        layerName: "l1",
+        defaultOpen: true,
+      }),
+    );
+    expect(env.container.findAllByRole("alert").length).toBe(1);
+    act(() => {
+      env?.container.findByTestId("alpha-matting-export-json")?.click();
+    });
+    expect(env.container.findAllByRole("alert").length).toBe(0);
+    expect(env.container.findByTestId("alpha-matting-status")).not.toBeNull();
+    act(() => {
+      alphaMattingActions.importPackJson("proj-b", "l1", "{bad");
+    });
+    env.mount(
+      createElement(AlphaMattingRefineStudioPanel, {
+        key: "proj-a-open",
+        projectId: "proj-c",
+        layerName: "l1",
+        defaultOpen: true,
+      }),
+    );
+    expect(env.container.findAllByRole("alert").length).toBe(0);
 
     // Open reset modal -> collapse panel -> body modal closes & escape handler removed
     act(() => {

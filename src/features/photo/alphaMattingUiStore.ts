@@ -774,10 +774,17 @@ export const alphaMattingActions = {
           throw new Error("readback_mismatch");
         }
       } catch {
-        // Full 3-point rollback: memory + corruption/raw flags + error message
+        // Full 3-point rollback: memory + storage raw + corruption/raw flags + error message
         buckets = prevBuckets;
         storageCorrupted = prevCorrupted;
         corruptedRawCache = prevRawCache;
+        if (prevRawCache !== null) {
+          try {
+            storage.setItem(ALPHA_MATTING_STORAGE_KEY, prevRawCache);
+          } catch {
+            // Keep rollback error surfaced even if storage write throws again
+          }
+        }
         lastError =
           prevError ?? "破損データの初期化に失敗したため、保護モードのままロールバックしました。";
         emit();
@@ -797,7 +804,7 @@ export const alphaMattingActions = {
   },
 
   clearError(): void {
-    if (lastError !== null) {
+    if (!storageCorrupted && lastError !== null) {
       lastError = null;
       emit();
     }

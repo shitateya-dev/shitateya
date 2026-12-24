@@ -1940,7 +1940,7 @@ export function exportAlphaMattingMarkdown(
     `| 色かぶり低減率 | ${formatFiniteOrDash(res.metrics.spillReductionPct)} % |`,
     `| エッジ滑らかさ | ${formatFiniteOrDash(res.metrics.edgeSmoothnessScore)} |`,
     `| 未知帯平均アルファ | ${formatFiniteOrDash(res.metrics.meanUnknownAlpha)} |`,
-    `| 推定PSNR | ${formatFiniteOrDash(res.metrics.estimatedPsnrDb)} dB |`,
+    `| 推定PSNR | ${res.metrics.estimatedPsnrDb !== null && Number.isFinite(res.metrics.estimatedPsnrDb) ? `${formatFiniteOrDash(res.metrics.estimatedPsnrDb)} dB` : "—"} |`,
   ];
   return lines.join("\n");
 }
@@ -1953,26 +1953,40 @@ export function exportAlphaMattingSvg(
   const w = Math.max(1, Math.round(res.width));
   const h = Math.max(1, Math.round(res.height));
   const wipeX = roundTo((w * clampFinite(config.wipePositionPct, 0, 100, 50)) / 100, 2);
+  const safeLabel = redactAmLocalPathsSinglePass(config.label);
   const titleText = escapeAmXml(
-    `${config.label} - ${ALPHA_MATTING_SAMPLE_LABELS[config.sampleId]} (${ALPHA_MATTING_VIEW_MODE_LABELS[config.viewMode]})`,
+    `${safeLabel} - ${ALPHA_MATTING_SAMPLE_LABELS[config.sampleId]} (${ALPHA_MATTING_VIEW_MODE_LABELS[config.viewMode]})`,
   );
-  const beforeRects = res.beforeSpans
-    .map((s) => `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="1" fill="${s.fill}"/>`)
-    .join("");
-  const afterRects = res.afterSpans
-    .map((s) => `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="1" fill="${s.fill}"/>`)
-    .join("");
+  // Clip spans directly to [0, wipeX] and [wipeX, w] so SVG has zero <defs>/<clipPath>/url()
+  const beforeRects: string[] = [];
+  for (const s of res.beforeSpans) {
+    const x0 = Math.max(0, s.x);
+    const x1 = Math.min(wipeX, s.x + s.w);
+    const spanW = roundTo(x1 - x0, 2);
+    if (spanW > 0) {
+      beforeRects.push(
+        `<rect x="${roundTo(x0, 2)}" y="${s.y}" width="${spanW}" height="1" fill="${s.fill}"/>`,
+      );
+    }
+  }
+  const afterRects: string[] = [];
+  for (const s of res.afterSpans) {
+    const x0 = Math.max(wipeX, s.x);
+    const x1 = Math.min(w, s.x + s.w);
+    const spanW = roundTo(x1 - x0, 2);
+    if (spanW > 0) {
+      afterRects.push(
+        `<rect x="${roundTo(x0, 2)}" y="${s.y}" width="${spanW}" height="1" fill="${s.fill}"/>`,
+      );
+    }
+  }
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w * 8}" height="${h * 8}">`,
     `<title>${titleText}</title>`,
-    `<defs>`,
-    `<clipPath id="am-before"><rect x="0" y="0" width="${wipeX}" height="${h}"/></clipPath>`,
-    `<clipPath id="am-after"><rect x="${wipeX}" y="0" width="${roundTo(w - wipeX, 2)}" height="${h}"/></clipPath>`,
-    `</defs>`,
     `<rect x="0" y="0" width="${w}" height="${h}" fill="#141518"/>`,
-    `<g clip-path="url(#am-before)">${beforeRects}</g>`,
-    `<g clip-path="url(#am-after)">${afterRects}</g>`,
+    `<g>${beforeRects.join("")}</g>`,
+    `<g>${afterRects.join("")}</g>`,
     `<line x1="${wipeX}" y1="0" x2="${wipeX}" y2="${h}" stroke="#4b8df8" stroke-width="0.4"/>`,
     `</svg>`,
   ].join("");
