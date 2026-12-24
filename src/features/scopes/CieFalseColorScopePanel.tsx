@@ -31,6 +31,7 @@ import {
   MAX_CIE_PACK_BYTES,
 } from "./cieFalseColorEngine";
 import { defaultCieFalseColorStore, MAX_CIE_SCOPE_HISTORY } from "./cieFalseColorStore";
+import { HdrToneMappingStudioPanel } from "./HdrToneMappingStudioPanel";
 import {
   generateGradedSampleFrame,
   type ScopeColorGradeParams,
@@ -114,6 +115,7 @@ export function CieFalseColorScopePanel({
   const [previewMode, setPreviewMode] = useState<PreviewViewMode>("falsecolor");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [hdrEmbeddedAlert, setHdrEmbeddedAlert] = useState<string | null>(null);
   const [pasteText, setPasteText] = useState("");
   const [pendingImport, setPendingImport] = useState<{
     settings: CieScopeSettings;
@@ -423,7 +425,7 @@ export function CieFalseColorScopePanel({
   };
 
   // Single aggregated role="alert" inside this studio panel
-  const alertMessage = localError ?? storeState.errorMessage;
+  const alertMessage = localError ?? storeState.errorMessage ?? hdrEmbeddedAlert;
 
   // CIE 1931 xy SVG coordinate mapping
   const svgW = 240;
@@ -1010,6 +1012,12 @@ export function CieFalseColorScopePanel({
           </div>
         </div>
       )}
+      <HdrToneMappingStudioPanel
+        projectId={projectId}
+        targetLabel={targetLabel}
+        compact={compact}
+        onEmbeddedAlert={setHdrEmbeddedAlert}
+      />
     </section>
   );
 }
