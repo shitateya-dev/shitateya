@@ -8,6 +8,7 @@ pub mod effects;
 pub mod export_compare;
 pub mod histogram;
 pub mod levels_hsl;
+pub mod photo_restoration;
 pub mod presets;
 pub mod psd_writer;
 pub mod selection;
@@ -53,6 +54,13 @@ pub use levels_hsl::{
     apply_hsl_srgb, apply_hsl_to_canvas, apply_levels_srgb, apply_levels_to_canvas,
     evaluate_levels_channel, hsl_to_rgb, rgb_to_hsl, RenderHslAdjustment, RenderHslBandAdjustment,
     RenderLevelsAdjustment, RenderLevelsChannel,
+};
+pub use photo_restoration::{
+    denoise_image_nlm, enhance_photo_detail, restore_photo_rgba, NlmDenoiseConfig,
+    PhotoDetailConfig, PhotoRestorationConfig, PhotoRestorationResult, PhotoRestorationStats,
+    DEFAULT_DEHAZE_T_MIN, MAX_NLM_PATCH_RADIUS, MAX_NLM_SEARCH_RADIUS,
+    MAX_PHOTO_RESTORATION_PIXELS, MAX_SHARPEN_AMOUNT, MAX_SHARPEN_RADIUS, MAX_SHARPEN_THRESHOLD,
+    MIN_NLM_PATCH_RADIUS, MIN_NLM_SEARCH_RADIUS, MIN_SHARPEN_RADIUS,
 };
 pub use presets::ColorGradePreset;
 pub use psd_writer::{
