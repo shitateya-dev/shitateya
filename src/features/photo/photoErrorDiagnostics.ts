@@ -26,8 +26,8 @@ export interface ExtractedBackendError {
 }
 
 const IMAGE_FILE_PATH_RE =
-  /(?:[A-Za-z]:\\|\/|local:\/\/)[^\s'""「」()（）]+?\.(?:png|jpe?g|webp|psd|gif|bmp|tiff?|avif)/i;
-const QUOTED_PATH_RE = /['"「]([^'"」]+\.(?:png|jpe?g|webp|psd|gif|bmp|tiff?|avif))['"」]/i;
+  /(?:[A-Za-z]:\\|\/|local:\/\/)[^\s'""「」()（）]+?\.(?:png|jpe?g|webp|psd|gif|bmp|tiff?|avif|svgz?)/i;
+const QUOTED_PATH_RE = /['"「]([^'"」]+\.(?:png|jpe?g|webp|psd|gif|bmp|tiff?|avif|svgz?))['"」]/i;
 const SINGLE_QUOTED_TARGET_RE = /['"]([^'"]+)['"]/;
 const SEARCHED_LOCATION_RE = /探した場所:\s*([^）)]+)/;
 const FONT_FAMILY_RE =
@@ -283,6 +283,36 @@ function isCorruptOrMissingAssetError(
     message.includes("画像を読み込め") ||
     message.includes("画像が見つかりません")
   ) {
+    return true;
+  }
+
+  // Only treat SVG/vector keywords as corrupt/missing asset errors when they are NOT
+  // permission/I/O or unrelated coordinate/bounds errors, and when the message reflects
+  // an actual SVG validation, security rejection, decode, format, size, or compression issue.
+  const isSvgAssetError =
+    (lower.includes("svg") || lower.includes("svgz") || message.includes("ベクター")) &&
+    !isPermissionOrIoError(code, lower, message) &&
+    (lower.includes("decode") ||
+      lower.includes("inspect") ||
+      lower.includes("parse") ||
+      lower.includes("invalid") ||
+      lower.includes("script") ||
+      lower.includes("entity") ||
+      lower.includes("dtd") ||
+      lower.includes("xml") ||
+      lower.includes("data:") ||
+      message.includes("読み込め") ||
+      message.includes("解析") ||
+      message.includes("認識でき") ||
+      message.includes("拡張子") ||
+      message.includes("圧縮形式") ||
+      message.includes("非対応") ||
+      message.includes("上限") ||
+      message.includes("許可されていません") ||
+      message.includes("セキュリティ") ||
+      message.includes("不正") ||
+      message.includes("空です"));
+  if (isSvgAssetError) {
     return true;
   }
 

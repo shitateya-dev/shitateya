@@ -810,7 +810,7 @@ function applySubtitleCueUpsertOnTracks(
   });
 }
 
-function getTrackPalette(
+export function getTrackPalette(
   track: TimelineTrackDto_Serialize,
   clip?: TimelineClipDto_Serialize,
 ): TrackPalette {
@@ -825,7 +825,7 @@ function getTrackPalette(
     const ext = clip?.sourcePath.split(".").pop()?.toLowerCase() ?? "";
     const isPhoto =
       clip?.name.toLowerCase().startsWith("photo:") ||
-      ["png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff", "psd"].includes(ext);
+      ["png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff", "psd", "svg"].includes(ext);
     if (isPhoto) {
       return {
         bg: "var(--track-photo-bg)",

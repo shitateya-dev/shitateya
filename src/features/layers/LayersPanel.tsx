@@ -36,6 +36,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isSvgVectorPath, isSvgzPath } from "../../app/studioTypes";
 import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -116,6 +117,10 @@ export interface LayerStrokeCounts {
   totalCount: number;
 }
 
+export function isSvgVectorLayer(layer: LayerDto_Serialize | null | undefined): boolean {
+  return Boolean(layer && layer.kind === "image" && isSvgVectorPath(layer.sourcePath));
+}
+
 export function classifyLayerFilterKind(
   layer: LayerDto_Serialize,
 ): Exclude<LayerFilterKind, "all"> {
@@ -144,6 +149,10 @@ export function filterLayersForPanel(
       return false;
     }
     if (!normalizedQuery) return true;
+    const isVector = isSvgVectorLayer(layer);
+    if (normalizedQuery === "svg" && !isVector && isSvgzPath(layer.sourcePath)) {
+      return false;
+    }
     const effectiveMode = resolveLayerEffectiveBlendMode(layer, blendModeOverrides);
     const blendDef = resolveBlendMode(effectiveMode);
     const haystack = [
@@ -154,6 +163,7 @@ export function filterLayersForPanel(
       blendDef.englishLabel,
       layer.textSpec?.text ?? "",
       LAYER_KIND_SEARCH_KEYWORDS[classified],
+      isVector ? "svg ベクター vector" : "",
     ]
       .join(" ")
       .toLowerCase();
@@ -485,6 +495,11 @@ function LayerThumbnailPreview({
     return (
       <div
         data-layer-thumbnail={layer.id}
+        title={
+          isSvgVectorLayer(layer)
+            ? "SVG ベクター（拡大・縮小・回転しても劣化せず非破壊再描画）"
+            : undefined
+        }
         className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
       >
         <img src={thumbnailUrl} alt="" className="h-full w-full object-cover" />
@@ -2206,6 +2221,15 @@ export function LayersPanel({
                             <span className="truncate font-medium text-[var(--text-primary)]">
                               {layer.name}
                             </span>
+                            {isSvgVectorLayer(layer) && (
+                              <span
+                                data-layer-svg-badge={layer.id}
+                                title="SVG ベクター（拡大・縮小・回転しても劣化せず非破壊再描画）"
+                                className="shrink-0 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1 text-[10px] font-semibold leading-[14px] text-[var(--tone-cyan-fg)]"
+                              >
+                                SVG
+                              </span>
+                            )}
                             {totalActiveFxCount > 0 && (
                               <span
                                 data-layer-fx-badge={layer.id}

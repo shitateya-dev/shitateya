@@ -3384,7 +3384,7 @@ export function useStudioState(
   const addMediaAssetsViaDialog = useCallback(async () => {
     if (!project) return;
     const picked = await client.pickMultipleFilePaths({
-      title: "メディアを追加（写真・動画・音声・PSD・3D）",
+      title: "メディアを追加（写真・SVG・動画・音声・PSD・3D）",
       dialogKind: "media_import",
       filters: [
         {
@@ -3395,6 +3395,7 @@ export function useStudioState(
             "jpeg",
             "webp",
             "avif",
+            "svg",
             "bmp",
             "tif",
             "tiff",
@@ -3427,10 +3428,19 @@ export function useStudioState(
       if (!project) return;
       const list = Array.from(files);
       if (list.length === 0) return;
-      const paths: string[] = [];
-      for (const file of list) {
-        const virtualPath = `local://${file.name}`;
-        paths.push(virtualPath);
+      const paths = list.map((file) => `local://${file.name}`);
+      const result = await runAction(
+        () => client.addMediaAssets({ projectId: project.id, paths }),
+        `メディアを追加しました (${paths.length} 件)`,
+      );
+      if (!result) {
+        return;
+      }
+      setProject(result.project);
+      setIsDirty(true);
+      for (let i = 0; i < list.length; i += 1) {
+        const file = list[i];
+        const virtualPath = paths[i];
         if (file.type.startsWith("image/") && typeof FileReader !== "undefined") {
           const reader = new FileReader();
           reader.onload = () => {
@@ -3447,9 +3457,8 @@ export function useStudioState(
           registerBrowserMediaBlobUrl(virtualPath, URL.createObjectURL(file));
         }
       }
-      await addMediaAssetsFromPaths(paths);
     },
-    [addMediaAssetsFromPaths, project, registerBrowserImage],
+    [client, project, registerBrowserImage, runAction],
   );
 
   const removeMediaAsset = useCallback(
@@ -3471,6 +3480,14 @@ export function useStudioState(
     async (file: File) => {
       if (!project) return;
       const sourcePath = `local://${file.name}`;
+      const mediaRes = await runAction(() =>
+        client.addMediaAssets({ projectId: project.id, paths: [sourcePath] }),
+      );
+      if (!mediaRes) {
+        return;
+      }
+      setProject(mediaRes.project);
+
       if (typeof FileReader !== "undefined") {
         const reader = new FileReader();
         reader.onload = () => {
@@ -3479,13 +3496,6 @@ export function useStudioState(
           }
         };
         reader.readAsDataURL(file);
-      }
-
-      const mediaRes = await runAction(() =>
-        client.addMediaAssets({ projectId: project.id, paths: [sourcePath] }),
-      );
-      if (mediaRes) {
-        setProject(mediaRes.project);
       }
 
       const updated = await runAction(
@@ -3623,14 +3633,20 @@ export function useStudioState(
   const addImageViaDialog = useCallback(async () => {
     if (!project) return;
     const picked = await client.pickFilePath({
-      title: "画像を追加",
-      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
+      title: "画像を追加（PNG / JPEG / WebP / SVG）",
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "svg"] }],
       defaultName: "imported_photo.png",
       dialogKind: "media_import",
     });
     if (!picked) return;
     const name = picked.split(/[\\/]/).pop() || "Image Layer";
-    await client.addMediaAssets({ projectId: project.id, paths: [picked] }).catch(() => {});
+    const mediaRes = await runAction(() =>
+      client.addMediaAssets({ projectId: project.id, paths: [picked] }),
+    );
+    if (!mediaRes) {
+      return;
+    }
+    setProject(mediaRes.project);
     const updated = await runAction(
       () =>
         client.addLayer({
