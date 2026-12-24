@@ -33,6 +33,7 @@ import {
   useState,
 } from "react";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import { CinemaCameraOpticsAovStudioPanel } from "./CinemaCameraOpticsAovStudioPanel";
 import type { LookDevShadingMode } from "./lookDevShading";
 import {
   AOV_PASS_SPECS,
@@ -904,510 +905,517 @@ export function Scene3DCameraAovPanel({
 
   if (mode === "camera") {
     return (
-      <div
-        data-testid="scene3d-choreo-section"
-        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
-      >
-        <button
-          type="button"
-          data-testid="scene3d-choreo-toggle"
-          aria-expanded={expanded}
-          aria-controls={`${uid}-choreo-body`}
-          onClick={() =>
-            setExpanded((v) => {
-              if (v) {
-                setShareOpen(false);
-                setEditingWaypointId(null);
-              }
-              return !v;
-            })
-          }
-          className="flex w-full items-center justify-between gap-1 text-left text-[10px] font-semibold text-[var(--text-primary)]"
+      <>
+        <div
+          data-testid="scene3d-choreo-section"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
         >
-          <span className="flex min-w-0 items-center gap-1">
-            {expanded ? (
-              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
-            ) : (
-              <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
-            )}
-            <Camera className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-            <span className="min-w-0 break-words">多点カメラ軌道スタジオ</span>
-          </span>
-          <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-            {state.waypoints.length} 点
-          </span>
-        </button>
-
-        {alertMessage && (
-          <div
-            role="alert"
-            data-testid="scene3d-choreo-alert"
-            className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+          <button
+            type="button"
+            data-testid="scene3d-choreo-toggle"
+            aria-expanded={expanded}
+            aria-controls={`${uid}-choreo-body`}
+            onClick={() =>
+              setExpanded((v) => {
+                if (v) {
+                  setShareOpen(false);
+                  setEditingWaypointId(null);
+                }
+                return !v;
+              })
+            }
+            className="flex w-full items-center justify-between gap-1 text-left text-[10px] font-semibold text-[var(--text-primary)]"
           >
-            {alertMessage}
-          </div>
-        )}
-        {!alertMessage && statusMessage && (
-          <div
-            role="status"
-            data-testid="scene3d-choreo-status"
-            className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
-          >
-            {statusMessage}
-          </div>
-        )}
+            <span className="flex min-w-0 items-center gap-1">
+              {expanded ? (
+                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+              )}
+              <Camera className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+              <span className="min-w-0 break-words">多点カメラ軌道スタジオ</span>
+            </span>
+            <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+              {state.waypoints.length} 点
+            </span>
+          </button>
 
-        {expanded && (
-          <div id={`${uid}-choreo-body`} className="space-y-2 pt-1">
-            {snapshot.loadCorrupted && (
-              <div className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-1 text-[10px] text-[var(--tone-amber-fg)]">
-                保存データの一部に不整合があったため初期状態へ復元しました。
-              </div>
-            )}
-
-            {/* 6種プリセット */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-                <span>代表撮影プリセット</span>
-                <span className="text-[10px] text-[var(--text-muted)]">{state.presetLabel}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-1">
-                {CAMERA_CHOREO_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-testid={`scene3d-choreo-preset-${preset.id}`}
-                    title={preset.description}
-                    onClick={() => handleRequestPreset(preset.id)}
-                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-left text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  >
-                    {preset.shortLabel}
-                  </button>
-                ))}
-              </div>
+          {alertMessage && (
+            <div
+              role="alert"
+              data-testid="scene3d-choreo-alert"
+              className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {alertMessage}
             </div>
+          )}
+          {!alertMessage && statusMessage && (
+            <div
+              role="status"
+              data-testid="scene3d-choreo-status"
+              className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
+            >
+              {statusMessage}
+            </div>
+          )}
 
-            {/* 補間・尺・再生・Undo/Redo */}
-            <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5">
+          {expanded && (
+            <div id={`${uid}-choreo-body`} className="space-y-2 pt-1">
+              {snapshot.loadCorrupted && (
+                <div className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-1 text-[10px] text-[var(--tone-amber-fg)]">
+                  保存データの一部に不整合があったため初期状態へ復元しました。
+                </div>
+              )}
+
+              {/* 6種プリセット */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                  <span>代表撮影プリセット</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">{state.presetLabel}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {CAMERA_CHOREO_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`scene3d-choreo-preset-${preset.id}`}
+                      title={preset.description}
+                      onClick={() => handleRequestPreset(preset.id)}
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-left text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      {preset.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 補間・尺・再生・Undo/Redo */}
+              <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="scene3d-choreo-play-btn"
+                    onClick={() => {
+                      if (isPlaying) {
+                        stopPlayback();
+                      } else if (state.waypoints.length === 0) {
+                        setError("再生するには経由点を 1 点以上登録してください。");
+                      } else {
+                        setAlertMessage(null);
+                        lastFrameTsRef.current = null;
+                        setIsPlaying(true);
+                      }
+                    }}
+                    className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    {isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                    <span>{isPlaying ? "停止" : "再生"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="scene3d-choreo-interp-btn"
+                    onClick={() =>
+                      mutateWithAlert((prev) => ({
+                        ...prev,
+                        interpolation:
+                          prev.interpolation === "catmull-rom" ? "linear" : "catmull-rom",
+                        updatedAt: new Date().toISOString(),
+                      }))
+                    }
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {state.interpolation === "catmull-rom" ? "曲線補間" : "直線補間"}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="scene3d-choreo-undo-btn"
+                    disabled={snapshot.undoCount === 0}
+                    aria-label="カメラ軌道を元に戻す"
+                    onClick={handleUndo}
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="scene3d-choreo-redo-btn"
+                    disabled={snapshot.redoCount === 0}
+                    aria-label="カメラ軌道をやり直す"
+                    onClick={handleRedo}
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                  >
+                    <Redo2 className="h-3 w-3" />
+                  </button>
+                </div>
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[var(--text-secondary)]">
+                    <label htmlFor={`${uid}-scrub`}>時刻</label>
+                    <span>
+                      {state.currentTimeSec.toFixed(2)}s / {state.durationSec.toFixed(1)}s
+                    </span>
+                  </div>
+                  <input
+                    id={`${uid}-scrub`}
+                    data-testid="scene3d-choreo-scrub"
+                    type="range"
+                    min={0}
+                    max={state.durationSec}
+                    step={0.05}
+                    value={clampNum(state.currentTimeSec, 0, state.durationSec)}
+                    onChange={(e) => {
+                      stopPlayback();
+                      const nextSec = clampNum(Number(e.currentTarget.value), 0, state.durationSec);
+                      const pose = evaluateCameraChoreographyAtTime(state, nextSec).camera;
+                      onApplyCameraPose(pose);
+                      mutateWithAlert(
+                        (prev) => ({
+                          ...prev,
+                          currentTimeSec: roundNum(nextSec, 3),
+                          updatedAt: new Date().toISOString(),
+                        }),
+                        { recordHistory: false },
+                      );
+                    }}
+                    className="st-range w-full"
+                  />
+                </div>
+              </div>
+
+              {/* 軌道俯瞰図 SVG */}
+              {svgData && (
+                <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] p-1">
+                  <div className="mb-0.5 flex items-center justify-between text-[10px] text-[var(--canvas-hud-muted)]">
+                    <span>軌道俯瞰図（X-Z）</span>
+                    <span>緑: 注視点 / 青: 現在</span>
+                  </div>
+                  <svg
+                    data-testid="scene3d-choreo-svg"
+                    viewBox={`0 0 ${svgData.width} ${svgData.height}`}
+                    className="block h-[96px] w-full"
+                    role="img"
+                    aria-label="カメラ軌道俯瞰図"
+                  >
+                    <line
+                      x1={0}
+                      y1={svgData.height / 2}
+                      x2={svgData.width}
+                      y2={svgData.height / 2}
+                      stroke="var(--border-default)"
+                      strokeWidth={0.75}
+                      strokeDasharray="3 3"
+                    />
+                    <line
+                      x1={svgData.width / 2}
+                      y1={0}
+                      x2={svgData.width / 2}
+                      y2={svgData.height}
+                      stroke="var(--border-default)"
+                      strokeWidth={0.75}
+                      strokeDasharray="3 3"
+                    />
+                    {svgData.pathD && (
+                      <path
+                        d={svgData.pathD}
+                        fill="none"
+                        stroke="var(--accent-focus)"
+                        strokeWidth={1.75}
+                      />
+                    )}
+                    <circle
+                      cx={svgData.targetPoint.x}
+                      cy={svgData.targetPoint.y}
+                      r={4}
+                      fill="var(--status-ok)"
+                    />
+                    {svgData.waypoints.map((wp) => (
+                      <circle
+                        key={makeUniqueKey(svgWpKeys, `svg-${wp.id}`)}
+                        cx={wp.x}
+                        cy={wp.y}
+                        r={wp.isActive ? 4.2 : 3}
+                        fill={wp.isActive ? "var(--status-warn)" : "var(--text-primary)"}
+                        stroke="var(--bg-canvas)"
+                        strokeWidth={1}
+                      />
+                    ))}
+                    <circle
+                      cx={svgData.playheadPoint.x}
+                      cy={svgData.playheadPoint.y}
+                      r={5}
+                      fill="none"
+                      stroke="var(--tone-cyan-fg)"
+                      strokeWidth={1.5}
+                    />
+                  </svg>
+                </div>
+              )}
+
+              {/* 経由点アクション */}
               <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
-                  data-testid="scene3d-choreo-play-btn"
-                  onClick={() => {
-                    if (isPlaying) {
-                      stopPlayback();
-                    } else if (state.waypoints.length === 0) {
-                      setError("再生するには経由点を 1 点以上登録してください。");
-                    } else {
-                      setAlertMessage(null);
-                      lastFrameTsRef.current = null;
-                      setIsPlaying(true);
-                    }
-                  }}
-                  className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  data-testid="scene3d-choreo-add-btn"
+                  onClick={handleCaptureCurrentCamera}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-1 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
                 >
-                  {isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                  <span>{isPlaying ? "停止" : "再生"}</span>
+                  <Plus className="h-3 w-3 shrink-0" />
+                  <span>現在カメラ追加</span>
                 </button>
                 <button
                   type="button"
-                  data-testid="scene3d-choreo-interp-btn"
-                  onClick={() =>
-                    mutateWithAlert((prev) => ({
-                      ...prev,
-                      interpolation:
-                        prev.interpolation === "catmull-rom" ? "linear" : "catmull-rom",
-                      updatedAt: new Date().toISOString(),
-                    }))
-                  }
-                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  data-testid="scene3d-choreo-clear-btn"
+                  disabled={state.waypoints.length === 0}
+                  onClick={() => setConfirmAction({ kind: "clear-all" })}
+                  className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:opacity-100"
                 >
-                  {state.interpolation === "catmull-rom" ? "曲線補間" : "直線補間"}
-                </button>
-                <button
-                  type="button"
-                  data-testid="scene3d-choreo-undo-btn"
-                  disabled={snapshot.undoCount === 0}
-                  aria-label="カメラ軌道を元に戻す"
-                  onClick={handleUndo}
-                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
-                >
-                  <Undo2 className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="scene3d-choreo-redo-btn"
-                  disabled={snapshot.redoCount === 0}
-                  aria-label="カメラ軌道をやり直す"
-                  onClick={handleRedo}
-                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
-                >
-                  <Redo2 className="h-3 w-3" />
+                  全クリア
                 </button>
               </div>
-              <div className="space-y-0.5">
-                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[var(--text-secondary)]">
-                  <label htmlFor={`${uid}-scrub`}>時刻</label>
-                  <span>
-                    {state.currentTimeSec.toFixed(2)}s / {state.durationSec.toFixed(1)}s
-                  </span>
-                </div>
-                <input
-                  id={`${uid}-scrub`}
-                  data-testid="scene3d-choreo-scrub"
-                  type="range"
-                  min={0}
-                  max={state.durationSec}
-                  step={0.05}
-                  value={clampNum(state.currentTimeSec, 0, state.durationSec)}
-                  onChange={(e) => {
-                    stopPlayback();
-                    const nextSec = clampNum(Number(e.currentTarget.value), 0, state.durationSec);
-                    const pose = evaluateCameraChoreographyAtTime(state, nextSec).camera;
-                    onApplyCameraPose(pose);
-                    mutateWithAlert(
-                      (prev) => ({
-                        ...prev,
-                        currentTimeSec: roundNum(nextSec, 3),
-                        updatedAt: new Date().toISOString(),
-                      }),
-                      { recordHistory: false },
-                    );
-                  }}
-                  className="st-range w-full"
-                />
-              </div>
-            </div>
 
-            {/* 軌道俯瞰図 SVG */}
-            {svgData && (
-              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] p-1">
-                <div className="mb-0.5 flex items-center justify-between text-[10px] text-[var(--canvas-hud-muted)]">
-                  <span>軌道俯瞰図（X-Z）</span>
-                  <span>緑: 注視点 / 青: 現在</span>
-                </div>
-                <svg
-                  data-testid="scene3d-choreo-svg"
-                  viewBox={`0 0 ${svgData.width} ${svgData.height}`}
-                  className="block h-[96px] w-full"
-                  role="img"
-                  aria-label="カメラ軌道俯瞰図"
+              {/* 経由点リスト */}
+              {sortedWaypoints.length === 0 ? (
+                <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
+                  プリセットを選ぶか「現在カメラ追加」で 3 点以上の滑らかな軌道を組み立てられます。
+                </p>
+              ) : (
+                <div
+                  data-testid="scene3d-choreo-list"
+                  className="max-h-48 space-y-1 overflow-y-auto pr-0.5"
                 >
-                  <line
-                    x1={0}
-                    y1={svgData.height / 2}
-                    x2={svgData.width}
-                    y2={svgData.height / 2}
-                    stroke="var(--border-default)"
-                    strokeWidth={0.75}
-                    strokeDasharray="3 3"
-                  />
-                  <line
-                    x1={svgData.width / 2}
-                    y1={0}
-                    x2={svgData.width / 2}
-                    y2={svgData.height}
-                    stroke="var(--border-default)"
-                    strokeWidth={0.75}
-                    strokeDasharray="3 3"
-                  />
-                  {svgData.pathD && (
-                    <path
-                      d={svgData.pathD}
-                      fill="none"
-                      stroke="var(--accent-focus)"
-                      strokeWidth={1.75}
-                    />
-                  )}
-                  <circle
-                    cx={svgData.targetPoint.x}
-                    cy={svgData.targetPoint.y}
-                    r={4}
-                    fill="var(--status-ok)"
-                  />
-                  {svgData.waypoints.map((wp) => (
-                    <circle
-                      key={makeUniqueKey(svgWpKeys, `svg-${wp.id}`)}
-                      cx={wp.x}
-                      cy={wp.y}
-                      r={wp.isActive ? 4.2 : 3}
-                      fill={wp.isActive ? "var(--status-warn)" : "var(--text-primary)"}
-                      stroke="var(--bg-canvas)"
-                      strokeWidth={1}
-                    />
-                  ))}
-                  <circle
-                    cx={svgData.playheadPoint.x}
-                    cy={svgData.playheadPoint.y}
-                    r={5}
-                    fill="none"
-                    stroke="var(--tone-cyan-fg)"
-                    strokeWidth={1.5}
-                  />
-                </svg>
-              </div>
-            )}
-
-            {/* 経由点アクション */}
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                data-testid="scene3d-choreo-add-btn"
-                onClick={handleCaptureCurrentCamera}
-                className="flex flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-1 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
-              >
-                <Plus className="h-3 w-3 shrink-0" />
-                <span>現在カメラ追加</span>
-              </button>
-              <button
-                type="button"
-                data-testid="scene3d-choreo-clear-btn"
-                disabled={state.waypoints.length === 0}
-                onClick={() => setConfirmAction({ kind: "clear-all" })}
-                className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:opacity-100"
-              >
-                全クリア
-              </button>
-            </div>
-
-            {/* 経由点リスト */}
-            {sortedWaypoints.length === 0 ? (
-              <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
-                プリセットを選ぶか「現在カメラ追加」で 3 点以上の滑らかな軌道を組み立てられます。
-              </p>
-            ) : (
-              <div
-                data-testid="scene3d-choreo-list"
-                className="max-h-48 space-y-1 overflow-y-auto pr-0.5"
-              >
-                {sortedWaypoints.map((wp, idx) => (
-                  <div
-                    key={makeUniqueKey(seenWpKeys, wp.id)}
-                    data-testid={`scene3d-choreo-item-${idx}`}
-                    className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          stopPlayback();
-                          const pose = evaluateCameraChoreographyAtTime(state, wp.timeSec).camera;
-                          onApplyCameraPose(pose);
-                          mutateWithAlert(
-                            (prev) => ({
-                              ...prev,
-                              currentTimeSec: wp.timeSec,
-                              updatedAt: new Date().toISOString(),
-                            }),
-                            { recordHistory: false },
-                          );
-                        }}
-                        className="min-w-0 flex-1 break-words text-left font-medium text-[var(--text-primary)] hover:underline"
-                      >
-                        #{idx + 1} {wp.label}{" "}
-                        <span className="font-mono tabular-nums text-[var(--text-muted)]">
-                          ({wp.timeSec.toFixed(2)}s)
+                  {sortedWaypoints.map((wp, idx) => (
+                    <div
+                      key={makeUniqueKey(seenWpKeys, wp.id)}
+                      data-testid={`scene3d-choreo-item-${idx}`}
+                      className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopPlayback();
+                            const pose = evaluateCameraChoreographyAtTime(state, wp.timeSec).camera;
+                            onApplyCameraPose(pose);
+                            mutateWithAlert(
+                              (prev) => ({
+                                ...prev,
+                                currentTimeSec: wp.timeSec,
+                                updatedAt: new Date().toISOString(),
+                              }),
+                              { recordHistory: false },
+                            );
+                          }}
+                          className="min-w-0 flex-1 break-words text-left font-medium text-[var(--text-primary)] hover:underline"
+                        >
+                          #{idx + 1} {wp.label}{" "}
+                          <span className="font-mono tabular-nums text-[var(--text-muted)]">
+                            ({wp.timeSec.toFixed(2)}s)
+                          </span>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            data-testid={`scene3d-choreo-up-${idx}`}
+                            aria-label={`${wp.label} を前へ移動`}
+                            disabled={idx === 0}
+                            onClick={() => handleReorder(wp.id, "up")}
+                            className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`scene3d-choreo-down-${idx}`}
+                            aria-label={`${wp.label} を後ろへ移動`}
+                            disabled={idx === sortedWaypoints.length - 1}
+                            onClick={() => handleReorder(wp.id, "down")}
+                            className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`scene3d-choreo-dup-${idx}`}
+                            aria-label={`${wp.label} を複製`}
+                            onClick={() => handleDuplicateWaypoint(wp)}
+                            className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`scene3d-choreo-del-${idx}`}
+                            aria-label={`${wp.label} を削除`}
+                            onClick={() => handleDeleteWaypoint(wp.id)}
+                            className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+                        <span className="font-mono tabular-nums">
+                          距離{wp.distance.toFixed(1)} · 水平{wp.yawDeg.toFixed(0)}° · 上下
+                          {wp.pitchDeg.toFixed(0)}° · 画角{wp.fovDeg.toFixed(0)}°
                         </span>
-                      </button>
-                      <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
-                          data-testid={`scene3d-choreo-up-${idx}`}
-                          aria-label={`${wp.label} を前へ移動`}
-                          disabled={idx === 0}
-                          onClick={() => handleReorder(wp.id, "up")}
-                          className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                          data-testid={`scene3d-choreo-edit-${idx}`}
+                          onClick={() => handleStartEdit(wp)}
+                          className="text-[var(--tone-blue-fg)] hover:underline"
                         >
-                          <ArrowUp className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`scene3d-choreo-down-${idx}`}
-                          aria-label={`${wp.label} を後ろへ移動`}
-                          disabled={idx === sortedWaypoints.length - 1}
-                          onClick={() => handleReorder(wp.id, "down")}
-                          className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
-                        >
-                          <ArrowDown className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`scene3d-choreo-dup-${idx}`}
-                          aria-label={`${wp.label} を複製`}
-                          onClick={() => handleDuplicateWaypoint(wp)}
-                          className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`scene3d-choreo-del-${idx}`}
-                          aria-label={`${wp.label} を削除`}
-                          onClick={() => handleDeleteWaypoint(wp.id)}
-                          className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                        >
-                          <Trash2 className="h-3 w-3" />
+                          編集
                         </button>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
-                      <span className="font-mono tabular-nums">
-                        距離{wp.distance.toFixed(1)} · 水平{wp.yawDeg.toFixed(0)}° · 上下
-                        {wp.pitchDeg.toFixed(0)}° · 画角{wp.fovDeg.toFixed(0)}°
-                      </span>
-                      <button
-                        type="button"
-                        data-testid={`scene3d-choreo-edit-${idx}`}
-                        onClick={() => handleStartEdit(wp)}
-                        className="text-[var(--tone-blue-fg)] hover:underline"
-                      >
-                        編集
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+                  ))}
+                </div>
+              )}
 
-            {/* 経由点インライン編集 */}
-            {editingWaypointId && (
-              <div
-                data-testid="scene3d-choreo-editor"
-                className="space-y-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] p-2 text-[10px]"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[var(--text-primary)]">経由点を編集</span>
-                  <button
-                    type="button"
-                    aria-label="編集を閉じる"
-                    onClick={() => setEditingWaypointId(null)}
-                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-                <label className="block space-y-0.5">
-                  <span className="text-[var(--text-secondary)]">名称（1〜64文字）</span>
-                  <input
-                    data-testid="scene3d-choreo-draft-label"
-                    type="text"
-                    value={draftLabel}
-                    onChange={(e) => setDraftLabel(e.currentTarget.value)}
-                    onKeyDown={handleInputKeyDown}
-                    className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
-                  />
-                </label>
-                <label className="block space-y-0.5">
-                  <span className="text-[var(--text-secondary)]">メモ（単一行・最大240文字）</span>
-                  <input
-                    data-testid="scene3d-choreo-draft-memo"
-                    type="text"
-                    value={draftMemo}
-                    onChange={(e) => setDraftMemo(e.currentTarget.value)}
-                    onKeyDown={handleInputKeyDown}
-                    className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
-                  />
-                </label>
-                <div className="grid grid-cols-2 gap-1">
-                  <label className="block space-y-0.5">
-                    <span className="text-[var(--text-secondary)]">時刻(秒)</span>
-                    <input
-                      data-testid="scene3d-choreo-draft-time"
-                      type="number"
-                      step={0.1}
-                      value={draftTimeSec}
-                      onChange={(e) => setDraftTimeSec(e.currentTarget.value)}
-                      onKeyDown={handleInputKeyDown}
-                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
-                    />
-                  </label>
-                  <label className="block space-y-0.5">
-                    <span className="text-[var(--text-secondary)]">距離</span>
-                    <input
-                      data-testid="scene3d-choreo-draft-distance"
-                      type="number"
-                      step={0.1}
-                      value={draftDistance}
-                      onChange={(e) => setDraftDistance(e.currentTarget.value)}
-                      onKeyDown={handleInputKeyDown}
-                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
-                    />
-                  </label>
-                  <label className="block space-y-0.5">
-                    <span className="text-[var(--text-secondary)]">水平角(°)</span>
-                    <input
-                      data-testid="scene3d-choreo-draft-yaw"
-                      type="number"
-                      step={1}
-                      value={draftYaw}
-                      onChange={(e) => setDraftYaw(e.currentTarget.value)}
-                      onKeyDown={handleInputKeyDown}
-                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
-                    />
-                  </label>
-                  <label className="block space-y-0.5">
-                    <span className="text-[var(--text-secondary)]">上下角(°)</span>
-                    <input
-                      data-testid="scene3d-choreo-draft-pitch"
-                      type="number"
-                      step={1}
-                      value={draftPitch}
-                      onChange={(e) => setDraftPitch(e.currentTarget.value)}
-                      onKeyDown={handleInputKeyDown}
-                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
-                    />
-                  </label>
-                  <label className="block space-y-0.5">
-                    <span className="text-[var(--text-secondary)]">画角(°)</span>
-                    <input
-                      data-testid="scene3d-choreo-draft-fov"
-                      type="number"
-                      step={1}
-                      value={draftFov}
-                      onChange={(e) => setDraftFov(e.currentTarget.value)}
-                      onKeyDown={handleInputKeyDown}
-                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
-                    />
-                  </label>
-                  <label className="block space-y-0.5">
-                    <span className="text-[var(--text-secondary)]">加減速</span>
-                    <select
-                      data-testid="scene3d-choreo-draft-easing"
-                      value={draftEasing}
-                      onChange={(e) => setDraftEasing(e.currentTarget.value as CameraChoreoEasing)}
-                      className="w-full rounded-[2px] border border-[var(--border-default)] px-1 py-0.5 text-[10px]"
+              {/* 経由点インライン編集 */}
+              {editingWaypointId && (
+                <div
+                  data-testid="scene3d-choreo-editor"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] p-2 text-[10px]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[var(--text-primary)]">経由点を編集</span>
+                    <button
+                      type="button"
+                      aria-label="編集を閉じる"
+                      onClick={() => setEditingWaypointId(null)}
+                      className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                     >
-                      {CAMERA_CHOREO_EASINGS.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <label className="block space-y-0.5">
+                    <span className="text-[var(--text-secondary)]">名称（1〜64文字）</span>
+                    <input
+                      data-testid="scene3d-choreo-draft-label"
+                      type="text"
+                      value={draftLabel}
+                      onChange={(e) => setDraftLabel(e.currentTarget.value)}
+                      onKeyDown={handleInputKeyDown}
+                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
+                    />
                   </label>
+                  <label className="block space-y-0.5">
+                    <span className="text-[var(--text-secondary)]">
+                      メモ（単一行・最大240文字）
+                    </span>
+                    <input
+                      data-testid="scene3d-choreo-draft-memo"
+                      type="text"
+                      value={draftMemo}
+                      onChange={(e) => setDraftMemo(e.currentTarget.value)}
+                      onKeyDown={handleInputKeyDown}
+                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-1">
+                    <label className="block space-y-0.5">
+                      <span className="text-[var(--text-secondary)]">時刻(秒)</span>
+                      <input
+                        data-testid="scene3d-choreo-draft-time"
+                        type="number"
+                        step={0.1}
+                        value={draftTimeSec}
+                        onChange={(e) => setDraftTimeSec(e.currentTarget.value)}
+                        onKeyDown={handleInputKeyDown}
+                        className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="text-[var(--text-secondary)]">距離</span>
+                      <input
+                        data-testid="scene3d-choreo-draft-distance"
+                        type="number"
+                        step={0.1}
+                        value={draftDistance}
+                        onChange={(e) => setDraftDistance(e.currentTarget.value)}
+                        onKeyDown={handleInputKeyDown}
+                        className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="text-[var(--text-secondary)]">水平角(°)</span>
+                      <input
+                        data-testid="scene3d-choreo-draft-yaw"
+                        type="number"
+                        step={1}
+                        value={draftYaw}
+                        onChange={(e) => setDraftYaw(e.currentTarget.value)}
+                        onKeyDown={handleInputKeyDown}
+                        className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="text-[var(--text-secondary)]">上下角(°)</span>
+                      <input
+                        data-testid="scene3d-choreo-draft-pitch"
+                        type="number"
+                        step={1}
+                        value={draftPitch}
+                        onChange={(e) => setDraftPitch(e.currentTarget.value)}
+                        onKeyDown={handleInputKeyDown}
+                        className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="text-[var(--text-secondary)]">画角(°)</span>
+                      <input
+                        data-testid="scene3d-choreo-draft-fov"
+                        type="number"
+                        step={1}
+                        value={draftFov}
+                        onChange={(e) => setDraftFov(e.currentTarget.value)}
+                        onKeyDown={handleInputKeyDown}
+                        className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="text-[var(--text-secondary)]">加減速</span>
+                      <select
+                        data-testid="scene3d-choreo-draft-easing"
+                        value={draftEasing}
+                        onChange={(e) =>
+                          setDraftEasing(e.currentTarget.value as CameraChoreoEasing)
+                        }
+                        className="w-full rounded-[2px] border border-[var(--border-default)] px-1 py-0.5 text-[10px]"
+                      >
+                        {CAMERA_CHOREO_EASINGS.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setEditingWaypointId(null)}
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="scene3d-choreo-draft-save"
+                      onClick={handleCommitEdit}
+                      className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]"
+                    >
+                      反映
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center justify-end gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setEditingWaypointId(null)}
-                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="scene3d-choreo-draft-save"
-                    onClick={handleCommitEdit}
-                    className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]"
-                  >
-                    反映
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-        {renderConfirmModal()}
-      </div>
+              )}
+            </div>
+          )}
+          {renderConfirmModal()}
+        </div>
+        <CinemaCameraOpticsAovStudioPanel projectId={projectId} storage={storage} />
+      </>
     );
   }
 
