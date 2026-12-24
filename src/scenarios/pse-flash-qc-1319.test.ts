@@ -608,6 +608,81 @@ describe("PSE flash QC engine (#1319)", () => {
       },
     ];
     expect(evaluatePseFrames(zeroRgb, getPseProfile("strict_kids"), 24).overallStatus).toBe("pass");
+
+    // Window-boundary crossing same-direction transition (Audit Finding #3):
+    // frame 0->1 is +1, flat frames 2..30, window (14..38] has 8 transitions starting with +1 -> 7 reversals -> 4 flashes/sec -> fail
+    const winBoundaryLum: PseFrameEntry[] = [];
+    for (let i = 0; i <= 38; i += 1) {
+      let lum = 0.3;
+      if (i === 0) lum = 0.1;
+      else if (i <= 30) lum = 0.3;
+      else if (i === 31) lum = 0.9;
+      else if (i === 32) lum = 0.1;
+      else if (i === 33) lum = 0.9;
+      else if (i === 34) lum = 0.1;
+      else if (i === 35) lum = 0.9;
+      else if (i === 36) lum = 0.1;
+      else if (i === 37) lum = 0.9;
+      else if (i === 38) lum = 0.1;
+      winBoundaryLum.push({
+        frameIndex: i,
+        luminance: lum,
+        redNorm: lum,
+        greenNorm: lum,
+        blueNorm: lum,
+        affectedAreaPct: 50,
+        stripePairs: 0,
+        stripeContrastPct: 0,
+      });
+    }
+    const wbLumRes = evaluatePseFrames(winBoundaryLum, getPseProfile("itu_bt1702"), 24);
+    expect(wbLumRes.maxLumFlashRateHz).toBe(4);
+    expect(wbLumRes.overallStatus).toBe("fail");
+
+    // Same window-boundary crossing test for saturated red flashes
+    const winBoundaryRed: PseFrameEntry[] = [];
+    for (let i = 0; i <= 38; i += 1) {
+      const isDark = i === 0 || (i >= 32 && i % 2 === 0);
+      const isHighRed = i >= 31 && i % 2 === 1;
+      if (isHighRed) {
+        winBoundaryRed.push({
+          frameIndex: i,
+          luminance: 0.25,
+          redNorm: 0.95,
+          greenNorm: 0.04,
+          blueNorm: 0.04,
+          affectedAreaPct: 50,
+          stripePairs: 0,
+          stripeContrastPct: 0,
+        });
+      } else if (isDark) {
+        winBoundaryRed.push({
+          frameIndex: i,
+          luminance: 0.08,
+          redNorm: 0.08,
+          greenNorm: 0.08,
+          blueNorm: 0.08,
+          affectedAreaPct: 50,
+          stripePairs: 0,
+          stripeContrastPct: 0,
+        });
+      } else {
+        // mild red baseline (frame 1..30) creates an initial +1 red transition at frame 0->1
+        winBoundaryRed.push({
+          frameIndex: i,
+          luminance: 0.14,
+          redNorm: 0.35,
+          greenNorm: 0.04,
+          blueNorm: 0.04,
+          affectedAreaPct: 50,
+          stripePairs: 0,
+          stripeContrastPct: 0,
+        });
+      }
+    }
+    const wbRedRes = evaluatePseFrames(winBoundaryRed, getPseProfile("itu_bt1702"), 24);
+    expect(wbRedRes.maxRedFlashRateHz).toBe(4);
+    expect(wbRedRes.overallStatus).toBe("fail");
   });
 
   it("validates numeric bounds, -0 normalization, label control chars before trim, and strength=0 mitigation", () => {
@@ -681,11 +756,14 @@ describe("Strict JSON scanner & export sanitizers (#1319)", () => {
     expect(scanStrictJsonText('{"a":"\\uDC00"}', opts).ok).toBe(false);
     expect(scanStrictJsonText('{"a":"\\uD83D\\uDE00"}', opts).ok).toBe(true);
 
-    // Duplicate decoded keys, pollution keys, overflow 1e309
+    // Duplicate decoded keys, all 6 forbidden keys, overflow 1e309
     expect(scanStrictJsonText('{"a":1,"\\u0061":2}', opts).ok).toBe(false);
     expect(scanStrictJsonText('{"\\u005f\\u005fproto__":{}}', opts).ok).toBe(false);
     expect(scanStrictJsonText('{"constructor":{}}', opts).ok).toBe(false);
     expect(scanStrictJsonText('{"prototype":{}}', opts).ok).toBe(false);
+    expect(scanStrictJsonText('{"toString":1}', opts).ok).toBe(false);
+    expect(scanStrictJsonText('{"hasOwnProperty":1}', opts).ok).toBe(false);
+    expect(scanStrictJsonText('{"valueOf":1}', opts).ok).toBe(false);
     expect(scanStrictJsonText('{"n":1e309}', opts).ok).toBe(false);
 
     // __quarantined rejected in external pack (including escaped), allowed ONLY at top-level in internal restore
@@ -800,6 +878,13 @@ describe("PSE flash QC store (#1319)", () => {
     for (const k of keys) {
       expect(getPseProjectSnapshot(k).config.label).toBe(`label-${k}`);
     }
+    // Re-hydrate from persisted storage: ALL 6 pollution keys must survive without self-corruption (Audit Finding #2)
+    pseFlashQcActions.resetMemoryCacheForTests();
+    for (const k of keys) {
+      const snap = getPseProjectSnapshot(k);
+      expect(snap.storageCorrupted).toBe(false);
+      expect(snap.config.label).toBe(`label-${k}`);
+    }
     // Check 50-step Undo/Redo limit
     const scope = "history-proj";
     for (let i = 1; i <= PSE_UNDO_LIMIT + 5; i += 1) {
@@ -853,12 +938,27 @@ describe("PSE flash QC store (#1319)", () => {
     expect(getPseProjectSnapshot("bad").quarantined).toBe(true);
     // Normal write blocked on quarantined scope
     expect(pseFlashQcActions.updateConfig("bad", (p) => ({ ...p, label: "nope" })).ok).toBe(false);
-    // Saving healthy sibling preserves bad's __quarantined marker
+    // Saving healthy sibling preserves bad's quarantine marker AND survives full re-hydrate (Audit Finding #1)
     expect(pseFlashQcActions.updateConfig("good", (p) => ({ ...p, label: "OK-2" })).ok).toBe(true);
-    const savedObj = JSON.parse(mem.map.get(PSE_STORAGE_KEY) ?? "{}") as {
-      __quarantined?: Record<string, unknown>;
-    };
-    expect(savedObj.__quarantined?.bad).toBeTruthy();
+    pseFlashQcActions.resetMemoryCacheForTests();
+    const reGood = getPseProjectSnapshot("good");
+    const reBad = getPseProjectSnapshot("bad");
+    expect(reGood.storageCorrupted).toBe(false);
+    expect(reGood.config.label).toBe("OK-2");
+    expect(reBad.quarantined).toBe(true);
+
+    // prevReadOk === false preserves raw storage with 0 setItem/removeItem calls (Audit Finding #4)
+    pseFlashQcActions.resetMemoryCacheForTests();
+    const protectedRaw = "{corrupt-keep}";
+    mem.map.set(PSE_STORAGE_KEY, protectedRaw);
+    mem.resetCounters();
+    mem.setThrowOnGet(new Error("read denied"));
+    expect(getPseProjectSnapshot("r").storageCorrupted).toBe(true);
+    expect(pseFlashQcActions.updateConfig("r", (p) => ({ ...p, label: "x" })).ok).toBe(false);
+    expect(mem.getSetItemCalls()).toBe(0);
+    expect(mem.getRemoveItemCalls()).toBe(0);
+    mem.setThrowOnGet(null);
+    expect(mem.map.get(PSE_STORAGE_KEY)).toBe(protectedRaw);
 
     // Top-level corruption clear failure rolls back all 3 points AND reports dual-failure
     pseFlashQcActions.resetMemoryCacheForTests();
@@ -1097,6 +1197,60 @@ describe("PseFlashQcStudioPanel real React 19 DOM contracts (#1319)", () => {
     for (const v of new Set(usedVars)) {
       expect(themeCss, `Undefined CSS variable ${v}`).toContain(`${v}:`);
     }
+
+    // Confirm invalid frame-add input sets aria-invalid and clears on preset sync (Audit Finding #4)
+    const addLumInput = panel?.byTestId("pse-add-frame-lum");
+    expect(addLumInput).not.toBeNull();
+    act(() => {
+      const onChange = addLumInput
+        ? (getReactProps(addLumInput).onChange as (e: unknown) => void)
+        : null;
+      onChange?.({ target: { value: "2.5" } });
+    });
+    act(() => {
+      panel?.byTestId("pse-add-frame-btn")?.click();
+    });
+    expect(panel?.byTestId("pse-add-frame-lum")?.getAttribute("aria-invalid")).toBe("true");
+    // Preset switch sync (to a different preset) clears stale aria-invalid
+    act(() => {
+      panel?.byTestId("pse-preset-anime_battle_flash")?.click();
+    });
+    expect(panel?.byTestId("pse-add-frame-lum")?.getAttribute("aria-invalid")).toBeNull();
+
+    // Mitigation numeric error clears on preset sync
+    const strInput = panel?.byTestId("pse-mitigation-strength");
+    act(() => {
+      const onChange = strInput ? (getReactProps(strInput).onChange as (e: unknown) => void) : null;
+      onChange?.({ target: { value: "150" } });
+    });
+    act(() => {
+      const onBlur = strInput ? (getReactProps(strInput).onBlur as () => void) : null;
+      onBlur?.();
+    });
+    expect(panel?.byTestId("pse-mitigation-strength")?.getAttribute("aria-invalid")).toBe("true");
+    act(() => {
+      panel?.byTestId("pse-preset-normal_drama")?.click();
+    });
+    expect(panel?.byTestId("pse-mitigation-strength")?.getAttribute("aria-invalid")).toBeNull();
+
+    // Parent disabled={true} propagates to toggle and clear-quarantine button
+    pseFlashQcActions.resetMemoryCacheForTests();
+    mem.map.set(PSE_STORAGE_KEY, "{broken");
+    act(() => {
+      env?.root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(PseFlashQcStudioPanel, {
+            projectId: "p-io-disabled",
+            defaultOpen: false,
+            disabled: true,
+          }),
+        ),
+      );
+    });
+    expect(env.container.byTestId("pse-flash-qc-toggle")?.disabled).toBe(true);
+    expect(env.container.byTestId("pse-clear-quarantine-btn")?.disabled).toBe(true);
 
     // Confirm no lingering Escape handler on unmount and frame count limit constant matches spec
     expect(PSE_MAX_FRAMES).toBe(600);

@@ -131,23 +131,35 @@ function readStorageRaw(storage: Storage): { ok: true; raw: string | null } | { 
 }
 
 function serializeBuckets(src: Map<string, ScopeBucket>): string {
-  const scopes = Object.create(null) as Record<string, unknown>;
-  const quarantined = Object.create(null) as Record<string, unknown>;
-  let hasQuarantined = false;
+  // Store scopes and quarantined entries as safe entry arrays so even prototype/Object
+  // pollution keys (e.g. "__proto__", "constructor", "toString") round-trip cleanly
+  // through strict JSON scanning without emitting forbidden keys or nested "__quarantined".
+  const scopes: Array<{
+    readonly scopeKey: string;
+    readonly config: PseFlashQcConfig;
+    readonly updatedAt: string;
+  }> = [];
+  const quarantined: Array<{
+    readonly scopeKey: string;
+    readonly quarantined: true;
+    readonly raw: unknown;
+    readonly reason: string;
+  }> = [];
 
   for (const [scopeKey, bucket] of src.entries()) {
     if (bucket.quarantined) {
-      quarantined[scopeKey] = {
-        __quarantined: true,
+      quarantined.push({
+        scopeKey,
+        quarantined: true,
         raw: bucket.quarantined.raw,
         reason: bucket.quarantined.reason,
-      };
-      hasQuarantined = true;
+      });
     } else {
-      scopes[scopeKey] = {
+      scopes.push({
+        scopeKey,
         config: clonePseConfig(bucket.config),
         updatedAt: bucket.updatedAt,
-      };
+      });
     }
   }
 
@@ -155,7 +167,7 @@ function serializeBuckets(src: Map<string, ScopeBucket>): string {
   root.schema = PSE_STORAGE_SCHEMA;
   root.version = PSE_STORAGE_VERSION;
   root.scopes = scopes;
-  if (hasQuarantined) {
+  if (quarantined.length > 0) {
     root.__quarantined = quarantined;
   }
   return JSON.stringify(root);
@@ -204,10 +216,11 @@ function hydrateFromStorage() {
   }
 
   const root = scanned.value;
+  const scopesIsArray = Array.isArray(root.scopes);
   if (
     root.schema !== PSE_STORAGE_SCHEMA ||
     root.version !== PSE_STORAGE_VERSION ||
-    !isPlainObject(root.scopes)
+    (!scopesIsArray && !isPlainObject(root.scopes))
   ) {
     storageCorrupted = true;
     corruptedRawCache = read.raw;
@@ -217,7 +230,8 @@ function hydrateFromStorage() {
     return;
   }
 
-  if (Object.hasOwn(root, "__quarantined") && !isPlainObject(root.__quarantined)) {
+  const hasQ = Object.hasOwn(root, "__quarantined");
+  if (hasQ && !Array.isArray(root.__quarantined) && !isPlainObject(root.__quarantined)) {
     storageCorrupted = true;
     corruptedRawCache = read.raw;
     buckets = new Map();
@@ -227,15 +241,7 @@ function hydrateFromStorage() {
   }
 
   const nextBuckets = new Map<string, ScopeBucket>();
-  const scopeObj = root.scopes;
-  for (const key of Object.keys(scopeObj)) {
-    if (
-      isForbiddenPseScopeKey(key) &&
-      (key === "__proto__" || key === "constructor" || key === "prototype")
-    ) {
-      continue;
-    }
-    const rawEntry = scopeObj[key];
+  const ingestScopeEntry = (key: string, rawEntry: unknown) => {
     if (!isPlainObject(rawEntry)) {
       nextBuckets.set(key, {
         ...createEmptyBucket(),
@@ -245,7 +251,7 @@ function hydrateFromStorage() {
           reason: "作品データの構造が不正なため隔離しました。",
         },
       });
-      continue;
+      return;
     }
     const cfgRes = validatePseConfig(rawEntry.config);
     if (!cfgRes.ok) {
@@ -257,7 +263,7 @@ function hydrateFromStorage() {
           reason: cfgRes.error,
         },
       });
-      continue;
+      return;
     }
     const updatedAt =
       typeof rawEntry.updatedAt === "string" && rawEntry.updatedAt.length <= 40
@@ -270,32 +276,68 @@ function hydrateFromStorage() {
       redoStack: [],
       quarantined: null,
     });
+  };
+
+  if (scopesIsArray) {
+    for (const item of root.scopes as unknown[]) {
+      if (!isPlainObject(item) || typeof item.scopeKey !== "string") {
+        storageCorrupted = true;
+        corruptedRawCache = read.raw;
+        buckets = new Map();
+        lastError = "保存データの作品エントリ形式が破損しています。元データは保持しています。";
+        clearCaches();
+        return;
+      }
+      ingestScopeEntry(item.scopeKey, item);
+    }
+  } else {
+    const scopeObj = root.scopes as Record<string, unknown>;
+    for (const key of Object.keys(scopeObj)) {
+      if (isForbiddenPseScopeKey(key) && !["toString", "hasOwnProperty", "valueOf"].includes(key)) {
+        continue;
+      }
+      ingestScopeEntry(key, scopeObj[key]);
+    }
   }
 
-  if (isPlainObject(root.__quarantined)) {
+  const ingestQuarantineEntry = (key: string, qEntry: unknown) => {
+    const existing = nextBuckets.get(key) ?? createEmptyBucket();
+    if (
+      isPlainObject(qEntry) &&
+      (qEntry.quarantined === true || qEntry.__quarantined === true) &&
+      typeof qEntry.reason === "string"
+    ) {
+      existing.quarantined = {
+        __quarantined: true,
+        raw: Object.hasOwn(qEntry, "raw") ? qEntry.raw : null,
+        reason: qEntry.reason,
+      };
+    } else {
+      existing.quarantined = {
+        __quarantined: true,
+        raw: qEntry,
+        reason: "破損した隔離マーカーを保持しています。",
+      };
+    }
+    nextBuckets.set(key, existing);
+  };
+
+  if (Array.isArray(root.__quarantined)) {
+    for (const item of root.__quarantined) {
+      if (!isPlainObject(item) || typeof item.scopeKey !== "string") {
+        storageCorrupted = true;
+        corruptedRawCache = read.raw;
+        buckets = new Map();
+        lastError = "隔離領域のエントリ形式が破損しています。元データは保持しています。";
+        clearCaches();
+        return;
+      }
+      ingestQuarantineEntry(item.scopeKey, item);
+    }
+  } else if (isPlainObject(root.__quarantined)) {
     const qObj = root.__quarantined;
     for (const key of Object.keys(qObj)) {
-      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
-      const qEntry = qObj[key];
-      const existing = nextBuckets.get(key) ?? createEmptyBucket();
-      if (
-        isPlainObject(qEntry) &&
-        qEntry.__quarantined === true &&
-        typeof qEntry.reason === "string"
-      ) {
-        existing.quarantined = {
-          __quarantined: true,
-          raw: Object.hasOwn(qEntry, "raw") ? qEntry.raw : null,
-          reason: qEntry.reason,
-        };
-      } else {
-        existing.quarantined = {
-          __quarantined: true,
-          raw: qEntry,
-          reason: "破損した隔離マーカーを保持しています。",
-        };
-      }
-      nextBuckets.set(key, existing);
+      ingestQuarantineEntry(key, qObj[key]);
     }
   }
 

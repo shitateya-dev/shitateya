@@ -135,6 +135,7 @@ export function PseFlashQcStudioPanel({
   const [maxDeltaDraft, setMaxDeltaDraft] = useState(String(config.mitigation.maxLuminanceDelta));
   const [redDesatDraft, setRedDesatDraft] = useState(String(config.mitigation.redDesaturatePct));
   const [numericErrors, setNumericErrors] = useState<Record<string, string>>({});
+  const [frameErrors, setFrameErrors] = useState<Record<string, string>>({});
   const [frameDraft, setFrameDraft] = useState({
     frameIndex: String(
       config.frames.length > 0 ? config.frames[config.frames.length - 1].frameIndex + 1 : 0,
@@ -222,9 +223,13 @@ export function PseFlashQcStudioPanel({
       setFeedback(null);
       setLabelError(null);
       setNumericErrors({});
+      setFrameErrors({});
       setJsonText("");
     }
     setLabelDraft(config.label);
+    setLabelError(null);
+    setNumericErrors({});
+    setFrameErrors({});
     setStrengthDraft(String(config.mitigation.mitigationStrengthPct));
     setMaxDeltaDraft(String(config.mitigation.maxLuminanceDelta));
     setRedDesatDraft(String(config.mitigation.redDesaturatePct));
@@ -404,15 +409,24 @@ export function PseFlashQcStudioPanel({
       "stripeContrastPct",
     ] as const;
     const parsedValues: Record<string, number> = {};
+    const nextFrameErrs: Record<string, string> = {};
+    let firstErr: string | null = null;
     for (const f of fields) {
       const raw = frameDraft[f].trim() === "" ? Number.NaN : Number(frameDraft[f]);
       const valid = validatePseNumericField(f, raw);
       if (!valid.ok) {
-        showError(`フレーム追加エラー: ${valid.error}`);
-        return;
+        nextFrameErrs[f] = valid.error;
+        if (!firstErr) firstErr = valid.error;
+      } else {
+        parsedValues[f] = valid.value;
       }
-      parsedValues[f] = valid.value;
     }
+    if (firstErr) {
+      setFrameErrors(nextFrameErrs);
+      showError(`フレーム追加エラー: ${firstErr}`);
+      return;
+    }
+    setFrameErrors({});
     const entry: PseFrameEntry = {
       frameIndex: parsedValues.frameIndex,
       luminance: parsedValues.luminance,
@@ -1333,6 +1347,7 @@ export function PseFlashQcStudioPanel({
                   data-testid="pse-add-frame-index"
                   value={frameDraft.frameIndex}
                   disabled={isActionLocked}
+                  aria-invalid={frameErrors.frameIndex ? "true" : undefined}
                   onChange={(e) => setFrameDraft((p) => ({ ...p, frameIndex: e.target.value }))}
                   className="mt-0.5 h-[22px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] tabular-nums"
                 />
@@ -1345,6 +1360,7 @@ export function PseFlashQcStudioPanel({
                   data-testid="pse-add-frame-lum"
                   value={frameDraft.luminance}
                   disabled={isActionLocked}
+                  aria-invalid={frameErrors.luminance ? "true" : undefined}
                   onChange={(e) =>
                     setFrameDraft((p) => ({
                       ...p,
@@ -1364,6 +1380,7 @@ export function PseFlashQcStudioPanel({
                   data-testid="pse-add-frame-area"
                   value={frameDraft.affectedAreaPct}
                   disabled={isActionLocked}
+                  aria-invalid={frameErrors.affectedAreaPct ? "true" : undefined}
                   onChange={(e) =>
                     setFrameDraft((p) => ({ ...p, affectedAreaPct: e.target.value }))
                   }
@@ -1377,6 +1394,7 @@ export function PseFlashQcStudioPanel({
                   data-testid="pse-add-frame-stripe"
                   value={frameDraft.stripePairs}
                   disabled={isActionLocked}
+                  aria-invalid={frameErrors.stripePairs ? "true" : undefined}
                   onChange={(e) => setFrameDraft((p) => ({ ...p, stripePairs: e.target.value }))}
                   className="mt-0.5 h-[22px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] tabular-nums"
                 />

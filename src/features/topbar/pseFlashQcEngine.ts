@@ -886,8 +886,6 @@ export function evaluatePseFrames(
   const redEvents: TransitionEvent[] = [];
   const mergedEventsByFrame = new Map<number, TransitionEvent>();
 
-  let lastLumDir: 1 | -1 | 0 = 0;
-  let lastRedDir: 1 | -1 | 0 = 0;
   let peakLumDelta = 0;
   let peakRedScore = 0;
   let maxAreaPct = 0;
@@ -909,18 +907,16 @@ export function evaluatePseFrames(
       areaPct >= profile.minAffectedAreaPct
     ) {
       const dir: 1 | -1 = deltaL > 0 ? 1 : -1;
-      // Preserve lastLumDir across flat frames to prevent false-pass gaps
-      if (dir !== lastLumDir || lumEvents.length === 0) {
-        const ev: TransitionEvent = {
-          frameIndex: curr.frameIndex,
-          dir,
-          areaPct,
-          magnitude: absDeltaL,
-        };
-        lumEvents.push(ev);
-        mergedEventsByFrame.set(curr.frameIndex, ev);
-        lastLumDir = dir;
-      }
+      // Record every valid transition so window-boundary transitions are never dropped;
+      // countOpposingFlashes counts reversals within each window and ignores flat gaps.
+      const ev: TransitionEvent = {
+        frameIndex: curr.frameIndex,
+        dir,
+        areaPct,
+        magnitude: absDeltaL,
+      };
+      lumEvents.push(ev);
+      mergedEventsByFrame.set(curr.frameIndex, ev);
     }
 
     const prevRedRatio = computeRedRatio(prev);
@@ -940,18 +936,15 @@ export function evaluatePseFrames(
         curr.blueNorm -
         (prev.redNorm - prev.greenNorm - prev.blueNorm);
       const redDir: 1 | -1 = dRgb >= 0 ? 1 : -1;
-      if (redDir !== lastRedDir || redEvents.length === 0) {
-        const ev: TransitionEvent = {
-          frameIndex: curr.frameIndex,
-          dir: redDir,
-          areaPct,
-          magnitude: redScore,
-        };
-        redEvents.push(ev);
-        if (!mergedEventsByFrame.has(curr.frameIndex)) {
-          mergedEventsByFrame.set(curr.frameIndex, ev);
-        }
-        lastRedDir = redDir;
+      const ev: TransitionEvent = {
+        frameIndex: curr.frameIndex,
+        dir: redDir,
+        areaPct,
+        magnitude: redScore,
+      };
+      redEvents.push(ev);
+      if (!mergedEventsByFrame.has(curr.frameIndex)) {
+        mergedEventsByFrame.set(curr.frameIndex, ev);
       }
     }
   }
@@ -1440,7 +1433,7 @@ export function scanStrictJsonText(
         const keyRes = parseString(true);
         if (!keyRes.ok) return keyRes;
         const key = keyRes.value;
-        if (PSE_PROTO_POLLUTION_KEYS.has(key)) {
+        if (PSE_FORBIDDEN_KEYS.has(key)) {
           return { ok: false, error: `禁止された予約キー「${key}」が含まれています。` };
         }
         if (key === "__quarantined" && !(options.allowTopLevelQuarantine && depth === 0)) {
